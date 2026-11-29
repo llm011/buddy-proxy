@@ -40,8 +40,8 @@ function renderInkstonePanel() {
     <span class="name">书生·端砚</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
     <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
     <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('inkstone', count > 1)}
-      ${providerRefreshButton('inkstone')}<button class="ghost" onclick="inkstoneBrowserLogin()">浏览器登录</button><button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button></span>
-    </div>${fold.bodyStart}${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号，请点击“浏览器登录”</div>'}${fold.bodyEnd}</div>`;
+      ${providerRefreshButton('inkstone')}<button class="ghost" ${INKSTONE_STATE.logging ? 'disabled' : ''} onclick="inkstoneBrowserLogin()">${INKSTONE_STATE.logging ? '等待浏览器登录…' : '浏览器登录'}</button><button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button></span>
+    </div>${fold.bodyStart}${INKSTONE_STATE.logging ? '<div class="muted" style="padding:8px 0">请在 Chrome 官方页面完成登录和验证码，最长等待 10 分钟。</div>' : ''}${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号，请点击“浏览器登录”</div>'}${fold.bodyEnd}</div>`;
   loadInkstoneAccounts();
 }
 
@@ -53,6 +53,7 @@ function loadInkstoneAccounts() {
 async function inkstoneBrowserLogin() {
   if (INKSTONE_STATE.logging) return;
   INKSTONE_STATE.logging = true;
+  renderInkstonePanel();
   toast('已打开本机浏览器，请完成端砚登录和验证码');
   try {
     const r = await api('/ui/api/inkstone/accounts/login', {method: 'POST', body: '{}'});
@@ -60,7 +61,7 @@ async function inkstoneBrowserLogin() {
     toast(`✓ 已登录 ${r.account.label}，当前共 ${INKSTONE_STATE.accts.length} 个端砚账号`);
     refreshAll();
   } catch (e) { toast('登录失败: ' + e.message, true); }
-  finally { INKSTONE_STATE.logging = false; }
+  finally { INKSTONE_STATE.logging = false; renderInkstonePanel(); }
 }
 
 async function inkstoneImportAccounts() {
