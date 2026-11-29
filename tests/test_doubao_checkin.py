@@ -497,7 +497,27 @@ def test_provider_claim_refuses_when_already_signed(monkeypatch, fake_page):
     assert all(path != doubao_checkin._CLAIM_PATH for path, _ in client.requests)
     assert [path for path, _ in client.requests] == [
         doubao_checkin._LOGIN_PROBE, doubao_checkin._DETAIL_PATH]
-    assert client.launch_flags == [True], "用户主动签到仍允许拉起 App"
+
+
+def test_provider_claim_already_signed_never_launches(monkeypatch, fake_page):
+    """已签到的手动打卡必须走纯被动路径，一次都不许拉起 App。
+
+    2026-11-30 用户实测：签到成功后再点「立即打卡」，``allow_launch=True``
+    的启动链路照样执行 ``open -a DoubaoWork``，把正在使用的豆包工作激活
+    到前台。已签到是终态，没有任何需要「拉起 App」才能完成的事。
+    """
+    provider, client = _provider_with(monkeypatch, _responses(checked=True))
+    state = provider.checkin_claim()
+    assert "已签到" in state["message"]
+    assert client.launch_flags == [False], "已签到时仍拉起了 App"
+
+
+def test_provider_claim_passive_unreachable_falls_back_to_launch(monkeypatch, fake_page):
+    """被动查询连不上（App 没开）时保留原有语义：手动点击允许拉起。"""
+    provider, client = _provider_with(monkeypatch, _responses(checked=False))
+    client.ready = False  # 被动 start 连不上 -> _run_checkin 返回 None
+    provider.checkin_claim()
+    assert client.launch_flags[-1] is True, "手动打卡应保留拉起 App 的能力"
 
 
 def test_provider_checkin_uses_only_the_isolated_page_probe(monkeypatch, fake_page):

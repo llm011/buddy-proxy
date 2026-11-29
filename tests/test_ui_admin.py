@@ -2127,6 +2127,29 @@ def test_checkin_claim_upstream_error_recorded(tmp_path):
     assert "boom" in history.entries()[-1]["message"]
 
 
+def test_checkin_claim_none_result_recorded_not_500(tmp_path):
+    """provider 契约允许 claim 返回 None（豆包启动链路失败时就是 None）。
+
+    2026-11-30 实测：None 一路传到 ``status.get`` 变 AttributeError，
+    /ui/api/checkin 回 500「internal error」，checkin.jsonl 一行没落。
+    修复后必须记一条失败历史并给出可读消息，而不是崩掉。
+    """
+    class NoneCheckinProvider(FakeCheckinProvider):
+        id = "fakenonecheckin"
+
+        def checkin_claim(self):
+            return None
+
+    state, manager = _benefits_state(
+        tmp_path, {"fakenonecheckin": NoneCheckinProvider()})
+    result = asyncio.run(manager.claim_now("fakenonecheckin"))
+    assert result["ok"] is False
+    assert "未执行" in result["message"]
+    history = CheckinHistory(tmp_path / "checkin.jsonl")
+    assert history.entries()[-1]["ok"] is False
+    assert "未执行" in history.entries()[-1]["message"]
+
+
 def test_auto_checkin_tick_claims_once(tmp_path):
     state, manager = _benefits_state(tmp_path, {"fakecheckin": FakeCheckinProvider()})
     import asyncio
