@@ -226,6 +226,7 @@ def test_estimated_credit_is_explicit_and_stream_reuses_usage_frame():
     usage = events[0]["usage"]
     assert usage["credits"] == pytest.approx(0.5 * (60 * 2 + 40 * 0.5 + 20 * 8) / 1_000_000)
     assert usage["credit_derived"] is True
+    assert usage["credit"] == usage["credits"]
     assert len(events) == 2
     assert events[1] == "[DONE]\n\n"
 
@@ -313,6 +314,27 @@ def test_failover_before_first_content_but_not_after_output(monkeypatch, tmp_pat
     assert json.loads(response.body)["choices"][0]["message"]["content"] == "OK"
     assert attempts == [first.id, second.id]
     assert failover.available_accounts()[0].id == second.id
+
+
+def test_quota_keeps_shared_chat_client_open(monkeypatch, tmp_path):
+    monkeypatch.setenv("CODEARTS_STATE_DIR", str(tmp_path))
+    account = credentials.save_account_cred(_cred("u1", "one", "r1"))
+    provider = CodeArtsProvider()
+
+    class Client:
+        closed = False
+        async def get_json(self, _path):
+            return {"metrics": []}
+        async def aclose(self):
+            self.closed = True
+
+    client = Client()
+    async def client_for(_account):
+        return client, {}
+    monkeypatch.setattr(provider, "_client_for", client_for)
+    provider._quota_for(account, 1)
+    assert not client.closed
+    assert account.id not in provider._clients
 
 
 def test_quota_and_checkin_parse_without_inventing_zero():

@@ -158,6 +158,7 @@ def add_estimated_credit(payload: dict[str, Any], model: dict[str, Any]) -> None
     estimated = ratio * ((prompt - cached) * input_price + cached * cache_price
                          + completion * output_price) / 1_000_000
     usage["credits"] = round(estimated, 6)
+    usage["credit"] = usage["credits"]
     usage["credit_derived"] = True
     usage["credit_basis"] = "上游目录单价与倍率 × 本次 usage token（估算，非实扣）"
 
@@ -353,11 +354,7 @@ class CodeArtsProvider(BaseProvider):
 
         async def fetch():
             client, _ = await self._client_for(account)
-            try:
-                return await client.get_json("/snap-manager/v1/statistics/plugin")
-            finally:
-                await client.aclose()
-                self._clients.pop(account.id, None)
+            return await client.get_json("/snap-manager/v1/statistics/plugin")
 
         try:
             payload = asyncio.run(fetch())
@@ -381,11 +378,7 @@ class CodeArtsProvider(BaseProvider):
     def _campaigns_for(self, account: AccountRef) -> list[dict[str, Any]]:
         async def fetch():
             client, _ = await self._client_for(account)
-            try:
-                return await client.get_json("/v1/ops/delivery?channel=IDE")
-            finally:
-                await client.aclose()
-                self._clients.pop(account.id, None)
+            return await client.get_json("/v1/ops/delivery?channel=IDE")
         data = asyncio.run(fetch()).get("data") or {}
         return [x for x in data.get("items") or [] if isinstance(x, dict) and _is_checkin(x)]
 
@@ -403,22 +396,18 @@ class CodeArtsProvider(BaseProvider):
     def _claim_campaigns(self, account: AccountRef, campaigns: list[dict[str, Any]]) -> None:
         async def run():
             client, _ = await self._client_for(account)
-            try:
-                for campaign in campaigns:
-                    if not _is_checkin(campaign):
-                        continue
-                    status = campaign.get("status")
-                    cid = campaign.get("campaignId")
-                    if status == "CLAIMED":
-                        await client.post_json("/v1/ops/confirm", {"campaignId": cid})
-                    elif status == "ELIGIBLE" and campaign.get("claimable") is True:
-                        await client.post_json("/v1/ops/claim", {
-                            "campaignId": cid, "idempotentKey": secrets.token_hex(16), "channel": "IDE"})
-                        # confirm 只认 campaignId，多带 channel 会 HDN.1000。
-                        await client.post_json("/v1/ops/confirm", {"campaignId": cid})
-            finally:
-                await client.aclose()
-                self._clients.pop(account.id, None)
+            for campaign in campaigns:
+                if not _is_checkin(campaign):
+                    continue
+                status = campaign.get("status")
+                cid = campaign.get("campaignId")
+                if status == "CLAIMED":
+                    await client.post_json("/v1/ops/confirm", {"campaignId": cid})
+                elif status == "ELIGIBLE" and campaign.get("claimable") is True:
+                    await client.post_json("/v1/ops/claim", {
+                        "campaignId": cid, "idempotentKey": secrets.token_hex(16), "channel": "IDE"})
+                    # confirm 只认 campaignId，多带 channel 会 HDN.1000。
+                    await client.post_json("/v1/ops/confirm", {"campaignId": cid})
         asyncio.run(run())
 
     def checkin_status(self) -> dict[str, Any] | None:
