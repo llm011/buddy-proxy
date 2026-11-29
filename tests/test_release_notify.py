@@ -550,3 +550,19 @@ def test_update_polling_never_forces_git_fetch():
     assert calls, "轮询里一个接口都没调？"
     assert not any("refresh=1" in c for c in calls), (
         f"轮询里又强制 fetch 了（{calls}），会阻塞事件循环")
+
+
+def test_update_status_is_block_level():
+    """状态行必须是块级，不能是 flex。
+
+    `.rel-busy` 里放了两个相邻元素：「正在更新…」正文和 `.rel-more` 那行说明
+    （`git pull → uv sync → 重启`）。容器一旦是 ``display: flex``，这两段就被
+    排成左右两栏，340px 宽下各自挤着折行——实测就是弹窗里一句话断成
+    「正在更新，完成后页面会自动刷 / 新…」再旁边一句「git pull → uv sync →
+    重启」，看起来像布局坏了。用户截图反馈过。
+    """
+    m = re.search(r"\.release-toast \.rel-busy \{([^}]*)\}", CSS)
+    assert m, "找不到 .rel-busy 的样式了"
+    body = m.group(1)
+    assert "flex" not in body, "又改成 flex 了，正文和说明会并成左右两栏"
+    assert "display: block" in body
