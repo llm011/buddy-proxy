@@ -33,7 +33,8 @@ function renderInkstonePanel() {
       ${its.length ? quotaItemsHtml(its, 'inkstone:' + idx) : '<div class="muted">暂无额度数据</div>'}
       <span class="ag-move">${buttons}<button class="ghost" onclick="openInkstoneUsageLogs('${acct ? acct.id : ''}')">📜 明细</button></span></div>`;
   }).join('');
-  const fold = quotaProviderFold(items.length ? items : 'empty', 'inkstone');
+  // 有账号卡时保持展开：查询失败不是额度为零，失败原因要在卡里直接可见。
+  const fold = quotaProviderFold(count ? null : 'empty', 'inkstone');
   panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head">
     <span class="name">书生·端砚</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
     <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
