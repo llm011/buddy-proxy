@@ -403,12 +403,19 @@ function checkinChannelState(p) {
   }
   if (c.done_today) return 'done';
   if (c.claimable) return 'pending';
+  // 「进行中」：有档位配置、分数也读到了，只是今天还没攒够第一档（Loomy 的
+  // pet-work 就是这样，0 分 → 差 60 分才到 tier_1）。这不是「未知」，把它
+  // 画成告警色的状态未知会让用户以为签到坏了。后端用 ``progress_only`` 明确
+  // 区分「还在攒分」与「读不到分数」。
+  if (c.progress_only) return 'progress';
   return 'unknown';
 }
 
 const CK_STATE_LABEL = {
   done: '已签到', pending: '待签到', unknown: '状态未知',
   inactive: '无活动', unavailable: '无可领奖励', failed: '领取失败',
+  // 档位制通道（Loomy）的「今天还在攒分」，既不是已签也不是待签
+  progress: '进行中',
 };
 
 /** 今日仍可领取的账号数（多账号通道按号算，而不是按通道算）。 */
@@ -651,6 +658,11 @@ function checkinCardHtml(p) {
 
   const unknown = state === 'unknown';
   const disabled = unknown || pending === 0;
+  // message 以前只挂在 title（悬停才看得到）。Loomy 的「今日档位分 0，距
+  // tier_1（60）还差 60」这种关键进展就藏在那里——用户反馈「不知道到底有没有
+  // 成功」正是因为这个。进度/未知两种状态把它摆到正文。
+  const showMessage = (state === 'progress' || unknown) && c.message
+    ? `<div class="ck-message">${esc(c.message)}</div>` : '';
 
   return `<article class="ck-card ck-${state}">
     <div class="ck-card-top">
@@ -661,6 +673,7 @@ function checkinCardHtml(p) {
       </div>
       <span class="ck-status ck-${state}"${(c.error || c.message) ? ` title="${esc(c.error || c.message)}"` : ''}>${esc(label)}</span>
     </div>
+    ${showMessage}
     ${pills ? `<div class="ck-card-accounts">${pills}</div>` : ''}
     <div class="ck-card-foot">
       ${nextTimeHtml(c) || '<span class="ck-next-empty">—</span>'}
@@ -671,7 +684,8 @@ function checkinCardHtml(p) {
         <button class="primary" ${disabled ? 'disabled' : ''}
                 onclick="claimNow('${esc(p.id)}', this)"
                 ${unknown ? 'title="状态未知，先点「刷新」重查"' : ''}>
-          ${pending > 0 ? `打卡${pending > 1 ? ` (${pending})` : ''}` : '已签'}</button>
+          ${pending > 0 ? `打卡${pending > 1 ? ` (${pending})` : ''}`
+            : (state === 'progress' ? '未达标' : '已签')}</button>
       </div>
     </div>
     ${details}
@@ -687,6 +701,16 @@ function loomyLogsButton(pid) {
   if (pid !== 'loomy') return '';
   return `<button class="ghost" title="查看 Loomy 官方积分消耗明细（逐笔流水 / 按功能汇总）" ` +
     `onclick="openLoomyUsageLogs()">📜 明细</button>`;
+}
+
+// 端砚的「📜 明细」：走 /ui/api/inkstone/usage-logs
+// （上游 GET /api/tokenplan/v1/credits/transactions，start_date/end_date 必填）。
+// 和 loomy 并列而不是合成一个函数：两边数据形状差得远——loomy 一笔=一次调用带
+// 前后余额，端砚一笔可能是按天汇总（带 request_count），表头都不一样。
+function inkstoneLogsButton(pid) {
+  if (pid !== 'inkstone') return '';
+  return `<button class="ghost" title="查看端砚官方积分流水（消费 / 平台发放，含请求数）" ` +
+    `onclick="openInkstoneUsageLogs()">📜 明细</button>`;
 }
 
 function _quota_account_count(items) {
@@ -757,7 +781,7 @@ function renderBenefits(opts) {
         ${p.id === 'zcode' && q.reset_tickets && q.reset_tickets.supported && q.reset_tickets.total_count > 0
           ? `<button type="button" class="tag" style="cursor:pointer;border:1px solid var(--accent,#3ecf8e);color:var(--accent,#3ecf8e);background:transparent" onclick="openZcodeResetModal()" title="查看并使用 ZCode 重置券">🎫 ${q.reset_tickets.total_count} 张重置券</button>`
           : ''}
-        ${headSum}<span style="flex:1"></span>${fold.toggle}${providerLoadBalanceToggle(p.id, accN > 1)}${providerRefreshButton(p.id)}${loomyLogsButton(p.id)}
+        ${headSum}<span style="flex:1"></span>${fold.toggle}${providerLoadBalanceToggle(p.id, accN > 1)}${providerRefreshButton(p.id)}${loomyLogsButton(p.id)}${inkstoneLogsButton(p.id)}
       </div>${fold.bodyStart}${items || '<div class="empty" style="padding:12px 0">无额度数据</div>'}${fold.bodyEnd}</div>`;
   }).join('') : '<div class="chart-card"><div class="empty" style="padding:14px 0">当前通道均不支持额度查询</div></div>';
   if (quiet) {

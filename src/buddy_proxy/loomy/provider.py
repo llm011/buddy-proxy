@@ -378,9 +378,27 @@ class LoomyProvider(BaseProvider):
         else:
             message = f"今日档位分 {status.score}，全部档位已领（{status.earned_today} 积分）"
 
+        # 前端只认 ``done_today`` / ``claimable`` 两个字段（``checkinChannelState``），
+        # 少给 ``done_today`` 就落进「状态未知」——之前正是这样：Loomy 只在真领过
+        # 档位时才算「已签」，其它情况（今天还没攒够第一档）一律显示「状态未知」，
+        # 用户完全看不出到底成没成功。
+        done_today = bool(status.rewarded_tier_ids)
+        # 「还在攒分」和「查不到」必须分开：前者是**正常进行中**（0 分 → 差 60 分
+        # 才到 tier_1），后者是拿不到分数（桌面端没运行）。混在一起就会把正常的
+        # 0 分显示成告警色的「状态未知」。
+        progress_only = (
+            bool(status.config.tiers)
+            and not status.capped
+            and claimable_tier is None
+            and not done_today
+            and status.score_source != "none"
+        )
+
         return {
-            "checked_in": bool(status.rewarded_tier_ids),
+            "checked_in": done_today,
+            "done_today": done_today,
             "claimable": claimable_tier is not None and not status.capped,
+            "progress_only": progress_only,
             "inactive": not status.config.tiers,
             "streak_days": 0,
             "message": message,
