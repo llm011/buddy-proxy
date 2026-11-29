@@ -171,3 +171,153 @@ def test_raccoon_account_name_resolves_via_failover(monkeypatch):
     names = queries._account_name_map()
     assert names.get("Raccoon-pu-01a20449-aaaa") == "主号"
     assert names.get("Raccoon-pu-9b3f11cc-bbbb") == "备用号"
+
+
+# ---------------------------------------------------------------------------
+# 书生（inkstone）2026-11-29 用户：「写的账号，跟额度里标的名字都对不上」
+# ---------------------------------------------------------------------------
+
+def test_inkstone_is_registered_as_account_name_source():
+    """书生的 ``accounts_status`` 在 ``credentials.py``，不在 ``failover.py``。
+
+    早期实现只按 ``<channel>.failover`` 拼模块名，于是书生的日志永远只显示
+    ``24000318`` 这种 id —— 而额度页显示的是「凌云壮志」，同一个账号在页面和
+    「按账号」统计里成了两个东西。
+    """
+    from buddy_proxy.core import account_names
+
+    assert "inkstone.credentials" in account_names.source_modules(), \
+        "书生通道落在 credentials.py，不注册就会一直只显示 id"
+
+
+def test_inkstone_account_name_resolves_via_credentials(monkeypatch):
+    """端到端：书生的 label 要能进日志账号名解析表。"""
+    from buddy_proxy.inkstone import credentials
+
+    monkeypatch.setattr(
+        credentials, "accounts_status",
+        lambda: {"accounts": [
+            {"id": "24000318", "label": "凌云壮志", "name": "凌云壮志"},
+            {"id": "931900503", "label": "15153691559-1", "name": "15153691559-1"},
+        ]},
+    )
+    from buddy_proxy.core import account_names
+    account_names.reset_cache()
+    names = account_names.account_name_map()
+    assert names.get("24000318") == "凌云壮志"
+    assert names.get("931900503") == "15153691559-1"
+
+
+def _fake_inkstone(monkeypatch):
+    """把书生通道替换成假数据。
+
+    **不能依赖本机真实账号**：CI 上没有书生登录态，`accounts_status()` 返回空，
+    这几条测试就会红（2026-11-29 CI 实测）。假数据同时钉住真实模块路径——
+    书生的 ``accounts_status`` 在 ``credentials``，不在 ``failover``。
+    """
+    from buddy_proxy.inkstone import credentials
+
+    monkeypatch.setattr(
+        credentials, "accounts_status",
+        lambda: {"accounts": [
+            {"id": "24000318", "label": "凌云壮志", "name": "凌云壮志"},
+        ]},
+    )
+    from buddy_proxy.core import account_names
+    # 必须 reset：上一个用例可能已把「空结果」缓存住，不清就会继续读到空表。
+    # 注意这里**不能有 yield**——带 yield 的函数体要等迭代才执行，monkeypatch
+    # 就永远不生效；本机有真账号时看不出来，CI 上必红。
+    account_names.reset_cache()
+
+
+def test_cli_account_label_resolves_name_not_id(monkeypatch):
+    """``buddy logs`` 的账号列表要显示名字，不能显示 id。
+
+    用户就是这么发现的：终端「按账号」里是 ``24000318``，额度页是「凌云壮志」。
+    """
+    _fake_inkstone(monkeypatch)
+    from buddy_proxy.cli.logs import _account_label
+
+    assert _account_label({"account": "24000318"}) == "凌云壮志"
+    # 解析不到要原样返回，不能吞成空串——已删号时用户需要看到原始 id 去对账
+    assert _account_label({"account": "unknown-id-xyz"}) == "unknown-id-xyz"
+    assert _account_label({}) == ""
+
+
+def test_cli_full_name_takes_precedence():
+    """聚合行若已带解析好的名字（``full_name``），不再逐行查表。"""
+    from buddy_proxy.cli.logs import _account_label
+
+    assert _account_label({"account": "24000318", "full_name": "预设名"}) == "预设名"
+
+
+def test_display_account_falls_back_to_raw_id():
+    from buddy_proxy.core import account_names
+
+    assert account_names.display_account("24000318", {}) == "24000318"
+    assert account_names.display_account("", {}) == ""
+    assert account_names.display_account(None, {}) == ""
+
+
+def test_cli_account_table_resolves_names_in_aggregate_rows(monkeypatch):
+    """「按账号」表要显示名字。
+
+    这张表的 `by_account` 行字段是 ``name``，值就是落库的原始 id。它也必须
+    过解析表——否则明细写「凌云壮志」、这张表还写 ``24000318``，同一屏两个名字
+    反而更容易看错（2026-11-29 实测过这个中间状态）。
+    """
+    _fake_inkstone(monkeypatch)
+    from buddy_proxy.cli.logs import _account_table
+    from buddy_proxy.cli.render import Palette
+
+    rows = [{"name": "24000318", "providers": ["inkstone"], "count": 359,
+             "errors": 0, "avg_ms": 6500}]
+    text = "\n".join(_account_table(rows, Palette(False)))
+    assert "凌云壮志" in text, "聚合行没解析账号名"
+    assert "24000318" not in text, "仍在显示原始 id"
+
+
+def test_cli_account_table_keeps_raw_id_when_unknown():
+    """解析不到时不能吞成空串：已删号要能看到原始 id 去对账。"""
+    from buddy_proxy.cli.logs import _account_table
+    from buddy_proxy.cli.render import Palette
+
+    rows = [{"name": "deleted-account-id", "providers": ["x"], "count": 1,
+             "errors": 0, "avg_ms": 10}]
+    text = "\n".join(_account_table(rows, Palette(False)))
+    assert "deleted-account" in text
+
+
+def test_cli_account_filter_accepts_display_name(monkeypatch):
+    """``-a`` 要认显示名。
+
+    表格里既然印的是「凌云壮志」，用户照着敲 `-a 凌云壮志` 是自然而然的事。
+    落库的是 ``24000318``，精确匹配会一行都筛不出来、看着像「这个账号没请求」。
+    名字→id 反查后两种写法都通（``#2`` 那种序号写法照旧支持）。
+    """
+    _fake_inkstone(monkeypatch)
+    from buddy_proxy.cli.logs import _scan_filters
+
+    class Args:
+        start = end = days = None
+        today = False
+        account = ["凌云壮志"]
+        provider = model = client = None
+
+    f = _scan_filters(Args())
+    assert "24000318" in f["accounts"], "显示名没反查成 id"
+    assert "凌云壮志" in f["accounts"], "原始输入要保留（已删号时仍按 id 匹配）"
+
+
+def test_cli_account_filter_keeps_unknown_values():
+    """反查不到的名字原样保留，不能被吞掉。"""
+    from buddy_proxy.cli.logs import _scan_filters
+
+    class Args:
+        start = end = days = None
+        today = False
+        account = ["no-such-name"]
+        provider = model = client = None
+
+    f = _scan_filters(Args())
+    assert f["accounts"] == ["no-such-name"]

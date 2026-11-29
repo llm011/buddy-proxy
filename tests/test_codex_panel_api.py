@@ -237,7 +237,7 @@ def test_account_name_map_resolves_alias(client):
 
     _seed("a", email="a@x.y")
     client.post("/ui/api/codex/accounts/rename", json={"id": "a", "alias": "主号"})
-    queries._acct_name_cache = (0.0, {})
+    queries._reset_account_name_cache()
     names = queries._account_name_map()
     assert names.get("a") == "主号"
 
