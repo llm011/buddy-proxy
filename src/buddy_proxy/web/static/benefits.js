@@ -754,7 +754,7 @@ function renderBenefits(opts) {
   // 结果额度卡整块消失（后端数据明明有）。各专属面板都在这里登记。
   const _PANEL_PROVIDERS = new Set(['traepat', 'antigravity', 'kimi', 'raccoon', 'codex',
     'qoder', 'qoderintl', 'trae', 'traeintl', 'codebuddy', 'codebuddyintl',
-    'dumate', 'kiro', 'inkstone']);
+    'dumate', 'kiro', 'codearts', 'inkstone']);
   const qps = (BENEFITS.providers || []).filter(
     p => !p.disabled && p.quota.supported && !_PANEL_PROVIDERS.has(p.id));
   // zcode / zcode-start 是同一家产品的两档套餐，卡片排一起好对照——providers
@@ -807,6 +807,7 @@ function renderBenefits(opts) {
   renderAntigravityPanel();
   renderDumatePanel();
   renderKiroPanel();
+  renderCodeArtsPanel();
   renderInkstonePanel();
   syncQuotaFold();  // 样式与布局就位后按实际高度校准（各面板都已重建完）
   renderBenefitsNav();

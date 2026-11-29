@@ -9,6 +9,8 @@ dependencies = [
     "uvicorn>=0.24.0",
     "httpx[socks]>=0.25.0",
     "requests>=2.31.0",
+    # CodeArts OAuth DPoP、Safe Storage 解密和 ECDH/SM4 分组运算。
+    "cryptography>=43.0",
     # Request.form() uploads need this even when routes do not declare File/Form parameters.
     "python-multipart>=0.0.18",
 ]

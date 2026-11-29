@@ -16,7 +16,7 @@ def test_panel_has_account_management_and_per_account_logs():
 
 
 def test_inkstone_excluded_from_generic_cards_and_rendered_once():
-    assert "'kiro', 'inkstone'" in CORE
+    assert "'kiro', 'codearts', 'inkstone'" in CORE
     assert "renderInkstonePanel();" in CORE
 
 

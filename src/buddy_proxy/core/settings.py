@@ -234,7 +234,7 @@ KNOWN_PROVIDER_IDS = frozenset(
     {"codebuddy", "codebuddyintl", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
      "doubao", "dumate", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
      "yuntoken", "copilot", "zcode-start", "gemini", "antigravity", "raccoon", "qwenpc",
-     "kiro", "runninghub", "loomy", "inkstone"}
+     "kiro", "runninghub", "loomy", "inkstone", "codearts"}
 )
 
 DEFAULT_ENABLED_PROVIDERS = frozenset({"codebuddy", "trae"})
@@ -284,6 +284,7 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
                 "yuntoken.json 的 base_url）",
     # codebuddy 是默认通道，进到这里只可能是「认得但没注册」的异常态
     "loomy": "加 --loomy（或设 LOOMY_ENABLED=1），先在 Loomy 桌面端完成登录",
+    "codearts": "加 --codearts（或设 CODEARTS_ENABLED=1），再 buddy login codearts 或从客户端导入",
     "inkstone": "加 --inkstone（或设 INKSTONE_ENABLED=1），"
                 "再运行 buddy login inkstone 或点额度卡「登录」完成浏览器授权",
     "codebuddy": "检查启动参数（codebuddy 是默认通道，不应缺失）",

@@ -292,7 +292,7 @@ cmd_login() {
     # tests/test_login_cli.py 的白名单同步测试会盯住。
     while [[ $# -gt 0 ]]; do
         case "$1" in
-            codebuddy|codebuddyintl|cb|workbuddy|trae|traeintl|zcode|glm|ark|doubao|dumate|qwenpc|mimo|qoder|qoderintl|qodercn|qoder-cn|quoder|qodor|qder|gemini|gemini-cli|antigravity|kimi|raccoon|codex|deepseek|yuntoken|kiro|loomy|inkstone|copilot)
+            codebuddy|codebuddyintl|cb|workbuddy|trae|traeintl|zcode|glm|ark|doubao|dumate|qwenpc|mimo|qoder|qoderintl|qodercn|qoder-cn|quoder|qodor|qder|gemini|gemini-cli|antigravity|kimi|raccoon|codex|deepseek|yuntoken|kiro|loomy|inkstone|codearts|copilot)
                 # 别名（workbuddy/cb/quoder 系、intl 系）原样透传，python 侧归一
                 provider="$1" ;;
             --no-browser)

@@ -517,7 +517,7 @@ function acctFor(state, idx) {
 const ACCT_MOVE_PREFIX = {
   antigravity: 'ag', kimi: 'kimi', codex: 'codex', copilot: 'copilot',
   qoder: 'qoder', trae: 'trae', codebuddy: 'codebuddy', kiro: 'kiro',
-  raccoon: 'raccoon', inkstone: 'inkstone',
+  raccoon: 'raccoon', codearts: 'codearts', inkstone: 'inkstone',
 };
 
 function acctMove(pid, idx, delta, id, pin) {
