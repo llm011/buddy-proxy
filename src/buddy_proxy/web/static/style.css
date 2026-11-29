@@ -1,9 +1,15 @@
   :root {
-    --bg: #09090b; --card: #141418; --card2: #1c1c22; --line: rgba(255, 255, 255, 0.16);
-    --text: #f4f4f5; --muted: #a1a1aa; --accent: #fafafa; --ok: #34d399;
-    --warn: #fbbf24; --err: #f87171;
-    /* 图表用别名：SVG 属性不支持嵌套 var 时的兜底，保持与 --text/--line 同步 */
-    --fg: #f4f4f5; --border: rgba(255, 255, 255, 0.16);
+    /* 尊贵金暗色（2026-11-29 按用户参考图定稿）：
+       背景近黑微冷、卡片更深；主色/强调全部取金系——亮金 #d8b664 做文字与
+       高亮，暗金 #2d2616 做边框线；--on-gold 是金底上的深字。语义色保留
+       绿/红可辨性，--warn 本就是琥珀金系，直接对齐主金。 */
+    --bg: #17191a; --card: #111111; --card2: #1a1a1a; --line: rgba(216, 182, 100, 0.28);
+    --text: #efe6d0; --muted: #9c9179; --accent: #d8b664; --ok: #34d399;
+    --warn: #d8b664; --err: #f87171;
+    /* 金系派生：分割线更淡、悬浮高亮、金底深字、图表 SVG 兜底 */
+    --gold: #d8b664; --gold-soft: #dfc084; --gold-dim: #6a5200; --gold-deep: #2d2616;
+    --line-soft: rgba(216, 182, 100, 0.14);
+    --fg: #efe6d0; --border: rgba(216, 182, 100, 0.28);
   }
   [data-theme="light"] {
     --bg: #f4f5f7; --card: #ffffff; --card2: #f9fafb; --line: #e2e5ea;
@@ -16,7 +22,7 @@
          font: 14px/1.55 -apple-system, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif; }
   a { color: var(--accent); text-decoration: none; }
   .wrap { max-width: 1180px; margin: 0 auto; padding: 18px 24px 60px; }
-  .topbar { position: sticky; top: 0; z-index: 30; background: rgba(9,9,11,.88);
+  .topbar { position: sticky; top: 0; z-index: 30; background: rgba(23,25,26,.88);
             backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
   [data-theme="light"] .topbar { background: rgba(255,255,255,.88); }
   .topbar-inner { max-width: 1180px; margin: 0 auto; padding: 12px 24px 0; }
@@ -26,8 +32,8 @@
          font-size: 13.5px; border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent;
          white-space: nowrap; }
   .tab:hover { color: var(--text); border-color: transparent; }
-  .tab.active { color: #fafafa; border-bottom-color: #fafafa;
-                background: rgba(255,255,255,.06); font-weight: 600; }
+  .tab.active { color: var(--gold); border-bottom-color: var(--gold);
+                background: rgba(216,182,100,.08); font-weight: 600; }
   [data-theme="light"] .tab.active { color: #111827; border-bottom-color: #111827;
                 background: rgba(17,24,39,.05); }
   .tab .cnt { font-size: 11px; background: var(--card2); border: 1px solid var(--line);
@@ -47,8 +53,8 @@
   .rb-btn { border: 1px solid var(--line); background: var(--bg); color: var(--muted);
             border-radius: 999px; padding: 3px 12px; font-size: 12.5px; }
   .rb-btn:hover { color: var(--text); border-color: var(--accent); }
-  .rb-btn.active { color: #ffffff; border-color: #111827;
-                   background: #111827; font-weight: 600; }
+  .rb-btn.active { color: #17191a; border-color: var(--gold);
+                   background: var(--gold); font-weight: 600; }
   /* 设置文件告警条幅：读不出来时贴在最顶部。默认 display:none，靠 .show 打开。
      刻意用普通流式块（非 fixed/sticky）：正常滚动即可移出视野、不遮挡内容，
      也不占固定高度，无需给 .wrap 预留 padding-top。 */
@@ -166,7 +172,7 @@
   /* 明细：两级列表。第 1 级是通道行（<details class="eb-group">），
      默认收起；展开后第 2 级才铺「账号 / 资源包 / 到期日 / 剩余天数」。 */
   .expirybar .eb-list { margin-top: 8px; padding-top: 8px;
-                        border-top: 1px solid rgba(255,255,255,.12);
+                        border-top: 1px solid var(--line-soft);
                         font-size: 12.5px; }
   .expirybar .eb-group { margin: 2px 0; }
   .expirybar .eb-group > summary { cursor: pointer; list-style: none;
@@ -178,11 +184,11 @@
                                            opacity: .7; transition: transform .15s; }
   .expirybar .eb-group[open] > summary::before { transform: rotate(90deg); }
   .expirybar .eb-sub { margin: 2px 0 6px 16px; padding-left: 10px;
-                       border-left: 2px solid rgba(255,255,255,.14); }
+                       border-left: 2px solid var(--line-soft); }
   .expirybar .eb-subrow { display: grid; grid-template-columns: auto 1fr auto auto;
                           gap: 2px 12px; padding: 1px 0; align-items: baseline; }
   .expirybar .eb-badge { display: inline-block; padding: 0 6px; border-radius: 6px;
-                         background: rgba(255,255,255,.08); margin-right: 4px;
+                         background: var(--line-soft); margin-right: 4px;
                          font-size: 11.5px; white-space: nowrap; }
   .expirybar .eb-badge.low { background: rgba(255,107,107,.18); color: #ffd0d0; }
   .expirybar .eb-badge.urgent { background: rgba(255,107,107,.22); color: #ffd0d0; }
@@ -208,9 +214,9 @@
   .spacer { flex: 1; }
   button { cursor: pointer; border: 1px solid var(--line); background: var(--card2);
            color: var(--text); border-radius: 8px; padding: 5px 12px; font-size: 12.5px; }
-  button:hover { border-color: var(--accent); color: #fff; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.primary:hover { filter: brightness(1.1); }
+  button:hover { border-color: var(--accent); color: var(--gold-soft); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #17191a; }
+  button.primary:hover { filter: brightness(1.08); }
   button.ghost { background: transparent; }
   button:disabled { opacity: .45; cursor: not-allowed; }
   /* 模型行里紧贴模型 id 的「复制」：字号跟正文走、别把行高撑高 */
@@ -276,7 +282,7 @@
   .order-flags { flex: 0 0 auto; display: inline-flex; gap: 5px; }
   .order-btns { flex: 0 0 auto; display: inline-flex; gap: 4px; }
   .order-btns button { padding: 4px 7px; line-height: 1; font-size: 11px; color: var(--muted); }
-  .order-btns button:hover { color: #fff; }
+  .order-btns button:hover { color: var(--gold-soft); }
   /* 通道选择浮层（opick-root 全局唯一，挂在 body 下）：分层列表——
      默认只列带当前行模型的通道，底部「更多选项」展开其余。 */
   .opick { position: fixed; z-index: 60; min-width: 200px; max-width: 320px;
@@ -592,7 +598,7 @@
   .br-state .sep { opacity: .45; margin: 0 1px; }
   /* 活动档期 / 连续天数等次要信息：不抢签到态的视觉重量 */
   .br-chip { font-size: 11px; padding: 2px 9px; border-radius: 999px;
-             background: rgba(255,255,255,.035); color: var(--muted);
+             background: rgba(216,182,100,.05); color: var(--muted);
              border: 1px solid var(--line); white-space: nowrap; }
   /* 「下次时间」：招牌信息，给它一块独立的底 */
   .br-next { grid-column: 3; display: inline-flex; align-items: center; gap: 7px; font-size: 12px;
@@ -757,10 +763,10 @@
      出来）。trae PAT / antigravity / kimi 三个面板共用这个类，一起变样。
      overflow:hidden 把圆角外的背景切干净，也让卡内超长内容不外溢。 */
   .pat-pkg { position: relative; overflow: hidden; padding: 12px 14px;
-             background: var(--card2); border: 1px solid rgba(255, 255, 255, 0.12);
+             background: var(--card2); border: 1px solid var(--line-soft);
              border-radius: 10px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22); }
   .pat-pkg-head { display: flex; align-items: center; gap: 10px; padding-bottom: 6px;
-                  margin-bottom: 8px; border-bottom: 1px solid rgba(255, 255, 255, 0.06); min-width: 0; }
+                  margin-bottom: 8px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
   .pat-pkg-name { font-weight: 600; font-size: 12px; min-width: 0; overflow: hidden;
                   text-overflow: ellipsis; white-space: nowrap; }
   .pat-pkg-status { margin-left: auto; font-size: 11px; text-align: right; white-space: nowrap; }
@@ -911,7 +917,7 @@
   [data-theme="light"] #cal-tip, [data-theme="light"] #chart-tip {
     box-shadow: 0 6px 18px rgba(0,0,0,.18); }
   .hitzone { cursor: crosshair; }
-  .hitzone:hover { fill: rgba(255,255,255,.05); }
+  .hitzone:hover { fill: rgba(216,182,100,.07); }
   /* ── 请求日志页头部：各模型使用占比饼图 ──
      左右两栏：左边圆环（固定 220px 视觉尺寸，靠容器查询在窄屏里缩），
      右边图例即明细表——名字 / 占比条 / 占比% / 次数。扇区与图例行共享
@@ -1144,25 +1150,25 @@
   border: 1px solid var(--line);
 }
 button:not(.ghost):not(.tab):not(.rb-btn) {
-  background: #27272a;
-  color: #f4f4f5;
-  border-color: rgba(255, 255, 255, 0.14);
+  background: var(--card2);
+  color: var(--gold);
+  border-color: var(--line-soft);
   font-weight: 500;
 }
 button:not(.ghost):not(.tab):not(.rb-btn):hover {
-  background: #3f3f46;
-  border-color: rgba(255, 255, 255, 0.24);
+  background: var(--gold-deep);
+  border-color: var(--line);
 }
 .modal-foot button:not(.ghost),
 button.primary {
-  background: #fafafa;
-  color: #09090b;
-  border-color: #fafafa;
+  background: var(--gold);
+  color: #17191a;
+  border-color: var(--gold);
 }
 .modal-foot button:not(.ghost):hover,
 button.primary:hover {
-  background: #e4e4e7;
-  border-color: #e4e4e7;
+  background: var(--gold-soft);
+  border-color: var(--gold-soft);
 }
 [data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn) {
   background: #f3f4f6;
@@ -1217,7 +1223,7 @@ button.primary:hover {
 }
 [data-theme="light"] .expirybar .eb-days.over { color: #b91c1c; }
 .chart-card:hover, .card:hover, .order-card:hover, .pat-pkg:hover {
-  border-color: rgba(255, 255, 255, 0.28);
+  border-color: var(--line);
 }
 [data-theme="light"] .chart-card:hover,
 [data-theme="light"] .card:hover,
@@ -1262,9 +1268,9 @@ button.primary:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   opacity: 0;
-  background: #18181b;
-  color: #fafafa;
-  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: #1c1c1e;
+  color: var(--gold-soft);
+  border: 1px solid var(--line);
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
   transition: opacity 0.08s ease;
 }
@@ -1325,7 +1331,7 @@ button.primary:hover {
   border-color: #6366f1;
 }
 button.ghost {
-  border-color: rgba(255, 255, 255, 0.18);
+  border-color: var(--line-soft);
 }
 [data-theme="light"] button.ghost {
   background: #ffffff;
