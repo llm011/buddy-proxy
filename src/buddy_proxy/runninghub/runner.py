@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import time
 from dataclasses import dataclass
@@ -19,6 +20,8 @@ from typing import Any
 from . import websession
 from .client import RunningHubError
 from .websession import WebSession, WebSessionError
+
+log = logging.getLogger(__name__)
 
 #: 站内任务轮询间隔 / 最长等待（秒）。工作流平均 60–90 秒出图。
 POLL_INTERVAL = float(os.environ.get("RUNNINGHUB_WEB_POLL_INTERVAL", "4.0"))
@@ -109,12 +112,19 @@ def _media_type(v: Any) -> str:
 
 
 class WebAccountSession:
-    """一个账号的「带持久化的会话」：每次续期/重登成功都写回 store。"""
+    """一个账号的「带持久化的会话」：每次续期/重登成功都写回 store。
+
+    封禁熔断：ensure()/call() 入口先看 store 里这个账号是否已标 banned，
+    是就直接抛（不再撞上游）；登录/续期时上游回封禁文案，也在这里落成
+    banned 标记（写回用 persist 回调，和 session 同一条持久化路径）。
+    """
 
     def __init__(self, account: dict[str, Any], *, persist=None):
         self.account_id = str(account.get("account_id") or "")
         self.email = str(account.get("email") or "")
         self.password = str(account.get("password") or "")
+        self.banned = bool(account.get("banned"))
+        self.ban_reason = str(account.get("banned_reason") or "")
         self.session = WebSession.from_dict(account.get("web_session") or {})
         self._persist = persist
         if not (self.email and self.password):
@@ -128,20 +138,50 @@ class WebAccountSession:
         if self._persist and self.session is not None and self.session.access_token:
             self._persist(self.account_id, self.session.to_dict())
 
+    def _raise_if_banned(self) -> None:
+        """已被标记封禁的号，直接把存下的原因抛出来，别再打上游。"""
+        if self.banned:
+            raise WebSessionError(
+                f"账号已被平台封禁（已熔断，不再重试）: {self.ban_reason or 'violated the user agreement'}",
+                kind="ban",
+            )
+
+    def _mark_banned(self, reason: str) -> None:
+        """登录/续期撞到封禁文案：落库标记，本次调用方拿到的也是 kind=ban 异常。"""
+        self.banned = True
+        self.ban_reason = reason[:200]
+        log.warning(
+            "runninghub 账号 %s 被平台封禁，已标记并熔断: %s",
+            self.account_id, self.ban_reason,
+        )
+        from . import store as rh_store
+        rh_store.mark_banned(self.account_id, reason)
+
     async def ensure(self, *, force: bool = False) -> str:
         # ensure_session 失败时会把「冷却」记在它返回/持有的那个对象上——所以要先把手里的
         # 引用交出去（没有就造一个空的），失败后 self.session 才带着 last_error_at，
         # 下一次 ensure 才会进冷却。否则每次请求都重新撞密码错。
+        self._raise_if_banned()
         if self.session is None:
             self.session = WebSession(access_token="", refresh_token="", expires_at=0.0)
-        self.session = await websession.ensure_session(
-            self.session, self.email, self.password, force=force
-        )
+        try:
+            self.session = await websession.ensure_session(
+                self.session, self.email, self.password, force=force
+            )
+        except WebSessionError as exc:
+            # 封禁是永久状态，落库熔断；其余（密码错 / 验证码）走原有冷却逻辑
+            if exc.kind == "ban":
+                self._mark_banned(str(exc))
+            raise
         self._save()
         return self.session.access_token
 
     async def call(self, fn, *, force_fresh: bool = False):
-        """``fn(token)`` → ``(result, token)``；遇 401/412 自动续一次。"""
+        """``fn(token)`` → ``(result, token)``；遇 401/412 自动续一次。
+
+        401/412 续期时撞到封禁文案同样落库：刷新 refresh_token 也会暴露封禁
+        （token 被平台作废后 refresh 会被拒）。
+        """
         if force_fresh:
             token = await self.ensure(force=True)
             return await fn(token), token
@@ -149,6 +189,9 @@ class WebAccountSession:
         try:
             return await fn(token), token
         except WebSessionError as exc:
+            if exc.kind == "ban":
+                self._mark_banned(str(exc))
+                raise
             if exc.kind != "refresh":
                 raise
             # 只记文案，**不**记 last_error_at：冷却（in_cooldown）只由 login()/refresh()
@@ -156,8 +199,13 @@ class WebAccountSession:
             # 看到的是「刚失败过…5 分钟内不重试」而不是真实的「密码错了」。
             if self.session is not None:
                 self.session.last_error = f"token 失效: {exc}"
-        token = await self.ensure(force=True)
-        return await fn(token), token
+        try:
+            token = await self.ensure(force=True)
+            return await fn(token), token
+        except WebSessionError as exc:
+            if exc.kind == "ban":
+                self._mark_banned(str(exc))
+            raise
 
 
 async def refresh_balance(
