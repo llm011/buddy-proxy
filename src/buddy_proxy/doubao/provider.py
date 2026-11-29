@@ -796,6 +796,23 @@ class DoubaoProvider(BaseProvider):
     def checkin_claim(self) -> dict[str, Any] | None:
         from . import checkin as doubao_checkin
 
+        # 先走一遍**被动**状态查询：已签到时直接返回，绝不进入
+        # ``allow_launch=True`` 的启动链路。否则用户在已签到当天点一次
+        # 「立即打卡」，``open -a DoubaoWork`` 就会把正在用的豆包工作
+        # 激活到前台（2026-11-30 用户实测投诉「签到成功了都没必要做这个
+        # 事了吧」）。被动路径连不上（App 没开 CDP）时才继续走原路径——
+        # 那是用户明确点击后的动作，拉起 App 是文档写明的行为。
+        def _query(client: Any) -> dict[str, Any] | None:
+            status, _path = doubao_checkin.fetch_checkin_status(client)
+            return status
+
+        passive = self._run_checkin(_query, allow_launch=False)
+        if isinstance(passive, dict) and not passive.get("query_failed"):
+            if not passive.get("claimable"):
+                if passive.get("checked_in"):
+                    return {**passive, "message": "今日已签到（上游记录）"}
+                raise RuntimeError("豆包今日暂无可领签到")
+
         def _claim(client: Any) -> dict[str, Any] | None:
             status, path = doubao_checkin.fetch_checkin_status(client)
             if status is None:

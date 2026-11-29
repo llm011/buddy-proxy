@@ -992,6 +992,14 @@ class BenefitsManager:
             already = ("已签" in message) or ("already" in message.lower())
             self.history.append(provider_id, ok=already, message=message)
             return {"ok": already, "already": already, "message": message}
+        # provider 按约定可以返回 None（豆包的启动链路失败时如此）。这里必须
+        # 兜住：2026-11-30 实测它一路传到 ``status.get`` 变成 AttributeError，
+        # /ui/api/checkin 回 500「internal error」，历史一行都没落——用户点了
+        # 按钮只看到内部错误，连「为什么失败」都无从说起。
+        if not isinstance(status, dict):
+            message = "打卡未执行（通道启动失败或连接不可用）"
+            self.history.append(provider_id, ok=False, message=message)
+            return {"ok": False, "message": message}
         # 金额取值链：实领（extra_credits）→ 上游回告（credits）→ 每日额
         # （daily_credit，dumate 是均值口径）。replay（重复轮询已领过）拿不到
         # 金额时保持 None——别把「未知」记成 0，日历会被 +0 糊掉真实值。
