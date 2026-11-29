@@ -321,7 +321,13 @@
   .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; margin-bottom: 14px; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
   .card .k { color: var(--muted); font-size: 12px; margin-bottom: 4px; }
-  .card .v { font-size: 19px; font-weight: 600; }
+  /* v 一行内排 chip + 模型名，超宽**截断加省略号**而不是折行（用户
+     2026-11-30：「有时候换行变成两行，没找到规律」）。规律其实就是模型名
+     长度：19 字符 ≈ 223px，加上 chip 74px 超过卡内宽 240px 就折；
+     15 字符以内单行。换不换行随默认模型变，看着像「随机」。
+     title 属性在卡片上已带完整说明（.k 悬浮可看全文），截断不丢信息。 */
+  .card .v { font-size: 19px; font-weight: 600; white-space: nowrap;
+             overflow: hidden; text-overflow: ellipsis; }
   .card .v small { font-size: 12px; color: var(--muted); font-weight: 400; }
   .card .v .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 6px;
                    background: rgba(216,182,100,.15); color: var(--accent); margin-right: 6px;
