@@ -132,6 +132,113 @@ globalThis.snapshot = () => {{
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
 
+def _render_cooldown_row(marks, targets=None, model_id="gpt-6.1-sol"):
+    order = {
+        "targets": targets or ["traepat/gpt-6.1-sol", "codex/gpt-6.1-sol"],
+        "marks": marks,
+    }
+    return _run_search_js(f"""
+MODELS.groups = [{{id: 'traepat', name: 'PAT', models: [
+  {{id: {json.dumps(model_id)}, order: {json.dumps(order)}}}
+]}}];
+const before = JSON.stringify(MODELS.groups[0].models[0].order);
+renderGroups();
+console.log(JSON.stringify({{
+  html: getEl('groups').innerHTML,
+  unchanged: before === JSON.stringify(MODELS.groups[0].models[0].order)
+}}));
+""")
+
+
+def test_other_candidate_cooldown_does_not_mark_pat_model():
+    result = _render_cooldown_row([{"target": "codex/gpt-6.1-sol", "cooldown_s": 123}])
+    html = result["html"]
+    assert '<span class="tag ok" title="候选上游顺序：' in html
+    assert '⇄ 2 · 候选冷却：codex/gpt-6.1-sol' in html
+    assert '本通道模型未标记冷却：traepat/gpt-6.1-sol' in html
+    assert '其他候选冷却：codex/gpt-6.1-sol（剩余 123 秒）' in html
+    assert '本通道模型冷却' not in html
+    assert '>清候选冷却</button>' in html
+    assert '清除整条顺序的目标级标记' in html
+    assert '目标：traepat/gpt-6.1-sol、codex/gpt-6.1-sol' in html
+    assert '当前有标记：codex/gpt-6.1-sol（剩余 123 秒）' in html
+    assert 'clearOrderMarks("traepat","gpt-6.1-sol")' in html
+    assert '冷却中，点击清除' not in html
+    assert '⏸' not in html
+    assert result["unchanged"], "展示层不得删除合法的其他候选标记"
+
+
+def test_own_pat_target_cooldown_is_explicit_even_with_prefixed_id():
+    result = _render_cooldown_row(
+        [{"target": "traepat/gpt-6.1-sol", "cooldown_s": 45}],
+        model_id="traepat/gpt-6.1-sol",
+    )
+    html = result["html"]
+    assert '<span class="tag bad" title="候选上游顺序：' in html
+    assert '⇄ 2 · 本通道模型冷却' in html
+    assert '本通道模型冷却：traepat/gpt-6.1-sol（剩余 45 秒）' in html
+    assert '其他候选冷却：' not in html
+    assert 'clearOrderMarks("traepat","gpt-6.1-sol")' in html
+    assert result["unchanged"]
+
+
+def test_other_model_on_same_channel_is_only_candidate_cooldown():
+    result = _render_cooldown_row(
+        [{"target": "traepat/gpt-6.2-sol", "cooldown_s": 60}],
+        targets=["traepat/gpt-6.1-sol", "traepat/gpt-6.2-sol"],
+    )
+    html = result["html"]
+    assert '<span class="tag ok" title="候选上游顺序：' in html
+    assert '⇄ 2 · 候选冷却：traepat/gpt-6.2-sol' in html
+    assert '其他候选冷却：traepat/gpt-6.2-sol（剩余 60 秒）' in html
+    assert '本通道模型冷却' not in html
+    assert result["unchanged"]
+
+
+@pytest.mark.parametrize("provider", ["traepat", "codex"])
+def test_channel_block_is_separate_and_repeated_provider_marks_are_deduplicated(provider):
+    targets = ["traepat/gpt-6.1-sol", "codex/gpt-6.1-sol", "codex/gpt-6.2-sol"]
+    block = {"target": f"{provider}/*", "cooldown_s": 90, "reason": "channel_block"}
+    result = _render_cooldown_row([block, block], targets)
+    html = result["html"]
+    assert '<span class="tag ok" title="候选上游顺序：' in html
+    label = '本通道渠道封禁' if provider == 'traepat' else '候选渠道封禁：codex/*'
+    assert html.count('>⛔ ' + label + '</span>') == 1
+    assert f'渠道封禁：{provider}/*（剩余 90 秒）' in html
+    assert '清候选冷却不会解除' in html
+    assert '>清候选冷却</button>' not in html
+    assert 'clearOrderMarks(' not in html
+    assert '本通道模型冷却' not in html
+    assert '⏸' not in html
+    assert result["unchanged"]
+
+
+def test_target_cooldown_and_provider_block_are_not_counted_twice():
+    mark = {"target": "codex/gpt-6.1-sol", "cooldown_s": 120}
+    block = {"target": "codex/*", "cooldown_s": 90, "reason": "channel_block"}
+    result = _render_cooldown_row([mark, mark, block, block])
+    html = result["html"]
+    assert '⇄ 2 · 候选冷却：codex/gpt-6.1-sol</span>' in html
+    assert html.count('>⛔ 候选渠道封禁：codex/*</span>') == 1
+    assert '当前有标记：codex/gpt-6.1-sol（剩余 120 秒）' in html
+    assert '当前有标记：codex/gpt-6.1-sol（剩余 120 秒）、' not in html
+    assert '不清渠道封禁' in html
+    assert result["unchanged"]
+
+
+def test_order_without_marks_has_no_cooldown_or_clear_control():
+    result = _render_cooldown_row([])
+    html = result["html"]
+    assert '<span class="tag ok" title="候选上游顺序：' in html
+    assert '>⇄ 2</span>' in html
+    assert '本通道模型未标记冷却：traepat/gpt-6.1-sol' in html
+    assert '其他候选冷却：' not in html
+    assert '⛔' not in html
+    assert '清候选冷却' not in html
+    assert 'clearOrderMarks(' not in html
+    assert result["unchanged"]
+
+
 def test_unverified_quota_tooltip_does_not_claim_measured_billing():
     data = _run_search_js(r"""
 MODELS.groups = [{id: 'traepat', name: 'PAT', models: [

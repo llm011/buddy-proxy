@@ -128,17 +128,38 @@ function renderGroups() {
       const schWinsAttr = sch ? esc(JSON.stringify(sch.windows)) : '[]';
       const dim = dis ? ' style="opacity:.5"' : '';
       const ord = m.order || null;
-      const ordMarks = ord ? ord.marks : [];
+      // 裸名顺序在所有同名模型行共享；不能把其他候选的标记染成本行冷却。
+      // 渠道封禁会随同 provider 的每个候选重复下发，单独去重/展示，不算模型冷却。
+      const marksByTarget = new Map(), blocksByTarget = new Map();
+      ((ord && ord.marks) || []).forEach(k => {
+        const marks = k.reason === 'channel_block' ? blocksByTarget : marksByTarget;
+        const old = marks.get(k.target);
+        if (!old || k.cooldown_s > old.cooldown_s) marks.set(k.target, k);
+      });
+      const ordMarks = [...marksByTarget.values()];
+      const ordBlocks = [...blocksByTarget.values()];
+      const ownTarget = g.id + '/' + bareModelId(m.id, g.id);
+      const ownMark = marksByTarget.get(ownTarget);
+      const otherMarks = ordMarks.filter(k => k.target !== ownTarget);
+      const markDetail = k => `${k.target}（剩余 ${k.cooldown_s} 秒）`;
+      const cooldownTitle = [
+        ownMark ? '本通道模型冷却：' + markDetail(ownMark) : '本通道模型未标记冷却：' + ownTarget,
+        otherMarks.length ? '其他候选冷却：' + otherMarks.map(markDetail).join('、') : '',
+      ].filter(Boolean).join('；');
+      const clearTitle = '清候选冷却：清除整条顺序的目标级标记（不改顺序、不清渠道封禁）；目标：'
+        + (ord ? [...new Set(ord.targets)].join('、') : '')
+        + '；当前有标记：' + ordMarks.map(markDetail).join('、');
       const ordTitle = ord
-        ? '候选上游顺序：' + ord.targets.join(' → ')
-          + (ordMarks.length ? '；冷却中：' + ordMarks.map(k => k.target).join(', ') : '')
+        ? '候选上游顺序：' + ord.targets.join(' → ') + '；' + cooldownTitle
+          + (ordBlocks.length ? '；渠道封禁：' + ordBlocks.map(markDetail).join('、') : '')
         : '';
       // 新目录可能尚未做扣费验证；不能让旧的固定 tooltip 把待验条目说成实测。
       const quotaTitle = String(m.quota_pack || '').includes('待验证')
         ? '仅核实上游目录启用，未做生成及扣费验证；实际扣费归属待验证'
         : '这份用量记在哪：该模型每次调用都记在这里，记满了即止（实测归因，非估算）';
       const ordTag = ord
-        ? `<span class="tag ${ordMarks.length ? 'bad' : 'ok'}" title="${esc(ordTitle)}">⇄ ${ord.targets.length}${ordMarks.length ? ` <span style="cursor:pointer" title="冷却中，点击清除" onclick='clearOrderMarks(${jsq(g.id)},${jsq(m.id)})'>⏸${ordMarks.length}</span>` : ''}</span>`
+        ? `<span class="tag ${ownMark ? 'bad' : 'ok'}" title="${esc(ordTitle)}">⇄ ${ord.targets.length}${ownMark ? ' · 本通道模型冷却' : ''}${otherMarks.length ? ' · 候选冷却：' + esc(otherMarks.map(k => k.target).join('、')) : ''}</span>`
+          + ordBlocks.map(k => `<span class="tag bad" title="${esc('渠道封禁：' + markDetail(k) + '；独立于模型冷却，清候选冷却不会解除')}" >⛔ ${k.target === g.id + '/*' ? '本通道渠道封禁' : '候选渠道封禁：' + esc(k.target)}</span>`).join('')
         : '';
       return `<tr>
         <td${dim}><span class="mono">${esc(bareModelId(m.id, g.id))}</span>
@@ -157,8 +178,8 @@ function renderGroups() {
             <button class="ghost" title="设置限时可用时段：仅在窗口内可调用，窗口外直接失败（支持跨天）" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
             <!-- 候选顺序的编辑入口只在「模型顺序」页签：这张表行多列窄，塞进去
                  既挤又难找（用户当初就是在这一列里找不到它）。行内只留一个
-                 徽标，说明「这个模型已配顺序、有几档、几档在冷却」。 -->
-            ${ordMarks.length ? `<button class="ghost" title="清除冷却标记，立刻重新尝试这些目标" onclick='clearOrderMarks(${jsq(g.id)},${jsq(m.id)})'>清冷却</button>` : ''}
+                 徽标，区分本通道模型、其他候选冷却与渠道封禁。 -->
+            ${ordMarks.length ? `<button class="ghost" title="${esc(clearTitle)}" onclick='clearOrderMarks(${jsq(g.id)},${jsq(bareModelId(m.id, g.id))})'>清候选冷却</button>` : ''}
             <button class="${dis ? 'primary' : 'ghost'}" title="${dis ? '重新启用后可正常调用' : '停用后调用此模型的请求直接失败'}" onclick='toggleModel(${jsq(g.id)},${jsq(m.id)},${dis ? 'false' : 'true'})'>${dis ? '启用' : '停用'}</button>
             <button class="ghost" title="只从模型列表和选择器隐藏；直接点名仍可调用" onclick='hideModel(${jsq(g.id)},${jsq(m.id)})'>隐藏</button>
         </td></tr>`;
