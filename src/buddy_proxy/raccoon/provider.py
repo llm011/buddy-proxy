@@ -58,7 +58,7 @@ from ..core import net as core_net
 from ..core.account_store import quota_epoch_from
 from ..core import load_balance as lb_mod
 from ..core.metrics import ACCOUNT_META
-from . import failover, rate_limit
+from . import devices, failover, rate_limit
 from .credentials import (
     AuthError,
     ensure_account_token,
@@ -1346,8 +1346,33 @@ def _device_id_for(account_id: str) -> str:
     return str(cred.get("device_id") or "") or _derive_device_id(account_id)
 
 
-#: 已确认绑定过的账号（内存标记，避免每个请求都查一次 user_info）。
-_bound_ok: set[str] = set()
+#: 上次确认「设备已受信」的时刻（monotonic）。用来**限频**复查，不是用来跳过。
+#:
+#: 原来这里是个 ``set``：一旦加入就永远不再查 ``user_info``。上游撤销信任
+#: （换会话、记录失效）时本地完全看不见，继续用旧会话打模型，直到撞
+#: 200108/200109——这正是「用一阵就被禁」的机制。
+#: 实测 2026-11-30：4 个号的 ``trusted`` 在本地毫无操作的情况下被上游改成
+#: ``false``。所以信任必须定期由上游复核。
+_bound_ok: dict[str, float] = {}
+
+#: 复查间隔（秒）。
+#:
+#: ⚠ 这个值不能小。**绑定/重绑是写操作，本身就会被上游算作异常行为。**
+#: 2026-11-30 02:39 实测：我为了验证机制，在几分钟内对同一个账号连续调了
+#: 4~5 次 ``devices_current_bind``（换不同 client_id 试），该账号当场从 200
+#: 变成 ``429 200109 非官方客户端访问，限制几小时``。
+#:
+#: 所以「自动重绑」这把刀有刃：救得回来，但绑得太勤等于自己把号送进封禁。
+#: 取 30 分钟：既能在信任被撤销后较及时发现（相对 200108 的 6.5h 封禁，
+#: 30 分钟的错会话窗口可忽略），又把写操作频率压到「一个号一天最多 48 次」。
+_BOUND_RECHECK_S = 1800.0
+
+#: 两次**绑定写操作**之间的最小间隔（秒）。比复查更严：复查可以读，
+#: 绑定不能写。1 小时一次，一天最多 24 次写。
+_BIND_MIN_INTERVAL_S = 3600.0
+
+#: 上次执行绑定写操作的时刻（monotonic）。
+_bind_last_write: dict[str, float] = {}
 
 #: 绑定失败后的重试间隔（秒）：绑不上时别每个请求都撞一次上游。
 _bind_retry_after: dict[str, float] = {}
@@ -1355,61 +1380,106 @@ _BIND_RETRY_S = 600.0
 
 
 def _ensure_device_bound(account_id: str, access_token: str) -> None:
-    """确保该账号的设备已绑定；未绑定就绑一次（失败静默，不阻断转发）。
+    """确保该账号的设备已绑定；信任失效就立刻重绑（失败静默，不阻断转发）。
 
-    ## 为什么必须做
+    ## 两个 id 必须分开（历史 bug 的根源）
 
-    2026-11-23 排查「新号用一阵就被风控（200108）」的根因：绑定请求一直
-    400（字段名写成 ``device_id``，上游要 ``client_device_id``），设备从未
-    绑上，``user_info`` 永远是 ``trusted: false / reason:
-    session_without_bound_device``。所有模型调用都来自一个未绑定设备的会话，
-    累积调用量后整号被风控——与并发/频率无关（实测触发时在途并发只有 2）。
+    上游 ``devices_current_bind`` 有**两个不同的** id：
 
-    绑定成功后上游回 ``data.device_id``（``dev...``），必须写回 cred 并在
-    后续请求头里带上，否则仍被视为陌生会话。
+    * ``client_device_id``（我们发）——自己编的设备标识，属于会话的一部分。
+      上游要求它与会话建立时用的值一致，否则 ``400 device_session_mismatch``。
+    * ``data.device_id``（上游回）——设备**记录** id（58 字符），只读回执。
 
-    失败不抛：绑定是「降低风控概率」的加固，不该把能用的转发搞挂。
+    原实现把 ``data.device_id`` 写回 cred 的 ``device_id``，而 ``_device_id_for``
+    又优先读它去填 ``client_device_id``——从第二次请求起就在发错的值，上游判
+    ``trusted=false / reason=device_session_mismatch``。之后 ``_bound_ok`` 内存
+    缓存把它标成"已绑定"，错值一直发下去，表现成「用一阵就被判异常调用」。
+
+    现在 client id 只从 :func:`devices.derive_client_id` 来（只依赖 account_id），
+    上游记录 id 存台账做诊断，两者绝不互串。
+
+    ## 为什么每次都要查一次 user_info
+
+    原来的早退条件是「``account_id in _bound_ok`` 就 return」，于是上游**撤销**
+    信任（换会话、记录失效）时本地完全看不到，继续发请求直到撞 200108。
+    实测 2026-11-30：4 个号的 ``trusted`` 在毫无本地操作的情况下被上游改成了
+    ``false``。所以信任状态必须**由上游判定**，本地缓存只能用来省掉"重复的
+    绑定写操作"，不能用来跳过检查。
+
+    失败不抛：绑定是降低风控概率的加固，不该把能用的转发搞挂。
     """
-    if account_id in _bound_ok:
-        return
     now = time.monotonic()
     if now < _bind_retry_after.get(account_id, 0.0):
         return
-    device_id = _derive_device_id(account_id)
+    # 复查限频（不是跳过）：见 _BOUND_RECHECK_S 的说明
+    checked_at = _bound_ok.get(account_id, 0.0)
+    if checked_at and now - checked_at < _BOUND_RECHECK_S:
+        return
+    # 写操作节流：读 user_info 可以，下发 bind 必须间隔够久
+    wrote_at = _bind_last_write.get(account_id, 0.0)
+    if wrote_at and now - wrote_at < _BIND_MIN_INTERVAL_S:
+        return
+    client_id = devices.client_id_for(account_id)
     try:
         base = endpoint()
-        headers = build_headers(access_token, device_id)
+        headers = build_headers(access_token, client_id)
         headers["Accept"] = "application/json"
         with core_net.client(timeout=_TIMEOUT) as c:
-            # 先探活：已绑定就只刷心跳，省一次写操作
             info = c.get(f"{base}{USER_INFO_PATH}", headers=headers)
             trusted = False
+            upstream_dev = ""
+            session_id = ""
             if info.status_code < 400:
                 try:
-                    td = (info.json().get("data") or {}).get("trusted_device") or {}
+                    data = info.json().get("data") or {}
+                    td = data.get("trusted_device") or {}
                     trusted = bool(td.get("trusted")) and not td.get("needs_bind")
                     upstream_dev = str(td.get("device_id") or "")
+                    session_id = str(td.get("session_id") or "")
+                    suspicious = devices.is_suspicious(data)
                 except (ValueError, AttributeError):
-                    upstream_dev = ""
+                    suspicious = False
             else:
-                upstream_dev = ""
-            if trusted:
-                if upstream_dev:
-                    _remember_device_id(account_id, upstream_dev)
-                _bound_ok.add(account_id)
+                suspicious = False
+            if trusted and not suspicious:
+                devices.record_bind(account_id, client_id=client_id,
+                                    record_id=upstream_dev, session_id=session_id)
+                _bound_ok[account_id] = now
                 return
-            resp = c.post(f"{base}{BIND_DEVICE_PATH}", headers=headers,
-                          json=bind_device_body(device_id))
+            if suspicious:
+                log.info("raccoon 账号 %s 设备会话被判不匹配（expected=%s…），重绑",
+                         account_id, client_id[:8])
+            # 绑定失败时按台账历史依次回退：上游可能仍认某个旧的 client_id
+            # （换会话/记录失效并不总是等价于旧登记全作废）。这是这次能把 5 个
+            # 号全部救回来的机制——派生值恰好就是历史值。只回退 client_id，
+            # 绝不回退上游 record_id（发了必定 400 device_session_mismatch）。
+            # ⚠ **一次只发一个绑定请求**。
+            #
+            # 早先这里是 `for candidate in candidate_client_ids(...)` 循环回退，
+            # 最多连发 8 个写请求。2026-11-30 实测：连续几次 bind 就把账号打成
+            # ``200109``（上游把「反复绑定」直接当非官方客户端行为）。回退改为
+            # **跨轮**进行——每轮只用当前候选，失败就把该候选记进台账排到末尾，
+            # 下一轮（至少 _BIND_MIN_INTERVAL_S 之后）才用下一个。
+            candidates = devices.candidate_client_ids(account_id)
+            client_id = candidates[0] if candidates else devices.derive_client_id(account_id)
+            resp = c.post(f"{base}{BIND_DEVICE_PATH}",
+                          headers=build_headers(access_token, client_id) | {
+                              "Accept": "application/json"},
+                          json=bind_device_body(client_id))
             if resp.status_code >= 400:
+                devices.mark_client_id_rejected(account_id, client_id)
                 raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:120]}")
             try:
                 payload = resp.json()
             except ValueError:
                 payload = {}
-            upstream_dev = str((payload.get("data") or {}).get("device_id") or "")
-            if upstream_dev:
-                _remember_device_id(account_id, upstream_dev)
-            _bound_ok.add(account_id)
+            data = payload.get("data") or {}
+            devices.record_bind(
+                account_id, client_id=client_id,
+                record_id=str(data.get("device_id") or ""),
+                session_id=str(data.get("session_id") or ""))
+            _bind_last_write[account_id] = now
+            _bound_ok[account_id] = now
             _bind_retry_after.pop(account_id, None)
             log.info("raccoon 账号 %s 设备已绑定（trusted），风控风险降低",
                      account_id)
@@ -1417,35 +1487,6 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
         _bind_retry_after[account_id] = now + _BIND_RETRY_S
         log.warning("raccoon 账号 %s 设备绑定失败（%s），%.0fs 后重试",
                     account_id, exc, _BIND_RETRY_S)
-
-
-#: 上游 ``device_id`` 列的宽度上限（超了回 500 varchar(64)）。
-_DEVICE_ID_MAX_LEN = 64
-
-
-def _remember_device_id(account_id: str, device_id: str) -> None:
-    """把上游分配的设备 id 写回 cred（失败只记日志）。
-
-    两重保护，都是被真实故障逼出来的：
-
-    * **超长直接截断**：上游回 ``500 value too long for character varying(64)``；
-    * **拒绝写入「拼接过」的值**：正常的上游设备 id 形如 ``dev<hex>``，长度固定。
-      如果传进来的值比 64 还长、或者已经把旧值接在自己后面，说明写回链路又在
-      自我叠加——宁可不写，也别把账号推进 ``device_session_mismatch`` 死循环。
-    """
-    device_id = str(device_id or "").strip()
-    if not device_id or len(device_id) > _DEVICE_ID_MAX_LEN:
-        log.warning("raccoon 账号 %s 上游设备 id 不可用（len=%d），跳过写回",
-                    account_id, len(device_id))
-        return
-    try:
-        cred = load_account_cred(account_id) or {}
-        if cred.get("device_id") == device_id:
-            return
-        cred["device_id"] = device_id
-        save_account_cred(cred)
-    except Exception as exc:  # noqa: BLE001 - 写盘失败不该影响转发
-        log.debug("raccoon 账号 %s 设备 id 写回失败: %s", account_id, exc)
 
 
 def _epoch_from_iso(value: str) -> float:

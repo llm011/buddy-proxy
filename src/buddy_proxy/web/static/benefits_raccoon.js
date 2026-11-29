@@ -44,6 +44,7 @@ function _raccoon_acct_name(a, fallback) {
 function _raccoon_cooling_text(c) {
   const labels = {
     risk_control: '风控冷却',
+    client_blocked: '上游封禁',
     quota: '额度耗尽',
     rate: '频率窗口',
     account: '账号冷却',
@@ -175,6 +176,41 @@ async function raccoonDeleteAccount(id) {
     toast('账号已删除');
   } catch (e) {
     toast('删除失败：' + e.message, 'err');
+  }
+}
+
+/**
+ * 手动解除账号冷却。
+ *
+ * 后端默认**先探一次上游**再决定清不清：本地冷却只是我们自己的记账，
+ * 与上游是否真解封是两件事。若上游仍判 200108/200109，清了立刻重试会让
+ * 重试本身变成新的「异常调用」，等于把封禁续上。所以这里把后端的
+ * still_blocked 结果如实展示，而不是假装成功。
+ */
+async function raccoonClearCooldown(id) {
+  toast('正在探测上游状态…');
+  try {
+    const r = await api('/ui/api/raccoon/accounts/clear-cooldown', {
+      method: 'POST', body: JSON.stringify({ id }),
+    });
+    RACCOON_ACCTS = r.accounts || [];
+    renderRaccoonPanel();
+    const blocked = r.still_blocked || [];
+    if (blocked.length) {
+      const st = blocked[0].state;
+      const why = st === '200109'
+        ? '上游判定为非官方客户端访问，限制几小时内自动解除、不支持提前恢复'
+        : st === '200108'
+          ? '上游账号风控（实测中位 6.5 小时）'
+          : `上游状态 ${st}`;
+      toast(`未解除：${why}。冷却已保留，避免重试加重封禁`, 'err', 6000);
+    } else if ((r.cleared || []).length) {
+      toast('已解除冷却');
+    } else {
+      toast('该账号当前没有冷却');
+    }
+  } catch (e) {
+    toast('解除失败：' + e.message, 'err');
   }
 }
 
@@ -324,6 +360,12 @@ function renderRaccoonPanel() {
       ? `<button class="ghost danger" title="删除该账号（清掉本地凭据）" ` +
         `onclick="raccoonDeleteAccount('${acct.id}')">✕</button>` : '';
     const renameBtn = acctRenameButton('raccoon', acct);
+    // 「解除冷却」只在该账号确实处于冷却时出现——健康号上没有这个按钮，
+    // 避免用户好奇点它而触发一次无谓的上游探测请求。
+    const coolingNow = acct && (acct.cooling || []).length;
+    const clearBtn = coolingNow
+      ? `<button class="ghost" title="先探测上游是否真的解封；仍被封则保留冷却" ` +
+        `onclick="raccoonClearCooldown('${acct.id}')">解除冷却</button>` : '';
     // 手动续期按钮：只在「有密码」时给——没密码时点了也只会失败
     const renewBtn = (acct && acct.auto_renew)
       ? `<button class="ghost" title="用已保存的手机号密码重新登录，刷新会话" ` +
@@ -332,7 +374,7 @@ function renderRaccoonPanel() {
     const logsBtn = acct
       ? `<button class="ghost" title="查看该账号的官方积分消耗流水（最近 30 天）" ` +
         `onclick="openUsageLogs('raccoon','${acct.id}')">📜 明细</button>` : '';
-    const rowBtns = `<span class="ag-move">${renameBtn}${renewBtn}${moveBtns}` +
+    const rowBtns = `<span class="ag-move">${renameBtn}${renewBtn}${clearBtn}${moveBtns}` +
       `${acctDisableButton('raccoon', acct)}${logsBtn}${delBtn}</span>`;
     const headSum = quotaHeadSum({ items: its });
     return `
