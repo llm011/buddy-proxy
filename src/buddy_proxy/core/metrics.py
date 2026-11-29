@@ -455,17 +455,31 @@ class MetricsCollector:
         self._backfill_mix_archives()
 
     def _rebuild_mix_counts(self) -> None:
-        """整读所有在期文件，重建饼图计数表（调用方须持有 self._lock）。
+        """整读所有在期文件，重建饼图计数表 + 按天聚合桶（调用方须持有 self._lock）。
 
-        ``_load_tail`` 的 ``_recent`` / ``_daily`` 只能读尾部（2MB 截断，且每次
-        请求都会 append，没法续读），所以计数表不跟着尾部走，而是启动时从文件
-        整读一遍：当前文件 + KEEP_DAYS 内的每个归档，各读一次。
+        ``_load_tail`` 的 ``_recent`` / ``_recent_ms`` / ``_prev_prompt`` 只能读
+        尾部（2MB 截断，且每次请求都会 append，没法续读）——这些留给它没问题，
+        它们本来就是「最近」语义。但**按天聚合桶 ``_daily`` 不该跟尾部走**：
+        它要回答的是「所选日期范围内发生了什么」，而日期范围可以拉到 30 天。
 
-        用「整文件」而非「尾部」是为了和下面日志表的「共 N 条」同口径——归档
-        超过 2MB 时尾部只会少算前半段，且没有任何标记能提示；重复读同一份文件
-        则会翻倍，所以这里一律先清空再重建。
+        真实症状（2026-11-29，用户报「图也有混乱」）：``_load_tail`` 只回读
+        昨日归档 + 当前文件，于是总览页选「14 天」时，请求趋势图里只有**最后两
+        天**有柱子，前面 12 天全是 0，Top10 和耗时图同理。而饼图（读
+        ``_model_counts``，本方法全量重建）却是完整的——同屏两张图一个 3606、
+        一个 31971，差 8.9 倍，用户无从判断哪个对。
+
+        所以这里把 ``_daily`` 也一起全量重建：**同一轮文件扫描**，多算几个累加
+        字段几乎零成本（本来每个文件都已在逐行 json 解析），却让趋势图/Top10/
+        耗时图/积分图/饼图/日志表「共 N 条」全部共享同一份历史口径。
+
+        用「整文件」而非「尾部」还顺带修掉另一个静默错误：归档超过 2MB 时尾部
+        只会少算前半段，且没有任何标记能提示。重复读同一份文件则会翻倍，所以
+        两个表都一律先清空再重建。
         """
         self._model_counts.clear()
+        # 与 _model_counts 同步清空：_load_tail 刚按「尾部」灌过一部分，
+        # 这里整份重来，否则同一批记录会被算两遍（尾部那份 + 全量这份）。
+        self._daily.clear()
         if self.log_path is None:
             return
         cutoff = time.time() - KEEP_DAYS * 86400
@@ -474,6 +488,27 @@ class MetricsCollector:
                 if rec.get("ts", 0) < cutoff:
                     continue
                 self._count_add(rec)
+                # 按天聚合桶：字段从原始记录取，缺失的按 _bucket_add 的既有约定
+                # 兜底（与 _load_tail 里那份 normalized 保持一致的口径）。
+                self._bucket_add(
+                    self._bucket(
+                        _date_str(rec.get("ts") or time.time()),
+                        rec.get("provider") or "codebuddy",
+                        rec.get("model") or "(unknown)",
+                    ),
+                    {
+                        "status": rec.get("status", 200),
+                        "duration_ms": rec.get("duration_ms", 0) or 0,
+                        "prompt_tokens": rec.get("prompt_tokens", 0) or 0,
+                        "completion_tokens": rec.get("completion_tokens", 0) or 0,
+                        "error": rec.get("error", ""),
+                        "credit": rec.get("credit"),
+                        "credit_estimated": rec.get("credit_estimated", False),
+                        # last_ts 取的是这个字段：不回填的话每个桶的 last_ts
+                        # 恒为 0，「最近一次请求」列会整列显示成 1970。
+                        "ts": rec.get("ts", 0) or 0,
+                    },
+                )
         self._mix_floor = min((k[0] for k in self._model_counts), default=None)
 
     def _backfill_mix_archives(self) -> None:

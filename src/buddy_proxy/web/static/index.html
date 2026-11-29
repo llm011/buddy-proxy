@@ -73,7 +73,12 @@
         <div class="chart-card"><div id="chart-models"></div></div>
       </div>
       <!-- 各模型使用占比：从请求日志页搬来。它与上面「模型 Top10」是同一套
-           流量口径（计数、按模型），放在一起才读得出「前几名占了多少」。
+           流量口径（按模型计请求数），放在一起才读得出「前几名占了多少」。
+           **口径一致是有前提的**：饼图读 model_distribution 的 _model_counts，
+           Top10 读 snapshot 的 _daily。这两个表都在启动时由 _rebuild_mix_counts
+           整读全部归档重建（2026-11-29 之前 _daily 只回读尾部，导致同屏一个
+           3606、一个 31971，差 8.9 倍）。改动任何一个的回填方式，都必须保证
+           两张图的 total 仍然相等，否则请把它们分开放。
            默认折叠，状态存 MIX_FOLD_OPEN 而非 DOM（整页每 30s 重绘）。 -->
       <div class="mix-card collapsed" id="log-mix">
         <div class="mix-head">
