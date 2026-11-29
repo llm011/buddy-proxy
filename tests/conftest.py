@@ -66,3 +66,4 @@ def _isolate_gemini_state_paths(tmp_path, monkeypatch):
     # App 时，任何触达 dumate 凭据的用例（如 /ui/api/stats 里的账号级账单扫描、
     # standalone spawn）都会读真实登录态、甚至打上游。必须隔离。
     monkeypatch.setenv("DUMATE_USER_DATA_DIR", str(tmp_path / "dumate-app"))
+    monkeypatch.setenv("INKSTONE_STATE_DIR", str(tmp_path / "inkstone"))

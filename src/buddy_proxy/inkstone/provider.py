@@ -574,8 +574,7 @@ class InkstoneProvider(BaseProvider):
     def __init__(self) -> None:
         self._catalog = CatalogCache()
         self._session: InkstoneSession | None = None
-        #: 全部账号（``credentials/`` 里的每个 credential_*.bin）；主账号就是
-        #: 列表第一项。空列表 = 没登录任何账号。
+        #: buddy 已导入账号与客户端当前凭据的合并结果；主账号是列表第一项。
         self._accounts: list[creds.AccountSession] = []
         self._base_url = ""
         self._billing_url = ""
