@@ -346,6 +346,10 @@ class AccountSession:
         s = self.session
         return s.sso_uid or s.username or self.path.stem
 
+    @property
+    def id(self) -> str:
+        return self.account_key
+
 
 def load_sessions(include_env: bool = True) -> list[AccountSession]:
     """枚举**所有**可用账号，按凭据 mtime 从新到旧。
