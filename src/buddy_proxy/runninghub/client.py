@@ -9,6 +9,12 @@ import httpx
 
 DEFAULT_BASE_URL = "https://www.runninghub.ai"
 
+#: OpenAPI 侧的封禁标识。2026-11-29 实测：被封号的 api_key 查 accountStatus 回
+#: ``{"msg": "USER_BANNED"}``（非 0 code）——和站内登录的封禁文案不同源但同义：
+#: 都是账号级永久封禁，重试无意义。fetch_account_status 的调用方（UI refresh）
+#: 靠这个 code 判定并落 banned 标记。
+USER_BANNED_MARKERS = ("USER_BANNED", "ACCOUNT_BANNED", "ACCOUNT_SUSPENDED")
+
 
 class RunningHubError(RuntimeError):
     """RunningHub 上游调用异常。"""
@@ -17,6 +23,13 @@ class RunningHubError(RuntimeError):
         super().__init__(message)
         self.status_code = status_code
         self.code = code
+
+
+class AccountBannedError(RunningHubError):
+    """账号被平台封禁（OpenAPI 侧，USER_BANNED）。永久性，重试无意义。"""
+
+    def __init__(self, message: str = "账号已被平台封禁 (USER_BANNED)"):
+        super().__init__(message, status_code=403, code=403)
 
 
 def _base_url() -> str:
@@ -62,6 +75,9 @@ async def fetch_account_status(
     data = resp.json()
     if not isinstance(data, dict) or data.get("code") not in (0, None):
         msg = data.get("msg") if isinstance(data, dict) else "响应格式异常"
+        text = str(msg or "").upper()
+        if any(m in text for m in USER_BANNED_MARKERS):
+            raise AccountBannedError(f"账号已被平台封禁: {msg}")
         raise RunningHubError(f"RunningHub 账号查询失败: {msg}", status_code=400)
     payload = data.get("data") if isinstance(data.get("data"), dict) else data
     return {

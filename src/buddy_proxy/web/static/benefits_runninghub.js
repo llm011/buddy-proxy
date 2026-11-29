@@ -190,7 +190,7 @@
       // 邮箱账号（站内模式）account_info 来自 /uc/point/summary + getUserInfo：
       //   transitionCoins 过渡币（只有网页端登录态能花）/ activityPoints 活动积分 / walletBalance 钱包 $
       // 纯 key 账号（OpenAPI 模式）还是老的 remainCoins / remainMoney / remainPoint。
-      const isWeb = !!(acc.email && acc.web_session_status && acc.web_session_status.logged_in);
+      const isWeb = !!(acc.email && acc.web_session_status && acc.web_session_status.logged_in) && !acc.banned;
       const ss = acc.web_session_status || {};
       const tasks = info.currentTaskCounts ?? '0';
       const apiTypeRaw = String(info.apiType || (isWeb ? 'WEB' : 'NORMAL')).toUpperCase();
@@ -215,7 +215,9 @@
           </div>
           <div class="muted mono" style="font-size:11px;margin:0 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span>${escapeHtml(acc.masked_email || acc.masked_key || '')}</span>
-            ${ss.logged_in
+            ${acc.banned
+              ? `<span class="rh-exp rh-exp-soon" data-tip="${escapeHtml(acc.banned_reason || '账号被平台封禁（user agreement violation），已停止一切自动重试')}" style="cursor:help">🚫 已封禁</span>`
+              : ss.logged_in
               ? `<span class="rh-exp ${ss.last_error ? 'rh-exp-soon' : 'rh-exp-ok'}" data-tip="${escapeHtml(ss.last_error || '登录态正常，到期前自动续')}" style="cursor:help">登录态 ${ss.expires_in_days != null ? ss.expires_in_days + 'd' : 'ok'}</span>`
               : (acc.email ? '<span class="rh-exp rh-exp-soon">未登录</span>' : '')}
             <span class="muted">运行中 <strong class="mono">${escapeHtml(String(tasks))}</strong></span>
