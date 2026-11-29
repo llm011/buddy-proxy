@@ -443,6 +443,19 @@
   /* tag 不收缩，保持完整；右侧计数+chev 也保持一行 */
   .group-head .tag { flex-shrink: 0; }
   .group-head .muted { flex-shrink: 0; }
+  .group-head .name { font-size: 13px; }
+  .group-head .provider-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                             font-size: 11px; }
+  .group-head .provider-health { flex-shrink: 0; font-size: 12px; }
+  .group-head .provider-health.ok { color: var(--ok); }
+  .group-head .provider-health.bad { color: var(--err); }
+  .group-head .provider-enable { display: flex; align-items: center; gap: 4px;
+                                 flex-shrink: 0; font-size: 12px; cursor: pointer; }
+  .group.collapsed { margin-bottom: 8px; border-radius: 8px; }
+  .group.collapsed .group-head { min-height: 42px; padding: 8px 12px;
+                                 border-bottom-color: transparent; border-radius: 8px; }
+  .group.collapsed .group-head .provider-id { display: none; }
+  .group.collapsed .group-head .chev { margin-left: 0; }
   .chev { display: inline-block; transition: transform .15s ease; color: var(--muted);
           font-size: 11px; margin-left: 2px; }
   .group.collapsed .chev { transform: rotate(-90deg); }
