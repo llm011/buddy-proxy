@@ -566,3 +566,15 @@ def test_update_status_is_block_level():
     body = m.group(1)
     assert "flex" not in body, "又改成 flex 了，正文和说明会并成左右两栏"
     assert "display: block" in body
+
+
+def test_update_button_spinner_fits_button():
+    """按钮里的转圈要收小，否则把按钮撑高、和「不再提示」不对齐。
+
+    基础 `.spin` 是 18px（配 13px 正文），但 `.rel-foot button` 是 12px 字号、
+    4px 内边距。18px 转圈会让这个按钮比旁边高出一截，截图上看像没对齐。
+    """
+    m = re.search(r"\.release-toast \.rel-foot \.spin \{([^}]*)\}", CSS)
+    assert m, "按钮内的 .spin 没有单独定尺寸，会用 18px 的基础样式"
+    body = m.group(1)
+    assert "width: 12px" in body and "height: 12px" in body

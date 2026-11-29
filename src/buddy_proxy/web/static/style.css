@@ -848,6 +848,10 @@
       color: var(--text); cursor: pointer; }
   .release-toast .rel-foot .rel-ok { border-color: transparent;
       background: var(--accent); color: var(--bg); font-weight: 600; }
+  /* 按钮里的转圈。基础 .spin 是 18px（配 13px 正文），塞进 12px 的按钮里会把
+     按钮撑得比旁边「不再提示」高出一截，看着像没对齐。收小到 12px 并居中。 */
+  .release-toast .rel-foot .spin { width: 12px; height: 12px; border-width: 2px;
+      vertical-align: -2px; margin-right: 5px; }
   [data-theme="light"] .release-toast .rel-foot .rel-ok { color: #fff; }
   #cal-tip, #chart-tip { position: fixed; z-index: 60; display: none; pointer-events: none;
              background: var(--card); border: 1px solid var(--line); color: var(--text);
