@@ -1016,3 +1016,64 @@ def test_single_account_has_no_prefix():
 
     label = "TokenPlan 积分"
     assert not re.match(r"^\S+ #(\d+) · ", label)
+
+
+def test_quota_failed_account_becomes_notice_not_silence(monkeypatch):
+    """某个账号查不到额度时，要出一条 ``query_failed`` 说明条而不是静默消失。
+
+    额度卡前端只渲染 ``items[].note`` 与 ``query_failed`` 说明条；顶层
+    ``q.note`` 没有任何渲染分支（自查时发现的死字段）。
+    """
+    prov = In_._make_provider_with_accounts(
+        [
+            ("tok-good", "1", "好账号"),
+            ("tok-bad", "2", "坏账号"),
+        ]
+    )
+
+    def fake_balance(url, token, uid=""):
+        if uid == "2":
+            raise RuntimeError("401 user token expired")
+        return q.TokenPlanBalance(
+            available=100.0,
+            windows=[
+                q.UsageWindow(
+                    key="5h", limit=1000.0, used=10.0,
+                    remaining=990.0, next_recover_at=1795926994,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(q, "fetch_balance", fake_balance)
+    out = prov.quota()
+    labels = [i["label"] for i in out["items"]]
+    assert any("坏账号" in l for l in labels)
+    bad = next(i for i in out["items"] if "坏账号" in i["label"])
+    assert bad.get("query_failed") is True
+    assert isinstance(bad.get("remaining"), str)
+    # 好账号照常出条目
+    assert sum(1 for i in out["items"] if "query_failed" not in i) == 1
+
+class In_:
+    """测试用：造一个带指定账号列表的 provider（不发网络请求）。"""
+
+    @staticmethod
+    def _make_provider_with_accounts(accounts):
+        from pathlib import Path
+
+        prov = InkstoneProvider()
+        prov._base_url = "https://example.invalid/api/orbit/v1"
+        prov._billing_url = "https://example.invalid/api/tokenplan/v1"
+        prov._accounts = [
+            creds_mod.AccountSession(
+                session=creds_mod.InkstoneSession(
+                    token=tok, sso_uid=uid, username=name,
+                    environment="production", expires_at_ms=0,
+                ),
+                path=Path("/tmp/fake.bin"),
+                index=i,
+            )
+            for i, (tok, uid, name) in enumerate(accounts)
+        ]
+        prov._session = prov._accounts[0].session
+        return prov

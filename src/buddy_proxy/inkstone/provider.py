@@ -754,7 +754,7 @@ class InkstoneProvider(BaseProvider):
         multi = len(accounts) > 1
 
         items: list[dict[str, Any]] = []
-        failed: list[str] = []
+        failed: list[tuple[int, str]] = []
         for acct in accounts:
             session = acct.session if acct is not None else self._session
             if session is None:
@@ -768,7 +768,11 @@ class InkstoneProvider(BaseProvider):
                 log.warning(
                     "端砚额度查询失败（%s）：%s", name, describe_exception(exc)
                 )
-                failed.append(name)
+                # 记下位次，稍后补一条说明条——**不能**只塞进顶层的
+                # ``note``：额度卡的前端只渲染 ``items[].note`` 和
+                # ``query_failed`` 说明条，顶层 ``q.note`` 没有任何渲染分支，
+                # 写进去等于丢进黑洞（自查时发现的）。
+                failed.append((acct.index if acct is not None else 0, name))
                 continue
             quota = quota_mod.to_quota_items(balance)
             for item in quota.get("items") or []:
@@ -784,16 +788,23 @@ class InkstoneProvider(BaseProvider):
                     item["label"] = f"Inkstone #{acct.index + 1} · {name}"
                 items.append(item)
 
-        if not items:
-            if failed:
-                log.warning("端砚所有账号额度查询均失败：%s", ", ".join(failed))
+        if not items and not failed:
             return None
 
-        out: dict[str, Any] = {"items": items, "level": None}
-        if failed:
-            # 不设 sum_items：双窗口是并存约束，相加没有意义（见 to_quota_items）
-            out["note"] = f"{len(failed)} 个账号查询失败：{', '.join(failed)}"
-        return out
+        # 失败账号补说明条：前端的「查询失败」配色分支读的正是
+        # ``query_failed`` + 字符串 ``remaining``（``it.query_failed === true``）。
+        # 不设 sum_items：双窗口是并存约束，相加没有意义（见 to_quota_items）。
+        for index, name in failed:
+            prefix = f"Inkstone #{index + 1} · {name}" if multi or len(failed) > 1 else name
+            items.append(
+                {
+                    "label": prefix,
+                    "remaining": "额度查询失败（token 可能已过期，请到端砚客户端确认登录态）",
+                    "query_failed": True,
+                    "unit": "credit",
+                }
+            )
+        return {"items": items, "level": None}
 
     def checkin_status(self) -> dict[str, Any] | None:
         """月度免费额度发放状态 → 签到卡。
