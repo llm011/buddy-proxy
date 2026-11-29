@@ -78,12 +78,13 @@
            整读全部归档重建（2026-11-29 之前 _daily 只回读尾部，导致同屏一个
            3606、一个 31971，差 8.9 倍）。改动任何一个的回填方式，都必须保证
            两张图的 total 仍然相等，否则请把它们分开放。
-           默认折叠，状态存 MIX_FOLD_OPEN 而非 DOM（整页每 30s 重绘）。 -->
-      <div class="mix-card collapsed" id="log-mix">
+           默认展开（2026-11-30：这张图在总览页就是主角，收起来多一次点击；
+           折叠按钮保留，状态存 MIX_FOLD_OPEN 而非 DOM——整页每 30s 重绘）。 -->
+      <div class="mix-card" id="log-mix">
         <div class="mix-head">
           <button type="button" class="mix-toggle" id="mix-toggle"
-                  aria-expanded="false" aria-controls="mix-body"
-                  onclick="toggleMixFold()" title="展开/收起占比图">▸</button>
+                  aria-expanded="true" aria-controls="mix-body"
+                  onclick="toggleMixFold()" title="展开/收起占比图">▾</button>
           <span class="mix-title">各模型使用占比</span>
           <span class="mix-sub" id="mix-sub">加载中…</span>
         </div>

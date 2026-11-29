@@ -13,7 +13,9 @@
 2. **各模型使用占比挪到总览页**。它回答「谁占大头」，是总览问题；日志页的
    用途是逐条排查。原来放在日志页顶部，还默认折叠——等于占位不干活。
 3. **总览页分区**。六张图平铺、只有 h2 没有分组，看不出哪几张在回答同一个
-   问题。现在分「流量 / 积分 / 耗时」三块，块间有分隔线。
+   问题。现在分「流量 / 积分 / 耗时」三块。分区感由标题层级 + 留白承担，
+   **不画分隔线**（2026-11-30 用户：线太密、标题不明显——卡片各自带 border，
+   再加横线只添噪音）。
 
 ## 为什么这些要写成测试
 
@@ -164,11 +166,32 @@ def test_every_overview_chart_is_inside_a_section():
             f"{chart_id} 落在了分区外面"
 
 
-def test_section_divider_css_exists():
-    """块间要有分隔线，否则三个 h2 还是糊成一片。"""
+def test_section_divider_is_whitespace_not_line():
+    """块间**不许**画分隔线（用户 2026-11-30：「不要有分隔线」）。
+
+    卡片自己都带 border，页面上线已经够密；分区感由标题层级（更大字号 +
+    accent 竖条）+ 块间距承担。谁要是把 border-top 加回来，这条测试会红。
+    """
     css = _css()
-    assert re.search(r"\.ov-sec\s*\+\s*\.ov-sec\s*\{[^}]*border-top", css), \
-        "分区之间缺少分隔线样式"
+    assert not re.search(r"\.ov-sec\s*\+\s*\.ov-sec\s*\{[^}]*border-top", css), \
+        "分区之间又画上分隔线了"
+
+
+def test_section_heading_has_visual_hierarchy():
+    """分区标题要有可感的层级：字号大于普通 h2、加字重、带 accent 竖条。
+
+    用户 2026-11-30：「标题、分区都不是很明显」。只有字号差 0.5px 的两档
+    标题等于没有层级——分区感必须由标题自身扛（线已经不让画了）。
+    """
+    css = _css()
+    m = re.search(r"\.ov-sec h2\s*\{[^}]*\}", css)
+    assert m, "缺少 .ov-sec h2 规则"
+    rule = m.group(0)
+    size = re.search(r"font-size:\s*([\d.]+)px", rule)
+    assert size and float(size.group(1)) >= 16, "分区标题字号太小，压不住卡片标题"
+    assert "font-weight: 600" in rule, "分区标题要加粗"
+    bar = re.search(r"\.ov-sec h2::before\s*\{[^}]*background", css)
+    assert bar, "分区标题前缺 accent 竖条（分区感的方向锚点）"
 
 
 def test_section_heading_has_no_stray_top_margin():
