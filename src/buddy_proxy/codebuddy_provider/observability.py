@@ -1,7 +1,7 @@
 """可观测性：指标埋点、客户端来源标签与请求/响应日志。
 
 - ``_instrument`` / ``_metrics_stream``：provider.forward 的统一指标埋点
-  （/ui 图表数据源；metrics 未初始化时直通，不改变转发行为）
+  （/ui 图表数据源；metrics 未初始化时仍观察会话成功，不收集用量）
 - ``CLIENT_TAG`` / ``resolve_client_tag``：客户端来源识别（routes 层设置）
 - ``body_summary`` / ``log_client_request`` / ``log_upstream_request`` /
   ``log_upstream_response``：verbose 分级的请求/响应日志
@@ -25,6 +25,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from buddy_proxy.core.credit_estimate import estimate_credit, remember_prompt
+from buddy_proxy.core.load_balance import record_session_success, session_rotation_enabled
 from buddy_proxy.core.metrics import ACCOUNT_META, SSEErrorExtractor, SSEUsageExtractor, normalize_usage
 from buddy_proxy.core.state import (
     diagnostic,
@@ -189,11 +190,9 @@ async def _instrument(
 
     - 非流式：响应返回时立即记一条（顺带从 JSON body 提取 usage token 数）；
     - 流式：包装 body_iterator，流结束（或中途断开）时补记，附 chunk 数。
-    metrics 未初始化（如离线冒烟测试）时直通，不改变任何转发行为。
+    metrics 未初始化时只观察成功完成，不收集用量或更新积分估算基线。
     """
     metrics = getattr(state, "metrics", None)
-    if metrics is None:
-        return await coro
     client = CLIENT_TAG.get()
     # 请求级账号 holder：traepat 在 SSE 读线程/to_thread worker 里选定账号后
     # 写入（见 metrics.ACCOUNT_META 注释），流式落库发生在流结束，经此 dict 传回。
@@ -202,20 +201,30 @@ async def _instrument(
     account_meta: dict[str, Any] = {}
     ACCOUNT_META.set(account_meta)
     started = time.time()
+
+    def on_success() -> None:
+        # 选择票据携带真正的 provider 模型分区；流收尾时 routes 已还原 SESSION_KEY。
+        if (session_rotation_enabled(state, provider_id)
+                and account_meta.get("_session_selection") is not None
+                and account_meta.get("_session_success") is not False):
+            record_session_success(account_meta, provider_id)
+
     try:
         resp = await coro
     except HTTPException as exc:
-        metrics.record(provider=provider_id, model=model_id, protocol=protocol,
-                       status=exc.status_code, duration_ms=_elapsed_ms(started),
-                       error=_exc_text(exc.detail), client=client,
-                       account=account_meta.get("account", ""),
-                       **_trae_metric_kwargs(account_meta))
+        if metrics is not None:
+            metrics.record(provider=provider_id, model=model_id, protocol=protocol,
+                           status=exc.status_code, duration_ms=_elapsed_ms(started),
+                           error=_exc_text(exc.detail), client=client,
+                           account=account_meta.get("account", ""),
+                           **_trae_metric_kwargs(account_meta))
         raise
     except Exception as exc:
-        metrics.record(provider=provider_id, model=model_id, protocol=protocol,
-                       status=500, duration_ms=_elapsed_ms(started), error=str(exc),
-                       client=client, account=account_meta.get("account", ""),
-                       **_trae_metric_kwargs(account_meta))
+        if metrics is not None:
+            metrics.record(provider=provider_id, model=model_id, protocol=protocol,
+                           status=500, duration_ms=_elapsed_ms(started), error=str(exc),
+                           client=client, account=account_meta.get("account", ""),
+                           **_trae_metric_kwargs(account_meta))
         raise
 
     if isinstance(resp, StreamingResponse):
@@ -223,11 +232,13 @@ async def _instrument(
             resp.body_iterator, metrics,
             provider_id=provider_id, model_id=model_id, protocol=protocol,
             started=started, client=client, account_meta=account_meta,
+            response_status=resp.status_code, on_success=on_success,
         )
         return resp
 
     usage: dict[str, Any] = {}
     error = ""
+    payload = None
     try:
         payload = json.loads(resp.body)
         usage = payload.get("usage") or {}
@@ -235,6 +246,11 @@ async def _instrument(
             error = str((payload.get("error") or {}).get("message") or f"HTTP {resp.status_code}")
     except Exception:
         pass
+    if (200 <= resp.status_code < 300 and isinstance(payload, dict) and payload
+            and "error" not in payload and payload.get("type") != "error"):
+        on_success()
+    if metrics is None:
+        return resp
     norm = normalize_usage(usage) if usage else {
         "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "credit": None}
     credit, credit_estimated = _credit_or_estimate(
@@ -264,9 +280,75 @@ async def _instrument(
     return resp
 
 
+class _StreamCompletion:
+    def __init__(self) -> None:
+        self.buffer = b""
+        self.completed = False
+        self.failed = False
+        self.has_output = False
+
+    def feed(self, chunk: bytes | str) -> None:
+        self.buffer += chunk.encode("utf-8") if isinstance(chunk, str) else chunk
+        lines = self.buffer.split(b"\n")
+        # 只保留有界残行；已解析内容只留下布尔状态，不保留响应正文。
+        self.buffer = lines.pop()[-1024 * 1024:]
+        for line in lines:
+            line = line.strip()
+            if line.startswith(b"event:"):
+                event = line[6:].strip()
+                if event in (b"message_stop", b"response.completed"):
+                    self.completed = True
+                elif event in (b"error", b"response.failed", b"response.incomplete"):
+                    self.failed = True
+            if not line.startswith(b"data:"):
+                continue
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                self.completed = True
+                continue
+            try:
+                payload = json.loads(data)
+            except (ValueError, TypeError):
+                continue
+            if not isinstance(payload, dict):
+                continue
+            kind = payload.get("type")
+            if "error" in payload or kind in ("error", "response.failed", "response.incomplete"):
+                self.failed = True
+            if kind in ("message_stop", "response.completed"):
+                self.completed = True
+            delta = payload.get("delta")
+            if isinstance(delta, dict) and any(delta.get(key) for key in (
+                    "text", "thinking", "partial_json")):
+                self.has_output = True
+            if kind in ("response.output_text.delta", "response.reasoning_text.delta",
+                        "response.reasoning_summary_text.delta",
+                        "response.function_call_arguments.delta") and delta:
+                self.has_output = True
+            block = payload.get("content_block") or payload.get("item")
+            if isinstance(block, dict) and block.get("type") in (
+                    "tool_use", "function_call", "image_generation_call"):
+                self.has_output = True
+            choices = payload.get("choices")
+            if isinstance(choices, list):
+                for choice in choices:
+                    if not isinstance(choice, dict):
+                        continue
+                    output = choice.get("delta") or choice.get("message") or {}
+                    if isinstance(output, dict) and any(output.get(key) for key in (
+                            "content", "reasoning_content", "reasoning", "tool_calls",
+                            "function_call", "images")):
+                        self.has_output = True
+            if isinstance(choices, list) and any(
+                    isinstance(choice, dict) and choice.get("finish_reason") is not None
+                    for choice in choices):
+                self.completed = True
+
+
 async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
                           protocol: str, started: float, client: str = "",
-                          account_meta: dict[str, str] | None = None):
+                          account_meta: dict[str, Any] | None = None,
+                          response_status: int = 200, on_success=None):
     """流式响应的计数包装：透传所有 chunk，结束时补记（含 TTFT 与流式 usage）。
 
     带内错误（provider 用正常 SSE 事件报错、生成器正常结束）也记成失败——
@@ -275,44 +357,64 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
     chunk_count = 0
     error = ""
     first_ts: float | None = None
-    extractor = SSEUsageExtractor()
+    extractor = SSEUsageExtractor() if metrics is not None else None
     err_extractor = SSEErrorExtractor()
+    completion = _StreamCompletion()
+    completed = False
     try:
         async for chunk in inner:
             if first_ts is None:
                 first_ts = time.time()
             chunk_count += 1
-            extractor.feed(chunk)
+            if extractor is not None:
+                extractor.feed(chunk)
             err_extractor.feed(chunk)
+            completion.feed(chunk)
             yield chunk
+        # 只在实际耗尽迭代器后提交；finally 也会在取消/GeneratorExit 时运行。
+        completed = True
     except Exception as exc:
         error = f"stream error: {exc}"
         raise
     finally:
-        u = extractor.usage
         if not error and err_extractor.message:
             error = f"in-band error: {err_extractor.message}"
-        credit, credit_estimated = _credit_or_estimate(
-            provider_id, model_id, u, account=(account_meta or {}).get("account", ""))
-        settled = _frame_credit(account_meta)
-        if settled is not None:
-            credit = settled
-            credit_estimated = not bool(
-                isinstance(account_meta, dict)
-                and account_meta.get("ag_credit_exact"))
-        _remember_baseline(provider_id, model_id, u, (account_meta or {}).get("account", ""))
-        metrics.record(provider=provider_id, model=model_id, protocol=protocol,
-                       status=500 if error else 200, duration_ms=_elapsed_ms(started),
-                       stream=True, chunk_count=chunk_count, error=error,
-                       ttft_ms=round((first_ts - started) * 1000) if first_ts else None,
-                       prompt_tokens=u.get("prompt_tokens", 0),
-                       completion_tokens=u.get("completion_tokens", 0),
-                       cached_tokens=u.get("cached_tokens", 0),
-                       credit=credit,
-                       credit_estimated=credit_estimated,
-                       client=client,
-                       account=(account_meta or {}).get("account", ""),
-                       **_trae_metric_kwargs(account_meta))
+        if (completed and completion.completed and completion.has_output and not completion.failed
+                and chunk_count and not error and 200 <= response_status < 300
+                and on_success is not None):
+            on_success()
+        # 不在 finally 中 return：那会吞掉流的异常/取消，改变转发语义。
+        if metrics is not None:
+            _record_stream_metrics(
+                metrics, extractor.usage, provider_id=provider_id, model_id=model_id,
+                protocol=protocol, started=started, client=client, account_meta=account_meta,
+                chunk_count=chunk_count, first_ts=first_ts, error=error,
+            )
+
+
+def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, started,
+                           client, account_meta, chunk_count, first_ts, error):
+    credit, credit_estimated = _credit_or_estimate(
+        provider_id, model_id, u, account=(account_meta or {}).get("account", ""))
+    settled = _frame_credit(account_meta)
+    if settled is not None:
+        credit = settled
+        credit_estimated = not bool(
+            isinstance(account_meta, dict)
+            and account_meta.get("ag_credit_exact"))
+    _remember_baseline(provider_id, model_id, u, (account_meta or {}).get("account", ""))
+    metrics.record(provider=provider_id, model=model_id, protocol=protocol,
+                   status=500 if error else 200, duration_ms=_elapsed_ms(started),
+                   stream=True, chunk_count=chunk_count, error=error,
+                   ttft_ms=round((first_ts - started) * 1000) if first_ts else None,
+                   prompt_tokens=u.get("prompt_tokens", 0),
+                   completion_tokens=u.get("completion_tokens", 0),
+                   cached_tokens=u.get("cached_tokens", 0),
+                   credit=credit,
+                   credit_estimated=credit_estimated,
+                   client=client,
+                   account=(account_meta or {}).get("account", ""),
+                   **_trae_metric_kwargs(account_meta))
 
 
 # ============================================================================

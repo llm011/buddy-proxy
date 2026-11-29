@@ -69,9 +69,6 @@ class ForwardMixin:
         # 已由 list_accounts 归一成 "cn"（credentials.py），过滤本身就覆盖到它们。
         # 空列表时区分「本区无账号但别区有」（401，配置问题）与「全在冷却」（429）。
         accounts = hooks.failover.available_accounts(self._region.key)
-        # 负载均衡（额度页开关）：只改「先试谁」，region/冷却过滤已完成。
-        accounts = hooks.lb_mod.reorder(hooks._lb_state(), self.id, accounts,
-                                  model=str(requested_model or "") or None)
         # 剔除对本模型「套餐权益不足」(1005) 的账号（见 _mark_entitlement_skip）。
         # 至少保留一个：全被跳过时宁可重试（TTL 可能已过期 / 套餐可能已升级），
         # 也不落进下面「无可用账号」的 429/401 误报。
@@ -94,6 +91,9 @@ class ForwardMixin:
                         if not hooks._entitlement_skipped(a.id, entitlement_model)]
             if eligible:
                 accounts = eligible
+        # 权益跳过收窄完才选号，否则新会话可能粘到已知无此模型权益的账号。
+        accounts = hooks.lb_mod.reorder(hooks._lb_state(), self.id, accounts,
+                                       model=str(requested_model or "") or None)
         if not accounts:
             other = hooks.failover.available_accounts()
             if other:

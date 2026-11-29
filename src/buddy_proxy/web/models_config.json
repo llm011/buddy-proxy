@@ -640,7 +640,7 @@
       "max_input": 1000000,
       "reasoning": true,
       "tool_call": true,
-      "rate_limit": {"requests": 6, "window_s": 75}
+      "rate_limit": {"requests": 9, "window_s": 75}
     },
     {
       "id": "gpt-6.2-sol",

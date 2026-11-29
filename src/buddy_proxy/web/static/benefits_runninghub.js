@@ -178,6 +178,12 @@
   }
 
   function renderAccounts(panel, accounts) {
+    const routingBox = panel.querySelector('#rh-session-routing');
+    if (routingBox) {
+      // 网页账号不能调用 OpenAPI；只按脱敏视图里有 API key 的未封禁账号计数。
+      const apiCount = (accounts || []).filter(acc => acc.masked_key && !acc.banned).length;
+      setHtmlIfChanged(routingBox, providerSessionRotationToggle('runninghub', apiCount > 1));
+    }
     const bodyEl = panel.querySelector('#rh-accounts-body');
     if (!bodyEl) return;
     if (!accounts || !accounts.length) {
@@ -391,6 +397,7 @@
       <div class="chart-card" style="margin-top:14px">
         <div class="pat-head">
           <span class="name">RunningHub 账号</span>
+          <span id="rh-session-routing" title="仅控制 OpenAPI 转发账号；网页工作流仍使用任务指定账号"></span>
           <span class="tag" id="rh-gift-loop-tag" data-tip="每日赠送 30 积分，站点 00:00（UTC 16:00）清零后自动给每个号领一次；每 10 分钟巡一轮">积分自动领取</span>
           <span class="pat-head-mid"></span>
           <span class="pat-head-actions">

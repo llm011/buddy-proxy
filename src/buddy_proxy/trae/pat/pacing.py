@@ -83,10 +83,11 @@ def try_reserve(profile: PatProfile, model: str) -> bool:
 
 
 def wait_for_slot(profiles: Sequence[PatProfile], model: str,
-                  stop: threading.Event | None = None) -> bool:
+                  stop: threading.Event | None = None, *, deadline: float | None = None) -> bool:
     """有界等待直到任一账号可用；超时/被中止返回 False（不预留名额）。"""
     limit = _model_limit(model)
-    deadline = time.monotonic() + _max_wait_s()
+    if deadline is None:
+        deadline = time.monotonic() + _max_wait_s()
     logged = False
     while True:
         now = time.monotonic()

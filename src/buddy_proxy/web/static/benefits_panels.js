@@ -48,7 +48,7 @@ function renderTraepatPanel() {
         <span class="pat-head-mid">${quotaAccountTotal(groups)}
           <span class="pat-keeper" id="pat-keeper"></span>
         </span>
-        <span class="pat-head-actions">${fold.toggle}${providerRefreshButton('traepat')}
+        <span class="pat-head-actions">${fold.toggle}<span id="traepat-routing">${providerSessionRotationToggle('traepat', groups.size > 1)}</span>${providerRefreshButton('traepat')}
         <button class="secondary" onclick="importTraepatFromIde(this)">从 IDE 导入</button>
         <button class="primary" onclick="refreshTraepatTokens(this)">补签 Token</button></span>
       </div>
@@ -76,6 +76,9 @@ async function loadTraepatAccounts() {
     // 同一通道在飞时复用（acctFetch）：30s 轮询 + 整页重绘叠加不再并排多发
     const r = await acctFetch('traepat', () => api('/ui/api/traepat/accounts'));
     if (!r.enabled) { panel.innerHTML = ''; return; }
+    // 额度网关不可达时分组可能为空，以真实账号快照补开关，不把多号误判成单号。
+    const routingBox = document.getElementById('traepat-routing');
+    if (routingBox) routingBox.innerHTML = providerSessionRotationToggle('traepat', (r.accounts || []).length > 1);
     const tokenText = t => t === 'ok' ? 'token 正常' : t === 'expiring' ? 'token 临期' : '无 token';
     for (const [i, a] of (r.accounts || []).entries()) {
       // accounts 按 priority 排序，但额度 label 的 #N 是配置原始下标；以后者为准。
