@@ -134,6 +134,60 @@ console.log(JSON.stringify({fetches: statsFetches}));
     assert data["fetches"] == 1, f"非 force 并发要去重成单发: {data}"
 
 
+@pytest.mark.parametrize("tab", ["overview", "log", "benefits", "order", "models"])
+@pytest.mark.parametrize("enabled", [True, False])
+def test_provider_toggle_refreshes_cross_tab_status(tab, enabled):
+    """设置弹窗能从任何页打开；写后不能留下顺序页读取的旧停用标记。"""
+    out = _run_js(
+        (STATIC / "app_model_actions.js").read_text(encoding="utf-8")
+        + (STATIC / "app_order_rows.js").read_text(encoding="utf-8")
+        + f"\nconst initialTab = {json.dumps(tab)};\n"
+        + f"const enabled = {json.dumps(enabled)};\n"
+        + """
+const paths = [];
+let disabled = enabled;
+MODELS = {groups: [{id: 'traepat', disabled}, {id: 'traeintl', disabled: true}]};
+BENEFITS = {providers: [{id: 'traepat', disabled}]};
+LOADED.models = LOADED.benefits = true;
+currentTab = () => initialTab;
+globalThis.fetch = async (path, opts = {}) => {
+  paths.push(String(path));
+  let data = {};
+  if (path === '/ui/api/provider-toggle') {
+    disabled = JSON.parse(opts.body).disabled;
+    data = {ok: true, provider: 'traepat', disabled};
+  } else if (path === '/ui/api/models') {
+    data = {groups: [{id: 'traepat', disabled}, {id: 'traeintl', disabled: true}]};
+  } else if (String(path).startsWith('/ui/api/benefits')) {
+    data = {providers: [{id: 'traepat', disabled}]};
+  }
+  return {ok: true, json: async () => data};
+};
+await toggleProvider('traepat', enabled);
+// 真实切页路径：已加载的 MODELS 会命中缓存，不能指望切页替写操作刷新。
+currentTab = () => 'order';
+await loadData(dataForTab('order'));
+globalThis.esc = s => String(s);
+const html = orderRow({provider: 'traepat', model: 'glm-5.3'}, 0, {}, 'glm-5.3', {});
+console.log(JSON.stringify({
+  disabled: disabledProviderSet().has('traepat'),
+  internationalDisabled: disabledProviderSet().has('traeintl'),
+  quotaDisabled: BENEFITS.providers[0].disabled,
+  hasDisabledBadge: html.includes('通道已停用'),
+  modelFetches: paths.filter(p => p === '/ui/api/models').length,
+  benefitsFetches: paths.filter(p => p.startsWith('/ui/api/benefits')).length,
+}));
+"""
+    )
+    result = json.loads(out.strip().splitlines()[-1])
+    assert result["disabled"] is not enabled, result
+    assert result["hasDisabledBadge"] is not enabled, result
+    assert result["quotaDisabled"] is not enabled, result
+    assert result["internationalDisabled"] is True, "不能误改同家族其它通道"
+    assert result["modelFetches"] == 1, "写后应刷新一次模型快照，切页不重复拉取"
+    assert result["benefitsFetches"] == 1, "额度与模型必须同步刷新"
+
+
 def test_log_poll_does_not_refresh_benefits():
     """日志页 5s 轮询只更新日志相关数据，不得连带重查额度/签到快照。"""
     out = _run_js("""

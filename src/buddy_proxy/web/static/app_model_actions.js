@@ -24,7 +24,8 @@ async function toggleProvider(provider, enabled) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ provider, disabled: !enabled })});
     toast(`${provider} 已${enabled ? '启用' : '停用（调用直接失败，额度页不再展示）'}`);
-    refreshAll();
+    // 顺序页的停用徽标读 MODELS；从额度/日志页打开设置时，这份缓存也必须更新。
+    await refreshAll(['models', 'benefits']);
   } catch (e) {
     toast('操作失败: ' + e.message, true);
     if (MODELS) renderGroups();  // 失败回滚 checkbox 视觉：按服务端状态重画

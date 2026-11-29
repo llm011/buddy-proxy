@@ -187,9 +187,10 @@ async function loadAll(manual, poll) {
 
 // 写操作（改默认模型/启停/时段/打卡/测试）后强制重取：数据已变，不能吃缓存。
 // models/benefits 是写操作本身所属的页，其数据都要跟着刷新。
-function refreshAll() {
+function refreshAll(extraKeys = []) {
   const cur = currentTab();
-  const keys = ['overview', 'stats', ...dataForTab(cur)];
+  // 设置弹窗能在任意页打开；写操作影响的数据不能只按当前页决定刷新范围。
+  const keys = ['overview', 'stats', ...dataForTab(cur), ...extraKeys];
   if (cur === 'models') keys.push('benefits');
   return loadData([...new Set(keys)], true);
 }
