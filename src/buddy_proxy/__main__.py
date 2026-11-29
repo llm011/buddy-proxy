@@ -446,6 +446,8 @@ def main():
                              "（~/Library/Application Support/loomy/auth-session.json），"
                              "按积分计费（usage.points_consumed 落日志）；"
                              "签到为 pet-work 每日奖励。显式走用 loomy/<模型>")
+    parser.add_argument("--codearts", action="store_true", default=os.getenv("CODEARTS_ENABLED", "") == "1",
+                        help="Enable Huawei CodeArts Agent multi-account provider")
     parser.add_argument("--inkstone", action="store_true", default=os.getenv("INKSTONE_ENABLED", "") == "1",
                         help="启用 inkstone provider（书生·端砚的私有推理网关，"
                              "适配成 openai + anthropic 双协议、流式、工具调用）。"
@@ -823,6 +825,22 @@ def main():
               f"账号 {_lh.get('account') or '未登录'})")
     else:
         print("[Loomy] Disabled (pass --loomy or LOOMY_ENABLED=1 to enable)")
+
+    if args.codearts:
+        from buddy_proxy.codearts.provider import CodeArtsProvider
+
+        codearts = CodeArtsProvider()
+        try:
+            if not provider_disabled(codearts.id):
+                codearts.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("codearts provider 认证未就绪: %s", exc.detail)
+        providers[codearts.id] = codearts
+        _cah = codearts.health()
+        print(f"[CodeArts] Enabled ({len(_cah.get('accounts') or [])} 个账号 / "
+              f"{_cah.get('models')} 个模型)")
+    else:
+        print("[CodeArts] Disabled (pass --codearts or CODEARTS_ENABLED=1 to enable)")
 
     if args.inkstone:
         from buddy_proxy.inkstone.provider import InkstoneProvider

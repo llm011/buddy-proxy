@@ -53,7 +53,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "codebuddyintl": "codebuddy",
 }
 
-KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "yuntoken", "kiro", "loomy", "inkstone", "copilot", "raccoon")
+KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "yuntoken", "kiro", "loomy", "inkstone", "codearts", "copilot", "raccoon")
 
 #: ``--region`` 的取值归一：国内/海外的各种常见写法都认。
 _REGION_ALIASES = {
@@ -696,6 +696,25 @@ def _login_loomy(open_browser: bool = True, **_kwargs) -> int:
 
     print("     启动代理时加 --loomy（或 LOOMY_ENABLED=1）即可启用该通道。")
     print("     若网关正在运行，需 `buddy restart` 才会加载新凭据。")
+    return 0
+
+
+def _login_codearts(open_browser: bool = True, **_kwargs) -> int:
+    """CodeArts：优先桌面导入，也可重复浏览器 OAuth 添加多个账号。"""
+    from buddy_proxy.codearts import credentials as creds
+
+    try:
+        if open_browser:
+            from buddy_proxy.codearts.login import login_with_browser
+            ref = login_with_browser(open_browser=True)
+        else:
+            ref = creds.import_desktop_account()
+    except (creds.AuthError, KeyboardInterrupt) as exc:
+        print(f"[X] CodeArts 登录/导入失败：{exc}", file=sys.stderr)
+        return 1
+    print(f"[OK] CodeArts 账号已保存：{ref.alias or ref.name or ref.id}（顺位 #{ref.priority + 1}）")
+    print("     重复执行可添加其它账号；同账号重新导入会更新原账号。")
+    print("     启动代理加 --codearts（或 CODEARTS_ENABLED=1），重启后生效。")
     return 0
 
 
@@ -1346,6 +1365,7 @@ _DISPATCH = {
     "yuntoken": _login_yuntoken,
     "kiro": _login_kiro,
     "loomy": _login_loomy,
+    "codearts": _login_codearts,
     "inkstone": _login_inkstone,
     "copilot": _login_copilot,
 }

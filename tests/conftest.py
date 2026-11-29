@@ -67,3 +67,4 @@ def _isolate_gemini_state_paths(tmp_path, monkeypatch):
     # standalone spawn）都会读真实登录态、甚至打上游。必须隔离。
     monkeypatch.setenv("DUMATE_USER_DATA_DIR", str(tmp_path / "dumate-app"))
     monkeypatch.setenv("INKSTONE_STATE_DIR", str(tmp_path / "inkstone"))
+    monkeypatch.setenv("CODEARTS_STATE_DIR", str(tmp_path / "codearts"))
