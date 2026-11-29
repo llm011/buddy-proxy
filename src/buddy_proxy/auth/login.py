@@ -700,35 +700,49 @@ def _login_loomy(open_browser: bool = True, **_kwargs) -> int:
 
 
 def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
-    """inkstone 登录：**复用桌面端登录态**，不在这里做账号登录。
+    """inkstone：**不是登录，是体检**——读桌面端已登录的凭据并校验可用性。
 
-    为什么不实现自动登录：端砚走 OpenXLab SSO（微信扫码/手机号），要复刻 OAuth
-    流程 + 客户端签名；而 token 有效期 14 天——重登桌面端一次的成本远低于维护
-    登录链路，且授权本就该发生在官方客户端里（与 loomy 同口径）。
+    端砚没有可供脚本使用的登录接口：
 
-    本命令做四件事：解 Electron safeStorage 里的凭据、确认网关可用（拉一次模型
-    目录）、打印 Token Plan 双窗口余量、提示怎么启用。
+    - 网页登录 ``POST sso.openxlab.org.cn/gw/uaa-be/api/v1/login/byAccount``
+      要 ``password = RSA(pubkey, account + "||" + password + 时间戳)``，
+      **并且强制阿里云验证码**（``captchaVerifyParam`` / ``sceneId`` / ``prefix``
+      三个 header 由浏览器 SDK 生成）。缺了它们一律回 ``A0101 request parameter
+      validation error``，与「密码错误」无法区分——所以脚本登不进去。
+    - 客户端登录后把 JWT 加密存进 ``credentials/credential_<uuid>.bin``
+      （AES-128-CBC + 钥匙串口令），有效期 14 天。
+
+    所以授权只发生在官方客户端里，本命令复用其结果（与 loomy 同口径）。
+    这里做四件事：解出**全部**账号 → 校验网关 → 打印每个账号的双窗口余量 →
+    提示怎么启用。
+
+    为什么必须列出全部账号：多账号改动之后，``credentials/`` 下每个
+    ``credential_<uuid>.bin`` 都是一个账号。只读最新那个（旧实现）会让用户
+    「明明登了 5 个号，buddy 只认 1 个」——恰好在这里看不出来。
     """
     from buddy_proxy.inkstone import credentials as ink_creds
     from buddy_proxy.inkstone.provider import InkstoneProvider
 
-    path = ink_creds.credential_file()
-    try:
-        session = ink_creds.load_session()
-    except ink_creds.AuthError as exc:
-        print(f"[X] {exc}")
-        if path:
-            print(f"     凭据文件: {path}")
-        else:
-            print(f"     凭据目录: {ink_creds.credentials_dir()}")
+    accounts = ink_creds.load_sessions()
+    if not accounts:
+        # 枚举为空时用单账号加载**抛一次**，错误信息才具体
+        # （「未找到」/「已过期」/「解密失败」），而不是笼统的「没有账号」
+        try:
+            ink_creds.load_session()
+        except ink_creds.AuthError as exc:
+            print(f"[X] {exc}")
+        path = ink_creds.credential_file()
+        print(f"     凭据文件: {path}" if path else f"     凭据目录: {ink_creds.credentials_dir()}")
         print("     请在书生·端砚里完成登录后重试。")
         return 1
 
     base_url = ink_creds.resolve_base_url()
-    print(f"[OK] 读到端砚登录态: {session.display}")
-    print(f"     文件: {path}")
-    print(f"     网关: {base_url}")
-    print(f"     环境: {session.environment}")
+    total_files = len(ink_creds.credential_files())
+    print(f"[OK] 读到 {len(accounts)} 个端砚账号（凭据目录共 {total_files} 个文件）")
+    for acct in accounts:
+        s = acct.session
+        print(f"     #{acct.index + 1} {s.display}  ({s.environment})")
+        print(f"        {acct.path.name}")
 
     provider = InkstoneProvider()
     try:
@@ -740,17 +754,24 @@ def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
         return 1
 
     health = provider.health()
-    print(f"[OK] 网关可用，{health.get('models')} 个模型")
+    print(f"[OK] 网关可用，{health.get('models')} 个模型  ({base_url})")
 
     try:
         quota = provider.quota()
     except Exception:  # noqa: BLE001 - 余额查不到不影响登录结论
         quota = None
     if quota:
+        print("     额度（Token Plan 双窗口）：")
         for item in quota.get("items") or []:
-            print(f"     {item.get('label')}: 剩余 {item.get('remaining')} / {item.get('total')}")
+            if item.get("query_failed"):
+                print(f"       {item.get('label')}: {item.get('remaining')}")
+                continue
+            total = item.get("total")
+            shown = f"{item.get('remaining')} / {total}" if total else item.get("remaining")
+            print(f"       {item.get('label')}: 剩余 {shown}")
 
     print("     启动代理时加 --inkstone（或 INKSTONE_ENABLED=1）即可启用该通道。")
+    print("     要加账号：在端砚客户端里登录一次即可，本命令和代理都会自动认出来。")
     print("     若网关正在运行，需 `buddy restart` 才会加载新凭据。")
     return 0
 
