@@ -192,10 +192,10 @@ function renderGroups() {
       <div class="group-head" title="点击折叠/展开">
         <span class="dot" style="background:${gdis ? 'var(--muted)' : (okFlag ? 'var(--ok)' : 'var(--err)')}"></span>
         <span class="name">${esc(g.name)}</span>
-        <span class="tag">${g.id}</span>
+        <span class="provider-id muted">${g.id}</span>
         ${gdis ? '<span class="tag bad">已停用</span>' : ''}
-        <span class="tag ${okFlag ? 'ok' : 'bad'}">${healthTxt}</span>
-        <label style="display:flex;align-items:center;gap:4px;font-size:12px;margin-left:6px;cursor:${isDefaultProv ? 'not-allowed' : 'pointer'}" title="${swTitle}" onclick="event.stopPropagation()">
+        <span class="provider-health ${okFlag ? 'ok' : 'bad'}">${healthTxt}</span>
+        <label class="provider-enable" title="${swTitle}" onclick="event.stopPropagation()">
           <input type="checkbox" ${gdis ? '' : 'checked'} ${isDefaultProv ? 'disabled' : ''} onchange='toggleProvider(${jsq(g.id)}, this.checked)'> 启用
         </label>
         <span class="spacer"></span>
