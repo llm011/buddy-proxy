@@ -76,3 +76,13 @@ def test_rendered_label_has_title_and_name_span():
     assert 'title="${esc(p.name)}' in tpl, "label 没带通道名 title"
     assert '<span class="prov-name">${esc(p.name)}</span>' in tpl, \
         "通道名没包在 .prov-name span 里（截断样式套不上）"
+
+
+def test_codebuddy_title_explains_disabled():
+    """codebuddy 不可关闭：title 要带「（默认通道，不可关闭）」——checkbox
+    disabled 了，悬停/读屏只能靠 title 解释为什么点不动。"""
+    js = _js()
+    m = re.search(r'class="prov-grid"([\s\S]*?)\.join', js)
+    assert m, "app.js 里找不到通道开关渲染模板"
+    tpl = m.group(1)
+    assert "（默认通道，不可关闭）" in tpl, "codebuddy 的 title 没解释禁用原因"
