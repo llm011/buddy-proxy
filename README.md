@@ -34,6 +34,8 @@ uv sync
 buddy start                # start the proxy and open the admin UI
 ```
 
+Dependencies include `python-multipart` for admin file uploads. After pulling dependency changes, run `uv sync` before restarting (or use `buddy update`); `buddy restart` alone does not install packages.
+
 If you have not installed the wrapper yet, run it from the repository as `./buddy start`.
 Use `buddy login <provider>` for upstream sign-in; `buddy` is a repository script, not a
 Python console command supplied by `uv sync`. `buddy start` uses the repository's configured default providers; do not append provider flags as if `buddy` were the Python module CLI.
