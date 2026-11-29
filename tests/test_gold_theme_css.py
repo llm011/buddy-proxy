@@ -75,6 +75,19 @@ def test_hardcoded_white_lines_replaced_by_tokens():
     assert not occurrences, f"白色线条残留在行: {occurrences[:3]}"
 
 
+def test_legacy_blue_accent_gone():
+    """旧蓝色 accent rgba(79,140,255,*) 残留必须清零。
+
+    2026-11-30 用户实报「很多按钮的边不按主题色来」（设置按钮边框等）：
+    金色主题上线时 CSS 里还有 17+ 处旧蓝 accent 硬编码（悬浮、选中、
+    focus 光圈、签到待签态……），它们不经 token、换主题不跟随。全部替换
+    为金系 rgba(216,182,100,*)；以后 accent 一律走 var(--accent)。
+    通道品牌色（ui_format.js PCOLORS）是图表辨识色，不属于主题残留。
+    """
+    css = _css()
+    assert "rgba(79,140,255" not in css, "CSS 里不允许残留旧蓝色 accent"
+
+
 def test_gold_tokens_complete():
     root = _root_block()
     # 派生族每个都要被用上：定义了没人用的 token 是死代码，读的人会以为
