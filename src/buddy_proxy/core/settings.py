@@ -284,9 +284,8 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
                 "yuntoken.json 的 base_url）",
     # codebuddy 是默认通道，进到这里只可能是「认得但没注册」的异常态
     "loomy": "加 --loomy（或设 LOOMY_ENABLED=1），先在 Loomy 桌面端完成登录",
-    # 端砚没有命令行登录（网页登录强制阿里云验证码），所以提示必须指向桌面端
     "inkstone": "加 --inkstone（或设 INKSTONE_ENABLED=1），"
-                "并先在「书生·端砚」桌面端登录（buddy login inkstone 可检查凭据）",
+                "再运行 buddy login inkstone 或点额度卡「登录」完成浏览器授权",
     "codebuddy": "检查启动参数（codebuddy 是默认通道，不应缺失）",
 }
 
