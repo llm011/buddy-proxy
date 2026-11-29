@@ -190,19 +190,45 @@ def _md5(s: str) -> str:
     return hashlib.md5(s.encode("utf-8")).hexdigest()
 
 
-def _headers(token: str) -> dict[str, str]:
-    # 这几个头是从 runninghub.ai 的 Nuxt bundle 里照抄的（axios 请求拦截器）：
-    # client: WEB 标识站内调用；X-RH-Lang / User-Language 决定错误文案语言。
-    return {
-        "Authorization": f"Bearer {token}",
+def _headers(token: str | None = None) -> dict[str, str]:
+    # 这几项要保持一致：UA、Client Hints 和语言不能每请求随机变化。
+    headers = {
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "en-US,en;q=0.9",
         "Content-Type": "application/json",
         "client": "WEB",
         "User-Agent": _UA,
+        "sec-ch-ua": '"Chromium";v="131", "Not_A Brand";v="24"',
+        "sec-ch-ua-mobile": "?0",
+        "sec-ch-ua-platform": '"macOS"',
         "Origin": _base_url(),
         "Referer": f"{_base_url()}/",
         "X-RH-Lang": "en",
         "User-Language": "en",
     }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return headers
+
+
+_ACCOUNT_CLIENTS: dict[str, httpx.AsyncClient] = {}
+
+
+def account_client(account_id: str, cookies: dict[str, str] | None = None) -> httpx.AsyncClient:
+    """按账号复用 CookieJar 和连接池；禁止跨账号共享会话。"""
+    client = _ACCOUNT_CLIENTS.get(account_id)
+    if client is None or getattr(client, "is_closed", False):
+        from buddy_proxy.core.net import provider_client_kwargs
+        client = httpx.AsyncClient(**provider_client_kwargs(
+            "runninghub", timeout=30.0, cookies=cookies or {}
+        ))
+        _ACCOUNT_CLIENTS[account_id] = client
+    return client
+
+
+def session_cookies(client: httpx.AsyncClient) -> dict[str, str]:
+    jar = getattr(getattr(client, "cookies", None), "jar", ())
+    return {cookie.name: cookie.value for cookie in jar}
 
 
 def _client_id() -> str:
@@ -217,18 +243,21 @@ async def _post(
     token: str | None = None,
     timeout: float = 30.0,
     extra_headers: dict[str, str] | None = None,
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
-    headers = _headers(token) if token else {
-        "Content-Type": "application/json", "client": "WEB", "User-Agent": _UA,
-        "Origin": _base_url(), "Referer": f"{_base_url()}/", "X-RH-Lang": "en", "User-Language": "en",
-    }
+    headers = _headers(token)
     if extra_headers:
         headers.update(extra_headers)
     url = f"{_base_url()}{path}"
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.post(url, headers=headers, json=body or {})
+    if client is None:
+        async with httpx.AsyncClient(timeout=timeout) as temporary:
+            resp = await temporary.post(url, headers=headers, json=body or {})
+    else:
+        resp = await client.post(url, headers=headers, json=body or {}, timeout=timeout)
     if resp.status_code == 401:
         raise WebSessionError("登录态已失效 (HTTP 401)", code=401, kind="refresh")
+    if resp.status_code == 429:
+        raise WebSessionError("网页端请求被限流 (HTTP 429)", code=429, kind="rate_limit")
     if resp.status_code >= 400:
         body_text = ""
         try:
@@ -263,7 +292,10 @@ async def _post(
 # 登录 / 续期
 # ---------------------------------------------------------------------------
 
-async def login(email: str, password: str, *, timeout: float = 30.0) -> WebSession:
+async def login(
+    email: str, password: str, *, timeout: float = 30.0,
+    client: httpx.AsyncClient | None = None,
+) -> WebSession:
     """邮箱 + 密码登录（海外站 runninghub.ai），返回可用的会话。
 
     密码走 **MD5**（bundle 里 ``pV=e=>iO.MD5(e).toString()``），不是明文。
@@ -277,7 +309,7 @@ async def login(email: str, password: str, *, timeout: float = 30.0) -> WebSessi
         data = await _post(
             "/uc/abroad/pwdLogin",
             {"email": email, "password": _md5(password)},
-            timeout=timeout,
+            timeout=timeout, client=client,
         )
     except WebSessionError as exc:
         # 封禁（kind=ban）不能被改写成 login：上层熔断方认的是 ban。
@@ -286,15 +318,21 @@ async def login(email: str, password: str, *, timeout: float = 30.0) -> WebSessi
             exc.kind = "login"
         raise
     inner = data.get("data") if isinstance(data.get("data"), dict) else data
-    return WebSession.from_login(inner)
+    session = WebSession.from_login(inner)
+    if client is not None:
+        session.extra["cookies"] = session_cookies(client)
+    return session
 
 
-async def refresh(session: WebSession, *, timeout: float = 30.0) -> WebSession:
+async def refresh(
+    session: WebSession, *, timeout: float = 30.0,
+    client: httpx.AsyncClient | None = None,
+) -> WebSession:
     """用 refresh_token 续 access_token（站内 ``/uc/token/refresh``）。"""
     if not session.refresh_token:
         raise WebSessionError("没有 refresh_token，只能重新登录", kind="refresh")
     data = await _post(
-        "/uc/token/refresh", {}, token=session.refresh_token, timeout=timeout
+        "/uc/token/refresh", {}, token=session.refresh_token, timeout=timeout, client=client
     )
     inner = data.get("data") if isinstance(data.get("data"), dict) else data
     new_tok = str(inner.get("access_token") or "")
@@ -307,6 +345,8 @@ async def refresh(session: WebSession, *, timeout: float = 30.0) -> WebSession:
     session.user_id = session.user_id or str(claims.get("sub") or "")
     session.expires_at = float(claims.get("exp") or time.time() + 30 * 86400)
     session.refreshed_at = time.time()
+    if client is not None:
+        session.extra["cookies"] = session_cookies(client)
     session.last_error_at = 0.0
     session.last_error = ""
     return session
@@ -318,6 +358,7 @@ async def ensure_session(
     password: str,
     *,
     force: bool = False,
+    client: httpx.AsyncClient | None = None,
 ) -> WebSession:
     """返回一个「当下能用」的会话：没有就登录，快过期就续，续不动就重登。
 
@@ -335,7 +376,7 @@ async def ensure_session(
     session = session or WebSession(access_token="", refresh_token="", expires_at=0.0)
     if session.refresh_token:
         try:
-            return await refresh(session)
+            return await refresh(session, client=client)
         except WebSessionError as exc:
             # refresh 撞到封禁：直接抛出去，**不要**继续用密码撞 pwdLogin——
             # 封禁是账号级的，登录也一定是同样的结果，多打一次只会多留一条风控记录
@@ -344,7 +385,7 @@ async def ensure_session(
             session.last_error_at = time.time()
             session.last_error = f"续期失败: {exc}"
     try:
-        return await login(email, password)
+        return await login(email, password, client=client)
     except WebSessionError as exc:
         # 封禁不入冷却（冷却是给「密码错/验证码」这种可恢复失败的）；
         # 直接抛，上层（WebAccountSession.ensure）会落 banned 标记
@@ -359,35 +400,43 @@ async def ensure_session(
 # 站内业务接口
 # ---------------------------------------------------------------------------
 
-async def get_user_info(token: str, *, timeout: float = 30.0) -> dict[str, Any]:
+async def get_user_info(
+    token: str, *, timeout: float = 30.0, client: httpx.AsyncClient | None = None
+) -> dict[str, Any]:
     """``/uc/getUserInfo``：邮箱、昵称、apiKey、钱包、积分等。需要 ``userId`` 参数。"""
     claims = _jwt_claims(token)
     uid = str(claims.get("sub") or "")
-    data = await _post("/uc/getUserInfo", {"userId": uid}, token=token, timeout=timeout)
+    data = await _post("/uc/getUserInfo", {"userId": uid}, token=token, timeout=timeout, client=client)
     inner = data.get("data") if isinstance(data.get("data"), dict) else {}
     inner["_userId"] = uid
     return inner
 
 
-async def get_point_summary(token: str, *, timeout: float = 30.0) -> dict[str, Any]:
+async def get_point_summary(
+    token: str, *, timeout: float = 30.0, client: httpx.AsyncClient | None = None
+) -> dict[str, Any]:
     """``/uc/point/summary``：过渡币余额（``transitionCoinRemained``）、活动积分、最近过期时间。"""
-    data = await _post("/uc/point/summary", {}, token=token, timeout=timeout)
+    data = await _post("/uc/point/summary", {}, token=token, timeout=timeout, client=client)
     return data.get("data") if isinstance(data.get("data"), dict) else {}
 
 
-async def get_coin_gain_list(token: str, *, timeout: float = 30.0) -> list[dict[str, Any]]:
+async def get_coin_gain_list(
+    token: str, *, timeout: float = 30.0, client: httpx.AsyncClient | None = None
+) -> list[dict[str, Any]]:
     """``/api/product/coinGainList``：过渡币每一笔的获得时间 + **过期时间**。
 
     过渡币的有效期只有这里有——point/summary 的 ``nearestExpireTime`` 是**积分**的，
     不是币的（踩过：把它当成币的过期时间，报了「今天过期」其实是明年）。
     """
-    data = await _post("/api/product/coinGainList", {"size": 10, "current": 1}, token=token, timeout=timeout)
+    data = await _post("/api/product/coinGainList", {"size": 10, "current": 1}, token=token, timeout=timeout, client=client)
     inner = data.get("data")
     recs = inner.get("records") if isinstance(inner, dict) else inner
     return [r for r in (recs or []) if isinstance(r, dict)]
 
 
-async def claim_daily_gift(token: str, *, timeout: float = 30.0) -> bool | None:
+async def claim_daily_gift(
+    token: str, *, timeout: float = 30.0, client: httpx.AsyncClient | None = None
+) -> bool | None:
     """``/api/welfare/daily-gift/claim``：领每日赠送的 30 积分（每天一次，站点时间 00:00 清零重置）。
 
     返回三态，调用方必须分开处理：
@@ -400,16 +449,17 @@ async def claim_daily_gift(token: str, *, timeout: float = 30.0) -> bool | None:
     会自动触发（``loginCoinTriggered``），脚本登录不会，所以刷余额前先领一次。
     """
     try:
-        data = await _post("/api/welfare/daily-gift/claim", {}, token=token, timeout=timeout)
+        data = await _post("/api/welfare/daily-gift/claim", {}, token=token, timeout=timeout, client=client)
         return bool(data.get("data"))
     except WebSessionError as exc:
-        if exc.kind in ("refresh", "ban"):
-            raise  # 401/412 让上层续期重试；ban 让上层熔断——这两种都不能吞成「不知道」
+        if exc.kind in ("refresh", "ban", "rate_limit"):
+            raise  # 401/412 续期、ban 熔断、429 显式退避；不能吞成普通「不知道」
         return None  # 其他（业务码非 0 / 网络）：交给调用方按「不知道领没领」处理
 
 
 async def get_balance(
-    token: str, *, timeout: float = 30.0, claim_gift: bool = True, include_welfare: bool = False
+    token: str, *, timeout: float = 30.0, claim_gift: bool = True,
+    include_welfare: bool = False, client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """把站内余额整理成固定字段，给 store / UI 用。
 
@@ -426,19 +476,18 @@ async def get_balance(
     统一记状态，避免「刷了一下余额就把积分领了，徽标却还显示待领取」。
     """
     if claim_gift:
-        await claim_daily_gift(token, timeout=timeout)
-    info, pts = await asyncio.gather(
-        get_user_info(token, timeout=timeout), get_point_summary(token, timeout=timeout)
-    )
+        await claim_daily_gift(token, timeout=timeout, client=client)
+    info = await get_user_info(token, timeout=timeout, client=client)
+    pts = await get_point_summary(token, timeout=timeout, client=client)
     # 以下两个是「锦上添花」的字段，任何一个接口拉不到都不该让整个余额刷新失败
     try:
-        coins = await get_coin_gain_list(token, timeout=timeout)
+        coins = await get_coin_gain_list(token, timeout=timeout, client=client)
     except WebSessionError:
         coins = []
     welfare: dict[str, Any] = {}
     if include_welfare:
         try:
-            w = await _post("/api/welfare/summary", {}, token=token, timeout=timeout)
+            w = await _post("/api/welfare/summary", {}, token=token, timeout=timeout, client=client)
             welfare = w.get("data") if isinstance(w.get("data"), dict) else {}
         except WebSessionError:
             welfare = {}
@@ -481,9 +530,11 @@ async def get_balance(
     }
 
 
-async def get_api_keys(token: str, *, timeout: float = 30.0) -> dict[str, Any]:
+async def get_api_keys(
+    token: str, *, timeout: float = 30.0, client: httpx.AsyncClient | None = None
+) -> dict[str, Any]:
     """``/uc/apiKey/get``：normalApiKey / sharedApi（企业共享 key，回的是脱敏串）。"""
-    data = await _post("/uc/apiKey/get", {}, token=token, timeout=timeout)
+    data = await _post("/uc/apiKey/get", {}, token=token, timeout=timeout, client=client)
     return data.get("data") if isinstance(data.get("data"), dict) else {}
 
 
@@ -508,6 +559,7 @@ async def price_estimate(
     token: str,
     *,
     timeout: float = 30.0,
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """``/api/workflow/webapp-price-estimate``：**免费**，不扣任何东西。
 
@@ -521,6 +573,7 @@ async def price_estimate(
         token=token,
         timeout=timeout,
         extra_headers={"userId": str(claims.get("sub") or "")},
+        client=client,
     )
     return data.get("data") if isinstance(data.get("data"), dict) else {}
 
@@ -533,6 +586,7 @@ async def create_task(
     instance_type: str | None = None,
     use_personal_queue: bool = False,
     timeout: float = 60.0,
+    client: httpx.AsyncClient | None = None,
 ) -> dict[str, Any]:
     """``/task/webapp/create``：网页「生成」按钮打的那一发。返回 ``{taskId, taskStatus, promptTips}``。"""
     body: dict[str, Any] = {
@@ -543,7 +597,7 @@ async def create_task(
     }
     if instance_type:
         body["instanceType"] = instance_type
-    data = await _post("/task/webapp/create", body, token=token, timeout=timeout)
+    data = await _post("/task/webapp/create", body, token=token, timeout=timeout, client=client)
     inner = data.get("data") if isinstance(data.get("data"), dict) else {}
     task_id = str(inner.get("taskId") or "")
     if not task_id:
@@ -558,12 +612,13 @@ async def task_list(
     task_id: str | None = None,
     size: int = 20,
     timeout: float = 30.0,
+    client: httpx.AsyncClient | None = None,
 ) -> list[dict[str, Any]]:
     """``/task/list``：站内任务列表，用来轮询状态（``taskStatus``）。"""
     body: dict[str, Any] = {"size": size, "current": 1, "taskType": ["WEBAPP"]}
     if webapp_id:
         body["webappId"] = str(webapp_id)
-    data = await _post("/task/list", body, token=token, timeout=timeout)
+    data = await _post("/task/list", body, token=token, timeout=timeout, client=client)
     inner = data.get("data")
     recs = inner.get("records") if isinstance(inner, dict) else inner
     recs = recs if isinstance(recs, list) else []
@@ -579,6 +634,7 @@ async def output_history(
     task_id: str,
     size: int = 20,
     timeout: float = 30.0,
+    client: httpx.AsyncClient | None = None,
 ) -> list[dict[str, Any]]:
     """``/api/output/v2/history``：按 taskId 取产出文件（``fileUrl`` / ``outputType``）。"""
     data = await _post(
@@ -586,6 +642,7 @@ async def output_history(
         {"size": size, "current": 1, "taskType": ["WEBAPP"], "webappId": str(webapp_id)},
         token=token,
         timeout=timeout,
+        client=client,
     )
     inner = data.get("data")
     recs = inner.get("records") if isinstance(inner, dict) else inner
