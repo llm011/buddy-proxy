@@ -52,8 +52,13 @@ const clip = {{
 }};
 const more = {{ hidden: true, textContent: '' }};
 const filters = {{ innerHTML: '' }};
+// 「只看异常」的渲染目标（日期行右端旁槽，见 index.html 的 .toolbar-row）。
+// 桩里必须提供它，否则 renderLogFilters 会走 insertAdjacentHTML 降级分支，
+// 而本桩没有实现那个方法 → 全量折叠测试报 TypeError 假失败。
+const aside = {{ innerHTML: '' }};
 const document = {{
-  getElementById: id => (id === 'log-filters' ? filters : null),
+  getElementById: id => (id === 'log-filters' ? filters
+                        : (id === 'log-toolbar-aside' ? aside : null)),
   querySelector: sel => (sel.includes('.lf-clip') ? clip : (sel.includes('.lf-more') ? more : null)),
 }};
 globalThis.document = document;

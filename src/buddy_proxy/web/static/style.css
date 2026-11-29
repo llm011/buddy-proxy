@@ -73,18 +73,36 @@
   /* 日志页工具区：日期范围 + 筛选按钮贴在表格上方，形成「表头工具条」。
      日期以前在页面最顶部，中间隔着占比图和标题，改范围要往回找。 */
   .log-toolbar { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; }
+  /* 第一行：日期范围 + 右侧常显的「只看异常」。
+     用 flex 而不是让异常按钮独占一行——日期行右侧实测空着 528px，那个按钮
+     只占 92px，白空一行纯属浪费（用户 2026-11-29：「只看异常，为什么单独
+     一行」→「把这个按钮放到日期筛选的同一行后面」）。
+     .rangebar 原本 width 撑满且 flex-wrap:wrap，这里让它可收缩（flex:1
+     min-width:0），窄屏时它自己换行、按钮仍钉在右端。 */
+  .toolbar-row { display: flex; align-items: center; gap: 10px; }
+  .toolbar-row .range-slot { flex: 1 1 auto; min-width: 0; }
+  .toolbar-aside { flex: none; display: flex; align-items: center; gap: 8px; }
   /* 工具区里的日期条不再自带外框和底部间距：它现在坐在工具区里、紧贴筛选行，
      再画一圈卡片边框就成了「框中框」，和下面的筛选按钮视觉上分成两层。 */
   .log-toolbar .rangebar { margin-bottom: 0; border: none; background: transparent;
                            padding: 0; }
-  /* 「只看异常」独立成行、常显（不折进「更多筛选」）。它是唯一反向开关，
-     给个警示色：选中时用错误色而不是通用深色，一眼知道「现在看的是坏的那些」。 */
-  .lf-errbar { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
-  .log-filters .rb-btn.err-toggle { border-color: rgba(255,107,107,.45); }
-  .log-filters .rb-btn.err-toggle:hover { color: var(--err);
-                                          border-color: var(--err); }
-  .log-filters .rb-btn.err-toggle.active { color: #ffffff; background: var(--err);
-                                           border-color: var(--err); font-weight: 600; }
+  /* 「只看异常」：现在渲染在日期行的右侧旁槽（.toolbar-aside），与日期同排。
+     这里只保留按钮自身的警示色——它是唯一反向开关，选中用错误色而不是通用
+     深色，一眼知道「现在看的是坏的那些」。.lf-errbar 只在旁槽缺失时兜底用
+     （renderLogFilters 的降级路径），所以不再写 margin-bottom: 那一行本来
+     就不该存在。 */
+  .lf-errbar { display: flex; align-items: center; gap: 8px; }
+  /* 选择器**不能**再带 `.log-filters` 前缀：按钮已经搬到日期行右边的
+     .toolbar-aside 里，不在 .log-filters 内部了。带前缀的三条规则会全部
+     失配，选中态退化回 `.rb-btn.active` 的通用深黑（#111827）——警示语义
+     当场丢掉，而颜色「变黑」看着并不像坏掉，只是没那么扎眼，极易漏看。
+     2026-11-29 实测确认：移出后 ON 态 bg=rgb(17,24,39)，移回容器内才恢复
+     rgb(220,38,38)。所以这里用不带前缀的 `.err-toggle`，两个位置都覆盖到。 */
+  .rb-btn.err-toggle { border-color: rgba(255,107,107,.45); }
+  .rb-btn.err-toggle:hover { color: var(--err);
+                             border-color: var(--err); }
+  .rb-btn.err-toggle.active { color: #ffffff; background: var(--err);
+                              border-color: var(--err); font-weight: 600; }
   /* 折叠：默认只露一行（--lffold-max ≈ 一行按钮高），溢出裁掉并在底下给
      「更多筛选 ▾」；点开铺满自然高度。用高度裁剪而非「超出 N 个就藏」——
      同一批按钮在窄屏/长模型名下高度不同，按条数裁会裁错。 */

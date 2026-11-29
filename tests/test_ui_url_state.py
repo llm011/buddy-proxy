@@ -47,13 +47,19 @@ function element(id) {{
 globalThis.document = {{
   getElementById: element,
   // renderLogFilters 末尾的 syncLogFilterFold 要用 querySelector 找 .lf-clip /
-  // .lf-more。这里给个带 scrollHeight/classList 的桩，模拟「内容不超过一行」
-  // ——本文件的用例只关心 URL 状态，折叠行为由 test_log_filter_fold.py 覆盖。
+  // .lf-more；而筛选区的点击委托挂在 .log-toolbar（「只看异常」在日期行的
+  // 旁槽里，不在 #log-filters 内，见 app_state.js）。
+  // 按选择器返回不同桩，并让它们都能注册监听——否则 .log-toolbar 的
+  // addEventListener 会落到下面那个「只有属性、没有方法」的对象上。
   querySelector(sel) {{
-    return {{
+    const key = sel.includes('.lf-clip') ? 'clip'
+              : (sel.includes('.lf-more') ? 'more' : 'toolbar');
+    if (!elements.has('q:' + key)) elements.set('q:' + key, {{
       scrollHeight: 0, classList: {{ toggle() {{}}, contains() {{ return false; }} }},
       hidden: false, textContent: '',
-    }};
+      addEventListener(type, fn) {{ listeners.set(key + ':' + type, fn); }},
+    }});
+    return elements.get('q:' + key);
   }},
 }};
 globalThis.getComputedStyle = () => ({{ getPropertyValue: () => '22px' }});
@@ -86,7 +92,7 @@ const initial = {
   provider: [...LOG_FILTERS.provider].sort(),
   client: [...LOG_FILTERS.client],
 };
-listeners.get('log-filters:click')({
+listeners.get('toolbar:click')({
   target: { closest: () => ({ dataset: {kind: 'provider', val: 'alpha'} }) },
 });
 const afterFilter = new URL(location.href);
