@@ -34,6 +34,8 @@ uv sync
 buddy start                # 启动代理并打开管理页
 ```
 
+管理页文件上传需要的 `python-multipart` 已列入运行依赖。拉取依赖变更后，请先 `uv sync` 再重启（或使用 `buddy update`）；单独 `buddy restart` 不会安装缺少的包。
+
 尚未安装脚本时，在仓库目录内使用 `./buddy start`。登录上游用 `buddy login <provider>`；
 `buddy` 是仓库提供的 shell 脚本，不是 `uv sync` 自动安装的 Python 命令。
 
