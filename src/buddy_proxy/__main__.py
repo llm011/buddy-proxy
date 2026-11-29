@@ -276,6 +276,25 @@ def _install_copilot_model_warmup(provider) -> None:
     app.router.on_startup.append(_start)
 
 
+def _print_inkstone_login_guide() -> None:
+    """没有端砚登录态时打印可照做的步骤（不做自动登录，见 credentials 模块说明）。"""
+    from buddy_proxy.inkstone import credentials as ink_creds
+
+    print("")
+    print("  端砚不支持命令行登录（网页登录强制阿里云验证码，脚本无法通过）。")
+    print("  请在**书生·端砚桌面端**里登录，buddy 会自动读取它的登录态：")
+    print("")
+    print("    1. 打开「书生·端砚」客户端（macOS app）")
+    print("    2. 用邮箱+密码或手机号完成登录（要手动过验证码）")
+    print("    3. 回到终端执行：  ./buddy login inkstone   ← 检查凭据是否读到")
+    print("    4. 执行：          ./buddy restart")
+    print("")
+    print(f"  凭据目录: {ink_creds.credentials_dir()}")
+    print("  登录一次会生成一个 credential_<uuid>.bin；**每多登一个账号就多一个**，")
+    print("  buddy 会全部识别，额度卡自动按账号分组（多账号无需额外配置）。")
+    print("  token 有效期 14 天，过期后重复步骤 1-4 即可。")
+    print("")
+
 def _install_kiro_model_warmup(provider) -> None:
     """把 kiro 目录预热挂到应用启动。"""
     async def _start() -> None:
@@ -436,8 +455,11 @@ def main():
     parser.add_argument("--inkstone", action="store_true", default=os.getenv("INKSTONE_ENABLED", "") == "1",
                         help="启用 inkstone provider（书生·端砚桌面端的私有推理网关，"
                              "适配成 openai + anthropic 双协议、流式、工具调用）。凭据复用桌面端"
-                             "SSO 登录态（Electron safeStorage 加密，14 天有效），"
-                             "额度为 Token Plan 双窗口（5 小时 + 7 天）。显式走用 inkstone/<模型>")
+                             "SSO 登录态（Electron safeStorage 加密，14 天有效）。"
+                             "**登录只能在「书生·端砚」桌面端做**（网页登录强制验证码，命令行登不了），"
+                             "登录后运行 ./buddy login inkstone 检查凭据；每多登一个账号自动多一个，"
+                             "额度卡按账号分组。额度为 Token Plan 双窗口（5 小时 + 7 天）。"
+                             "显式走用 inkstone/<模型>")
     parser.add_argument("--kiro", action="store_true", default=os.getenv("KIRO_ENABLED", "") == "1",
                         help="启用 kiro provider（AWS CodeWhisperer / Kiro IDE 直连，"
                              "openai + anthropic 双协议、多账号、额度可查）。"
@@ -807,8 +829,15 @@ def main():
         _ih = inkstone.health()
         logger.info("Inkstone provider enabled (%s / %s 个模型)",
                     _ih.get("base_url"), _ih.get("models"))
-        print(f"[Inkstone] Enabled ({_ih.get('models')} 个模型; "
-              f"账号 {_ih.get('account') or '未登录'})")
+        if _ih.get("account"):
+            print(f"[Inkstone] Enabled ({_ih.get('models')} 个模型; "
+                  f"账号 {_ih.get('account')})")
+        else:
+            # 通道注册了但没登录态：**必须把怎么做说清楚**。
+            # 端砚没有命令行登录（网页登录强制阿里云验证码，脚本过不去），
+            # 用户唯一的路是在桌面端里登。只打「未登录」等于把人扔在原地。
+            print("[Inkstone] Enabled 但**没有登录态**，通道暂时不可用。")
+            _print_inkstone_login_guide()
     else:
         print("[Inkstone] Disabled (pass --inkstone or INKSTONE_ENABLED=1 to enable)")
 

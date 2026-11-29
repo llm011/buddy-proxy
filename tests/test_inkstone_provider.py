@@ -1145,3 +1145,67 @@ def test_login_inkstone_explains_when_no_account(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert rc == 1
     assert "未找到端砚登录态" in out
+
+
+# ---------------------------------------------------------------------------
+# 登录提示（用户不知道怎么登录 → 提示必须写全）
+# ---------------------------------------------------------------------------
+
+
+def test_missing_credential_message_explains_how_to_login():
+    """没登录时的报错要能照着做，不能只说「请先登录」。
+
+    端砚**没有命令行登录**（网页登录强制阿里云验证码），用户唯一的路径是桌面端。
+    早先的文案就一句「请先启动书生·端砚并完成登录」——没说是哪个 app、登完怎么
+    确认、多账号怎么加。
+    """
+    from buddy_proxy.inkstone.credentials import _LOGIN_GUIDE
+
+    assert "书生·端砚桌面端" in _LOGIN_GUIDE
+    # 必须给出可执行的两步：检查凭据 + 重启
+    assert "./buddy login inkstone" in _LOGIN_GUIDE
+    assert "./buddy restart" in _LOGIN_GUIDE
+    # 多账号怎么加
+    assert "每多登一个账号就多一个" in _LOGIN_GUIDE
+    # 说明为什么不能命令行登，否则用户会以为是自己没找对命令
+    assert "验证码" in _LOGIN_GUIDE
+
+
+def test_expired_message_reuses_same_steps():
+    """过期和没登录**用户要做的事相同**，步骤必须同一份（否则两处会分叉）。"""
+    from buddy_proxy.inkstone.credentials import _LOGIN_GUIDE, _STEPS
+
+    assert _STEPS in _LOGIN_GUIDE
+    assert "14 天" in _STEPS
+
+
+def test_settings_hint_points_at_desktop_app():
+    """设置页的 hint 也要指向桌面端，不能只说「完成登录」。"""
+    from buddy_proxy.core.settings import PROVIDER_ENABLE_HINTS
+
+    hint = PROVIDER_ENABLE_HINTS["inkstone"]
+    assert "桌面端" in hint
+    assert "buddy login inkstone" in hint
+
+
+def test_buddy_help_documents_login_constraint(capsys=None):
+    """``--inkstone`` 的 help 要说明登录只能在桌面端做。"""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    out = subprocess.run(
+        [sys.executable, "-m", "buddy_proxy", "--help"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        env={"PYTHONPATH": str(root / "src"), "PATH": "/usr/bin:/bin"},
+        timeout=120,
+    ).stdout
+    # 用法行（``[--inkstone]``）里也会出现这串，要定位到**选项说明**那一处
+    idx = out.find("--inkstone            启用")
+    assert idx >= 0, "help 里没找到 --inkstone 的选项说明"
+    seg = out[idx:idx + 900]
+    assert "桌面端" in seg
+    assert "buddy login inkstone" in seg

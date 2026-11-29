@@ -64,9 +64,79 @@ plain = AES-128-CBC(key, iv=b" " * 16).decrypt(blob[3:])
 `token` 是 JWT（`iss=OpenXLab`，`rol=ROLE_REGISTER`，`jti` 就是 `ssoUid`），
 **有效期 14 天**（`exp - iat == 1209600`）。
 
-**为什么不自动登录**：SSO 是微信扫码/手机号，要复刻 OpenXLab OAuth + 客户端
-签名，而 token 14 天才续一次。重开端砚一次的成本远低于维护登录链路，且授权本
-就该发生在官方客户端里（与 Loomy 通道同口径）。
+**为什么不自动登录**：见下一节——网页登录强制验证码，脚本过不去。
+
+## 3.1 怎么登录（用户操作）
+
+**端砚没有命令行登录。`buddy login inkstone` 不是登录，是体检**（读桌面端已登录
+的凭据、校验网关、打印余量）。真正登录只能在桌面端做：
+
+1. 打开「书生·端砚」客户端（macOS app）
+2. 用邮箱+密码或手机号登录，**手动过阿里云验证码**
+3. `./buddy login inkstone` —— 确认凭据读到了、网关通、额度查得到
+4. `./buddy restart`
+
+第一次登录会生成 `credential_<uuid>.bin`。
+
+### 加账号（多账号）
+
+**再登录一次就多一个账号**，不需要任何配置：
+
+1. 在端砚客户端里退出当前账号
+2. 登录另一个账号（同样要手动过验证码）
+3. `./buddy restart`
+
+`credentials/` 目录下每个 `credential_<uuid>.bin` 都是一个账号，buddy 全部识别。
+额度卡会自动变成分组面板：
+
+```
+Inkstone #1 · 账号甲
+  TokenPlan 积分  剩 9973 / 10000   [5 小时窗]
+  TokenPlan 积分  剩 49972 / 50000  [周额度]
+Inkstone #2 · 账号乙
+  ...
+```
+
+单账号时不加 `Inkstone #N` 前缀——只挂一个号顶个编号是噪音。
+
+⚠ 换号时**不要删旧文件**：删了那个账号就从 buddy 里消失了。
+
+### token 过期
+
+有效期 14 天（`exp - iat == 1209600`）。过期后 `./buddy login inkstone` 会明确
+报「登录态已过期」，按上面步骤 1-4 重来一遍即可。
+
+坏掉的账号会被 `load_sessions()` **跳过而不是报错**：一个号过期不该让整个通道
+消失，其余账号照常可用。
+
+## 3.2 为什么不能脚本登录（挖到底的结论）
+
+登录链路是：
+
+```
+GET  https://sso.openxlab.org.cn/gw/uaa-be/api/v1/cipher/getPubKey
+     body {"type":"login","from":"browser"}          → RSA 公钥（SPKI base64）
+POST https://sso.openxlab.org.cn/gw/uaa-be/api/v1/login/byAccount
+     body {"account":..., "password": RSA(pubkey, account + "||" + password + 时间戳),
+           "marketing": false}
+     headers: captchaVerifyParam / sceneId / prefix
+```
+
+密码是 **RSA PKCS#1 v1.5** 加密的（项目里没有 `cryptography`/`rsa`/`pycryptodome`
+任何一个依赖，得自己解 DER + 做填充，`pow(m, e, n)` 就够）。这一步是能做的。
+
+**卡死在验证码**：`captchaVerifyParam` / `sceneId` / `prefix` 三个 header 由阿里云
+验证码 SDK 在浏览器里生成，缺了它们接口一律回：
+
+```json
+{"msgCode":"A0101","msg":"request parameter validation error"}
+```
+
+关键证据：**用错误密码试探返回同一个 `A0101`**——说明参数校验在验证码那步就拦住
+了，连密码对不对都还没轮到判断。所以这不是「密码加密方式没试对」，是硬性拦截。
+
+结论：授权只能发生在官方客户端里（与 Loomy 通道同口径）。要程序化地加很多账号，
+唯一合规做法是用浏览器自动化打开真实登录页、由人手动过验证码、再抓回 JWT 落盘。
 
 ## 4. 模型目录（12 个，实测）
 
@@ -201,31 +271,71 @@ GET {billing}/credits/balance
 这两个时间是 `reset_ts`（周期回满），**不是** `expire_ts`（权益作废）。混用会
 让到期横幅误报「5 小时后到期」。
 
-## 7. 没有签到
+## 7. 没有每日签到，但有月度发放卡
 
-端砚的免费额度是**月度自动发放**，没有点击签到：
+端砚**没有每日点击签到**。免费额度是**月度自动发放**（实测每月自动进 10000
+积分）：
 
 ```
-POST {billing}/users/free-grant   -> {"next_action":"none","has_received":true,
-                                      "pkg_id":"pkg_free_monthly_base",
-                                      "received_at":"2026-11-29 02:36:34"}
+GET  {billing}/users/free-grant-status -> {"has_received":true,
+        "pkg_id":"pkg_free_monthly_base","received_at":"2026-11-29 02:36:34"}
+POST {billing}/users/free-grant        -> 同上，但这是**真领取动作**
 ```
 
-所以 `supports_checkin = False`，签到卡不渲染（与 traepat 同口径）。
+早先这里写的是 `supports_checkin = False`（整个通道从签到页消失），后来发现
+「这个月的免费包到了没」仍是用户关心的，于是按签到的形状上报：
 
-## 8. 实现取舍
+- `supports_checkin = True`
+- `done_today` = 本月是否已到账，`period: "monthly"`
+- 查询用 **GET** `free-grant-status`。**不要**用 POST `free-grant` —— 后者是真领取
+  动作，签到页每 30 秒轮询一次状态时不该触发它。
+
+## 8. 积分流水（明细）
+
+```
+GET {billing}/credits/transactions?start_date=YYYY-MM-DD&end_date=...&income_expense_type=all&page=1&page_size=30
+```
+
+⚠ **`start_date` / `end_date` 都必填，缺一个回 400 而不是 404**：
+
+```json
+{"msg":"field \"start_date\" is not set"}
+```
+
+这个坑值得记：按路径猜一圈（`/credits/records`、`/credits/usage`、
+`/credits/ledger`、`/credits/history` … 全 404）后很容易得出「端砚没有流水接口」
+的结论——而真正的接口存在，只是不带参数时报的是 400。**404 和 400 要分开看。**
+
+返回每笔：
+
+```json
+{"occurred_at":"2026-11-29","income_expense_type":"consume",
+ "income_expense_type_name":"消费","consume_channel_name":"对话消费",
+ "credit_delta":"-0.217","model":"glm-5.3-3rd",
+ "remark":"TokenPlan模型调用-GLM-5.3-3rd","request_count":4}
+```
+
+`credit_delta` 是**带符号字符串**（消费为负）。`request_count` 很关键：一笔可能是
+**按天汇总**（实测 `request_count=23` 配 `credit_delta=-0.023`），所以「一笔 = 一次
+调用」只在 `request_count <= 1` 时成立，不能拿笔均消耗当单次单价。
+
+**单次请求的实时积分拿不到**：抓过原始 SSE，事件只有
+`message_start` / `thinking_delta` / `content_delta` / `usage{input_tokens,
+output_tokens}` / `message_end`，没有任何计费字段。
+
+## 9. 实现取舍
 
 | 决策 | 原因 |
 |---|---|
 | 只支持 macOS 解密 | 端砚只发了 macOS 版；Linux 是 libsecret、Windows 是 DPAPI，各一套算法，现在做没有意义 |
-| 不做自动登录 | 见第 3 节，14 天续一次，重开客户端更划算 |
+| 不做自动登录 | 见 3.2：网页登录强制阿里云验证码，脚本必然被 `A0101` 拦下 |
 | 非流式内部走流式 | 上游 406 拒绝 json Accept，没有别的路 |
 | `canonical_id` 当别名 | `sage-s2.1-flash` 和 `书生-S2.1-Flash` 是同一个模型的两个名字，两种写法都该能用 |
 | 图片块直接丢弃 | 端砚 content 块**不支持** image（各种字段名都 422），且 12 个模型全是 `supports_attachments=false` |
 | 不设 `sum_items` | 5h/7d 是并存约束，不是相加关系 |
 | 时钟按 +08:00 | 上游给的是无时区北京时间 |
 
-## 9. 验证方式
+## 10. 验证方式
 
 ```bash
 # 1. 登录态 + 目录 + 额度
@@ -257,4 +367,27 @@ curl -s localhost:8792/v1/chat/completions -d '{"model":"inkstone/GLM-5.3",
 实测 2026-11-29 全部通过：非流式（system 生效）、流式（含 usage + `[DONE]`）、
 Anthropic（`message_start` → `content_block_*` → `message_delta` → `message_stop`）、
 工具调用（`finish_reason=tool_calls`）、额度卡（5h/7d 双窗口）、`buddy login
-inkstone` 四行输出。
+inkstone` 列出账号、积分明细（`credits/transactions`）。
+
+## 11. 排障
+
+| 现象 | 原因 | 怎么办 |
+|---|---|---|
+| `[Inkstone] Enabled 但**没有登录态**` | `credentials/` 下没有可用文件 | 按 3.1 在桌面端登录 |
+| 「登录态已过期」 | token 14 天到期 | 按 3.1 重登一次（重复步骤即可） |
+| 「取不到 safeStorage 口令」 | 钥匙串条目 `书生·端砚 Safe Storage` 缺失/被拒 | 在端砚里重新登录一次会重建它；或在系统弹窗里允许 `security` 访问 |
+| 「登录态解密失败」 | 口令轮换了 | 同上，重登重建钥匙串条目 |
+| 额度卡只有 1 个号 | 只登了 1 个号，或旧文件被删 | 换号登一次；**别删** `credential_*.bin` |
+| 某账号显示「额度查询失败」 | 该号 token 过期 | 其余账号照常可用；重登该号即可 |
+| `messages` 回 422 | 请求体不是严格 schema | 见第 5 节：`thinking` 是对象、`system` 是字符串数组 |
+| 回 406 `SSE_ACCEPT_REQUIRED` | 用 json Accept 打推理 | 上游只支持 SSE，见 5 节「只支持流式」 |
+
+调试用两个环境变量：
+
+```bash
+# 指向别的用户数据目录（比如多份端砚配置并存时）
+export INKSTONE_USER_DATA_DIR=/path/to/inkstone-desktop
+
+# 直接给明文凭据 JSON（排查解密问题时绕过 safeStorage）
+export INKSTONE_CREDENTIAL_JSON='{"credential":{"token":"...","user":{"ssoUid":"1"}}}'
+```

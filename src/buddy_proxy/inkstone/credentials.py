@@ -96,6 +96,28 @@ class AuthError(Exception):
     """登录态缺失 / 失效。消息直接给用户看，要可操作。"""
 
 
+#: 没有登录态时的完整指引。
+#:
+#: 端砚**没有命令行登录**：网页登录接口强制阿里云验证码
+#: （``captchaVerifyParam`` / ``sceneId`` / ``prefix`` 三个 header 由浏览器 SDK
+#: 生成），脚本拿不到，所以只能人肉在桌面端登。既然自动化不了，提示就必须把
+#: 「在哪登、登完怎么确认」写全——只说「请先登录」等于把用户扔在原地。
+_STEPS = """\
+端砚不支持命令行登录（网页登录强制阿里云验证码，脚本无法通过），
+请在**书生·端砚桌面端**里登录，buddy 会自动读取它的登录态：
+
+  1. 打开「书生·端砚」客户端（macOS app）
+  2. 用邮箱+密码或手机号完成登录（要手动过验证码）
+  3. 执行 ./buddy login inkstone   检查凭据是否读到
+  4. 执行 ./buddy restart
+
+登录一次会生成一个 credential_<uuid>.bin；每多登一个账号就多一个，
+buddy 会全部识别，额度卡自动按账号分组（多账号无需额外配置）。
+token 有效期 14 天，过期后重复步骤 1-4 即可。"""
+
+_LOGIN_GUIDE = "未找到端砚登录态，inkstone 通道暂时不可用。\n\n" + _STEPS
+
+
 @dataclass(frozen=True)
 class InkstoneSession:
     """一份解析好的登录态。"""
@@ -250,10 +272,7 @@ def load_session() -> InkstoneSession:
     else:
         path = credential_file()
         if path is None:
-            raise AuthError(
-                f"未找到端砚登录态（{credentials_dir()}）。"
-                "请先启动书生·端砚并完成登录，再重启 buddy。"
-            )
+            raise AuthError(_LOGIN_GUIDE)
 
     if plain is None:
         try:
@@ -326,9 +345,9 @@ def _session_from_plain(plain: bytes, path: Path) -> InkstoneSession:
         expires_at_ms=expires_at_ms,
     )
     if session.expired:
-        raise AuthError(
-            "端砚登录态已过期。请在端砚里重新登录（token 有效期 14 天），再重启 buddy。"
-        )
+        # 过期是最常见的失败（有效期只有 14 天）。这里给和「没登录」同一套步骤，
+        # 因为**用户要做的事完全相同**——只是原因不同，先说清原因再说步骤。
+        raise AuthError("端砚登录态已过期（token 有效期 14 天）。\n\n" + _STEPS)
     return session
 
 
