@@ -1193,7 +1193,7 @@ button.primary:hover {
 }
 [data-theme="light"] .expiring-banner *,
 [data-theme="light"] .warn-banner *,
-[data-theme="light"] .expirybar,
+[data-theme="light"] .expirybar *,
 [data-theme="light"] .expirybar .eb-count b,
 [data-theme="light"] .expirybar summary {
   color: #92400e;
@@ -1208,6 +1208,14 @@ button.primary:hover {
 [data-theme="light"] .expirybar.expired summary {
   color: #991b1b;
 }
+/* 徽标/紧急标签在暗色横幅上自带 #ffd0d0 粉字——特异性 .expirybar .eb-badge.low
+   比 .expirybar * 一层后代高，上面的亮色覆盖压不过它，亮色下就成了
+   「粉字 + 浅粉底」对比度 ~1:1。这里按档位整体换深字浅底。 */
+[data-theme="light"] .expirybar .eb-badge,
+[data-theme="light"] .expirybar .eb-urgent {
+  background: rgba(153, 27, 27, .12); color: #991b1b;
+}
+[data-theme="light"] .expirybar .eb-days.over { color: #b91c1c; }
 .chart-card:hover, .card:hover, .order-card:hover, .pat-pkg:hover {
   border-color: rgba(255, 255, 255, 0.28);
 }
