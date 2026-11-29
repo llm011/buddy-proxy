@@ -92,6 +92,12 @@ const LOG_FILTERS = {
   account: new Set((INITIAL_URL_PARAMS.get('account') || '').split(',').filter(Boolean)),
 };
 
+// 「只看异常」开关。与上面四组白名单**不是同一类**：白名单是「从这些值里选」，
+// 这是个布尔谓词，所以单独一个变量、单独渲染成一行，不进 LOG_FILTERS。
+// 判据在后端（core.metrics.is_error：status>=400 或 error 非空），前端只传参
+// ——在前端按 status 自己筛会漏掉「网关把上游异常折成 200+error」那类。
+let LOG_ONLY_ERROR = INITIAL_URL_PARAMS.get('only_error') === '1';
+
 // 日期范围与请求日志筛选写进 query，刷新/复制链接后仍能恢复当前视图。
 // 保留其它 query 参数和 hash（tab 仍由现有 hash 机制管理）。
 function syncUrlFromState() {
@@ -107,6 +113,9 @@ function syncUrlFromState() {
     if (LOG_FILTERS[key].size)
       url.searchParams.set(key, [...LOG_FILTERS[key]].sort().join(','));
   }
+  // 只写 '1'，不写 '0'：默认态不该在 URL 里留一条无意义参数
+  url.searchParams.delete('only_error');
+  if (LOG_ONLY_ERROR) url.searchParams.set('only_error', '1');
   history.replaceState(null, '', url.pathname + url.search + url.hash);
 }
 
@@ -132,7 +141,16 @@ function renderLogFilters() {
   // 内容放进 .lf-main，外面包一层 .lf-clip（限高）与展开按钮。折叠与否由
   // syncLogFilterFold 按**实际高度**判定——模型多寡决定要不要按钮，不能按
   // 条数硬算（窄屏 / 长模型名都会让同一批按钮高低不同）。
+  //
+  // 「只看异常」刻意放在 .lf-clip **外面**（与折叠按钮同一层）：它是最常用的
+  // 一个开关，被折进「更多筛选」里等于没有——用户点了异常还得再展开一次。
+  // 同时它是唯一「反向」的控件（其余都是白名单多选），独立成行不会和它们混。
+  const errBtn =
+    `<button type="button" class="rb-btn err-toggle${LOG_ONLY_ERROR ? ' active' : ''}"` +
+    ` data-only-error="1" title="只显示失败请求：上游返回 4xx/5xx，或网关把上游异常折成 200 但 error 字段非空">` +
+    `⚠ 只看异常</button>`;
   el.innerHTML =
+    `<div class="lf-errbar">${errBtn}</div>` +
     `<div class="lf-clip${LOG_FILTERS_OPEN ? ' open' : ''}" data-lffold="log">` +
       `<div class="lf-main">` +
         row('通道', provs.map(p => btn('provider', p,
@@ -170,8 +188,23 @@ function toggleLogFilterFold() {
 }
 document.getElementById('log-filters').addEventListener('click', ev => {
   const b = ev.target.closest('.rb-btn'); if (!b) return;
+  // 「只看异常」复用 .rb-btn 的样式，所以它也会命中上面这行。**按 dataset
+  // 分支而不是再调一次 closest('[data-only-error]')**：后者在查到普通筛选
+  // 按钮时也要多走一次选择器匹配，而且一旦 closest 的实现/桩不理会选择器
+  // （测试里常见），普通筛选会被误当成异常开关，表现为「点通道没反应」。
+  if (b.dataset.onlyError) {
+    LOG_ONLY_ERROR = !LOG_ONLY_ERROR;
+    syncUrlFromState();
+    RECENT_PAGE = 1;
+    renderLogFilters();
+    renderRecent();
+    return;
+  }
   const kind = b.dataset.kind;
   const set = LOG_FILTERS[kind];
+  // 认不出 kind 就别动状态：多选组不存在时往下走会 `set.has` 抛 TypeError，
+  // 整块筛选区从此点不动。
+  if (!set) return;
   const v = b.dataset.val;
   if (set.has(v)) set.delete(v); else set.add(v);
   if (kind === 'provider' && !LOG_FILTERS.provider.size) {

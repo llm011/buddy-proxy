@@ -79,9 +79,16 @@ function renderLatency() {
       `<span class="legend-item${filt === n ? ' active' : ''}" data-model="${esc(n)}" title="只显示 ${esc(n)}">
          <i style="background:${mcolor.get(n)}"></i>${esc(n)}</span>`));
   document.getElementById('legend-latency').innerHTML = items.join('');
-  document.getElementById('latency-sub').textContent = filt
-    ? `仅 ${filt} · ${rangeLabel()} 平均耗时`
-    : `${rangeLabel()} · 各通道下模型并列对比（点下方图例可只看某模型）`;
+  // 副标题 = 「这张图回答什么」+ 当前范围/过滤态。
+  // 两段都要留：只写说明会让人看不出当前是哪天的数据，只写范围又回到原来那种
+  // 只有标题没有解释的状态（用户 2026-11-29：「图也有混乱，想想我需要看什么」）。
+  const subEl = document.getElementById('latency-sub');
+  if (subEl) {
+    const what = '同一个模型在不同通道上快慢差多少';
+    subEl.textContent = filt
+      ? `${what} · 仅 ${filt} · ${rangeLabel()}`
+      : `${what} · ${rangeLabel()}（点下方图例可只看某模型）`;
+  }
 }
 // 图例点选：点某模型只看它；再点一次或点「全部」回到并列视图
  document.getElementById('legend-latency').addEventListener('click', e => {

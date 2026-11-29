@@ -68,10 +68,21 @@ function renderDaily() {
          <i style="background:${pcolor(p)}"></i>${esc(p)}</span>`));
   document.getElementById('legend-daily').innerHTML = items.join('');
 
-  // 副标题随过滤态更新
-  document.getElementById('trend-sub').textContent = filt
-    ? `${rangeLabel()} · 仅 ${filt}`
-    : `${rangeLabel()} · 按通道堆叠（点下方图例可只看某通道）`;
+  // 副标题随过滤态更新。写的是总览页「流量」区的说明文字（traffic-sub）：
+// 原来这里指向 #trend-sub——那是旧结构里「请求趋势」标题的副标题，2026-11-29
+// 总览页分区时那个 h2 被并入「流量」区，id 也随之改掉。留着旧 id 会让
+// `renderDaily()` 在最后一行抛 TypeError，而它后面的 renderModelBars /
+// renderLatency / 积分两张图全在同一个 if 分支里——一次异常把**四张图**
+// 一起打断，页面表现为「只有请求趋势有图，其余全空」，比删错元素难查得多。
+  // 所以这里除了改 id，还要容错：副标题是装饰，不该有能力搞掉整页图表。
+  const subEl = document.getElementById('traffic-sub');
+  if (subEl) {
+    // 说明句 + 当前范围两段都留（理由同 chart_latency.js 的 latency-sub）
+    const what = '请求量随时间的变化，以及花在哪些模型上';
+    subEl.textContent = filt
+      ? `${what} · 仅 ${filt} · ${rangeLabel()}`
+      : `${what} · ${rangeLabel()}（点图例可只看某通道）`;
+  }
 }
 // 图例点选：选中某通道只展示其消耗；再点一次或点「全部」回到堆叠视图
 document.getElementById('legend-daily').addEventListener('click', e => {

@@ -277,8 +277,6 @@ function recentPages(cur, total) {
 async function renderRecent() {
   // 日志页不可见时直接跳过：翻页/筛选/范围变化都可能调到这里，别在其它页签白跑。
   if (currentTab() !== 'log') return;
-  // 头部饼图与本表同源同范围，一起刷新（它读内存计数表，不扫磁盘，开销可忽略）
-  loadModelMix();
   const el = document.getElementById('recent');
   const pager = document.getElementById('recent-pager');
   document.getElementById('recent-sub').textContent =
@@ -293,6 +291,9 @@ async function renderRecent() {
     qs += `&client=${encodeURIComponent([...LOG_FILTERS.client].join(','))}`;
   if (LOG_FILTERS.account.size)
     qs += `&account=${encodeURIComponent([...LOG_FILTERS.account].join(','))}`;
+  // 「只看异常」是服务端过滤（判据见 core.metrics.is_error），不是前端对当前页
+  // 做筛选——那样只会在 20 条里挑出几条，总数和翻页全错。
+  if (LOG_ONLY_ERROR) qs += '&only_error=true';
 
   // 同一查询已渲染过 → 直接跳过。首屏/切页签/轮询会多次 render(),
   // 该接口要全量扫归档，重复请求代价最高。
@@ -326,9 +327,15 @@ async function renderRecent() {
   RANGE_ACCOUNTS = LOG_FILTERS.provider.size ? (resp.accounts || []) : [];
   renderLogFilters();
   if (!rows.length) {
-    const filtered = LOG_FILTERS.provider.size || LOG_FILTERS.model.size || LOG_FILTERS.client.size || LOG_FILTERS.account.size;
-    el.innerHTML = `<tr><td colspan="9" class="empty">${
-      filtered ? '当前筛选条件下没有请求记录' : (total ? '所选范围内没有请求记录' : '还没有请求记录')}</td></tr>`;
+    // only_error 也算「有筛选」：否则只看异常且结果为空时，会显示
+    // 「还没有请求记录」——那句话在用户明明开了异常筛选时是错的。
+    const filtered = LOG_FILTERS.provider.size || LOG_FILTERS.model.size
+      || LOG_FILTERS.client.size || LOG_FILTERS.account.size || LOG_ONLY_ERROR;
+    const empty = LOG_ONLY_ERROR && rows.length === 0 && !LOG_FILTERS.provider.size
+      && !LOG_FILTERS.model.size && !LOG_FILTERS.client.size && !LOG_FILTERS.account.size
+      ? '所选范围内没有异常请求 🎉'
+      : (filtered ? '当前筛选条件下没有请求记录' : (total ? '所选范围内没有请求记录' : '还没有请求记录'));
+    el.innerHTML = `<tr><td colspan="9" class="empty">${empty}</td></tr>`;
     pager.innerHTML = '';
     return;
   }

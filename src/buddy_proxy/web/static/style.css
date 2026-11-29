@@ -70,6 +70,21 @@
   /* 请求日志快速筛选（通道/模型/客户端，复用 .rb-btn 按钮态）。
      三组各占一行：组间靠纵向间距分行，组名做成小徽章与按钮区分 */
   .log-filters { display: flex; flex-direction: column; gap: 7px; margin: 2px 0 10px; }
+  /* 日志页工具区：日期范围 + 筛选按钮贴在表格上方，形成「表头工具条」。
+     日期以前在页面最顶部，中间隔着占比图和标题，改范围要往回找。 */
+  .log-toolbar { display: flex; flex-direction: column; gap: 8px; margin: 0 0 10px; }
+  /* 工具区里的日期条不再自带外框和底部间距：它现在坐在工具区里、紧贴筛选行，
+     再画一圈卡片边框就成了「框中框」，和下面的筛选按钮视觉上分成两层。 */
+  .log-toolbar .rangebar { margin-bottom: 0; border: none; background: transparent;
+                           padding: 0; }
+  /* 「只看异常」独立成行、常显（不折进「更多筛选」）。它是唯一反向开关，
+     给个警示色：选中时用错误色而不是通用深色，一眼知道「现在看的是坏的那些」。 */
+  .lf-errbar { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
+  .log-filters .rb-btn.err-toggle { border-color: rgba(255,107,107,.45); }
+  .log-filters .rb-btn.err-toggle:hover { color: var(--err);
+                                          border-color: var(--err); }
+  .log-filters .rb-btn.err-toggle.active { color: #ffffff; background: var(--err);
+                                           border-color: var(--err); font-weight: 600; }
   /* 折叠：默认只露一行（--lffold-max ≈ 一行按钮高），溢出裁掉并在底下给
      「更多筛选 ▾」；点开铺满自然高度。用高度裁剪而非「超出 N 个就藏」——
      同一批按钮在窄屏/长模型名下高度不同，按条数裁会裁错。 */
@@ -277,6 +292,15 @@
                    vertical-align: 2px; }
   h2 { font-size: 14.5px; margin: 26px 0 10px; color: var(--text); }
   h2 .sub { color: var(--muted); font-size: 12px; font-weight: 400; margin-left: 8px; }
+  /* 总览页分区：流量 / 积分 / 耗时三块。每块自带 h2 + 一组图，块间用一条
+     细分隔线断开。之前六张图平铺、只有 h2 没有分组，读起来像一堆并列的盒子，
+     看不出哪几张在回答同一个问题（用户 2026-11-29：「感觉有点乱」）。 */
+  .ov-sec { padding-top: 2px; }
+  .ov-sec + .ov-sec { margin-top: 6px; border-top: 1px solid var(--line);
+                      padding-top: 18px; }
+  /* 分区里的第一张图紧跟自己的 h2，别再用 h2 的默认上边距把块撑开 */
+  .ov-sec h2 { margin-top: 0; }
+  .ov-sec + .ov-sec h2 { margin-top: 0; }
   .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   /* 额度页侧边导航：fixed 在视口左侧（贴 wrap 内容区左缘），不随页面滚动。
      高亮态由 JS 侧 IntersectionObserver 驱动（renderBenefitsNav）。
@@ -876,6 +900,10 @@
      同一套颜色，hover 互相对应（扇区变亮并发光，其余扇区降不透明度）。 */
   .mix-card { background: var(--card); border: 1px solid var(--line);
               border-radius: 12px; padding: 14px 16px; margin-bottom: 16px; }
+  /* 总览页「流量」区里，占比图紧跟在模型 Top10 那张 grid2 下面：给一点上间距
+     把它和上面两张图分开，否则三张图贴在一起又变成「一堆盒子」。 */
+  .ov-sec > .grid2 + .mix-card { margin-top: 12px; }
+  .ov-sec > .mix-card:last-child { margin-bottom: 0; }
   /* 只有一个模型时整张卡收起（JS 设 hidden）。显式写规则而不是只靠 UA 默认：
      .mix-body 等后代都有 display，一旦以后谁给 .mix-card 加了 display 值，
      UA 的 [hidden]{display:none} 会被覆盖、卡片又冒出来。 */

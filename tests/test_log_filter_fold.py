@@ -63,6 +63,10 @@ let RANGE_CLIENTS = [];
 const pcolor = () => '#000';
 const esc = s => String(s);
 const LOG_FILTERS = {{ provider: new Set(), model: new Set(), client: new Set() }};
+// renderLogFilters 会渲染「只看异常」开关（2026-11-29 新增），它读这个模块级
+// 布尔。折叠切片不包含它的声明（切片从 LOG_FILTERS_OPEN 起），所以桩里补一个
+// ——少这行整个脚本 ReferenceError，所有折叠测试都会假失败。
+let LOG_ONLY_ERROR = false;
 
 {m.group(0)}
 

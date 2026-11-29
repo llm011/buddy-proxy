@@ -16,8 +16,15 @@ from typing import Any, Optional
 from .metrics_protocol import (
     _TAIL_BYTES, ACCOUNT_META, KEEP_DAYS, MAX_RECENT, RECENT_LATENCY_N,
     SSEErrorExtractor, SSEUsageExtractor, _credit_field, _date_str,
-    log_matches, normalize_usage,
+    is_error, log_matches, normalize_usage,
 )
+
+#: 本模块内沿用的短名（历史调用点很多，不必全部改名）。
+#:
+#: 直接绑协议层那个函数对象，**不要再包一层**
+#: ``def is_error(): return _is_error(rec)``——那样 ``_is_error`` 会解析回
+#: 包装函数自己，成为无限递归。
+_is_error = is_error
 
 #: 前缀复用率的上限。理论上「上一轮的 prompt 全部命中」是 1.0，但上游的
 #: token 计数有 ±几十的抖动（分块边界、tokenizer 版本），实测会略超 1.0；
@@ -105,26 +112,6 @@ def _sum_credits(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "estimated": round(estimated, 4),
         "total": round(actual + estimated, 4),
     }
-
-
-def is_error(rec: dict[str, Any]) -> bool:
-    """一条记录算不算失败。
-
-    日志里 ``status`` 缺失时视为成功（老记录没这字段），``error`` 字段有值
-    就算失败——网关会把上游异常折成 200+error，只看状态码会漏掉这类。
-
-    公开名供 ``cli.logs`` 的 ``-f`` 复用：统计里的「错误 N」和实时流里标红的行
-    必须是同一批，口径抄一份迟早漂移。
-    """
-    try:
-        code = int(rec.get("status") if rec.get("status") is not None else 200)
-    except (TypeError, ValueError):
-        code = 200
-    return code >= 400 or bool(rec.get("error"))
-
-
-#: 本模块内沿用的短名（历史调用点很多，不必全部改名）。
-_is_error = is_error
 
 
 class MetricsCollector:
@@ -572,12 +559,14 @@ class MetricsCollector:
         models: Optional[list[str]] = None,
         clients: Optional[list[str]] = None,
         accounts: Optional[list[str]] = None,
+        only_error: bool = False,
     ) -> dict[str, Any]:
         """按日期范围（YYYY-MM-DD，含端点）分页读日志文件，按 ts 倒序返回。
 
         数据源：当前 metrics.jsonl + 落在 [start, end] 的按天归档文件。未落盘
         （log_path=None）时退回内存 recent。范围缺省为最近 KEEP_DAYS 天。
         providers/models/clients：非空时按白名单过滤（组内 OR，供 UI 快速筛选）。
+        ``only_error``：只留失败行（判据见 :func:`is_error`，含 200+error 那种）。
         响应额外带 ``clients``：日期范围内出现过的非空客户端值（按出现次数
         降序），供前端生成「客户端」筛选按钮——候选不随已选筛选收缩。
         """
@@ -610,10 +599,10 @@ class MetricsCollector:
                         sorted(account_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
         # 逐条按日期范围 + 通道/模型/客户端白名单过滤（内存 recent 分支也走这里）
-        if start or end or providers or models or clients or accounts:
+        if start or end or providers or models or clients or accounts or only_error:
             rows = [r for r in rows if log_matches(
                 r, start=start, end=end, providers=providers, models=models,
-                clients=clients, accounts=accounts)]
+                clients=clients, accounts=accounts, only_error=only_error)]
 
         total = len(rows)
         pages = max(1, (total + page_size - 1) // page_size)

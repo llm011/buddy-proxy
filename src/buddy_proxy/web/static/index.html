@@ -63,51 +63,61 @@
     <div class="range-slot"></div>
     <div class="cards" id="cards"></div>
 
-    <h2>请求趋势 <span class="sub" id="trend-sub">近 14 天 · 按通道堆叠（点下方图例可只看某通道）</span></h2>
-    <div class="grid2">
-      <div class="chart-card"><div id="chart-daily"></div><div class="legend" id="legend-daily"></div></div>
-      <div class="chart-card"><div id="chart-models"></div></div>
+    <!-- 总览按「看什么」分三个区，每区一个 h2 + 一句副标题说明这张图回答
+         什么问题。之前是六个图平铺、只有 h2 没有分区，读起来像一堆并列的
+         盒子，看不出哪几张是一组。 -->
+    <div class="ov-sec">
+      <h2>流量 <span class="sub" id="traffic-sub">请求量随时间的变化，以及花在哪些模型上</span></h2>
+      <div class="grid2">
+        <div class="chart-card"><div id="chart-daily"></div><div class="legend" id="legend-daily"></div></div>
+        <div class="chart-card"><div id="chart-models"></div></div>
+      </div>
+      <!-- 各模型使用占比：从请求日志页搬来。它与上面「模型 Top10」是同一套
+           流量口径（计数、按模型），放在一起才读得出「前几名占了多少」。
+           默认折叠，状态存 MIX_FOLD_OPEN 而非 DOM（整页每 30s 重绘）。 -->
+      <div class="mix-card collapsed" id="log-mix">
+        <div class="mix-head">
+          <button type="button" class="mix-toggle" id="mix-toggle"
+                  aria-expanded="false" aria-controls="mix-body"
+                  onclick="toggleMixFold()" title="展开/收起占比图">▸</button>
+          <span class="mix-title">各模型使用占比</span>
+          <span class="mix-sub" id="mix-sub">加载中…</span>
+        </div>
+        <div class="mix-body" id="mix-body">
+          <div class="mix-donut" id="mix-donut"><div class="empty">加载中…</div></div>
+          <div class="mix-legend" id="mix-legend"></div>
+        </div>
+      </div>
     </div>
 
-    <h2>积分消耗 <span class="sub" id="credits-sub">实扣 + 估算（半透明段）；只含上报单次消耗的通道</span></h2>
-    <div class="grid2">
-      <div class="chart-card">
-        <div class="benefit-head"><span class="bh-title">按天堆叠趋势</span><span class="muted" style="font-size:12px">实色：上游实扣 · 半透明：本地估算</span></div>
-        <div id="chart-credits-daily"></div>
-      </div>
-      <div class="chart-card">
-        <div class="benefit-head"><span class="bh-title">按渠道汇总</span><span class="muted" style="font-size:12px">当前日期范围合计</span></div>
-        <div id="chart-credits-providers"></div>
+    <div class="ov-sec">
+      <h2>积分消耗 <span class="sub" id="credits-sub">实扣 + 估算（半透明段）；只含上报单次消耗的通道</span></h2>
+      <div class="grid2">
+        <div class="chart-card">
+          <div class="benefit-head"><span class="bh-title">按天堆叠趋势</span><span class="muted" style="font-size:12px">实色：上游实扣 · 半透明：本地估算</span></div>
+          <div id="chart-credits-daily"></div>
+        </div>
+        <div class="chart-card">
+          <div class="benefit-head"><span class="bh-title">按渠道汇总</span><span class="muted" style="font-size:12px">当前日期范围合计</span></div>
+          <div id="chart-credits-providers"></div>
+        </div>
       </div>
     </div>
 
-    <h2>模型平均耗时 <span class="sub" id="latency-sub">各通道下模型并列对比（点下方图例可只看某模型）</span></h2>
-    <div class="chart-card"><div id="chart-latency"></div><div class="legend" id="legend-latency"></div></div>
+    <div class="ov-sec">
+      <h2>耗时 <span class="sub" id="latency-sub">同一个模型在不同通道上快慢差多少</span></h2>
+      <div class="chart-card"><div id="chart-latency"></div><div class="legend" id="legend-latency"></div></div>
+    </div>
   </section>
 
   <section class="page" id="page-log">
-    <div class="range-slot"></div>
-    <!-- 头部概览：左侧饼图（各模型使用占比），右侧图例即明细表。
-         数据来自 /ui/api/model-mix（内存计数表，不扫磁盘）；扇区与图例行
-         双向 hover 联动，点图例行 = 只看该模型，点扇区 = 只留那一块。 -->
-    <!-- 默认折叠：头部（标题+副标题+展开按钮）常显，主体（圆环+图例）收起。
-         折叠状态存 MIX_FOLD 而不是 DOM——整页每 30s 重建 innerHTML，状态挂
-         DOM 上会被下一轮刷掉（用户刚展开，30 秒后自己收回去）。 -->
-    <div class="mix-card collapsed" id="log-mix">
-      <div class="mix-head">
-        <button type="button" class="mix-toggle" id="mix-toggle"
-                aria-expanded="false" aria-controls="mix-body"
-                onclick="toggleMixFold()" title="展开/收起占比图">▸</button>
-        <span class="mix-title">各模型使用占比</span>
-        <span class="mix-sub" id="mix-sub">加载中…</span>
-      </div>
-      <div class="mix-body" id="mix-body">
-        <div class="mix-donut" id="mix-donut"><div class="empty">加载中…</div></div>
-        <div class="mix-legend" id="mix-legend"></div>
-      </div>
-    </div>
+    <!-- 头部工具条：日期范围与筛选按钮紧贴表格上方，形成「表头工具区」。
+         日期原来在页面最顶部，中间隔着占比图和标题，改一次范围要往回找。 -->
     <div class="sec-head"><h2>最近请求 <span class="sub" id="recent-sub">最多 200 条（进程内滚动），分页展示；TTFT 为首 token 延迟（流式）</span></h2><span class="spacer"></span><button class="ghost" id="global-refresh" onclick="loadAll(true)">↻ 刷新</button></div>
-    <div class="log-filters" id="log-filters"></div>
+    <div class="log-toolbar">
+      <div class="range-slot"></div>
+      <div class="log-filters" id="log-filters"></div>
+    </div>
     <div class="chart-card" style="padding: 4px 8px;">
       <table>
         <thead><tr><th>时间</th><th>通道</th><th>模型</th><th>客户端</th><th class="num">TTFT</th><th class="num">总耗时</th><th class="num">Tokens</th><th class="num" title="只展示本次请求的真实积分消耗：绿字 = 上游实扣（CodeBuddy 在 usage 里直接返回；dumate 按时间戳认领账号逐笔消耗账单，也是真实扣减）；≈ 绿字 = 按 token 估算（trae 已实测模型：输入/输出单价×token，官方账单校准；其余模型：(输入+输出)/1M × 100 × 模型倍率）。拿不到真实消耗时显示 —（模型倍率不是本次消耗，已不再挤进这一列，看倍率请去「模型顺序」页）。zcode/豆包不提供单次消耗">积分</th><th>状态</th></tr></thead>
