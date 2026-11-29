@@ -208,11 +208,33 @@ def test_inkstone_account_name_resolves_via_credentials(monkeypatch):
     assert names.get("931900503") == "15153691559-1"
 
 
-def test_cli_account_label_resolves_name_not_id():
+def _fake_inkstone(monkeypatch):
+    """把书生通道替换成假数据。
+
+    **不能依赖本机真实账号**：CI 上没有书生登录态，`accounts_status()` 返回空，
+    这几条测试就会红（2026-11-29 CI 实测）。假数据同时钉住真实模块路径——
+    书生的 ``accounts_status`` 在 ``credentials``，不在 ``failover``。
+    """
+    from buddy_proxy.inkstone import credentials
+
+    monkeypatch.setattr(
+        credentials, "accounts_status",
+        lambda: {"accounts": [
+            {"id": "24000318", "label": "凌云壮志", "name": "凌云壮志"},
+        ]},
+    )
+    from buddy_proxy.core import account_names
+    account_names.reset_cache()
+    yield
+    account_names.reset_cache()
+
+
+def test_cli_account_label_resolves_name_not_id(monkeypatch):
     """``buddy logs`` 的账号列表要显示名字，不能显示 id。
 
     用户就是这么发现的：终端「按账号」里是 ``24000318``，额度页是「凌云壮志」。
     """
+    _fake_inkstone(monkeypatch)
     from buddy_proxy.cli.logs import _account_label
 
     assert _account_label({"account": "24000318"}) == "凌云壮志"
@@ -236,13 +258,14 @@ def test_display_account_falls_back_to_raw_id():
     assert account_names.display_account(None, {}) == ""
 
 
-def test_cli_account_table_resolves_names_in_aggregate_rows():
+def test_cli_account_table_resolves_names_in_aggregate_rows(monkeypatch):
     """「按账号」表要显示名字。
 
     这张表的 `by_account` 行字段是 ``name``，值就是落库的原始 id。它也必须
     过解析表——否则明细写「凌云壮志」、这张表还写 ``24000318``，同一屏两个名字
     反而更容易看错（2026-11-29 实测过这个中间状态）。
     """
+    _fake_inkstone(monkeypatch)
     from buddy_proxy.cli.logs import _account_table
     from buddy_proxy.cli.render import Palette
 
@@ -264,17 +287,18 @@ def test_cli_account_table_keeps_raw_id_when_unknown():
     assert "deleted-account" in text
 
 
-def test_cli_account_filter_accepts_display_name():
+def test_cli_account_filter_accepts_display_name(monkeypatch):
     """``-a`` 要认显示名。
 
     表格里既然印的是「凌云壮志」，用户照着敲 `-a 凌云壮志` 是自然而然的事。
     落库的是 ``24000318``，精确匹配会一行都筛不出来、看着像「这个账号没请求」。
     名字→id 反查后两种写法都通（``#2`` 那种序号写法照旧支持）。
     """
+    _fake_inkstone(monkeypatch)
     from buddy_proxy.cli.logs import _scan_filters
 
     class Args:
-        start = end = days = days = None
+        start = end = days = None
         today = False
         account = ["凌云壮志"]
         provider = model = client = None
