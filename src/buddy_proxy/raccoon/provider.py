@@ -1415,10 +1415,6 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
     checked_at = _bound_ok.get(account_id, 0.0)
     if checked_at and now - checked_at < _BOUND_RECHECK_S:
         return
-    # 写操作节流：读 user_info 可以，下发 bind 必须间隔够久
-    wrote_at = _bind_last_write.get(account_id, 0.0)
-    if wrote_at and now - wrote_at < _BIND_MIN_INTERVAL_S:
-        return
     client_id = devices.client_id_for(account_id)
     try:
         base = endpoint()
@@ -1447,6 +1443,20 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
                 _bound_ok[account_id] = now
                 return
             if suspicious:
+                # 写操作节流：**只有真正要下发 bind 时才检查**。
+                #
+                # 一开始把这段放在函数开头，结果它和复查限频叠加：30 分钟复查
+                # 到期 → 又撞上 60 分钟写限频 → 实际 60 分钟才复查一次，等于
+                # 复查间隔被写间隔吞掉。读 user_info 是廉价的、不触发风控的，
+                # 只有 bind 是写操作，必须分开节流。
+                wrote_at = _bind_last_write.get(account_id, 0.0)
+                if wrote_at and now - wrote_at < _BIND_MIN_INTERVAL_S:
+                    log.info(
+                        "raccoon 账号 %s 设备信任失效，但距上次绑定仅 %.0fs"
+                        "（下限 %.0fs），本轮先不重绑",
+                        account_id, now - wrote_at, _BIND_MIN_INTERVAL_S)
+                    _bound_ok[account_id] = now
+                    return
                 log.info("raccoon 账号 %s 设备会话被判不匹配（expected=%s…），重绑",
                          account_id, client_id[:8])
             # 绑定失败时按台账历史依次回退：上游可能仍认某个旧的 client_id

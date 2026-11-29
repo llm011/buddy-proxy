@@ -129,3 +129,19 @@ def test_mark_rejected_does_not_change_client_id(state_dir):
     devices.record_bind(account, client_id="kept")
     devices.mark_client_id_rejected(account, "kept")
     assert devices.get(account)["client_id"] == "kept"
+
+
+def test_read_and_write_throttles_are_independent():
+    """复查（读）与绑定（写）必须分开限频，不能互相吞掉。
+
+    早先两个都放在函数开头，结果：30 分钟复查到期 → 又撞上 60 分钟写限频
+    → 实际 60 分钟才复查一次，复查间隔被写间隔吃掉，信任失效最多滞后一小时。
+    读 ``user_info`` 是廉价的、不触发风控的；只有 ``bind`` 是写操作。
+    """
+    import buddy_proxy.raccoon.provider as P
+
+    assert P._BOUND_RECHECK_S < P._BIND_MIN_INTERVAL_S, (
+        "复查窗口必须比写窗口短，否则一定被吞掉")
+    assert P._BOUND_RECHECK_S >= 900, "复查太勤会多打上游"
+    assert P._BIND_MIN_INTERVAL_S >= 1800, (
+        "绑定太勤会被判 200109（实测连续几次 bind 就把号打封）")
