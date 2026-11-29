@@ -142,15 +142,20 @@ function renderLogFilters() {
   // syncLogFilterFold 按**实际高度**判定——模型多寡决定要不要按钮，不能按
   // 条数硬算（窄屏 / 长模型名都会让同一批按钮高低不同）。
   //
-  // 「只看异常」刻意放在 .lf-clip **外面**（与折叠按钮同一层）：它是最常用的
-  // 一个开关，被折进「更多筛选」里等于没有——用户点了异常还得再展开一次。
-  // 同时它是唯一「反向」的控件（其余都是白名单多选），独立成行不会和它们混。
+  // 「只看异常」刻意放在 .lf-clip **外面**（不会被「更多筛选」折起来）：它是最
+  // 常用的一个开关，被折进去等于没有——用户点了异常还得再展开一次。同时它是
+  // 唯一「反向」的控件（其余都是白名单多选），混在那些按钮里也难认。
+  //
+  // 但它**不单独占一行**（2026-11-29 用户：「只看异常，为什么单独一行」）。
+  // 原来它渲染成一个独立的 .lf-errbar 块，把工具区从两行撑到三行；而日期行
+  // 右侧实测空着 528px、这个按钮只占 92px——放得下却空着。现在由 CSS 把它
+  // 定位到日期那一行的右端（见 style.css 的 .log-filters），DOM 上仍留在
+  // .lf-clip 之外，两个约束都不破。
   const errBtn =
     `<button type="button" class="rb-btn err-toggle${LOG_ONLY_ERROR ? ' active' : ''}"` +
     ` data-only-error="1" title="只显示失败请求：上游返回 4xx/5xx，或网关把上游异常折成 200 但 error 字段非空">` +
     `⚠ 只看异常</button>`;
   el.innerHTML =
-    `<div class="lf-errbar">${errBtn}</div>` +
     `<div class="lf-clip${LOG_FILTERS_OPEN ? ' open' : ''}" data-lffold="log">` +
       `<div class="lf-main">` +
         row('通道', provs.map(p => btn('provider', p,
@@ -161,6 +166,14 @@ function renderLogFilters() {
       `</div>` +
     `</div>` +
     `<button type="button" class="lf-more" data-lffold="log" onclick="toggleLogFilterFold()" hidden></button>`;
+  // 「只看异常」写进日期行的右侧旁槽（#log-toolbar-aside，在 index.html 里，
+  // 与 .range-slot 同一行）。**不是**写进 #log-filters 内部：那样它会坐进
+  // 折叠区、或者又独占一行——两种都被用户否掉了（2026-11-29）。
+  // 旁槽可能不存在（老页面/裁剪过的 DOM），此时退回 #log-filters 内部，
+  // 保证开关至少还能用，不至于「按钮凭空消失」。
+  const aside = document.getElementById('log-toolbar-aside');
+  if (aside) aside.innerHTML = errBtn;
+  else el.insertAdjacentHTML('afterbegin', `<div class="lf-errbar">${errBtn}</div>`);
   syncLogFilterFold();
 }
 
@@ -186,7 +199,11 @@ function toggleLogFilterFold() {
   LOG_FILTERS_OPEN = !LOG_FILTERS_OPEN;
   syncLogFilterFold();
 }
-document.getElementById('log-filters').addEventListener('click', ev => {
+// 事件委托挂在 .log-toolbar 这**共同父节点**上，而不是 #log-filters：
+// 「只看异常」按钮渲染在日期那一行的右侧旁槽（#log-toolbar-aside），它在
+// #log-filters 之外——还挂原来的容器就收不到它的点击（用户点了没反应，
+// 而且因为按钮是 <button>，连默认行为都没有，看着就是「坏了」）。
+document.querySelector('.log-toolbar').addEventListener('click', ev => {
   const b = ev.target.closest('.rb-btn'); if (!b) return;
   // 「只看异常」复用 .rb-btn 的样式，所以它也会命中上面这行。**按 dataset
   // 分支而不是再调一次 closest('[data-only-error]')**：后者在查到普通筛选

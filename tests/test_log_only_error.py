@@ -113,21 +113,39 @@ def test_frontend_sends_only_error_as_server_filter():
         "不该在前端对当前页做异常过滤（total 与翻页会错）"
 
 
-def test_error_toggle_is_rendered_outside_the_collapsed_clip():
-    """「只看异常」必须常显，不能折进「更多筛选」里。
+def test_error_toggle_renders_into_the_date_row_not_a_standalone_line():
+    """「只看异常」要渲染进日期那一行的右端，不再单独占一行。
 
-    它是最常用的一个开关；折进去等于要多点一次才看得到，而且它和其余四组
-    「白名单多选」语义不同（反向谓词），混在一起也难认。
+    2026-11-29 用户两次提到这件事：「只看异常，为什么单独一行」→「把这个按钮
+    放到日期筛选的同一行后面」。而它**仍不能**折进 `.lf-clip`（折起来就看不
+    见了，等于要多点一次），所以渲染目标是日期行里的旁槽
+    `#log-toolbar-aside`，在 `index.html` 里与 `.range-slot` 同一行。
     """
     js = (STATIC / "app_state.js").read_text(encoding="utf-8")
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert "data-only-error" in js
+
     body = js[js.index("function renderLogFilters()"):js.index("function syncLogFilterFold")]
-    # 用真正写进 innerHTML 的模板片段定位——裸搜 'lf-clip' 会先命中上方注释，
-    # 比出一个假的顺序结论（注释里解释折叠机制时提了 .lf-clip）。
-    err_div = body.index('<div class="lf-errbar">')
-    clip_div = body.index('<div class="lf-clip')
-    assert err_div < clip_div, \
-        "异常开关必须渲染在 .lf-clip 之外（折起来也要常显）"
+    # 渲染目标必须先是旁槽，兜底才是 .lf-errbar（旁槽缺失时也还能用）。
+    # 定位用真正写进 innerHTML 的模板字面量，别裸搜 'lf-errbar'——上面的注释
+    # 已经提过这个名字，会先命中注释、比出一个相反的假结论。
+    aside_at = body.index("getElementById('log-toolbar-aside')")
+    fallback_at = body.index('<div class="lf-errbar">')
+    assert aside_at < fallback_at, "旁槽应为首选渲染目标，.lf-errbar 只是兜底"
+
+    # 旁槽必须真的和 .range-slot 在同一行容器里，且位于它之后
+    row_start = html.index('class="toolbar-row"')
+    row_end = html.index('</div>', html.index('id="log-toolbar-aside"'))
+    row = html[row_start:row_end]
+    assert 'class="range-slot"' in row, "日期范围不在同一行容器里"
+    assert 'id="log-toolbar-aside"' in row, "旁槽不在日期那一行里"
+    assert row.index('range-slot') < row.index('log-toolbar-aside'), \
+        "按钮应该在日期后面"
+
+    # 反例钉：不能再把它塞进 #log-filters 的 innerHTML 里（那样要么占整行、
+    # 要么落进折叠区，两种都被用户否掉了）
+    assert "`<div class=\"lf-errbar\">${errBtn}</div>` +\n    `<div class=\"lf-clip" not in body, \
+        "异常按钮又被拼回 #log-filters 的 innerHTML 里了"
 
 
 def test_error_toggle_click_is_handled_before_generic_buttons():
@@ -137,9 +155,14 @@ def test_error_toggle_click_is_handled_before_generic_buttons():
     **dataset 上的标记**，不能再调一次 `closest('[data-only-error]')`——那样
     普通筛选按钮也会被误判成异常开关（测试桩里 closest 常常无视选择器直接
     返回一个对象，此时「点通道」会变成「切异常开关」，筛选静默失效）。
+
+    委托节点是 `.log-toolbar`（共同父节点）：按钮在日期行的旁槽里，不在
+    `#log-filters` 内部，挂后者收不到点击（按钮会「点了没反应」）。
     """
     js = (STATIC / "app_state.js").read_text(encoding="utf-8")
-    handler = js[js.index("document.getElementById('log-filters').addEventListener"):]
+    assert "document.querySelector('.log-toolbar').addEventListener" in js, \
+        "事件委托还挂在 #log-filters 上，收不到旁槽里那个按钮的点击"
+    handler = js[js.index("document.querySelector('.log-toolbar').addEventListener"):]
     handler = handler[:handler.index("\n});")]
     assert "dataset.onlyError" in handler, "没用 dataset 标记区分异常开关"
     assert handler.index("dataset.onlyError") < handler.index("dataset.kind"), \
