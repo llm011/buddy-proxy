@@ -114,13 +114,18 @@ function ensureData(key, force) {
   }
   const gen = GEN[key];
   const p = LOADERS[key]().finally(() => { delete INFLIGHT[key]; });
-  // 结果已被更新的 force 取代 → 不渲染、不标记 LOADED，让后续按需重取
-  if (key === 'overview') p.then(v => { if (gen !== GEN[key]) OVERVIEW = null; });
-  if (key === 'benefits') p.then(v => { if (gen !== GEN[key]) BENEFITS = null; });
-  if (key === 'stats') p.then(v => { if (gen !== GEN[key]) STATS = null; });
-  if (key === 'models') p.then(v => { if (gen !== GEN[key]) MODELS = null; });
-  if (key === 'order') p.then(v => { if (gen !== GEN[key]) ORDER = null; });
-  p.then(() => { if (gen !== GEN[key]) delete LOADED[key]; });
+  // 结果已被更新的 force 取代 → 不渲染、不标记 LOADED，让后续按需重取。
+  // 旁路 continuation 也要接住拒绝；原 p 仍交调用方报告失败，不能额外派生
+  // 未处理拒绝（额度 503 时会让已成功的模型状态刷新也产生控制台异常）。
+  p.then(() => {
+    if (gen === GEN[key]) return;
+    if (key === 'overview') OVERVIEW = null;
+    if (key === 'benefits') BENEFITS = null;
+    if (key === 'stats') STATS = null;
+    if (key === 'models') MODELS = null;
+    if (key === 'order') ORDER = null;
+    delete LOADED[key];
+  }, () => {});
   INFLIGHT[key] = p;
   return p;
 }

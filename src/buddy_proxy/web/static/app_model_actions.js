@@ -24,7 +24,15 @@ async function toggleProvider(provider, enabled) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ provider, disabled: !enabled })});
     toast(`${provider} 已${enabled ? '启用' : '停用（调用直接失败，额度页不再展示）'}`);
-    refreshAll();
+    // 开关在任意页可用；顺序徽标读 MODELS，额度页读 BENEFITS，必须一起更新。
+    // 单项失败不能让成功的状态也不重画；切页时 loadData 的序号还可能吞掉写后
+    // 重绘，所以独立等各 loader 落定，再按当前页渲染（仍复用在飞/世代守卫）。
+    invalidateRecent();
+    const keys = [...new Set(['overview', 'stats', ...dataForTab(currentTab()), 'models', 'benefits'])];
+    const results = await Promise.allSettled(keys.map(k => ensureData(k, true)));
+    render();
+    if (results.some(r => r.status === 'rejected'))
+      toast('通道状态已保存，部分数据刷新失败，请刷新页面重试', true);
   } catch (e) {
     toast('操作失败: ' + e.message, true);
     if (MODELS) renderGroups();  // 失败回滚 checkbox 视觉：按服务端状态重画
