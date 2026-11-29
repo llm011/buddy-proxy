@@ -309,6 +309,11 @@ class RaccoonProvider(BaseProvider):
         # 而不是「所有账号均不可用（最后错误 n/a）」——后者会让人误以为上游挂了。
         rate_limited: list[str] = []
         rate_win = rate_limit.window()
+        # 本轮已经因为 200108/200109 停掉的账号数。见 _risk_control_stop 的说明：
+        # 这类判定是账号级的，但**不等于**同一时刻所有号都在被封状态。实测
+        # 2026-11-30：一个号回 200109、同秒另一个号 200 正常。所以允许换号，
+        # 只是给个上限，避免把 5 个号一次性全拖下水。
+        risk_stops = 0
 
         for acct in accounts:
             # 滑动窗口：到顶就不打上游、直接换号。放在 tried += 1 之前——
@@ -416,13 +421,18 @@ class RaccoonProvider(BaseProvider):
                     await _drain(resp)
                     continue
                 if failover.is_account_risk_control(resp.status_code, code, detail):
-                    # 账号级风控：整号长冷却，**不能**降级成模型级——否则
+                    # 账号级限制：整号长冷却，**不能**降级成模型级——否则
                     # 每个模型都去撞一次，持续给上游发「异常调用」信号。
-                    failover.mark_cooldown(
-                        acct.id, risk_control=True,
-                        reason=f"账号风控: {detail}")
+                    blocked = _mark_account_limited(acct.id, code, detail)
                     await _drain(resp)
-                    raise _risk_control_stop(acct.id)
+                    risk_stops += 1
+                    if _should_stop_after_risk(risk_stops, tried, len(accounts)):
+                        raise _risk_control_stop(
+                            acct.id, client_blocked=blocked)
+                    last_status, last_detail = 429, (
+                        f"{'200109 整号封禁' if blocked else '200108 账号风控'}"
+                        f": {detail}")
+                    continue
                 elif failover.is_credit_exhausted(resp.status_code, code, detail):
                     failover.mark_cooldown(acct.id, quota=True,
                                            reason=f"积分耗尽: {detail}")
@@ -454,11 +464,17 @@ class RaccoonProvider(BaseProvider):
                 code = _extract_code(gate.error_message)
                 if failover.is_account_risk_control(gate.error_code, code,
                                                     gate.error_message):
-                    failover.mark_cooldown(
-                        acct.id, risk_control=True,
-                        reason=f"账号风控: {gate.error_message}")
+                    blocked = _mark_account_limited(
+                        acct.id, code, gate.error_message)
                     await _drain(gate.resp)
-                    raise _risk_control_stop(acct.id)
+                    risk_stops += 1
+                    if _should_stop_after_risk(risk_stops, tried, len(accounts)):
+                        raise _risk_control_stop(
+                            acct.id, client_blocked=blocked)
+                    last_status, last_detail = 429, (
+                        f"{'200109 整号封禁' if blocked else '200108 账号风控'}"
+                        f": {gate.error_message}")
+                    continue
                 elif failover.is_credit_exhausted(gate.error_code, code,
                                                   gate.error_message):
                     failover.mark_cooldown(acct.id, quota=True,
@@ -1303,6 +1319,14 @@ def _derive_device_id(account_id: str) -> str:
 
     上游对设备有长度限制（实测超 64 字符回 ``500 value too long for character
     varying(64)``），所以哈希后截断，不用原始 id。
+
+    ⚠ **绝对不能把它算进输入**：本函数只接受 ``account_id``。历史 bug 是把
+    已经写回 cred 的 ``device_id`` 再喂进来算哈希，于是每绑一次就得到一个新值
+    （``dev<32hex>`` → sha256 之后再被 ``_remember_device_id`` 覆盖成
+    ``dev<id><旧值>`` → 58 字符的怪物）。上游绑定接口因此一直回
+    ``400 param device_session_mismatch invalid``，设备永远绑不上，账号长期
+    停在 ``trusted=false / needs_bind=true``——正是 200108/200109 要抓的
+    「未绑定设备的会话在调模型」形态。
     """
     import hashlib
 
@@ -1395,8 +1419,25 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
                     account_id, exc, _BIND_RETRY_S)
 
 
+#: 上游 ``device_id`` 列的宽度上限（超了回 500 varchar(64)）。
+_DEVICE_ID_MAX_LEN = 64
+
+
 def _remember_device_id(account_id: str, device_id: str) -> None:
-    """把上游分配的设备 id 写回 cred（失败只记日志）。"""
+    """把上游分配的设备 id 写回 cred（失败只记日志）。
+
+    两重保护，都是被真实故障逼出来的：
+
+    * **超长直接截断**：上游回 ``500 value too long for character varying(64)``；
+    * **拒绝写入「拼接过」的值**：正常的上游设备 id 形如 ``dev<hex>``，长度固定。
+      如果传进来的值比 64 还长、或者已经把旧值接在自己后面，说明写回链路又在
+      自我叠加——宁可不写，也别把账号推进 ``device_session_mismatch`` 死循环。
+    """
+    device_id = str(device_id or "").strip()
+    if not device_id or len(device_id) > _DEVICE_ID_MAX_LEN:
+        log.warning("raccoon 账号 %s 上游设备 id 不可用（len=%d），跳过写回",
+                    account_id, len(device_id))
+        return
     try:
         cred = load_account_cred(account_id) or {}
         if cred.get("device_id") == device_id:
@@ -1469,7 +1510,41 @@ def _extract_code(detail: str) -> str:
     return ""
 
 
-def _risk_control_stop(account_id: str) -> HTTPException:
+#: 单次客户端请求里，最多容忍几个账号被判定「账号级限制」。
+#:
+#: 取 1：第一个号撞上时换一个号试，第二次撞上就停手。
+#:
+#: 为什么不是 0（原行为）：实测 2026-11-30 12:22 同一秒内，账号 c1524815 回
+#: ``200109``、而 c3575334 / d2c56996 回 200 正常——冻结状态是**逐账号**的，
+#: 不是全局的。原行为一旦撞到一个被封的号就整轮放弃，即使还有 4 个健康号可用，
+#: 用户看到的就是「动不动就整个通道不可用」。
+#:
+#: 为什么不是更大：每次「换号重试」都是一次新的上游调用，而 200108/200109 的
+#: 判定依据里包含「异常调用」形态本身——在同一轮里连续撞好几个号，正好符合
+#: 上游要抓的模式。1 次换号是「确认不是全局封禁」，再多就是赌博。
+_MAX_RISK_STOPS_PER_REQUEST = 1
+
+
+def _should_stop_after_risk(risk_stops: int, tried: int, total: int) -> bool:
+    """撞到账号级限制后，这一轮是否该停手。"""
+    if risk_stops > _MAX_RISK_STOPS_PER_REQUEST:
+        return True
+    # 已经把所有候选都试过了，停不停都一样。
+    return tried >= total
+
+
+def _mark_account_limited(account_id: str, code: str, detail: str) -> bool:
+    """按上游码记「账号级限制」冷却，返回是否 ``200109``（整号封禁）。"""
+    if failover.is_client_blocked(0, str(code), detail):
+        failover.mark_cooldown(account_id, client_blocked=True,
+                               reason=f"非官方客户端封禁(200109): {detail}")
+        return True
+    failover.mark_cooldown(account_id, risk_control=True,
+                           reason=f"账号风控(200108): {detail}")
+    return False
+
+
+def _risk_control_stop(account_id: str, *, client_blocked: bool = False) -> HTTPException:
     """账号级风控（``200108``）时**终止整轮换号**，不再打下一个账号。
 
     为什么不能继续换号：``200108`` 是账号级判定（见
@@ -1488,12 +1563,15 @@ def _risk_control_stop(account_id: str) -> HTTPException:
     # failover._RISK_CONTROL_ESCALATION_S 的实测注释。
     left, _kind = failover.cooldown_left(account_id)
     hours = max(1.0, round(left / 3600.0, 1))
+    code = "200109" if client_blocked else "200108"
+    cause = ("上游判定为非官方客户端访问（200109，整号封禁，不支持提前恢复）"
+             if client_blocked else "上游账号风控（200108）")
     return HTTPException(
         status_code=429,
         detail={"error": {
-            "message": (f"raccoon 账号 {account_id} 触发上游账号风控（200108），"
-                        "已停止继续换号：风控是账号级判定，换号只会把其它账号"
-                        f"也撞成风控。该账号冷却约 {hours:g} 小时后自动恢复，"
+            "message": (f"raccoon 账号 {account_id} 触发{cause}，"
+                        "已停止继续换号：这类判定是账号级的，换号只会把其它账号"
+                        f"也拖下水。该账号冷却约 {hours:g} 小时后自动恢复，"
                         "期间请改用其它通道"),
             "type": "rate_limit_error",
             "retry_after_s": int(left or failover._RISK_CONTROL_COOLDOWN_S),

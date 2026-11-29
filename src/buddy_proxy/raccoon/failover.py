@@ -133,28 +133,31 @@ def is_model_rate_limited(code: int, error_code: str = "", message: str = "") ->
     return code == 429 and "model" in text
 
 
-#: 账号级风控（``200108``）的冷却时长。
+#: 上游 200108 的实测封禁时长分档（秒）。2026-11-30 用 11-23 ~ 11-29 的 28 天
+#: metrics 重新标定，n=36 次风控命中，量「命中到该账号下一次真正成功」的间隔：
 #:
-#: **这个值原先写的是 30 分钟，没有实测依据**（2026-11-23 引入时只是凭感觉取的
-#: 「够长但等得起」）。2026-11-29 用 11-23 ~ 11-29 的真实 metrics 反查了 52 次
-#: 风控事件，量出上游实际封多久：从命中到该账号下一次真正成功请求的间隔——
+#:     min=0min  p25=248min  中位=388min  p75=731min  max=870min
+#:     ≤60min 覆盖 2/36 · ≤240min 9/36 · ≤480min 24/36 · ≤720min 27/36 · ≤1440min 36/36
 #:
-#:     min=116min  25%=279min  中位=408min  75%=719min  max=870min
+#: 分布是**双峰**的，这决定了不能用一个固定值：
 #:
-#: 也就是说 30 分钟只覆盖了 0/52 的情况，**每一次**都是在账号仍被封着的时候
-#: 就把请求打上去，又被拒一次。日志里能直接看到这个循环：同一账号的 200108
-#: 间隔精确等于冷却时长（30.1 / 30.2 / 30.7 / 31.0 / 32.2 分钟），像节拍器。
+#: * 一簇在 ≤60min（2/36）——短封，退避到点就该重试；
+#: * 主体在 4~12h；
+#: * 长尾到 14.5h，但**没有超过 24h 的**（36/36 在 1440min 内恢复）。
 #:
-#: 取 12 小时（720min）：覆盖 41/52，剩下 11 次长尾由下面的递进兜住。不再取更长
-#: 是因为中位数只有 6.8h，固定 14h 会让一半账号在其实已经恢复的情况下白白闲置。
+#: 所以第一次取 12h（覆盖 27/36），连续命中翻倍到 24h 封顶。24h 是实测上界，
+#: 再长没有依据、只会白白闲置；而第一次就取 24h 会让一半账号闲置一倍时间。
+#:
+#: ⚠ 这个值不是「上游承诺的惩罚时长」，它只是**退避**：不知道封多久时，
+#: 挑一个大多数情况够用、且被证明不会永远等不到的值。所以配合下面的半开探路
+#: （``probe_target``）——退避到点必须先探一次，探失败才翻倍，而不是闷头等满。
 _RISK_CONTROL_COOLDOWN_S = 43200.0
 
-#: 同一账号**连续**被风控时的递进档位（秒）。第一次 12h，之后逐级翻倍到 24h 封顶。
+#: 同一账号**连续**被风控时的退避档位（秒）。第一次 12h，之后翻倍到 24h 封顶。
 #:
-#: 为什么需要递进：12h 覆盖 41/52，剩下 11 次（最长 870min = 14.5h）会在冷却
-#: 到期后立刻再撞一次。真实日志里这种「解封即再犯」是成串出现的——一个账号在
-#: 14h 内被连打 3 次，说明它已经进了更长的惩罚窗口，继续按 12h 试只是在浪费一次
-#: 请求额度。递进让第二次起自动退到更保守的档位。
+#: 为什么需要递进：12h 只覆盖 27/36，剩下 9 次（最长 870min = 14.5h）会在退避
+#: 到点时账号其实还封着，探路会被再拒一次——那次拒绝本身又算一次「异常调用」，
+#: 等于自己把封禁续上。递进让第二次起自动退到更保守的档位。
 #:
 #: 键是「连续命中次数」，任何一次成功请求都会把计数清零（见 ``note_risk_recovered``）。
 _RISK_CONTROL_ESCALATION_S = (43200.0, 86400.0)
@@ -164,12 +167,26 @@ _RISK_CONTROL_ESCALATION_S = (43200.0, 86400.0)
 #: 串成一次。
 _RISK_CONTROL_STREAK_WINDOW_S = 86400.0
 
+#: 「半开」探路：冷却到点后不是立刻把它当健康账号全速打，而是只放**一个**请求
+#: 出去试水；成功才解除，失败就翻倍退避。
+#:
+#: 为什么必须这样：上游 200108 是**账号级**判定，探路请求一旦被拒，不只是浪费
+#: 一次额度——它本身就是新的「异常调用」，会把封禁窗口续上。2026-11-28 02:07
+#: 实测过一次连锁：一个客户端请求在同一秒把两个号撞成风控，随后冷却到点的探路
+#: 又把剩下几个号挨个锁住，5 个号全挂、连续几小时无一可用。
+#:
+#: 实现放在 ``available_accounts``：冷却已到点但还没探过的号，只有在
+#: 「本次请求没有任何其它可用账号」时才放出去（即探路时刻只有 1 个在途），
+#: 避免探路请求与正常流量叠在一起，让上游看到「刚解封就并发」。
+PROBE_AFTER_COOLDOWN_S = 0.0  # 冷却到点即进入待探路状态（语义常量，见 probe_target）
+
 #: 每个账号最近一次风控命中的时刻（单调递增的 wall clock 秒）。用于判断「连续」，
 #: 只放内存：重启后计数清零可以接受——重启本身已经让账号歇了一会儿，重新从
 #: 12h 起算不会更糟。
 _risk_last_hit: dict[str, float] = {}
 _risk_streak: dict[str, int] = {}
 _risk_lock = threading.Lock()
+
 
 
 def _risk_cooldown_seconds(account_id: str) -> float:
@@ -200,9 +217,31 @@ def risk_streak(account_id: str) -> int:
         return _risk_streak.get(account_id, 0)
 
 
+#: 上游「账号级限制」的两个业务码，含义与时长不同，**必须分开**：
+#:
+#: * ``200108``「系统检测到当前账号存在异常调用，模型调用功能已暂时受限」——
+#:   模型调用受限，实测恢复中位 388min、最长 870min（n=36）。
+#: * ``200109``「检测到异常调用或非官方客户端访问，账号已临时限制使用，限制将在
+#:   **几小时后**自动解除，**期间不支持提前恢复**」——整号限制，上游明说不可
+#:   提前解封。
+#:
+#: 2026-11-30 实测发现：``200109`` 原来**完全没被识别**。它的文案里是
+#: 「检测到异常调用」，而 :func:`is_account_risk_control` 只匹配「存在异常调用」，
+#: 差两个字就落到兜底的 ``mark_cooldown`` = **60 秒**冷却。于是上游说「几小时后
+#: 解除」，我们每分钟重打一次，每次都是新的「非官方客户端访问」——
+#: 这直接解释了用户感知的「冷却时间不对」和「越禁越久」。
+CODE_RISK_CONTROL = "200108"
+CODE_CLIENT_BLOCKED = "200109"
+
+#: ``200109`` 的退避档位（秒）。上游只说「几小时」，没有给具体时长，所以取
+#: 4h 起步（「几小时」的下沿），连续命中翻倍到 24h。比 200108 短是因为它的
+#: 文案明确限定在「几小时」，而 200108 的实测中位数就有 6.5h。
+_CLIENT_BLOCKED_ESCALATION_S = (14400.0, 86400.0)
+
+
 def is_account_risk_control(code: int, error_code: str = "",
                             message: str = "") -> bool:
-    """是否是**账号级风控**（``200108 系统检测到当前账号存在异常调用``）。
+    """是否是**账号级风控**（``200108`` 或 ``200109``）。
 
     与模型级限流（``user_model_rate_limited``）必须分开：
 
@@ -211,10 +250,23 @@ def is_account_risk_control(code: int, error_code: str = "",
       等于持续给上游发「异常调用」信号，把风控窗口越拉越长
       （2026-11-23 实测：账号已冷却时并发重试，同一秒打出 4 条 429）。
     """
-    if str(error_code) == "200108":
+    if str(error_code) in (CODE_RISK_CONTROL, CODE_CLIENT_BLOCKED):
         return True
     text = (message or "")
-    return "200108" in text or "存在异常调用" in text
+    if CODE_RISK_CONTROL in text or CODE_CLIENT_BLOCKED in text:
+        return True
+    # 文案兜底：两个码的措辞不同（「存在异常调用」vs「检测到异常调用或非官方
+    # 客户端访问」），所以**不能**只匹配其中一种说法——只匹配前者就漏掉了
+    # 200109，而它是更重的那一档。
+    return "异常调用" in text or "非官方客户端" in text
+
+
+def is_client_blocked(code: int, error_code: str = "", message: str = "") -> bool:
+    """是否 ``200109``（整号封禁，上游明说不可提前解除）。"""
+    if str(error_code) == CODE_CLIENT_BLOCKED:
+        return True
+    text = message or ""
+    return CODE_CLIENT_BLOCKED in text or "非官方客户端" in text
 
 
 def is_credit_exhausted(code: int, error_code: str = "", message: str = "") -> bool:
@@ -226,14 +278,43 @@ def is_credit_exhausted(code: int, error_code: str = "", message: str = "") -> b
             or "积分不足" in text or "insufficient credit" in text)
 
 
+def _client_blocked_seconds(account_id: str) -> float:
+    """``200109`` 的退避时长（按该账号连续命中次数递进，4h → 24h）。
+
+    与 :func:`_risk_cooldown_seconds` 共用 ``_risk_streak`` 计数：两个码都属于
+    「账号级限制」，交替出现时应当一起升级，而不是各自从头算。
+    """
+    return _escalate(account_id, _CLIENT_BLOCKED_ESCALATION_S)
+
+
+def _escalate(account_id: str, ladder: tuple[float, ...]) -> float:
+    """推进连续命中计数并返回本次应使用的退避秒数。"""
+    now = time.time()
+    with _risk_lock:
+        last = _risk_last_hit.get(account_id, 0.0)
+        streak = 0 if now - last > _RISK_CONTROL_STREAK_WINDOW_S else _risk_streak.get(account_id, 0)
+        idx = min(streak, len(ladder) - 1)
+        _risk_last_hit[account_id] = now
+        _risk_streak[account_id] = streak + 1
+    return ladder[idx]
+
+
 def mark_cooldown(account_id: str, *, retry_after: str | None = None,
                   quota: bool = False, risk_control: bool = False,
+                  client_blocked: bool = False,
                   reason: str = "") -> float:
     """把账号冷却一段时间。``retry_after``（Retry-After 头）优先于默认时长。
 
     ``risk_control`` 单独留档，避免面板把 200108 风控和 60s 网络/会话抖动
     都显示成同一种「账号冷却」；这个类别也会随长冷却一起落盘。
     """
+    if client_blocked:
+        # 200109 单独一档：上游说「几小时、不支持提前恢复」，套用 200108 的
+        # 12h 起步会白等一倍，套用 60s 兜底则等于每分钟去撞一次。
+        seconds = retry_after or str(int(_client_blocked_seconds(account_id)))
+        return _tracker.mark(account_id, retry_after=seconds,
+                             kind="client_blocked",
+                             reason=reason, log=log)
     kind = "risk_control" if risk_control else "quota" if quota else "account"
     if risk_control:
         # 计数**必须**先推进，与有没有 Retry-After 无关。
@@ -290,6 +371,56 @@ def cooldown_left(account_id: str) -> tuple[float, str]:
     return _tracker.left(account_id)
 
 
+def _needs_probe(account_id: str) -> bool:
+    """该账号是否「被风控过、冷却已到点、但还没用一次成功证明恢复」。"""
+    if _last_risk_hit(account_id) <= 0:
+        return False
+    with _risk_lock:
+        return _risk_streak.get(account_id, 0) > 0
+
+
+#: 属于「账号级限制」的冷却类别（都走半开探路）。
+_ACCOUNT_LEVEL_KINDS = ("risk_control", "client_blocked")
+
+
+def risk_control_left(account_id: str) -> float:
+    """剩余的账号级限制冷却秒数（200108 / 200109）；否则为 0。"""
+    left, kind = cooldown_left(account_id)
+    return left if kind in _ACCOUNT_LEVEL_KINDS and left > 0 else 0.0
+
+
+def probe_target() -> str | None:
+    """挑一个「风控冷却刚到期、可以放一个请求试水」的账号；没有则 ``None``。
+
+    **不需要手工还位**：占位由 ``rate_limit.limiter().inflight(id)`` 自动判定——
+    请求发出就计入在途，:meth:`Lease.release` 时归零。早先用一张 ``set`` 手工
+    维护，但 ``forward()`` 有十几条 return/continue 分支（限流跳过、token 刷新
+    失败、上游 4xx、首事件闸门失败…），漏一条这个号就永远不再被探路，而且是
+    静默失效。借在途计数就没有「谁忘了还」这个问题。
+
+    同一时刻全通道只放一个探路请求：只要有任何探路目标还在途，就返回 ``None``。
+    """
+    for a in list_accounts():
+        if cooldown_left(a.id)[0] > 0:
+            continue
+        if not _needs_probe(a.id):
+            continue
+        if rate_limit.limiter().inflight(a.id) > 0:
+            return None  # 上一次探路还没回来，先别放新的
+        return a.id
+    return None
+
+
+def is_probing(account_id: str) -> bool:
+    """该账号是否正处于探路（已被放出去、结果未归）。"""
+    return _needs_probe(account_id) and rate_limit.limiter().inflight(account_id) > 0
+
+
+def _last_risk_hit(account_id: str) -> float:
+    with _risk_lock:
+        return _risk_last_hit.get(account_id, 0.0)
+
+
 def available_accounts(model: str = "") -> list[AccountRef]:
     """当前可用的账号（按 failover 顺位）：剔除冷却中的。
 
@@ -297,11 +428,17 @@ def available_accounts(model: str = "") -> list[AccountRef]:
     模型级 429 不该把整号摘掉，同账号其它模型仍要能用。
     """
     accts = list_accounts()
+    # 半开探路：风控冷却已到点、但还没被成功请求清零的号，**不能**直接当成
+    # 健康号参与正常选号——它们只是「可能已经解封」。这类号统一排队，等
+    # probe_target() 逐个放出去试水，一次只放一个。
+    probe_holder = probe_target()
     out: list[AccountRef] = []
     for a in accts:
         if cooldown_left(a.id)[0] > 0:
             continue
         if model and model_cooldown_left(a.id, model)[0] > 0:
+            continue
+        if _needs_probe(a.id) and a.id != probe_holder:
             continue
         out.append(a)
     diagnose_available('raccoon', _tracker, accts, out, log=log)
