@@ -139,10 +139,23 @@
      叠 --card 色会显出一条比周围亮的横带（额度折叠同款用 mask，此处跟齐）。 */
   .lf-clip.clipped { mask-image: linear-gradient(180deg, #000 72%, transparent);
                      -webkit-mask-image: linear-gradient(180deg, #000 72%, transparent); }
-  .lf-main { display: flex; flex-direction: column; gap: 7px; }
-  .lf-more { align-self: flex-start; background: transparent; border: 1px solid var(--line);
+  .lf-main { display: flex; flex-direction: column; gap: 7px;
+             /* 右侧给绝对定位的「更多筛选」留位：不预留的话第一行按钮会顶满
+                整行宽，按钮（right:0）直接压在最右侧按钮上。96px = 按钮 83
+                + 一点余量；展开后每行右侧同样留这条空隙——比盖住按钮好。 */
+             padding-right: 96px; }
+  /* 「更多筛选」不单独占一行（用户 2026-11-30：「收到右侧去」）：绝对定位到
+     筛选区右上角，与折叠态露出的第一行按钮同行（headless Chrome 实测
+     sameTop=0、无重叠；原来独占一行 y=179）。
+     - 挂 #log-filters（而非 .lf-clip）上：clip 是 overflow:hidden 的裁剪层，
+       绝对定位子元素照样被裁；log-filters 是普通块、full 宽，右缘稳定。
+     - 展开后按钮仍在右上（文案变「收起 ▴」），位置不动语义变——与 .lf-main
+       的 padding-right 配合，展开态也不挡按钮。 */
+  .log-filters { position: relative; }
+  .lf-more { position: absolute; top: 0; right: 0;
+             background: transparent; border: 1px solid var(--line);
              color: var(--muted); border-radius: 999px; padding: 2px 12px; font-size: 11.5px;
-             cursor: pointer; margin-top: 2px; }
+             cursor: pointer; z-index: 1; }
   .lf-more:hover { color: var(--text); background: var(--card2); border-color: var(--muted); }
   .lf-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
   .log-filters .lf-label { font-size: 11.5px; color: var(--muted); background: var(--card2);
