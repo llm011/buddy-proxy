@@ -2140,14 +2140,94 @@ def test_checkin_claim_none_result_recorded_not_500(tmp_path):
         def checkin_claim(self):
             return None
 
-    state, manager = _benefits_state(
-        tmp_path, {"fakenonecheckin": NoneCheckinProvider()})
+    state, manager = _benefits_state(tmp_path, {"fakenonecheckin": NoneCheckinProvider()})
     result = asyncio.run(manager.claim_now("fakenonecheckin"))
     assert result["ok"] is False
     assert "未执行" in result["message"]
     history = CheckinHistory(tmp_path / "checkin.jsonl")
     assert history.entries()[-1]["ok"] is False
     assert "未执行" in history.entries()[-1]["message"]
+
+
+# ---- 手动打卡入口的「已签到直接返回」门（与 _tick 同口径）------------------
+
+class _SignedStatusProvider(FakeCheckinProvider):
+    """checkin_status 恒报已签到；claim 是否被调用由子类记录。"""
+
+    id = "fakesignedgate"
+
+    def __init__(self):
+        super().__init__()
+        self.status_calls = 0
+
+    def checkin_status(self):
+        self.status_calls += 1
+        return {"checked_in": True, "claimable": False, "inactive": False,
+                "message": "已签（上游记录）"}
+
+
+class _UnreachableStatusProvider(FakeCheckinProvider):
+    """状态查询失败（query_failed）——门必须放行，让点击仍然有反应。"""
+
+    id = "fakeunreachablegate"
+
+    def __init__(self):
+        super().__init__()
+        self.claimed = False
+
+    def checkin_status(self):
+        return {"checked_in": True, "claimable": False, "query_failed": True,
+                "message": "状态未知"}
+
+    def checkin_claim(self):
+        self.claimed = True
+        return {"checked_in": True, "message": "签到成功"}
+
+
+def test_claim_now_returns_early_when_status_says_signed(tmp_path):
+    """已签到时点「立即打卡」：直接返回，不打领取、不落新历史。
+
+    自动巡检（_tick）早有这道门；手动入口此前直达各家 checkin_claim，
+    行为全看 provider 自觉（#429 的豆包前台事故就是这么来的）。
+    """
+    provider = _SignedStatusProvider()
+    state, manager = _benefits_state(tmp_path, {"fakesignedgate": provider})
+    result = asyncio.run(manager.claim_now("fakesignedgate"))
+    assert result["ok"] is True and result["already"] is True
+    assert "已签" in result["message"]
+    assert provider.claim_calls == 0, "已签到时仍发了领取请求"
+    # 不落新历史：已签到不是一次新的领取，日历不该多一笔
+    assert CheckinHistory(tmp_path / "checkin.jsonl").entries() == []
+
+
+def test_claim_now_gate_uses_cached_status(tmp_path):
+    """门走 _cached：管理页开着时点按钮命中缓存，不多打上游状态查询。"""
+    provider = _SignedStatusProvider()
+    state, manager = _benefits_state(tmp_path, {"fakesignedgate": provider})
+    asyncio.run(manager._cached("checkin:fakesignedgate", provider.checkin_status))
+    first = provider.status_calls
+    asyncio.run(manager.claim_now("fakesignedgate"))
+    assert provider.status_calls == first, "缓存命中时又打了一次上游"
+
+
+def test_claim_now_gate_passes_through_query_failure(tmp_path):
+    """状态查不到（query_failed）不挡点击：宁可多打一次幂等请求。"""
+    provider = _UnreachableStatusProvider()
+    state, manager = _benefits_state(tmp_path, {"fakeunreachablegate": provider})
+    result = asyncio.run(manager.claim_now("fakeunreachablegate"))
+    assert provider.claimed is True, "查询失败时把点击挡死了"
+    assert result["ok"] is True
+
+
+def test_claim_now_gate_lets_claimable_through(tmp_path):
+    """真有可领时门不拦截，照常走领取并落历史。"""
+    provider = FakeCheckinProvider()  # status: 未签 + claimable=True
+    provider.id = "fakeclaimablegate"
+    state, manager = _benefits_state(tmp_path, {"fakeclaimablegate": provider})
+    result = asyncio.run(manager.claim_now("fakeclaimablegate"))
+    assert result["ok"] is True
+    assert provider.claim_calls == 1
+    assert CheckinHistory(tmp_path / "checkin.jsonl").entries()[-1]["ok"] is True
 
 
 def test_auto_checkin_tick_claims_once(tmp_path):

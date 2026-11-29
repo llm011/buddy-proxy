@@ -915,9 +915,35 @@ class BenefitsManager:
     # ------------------------------------------------------------------
 
     async def claim_now(self, provider_id: str) -> dict[str, Any]:
+        """手动「立即打卡」入口：先查状态，已签到就直接返回，不打领取。
+
+        为什么在这里做而不是各家 provider：自动路径（:meth:`_tick`）本来就有
+        这道门（先被动查状态、已签就 continue），但手动点击直达
+        ``checkin_claim``，行为全看各家自觉——豆包因此在已签到当天照样走
+        CDP 启动链路把桌面 App 抢到前台（#429 修的是 provider 一侧），而
+        trae/dumate/inkstone/raccoon 对已签到照样发幂等的领取请求。统一在
+        入口收口后，「已签到的点击是无害的」对所有通道都成立，provider
+        侧自己的预检（豆包/codebuddy/qoder/loomy 有）变成纵深防御而非
+        唯一防线。
+
+        判据与 :meth:`_tick` / ``claimable_now`` 同口径：``checked_in`` 为真
+        且 ``claimable`` 不为真 ⟹ 终态。查询失败（``query_failed`` /
+        ``error``）**不挡**点击——拿不到实况就照旧放行领取，宁可多打一次
+        幂等请求，也别让用户点按钮没反应。
+        """
         provider = self.checkin_providers().get(provider_id)
         if provider is None:
             return {"ok": False, "error": f"provider {provider_id} 不支持打卡"}
+        # 走 _cached：与面板/自动巡检共享同一份（TTL 300s），管理页开着时
+        # 点按钮大概率直接命中缓存，不会多打上游状态查询。
+        status = await self._cached(f"checkin:{provider_id}", provider.checkin_status)
+        if isinstance(status, dict):
+            checked = bool(status.get("checked_in"))
+            claimable = bool(status.get("claimable"))
+            failed = bool(status.get("query_failed") or status.get("error"))
+            if checked and not claimable and not failed:
+                return {"ok": True, "already": True,
+                        "message": status.get("message") or "今日已签到"}
         return await self._claim_and_record(provider_id, provider)
 
     async def _claim_and_record(self, provider_id: str, provider: Any) -> dict[str, Any]:
