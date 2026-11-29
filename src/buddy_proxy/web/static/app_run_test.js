@@ -58,14 +58,17 @@ let initTab = location.hash.replace('#', '');
 try { initTab = initTab || localStorage.getItem('bp-tab') || ''; } catch (e) {}
 switchTab(initTab);
 // 负载均衡开关状态先取一次再首屏渲染：额度卡标题行的 toggle 直接读
-// LOAD_BALANCE_ON，后到会让第一帧画成「全关」再跳出勾选（30s 轮询还会
+// LOAD_BALANCE_ON，后到会让第一帧画成「全关」再跳出勾选（自动轮询还会
 // 冲掉这个抖动）。失败不阻塞首屏——loadLoadBalanceState 自己吞异常。
 loadLoadBalanceState().finally(() => loadAll());
 
-// 自动刷新倒计时：与 30s 轮询绑定，让日志页「刷新」按钮明确显示距下次刷新的秒数；
-// 手动点击刷新时重置计时，避免刚手动刷完紧接着又触发一次轮询。
-const AUTO_REFRESH_SEC = 5;
+// 日志需要较快看到新请求；额度/签到涉及上游查询，只在对应页每 60s 静默更新。
+// 两套倒计时彼此独立，手动刷新只重置当前页，避免刚刷完又紧跟一次轮询。
+const LOG_REFRESH_SEC = 5;
+const QUIET_REFRESH_SEC = 60;
+const AUTO_REFRESH_SEC = LOG_REFRESH_SEC;
 let refreshCountdown = AUTO_REFRESH_SEC;
+let quietRefreshCountdown = QUIET_REFRESH_SEC;
 function updateRefreshCountdownLabel() {
   const btn = document.getElementById('global-refresh');
   if (btn) btn.textContent = `↻ 刷新 (${refreshCountdown}s)`;
@@ -79,10 +82,24 @@ if (globalRefreshBtn) {
 }
 updateRefreshCountdownLabel();
 setInterval(() => {
-  refreshCountdown -= 1;
-  if (refreshCountdown <= 0) {
-    refreshCountdown = AUTO_REFRESH_SEC;
-    loadAll(false, true);
+  const tab = currentTab();
+  if (tab === 'log') {
+    refreshCountdown -= 1;
+    if (refreshCountdown <= 0) {
+      refreshCountdown = LOG_REFRESH_SEC;
+      loadAll(false, true);
+    }
+  } else {
+    refreshCountdown = LOG_REFRESH_SEC;
+  }
+  if (tab === 'benefits' || tab === 'checkin') {
+    quietRefreshCountdown -= 1;
+    if (quietRefreshCountdown <= 0) {
+      quietRefreshCountdown = QUIET_REFRESH_SEC;
+      loadAll(false, true);
+    }
+  } else {
+    quietRefreshCountdown = QUIET_REFRESH_SEC;
   }
   updateRefreshCountdownLabel();
 }, 1000);
