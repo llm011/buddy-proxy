@@ -546,3 +546,30 @@ def test_device_id_derivation_ignores_stored_value():
     assert first == _derive_device_id("pu-01a1fc0d-b0dc"), "必须稳定"
     assert len(first) <= 64, "上游 device_id 列宽 64"
     assert first != _derive_device_id("pu-01a20449-f6e0"), "不同账号必须不同"
+
+
+def test_probe_pending_survives_restart(monkeypatch):
+    """重启后仍记得「这个号被封过、还没成功过」，不会直接当健康号全速打。
+
+    ``_risk_streak`` 只在内存，冷却标记却落盘。重启后若只看 streak，就会把
+    一个刚解封的号当成全速健康账号——2026-11-26 01:50 实测过这个循环
+    （5 个号全在冷却、重启后 +3 秒全部重打上游、又全被判封禁）。
+    """
+    from buddy_proxy.raccoon import failover
+
+    monkeypatch.setattr(failover, "_probe_pending", set())
+    monkeypatch.setattr(failover, "_risk_last_hit", {})
+    monkeypatch.setattr(failover, "_risk_streak", {})
+
+    # 模拟「盘上有冷却、内存已清零」的重启状态
+    monkeypatch.setattr(
+        failover, "_tracker",
+        type("T", (), {"snapshot": lambda self: {"acct-a": (3600.0, "risk_control"),
+                                                 "acct-b": (3600.0, "account")}})())
+    failover._restore_probe_pending()
+    assert "acct-a" in failover._probe_pending, "风控类冷却应恢复为待探路"
+    assert "acct-b" not in failover._probe_pending, "普通账号冷却不需要探路"
+
+    # 成功一次后摘掉标记
+    failover.note_risk_recovered("acct-a")
+    assert "acct-a" not in failover._probe_pending

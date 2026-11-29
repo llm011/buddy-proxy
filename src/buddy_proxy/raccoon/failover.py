@@ -187,6 +187,13 @@ _risk_last_hit: dict[str, float] = {}
 _risk_streak: dict[str, int] = {}
 _risk_lock = threading.Lock()
 
+#: 被账号级限制过、且**还没有过一次成功请求**的账号。冷却到点后必须半开探路。
+#:
+#: 单独一张表而不是靠 ``_risk_streak > 0``：streak 只在内存里，进程重启就清零，
+#: 而冷却标记是落盘的（``cooldowns.json``）。重启后从盘上恢复冷却后，streak
+#: 说「没命中过」、盘说「曾经被封」——以盘为准，见 ``_restore_probe_pending``。
+_probe_pending: set[str] = set()
+
 
 
 def _risk_cooldown_seconds(account_id: str) -> float:
@@ -205,10 +212,26 @@ def _risk_cooldown_seconds(account_id: str) -> float:
 
 
 def note_risk_recovered(account_id: str) -> None:
-    """该账号成功请求了一次：清掉连续风控计数，下次命中重新从最短档起算。"""
+    """该账号成功请求了一次：清掉连续限制计数与待探路标记。
+
+    只有真成功才清——这正是「半开」的含义：探路失败会再次 mark，计数继续
+    往上走，退避更长。
+    """
     with _risk_lock:
         _risk_streak.pop(account_id, None)
         _risk_last_hit.pop(account_id, None)
+        _probe_pending.discard(account_id)
+
+
+def _restore_probe_pending() -> None:
+    """从持久化冷却里恢复「待探路」账号（进程启动时调一次）。"""
+    try:
+        active = {k for k, (left, kind) in _tracker.snapshot().items()
+                  if left > 0 and kind in _ACCOUNT_LEVEL_KINDS}
+    except Exception:  # noqa: BLE001 - 读不到快照就当没有，不影响启动
+        return
+    with _risk_lock:
+        _probe_pending.update(active)
 
 
 def risk_streak(account_id: str) -> int:
@@ -312,6 +335,8 @@ def mark_cooldown(account_id: str, *, retry_after: str | None = None,
         # 200109 单独一档：上游说「几小时、不支持提前恢复」，套用 200108 的
         # 12h 起步会白等一倍，套用 60s 兜底则等于每分钟去撞一次。
         seconds = retry_after or str(int(_client_blocked_seconds(account_id)))
+        with _risk_lock:
+            _probe_pending.add(account_id)
         return _tracker.mark(account_id, retry_after=seconds,
                              kind="client_blocked",
                              reason=reason, log=log)
@@ -322,6 +347,8 @@ def mark_cooldown(account_id: str, *, retry_after: str | None = None,
         # 一开始写成 ``if risk_control and not retry_after``——review 时发现上游
         # 200108 是可能带 Retry-After 头的，那条路径不推进计数，于是「解封即
         # 再犯」的账号会永远停在 12h、按 12h 周期反复撞，递进形同虚设。
+        with _risk_lock:
+            _probe_pending.add(account_id)
         escalated = _risk_cooldown_seconds(account_id)
         # 时长仍优先尊重上游给的 Retry-After（那是一手信息），没有才用递进值。
         seconds = retry_after or str(int(escalated))
@@ -372,11 +399,22 @@ def cooldown_left(account_id: str) -> tuple[float, str]:
 
 
 def _needs_probe(account_id: str) -> bool:
-    """该账号是否「被风控过、冷却已到点、但还没用一次成功证明恢复」。"""
-    if _last_risk_hit(account_id) <= 0:
-        return False
+    """该账号是否「被账号级限制过、冷却已到点、但还没用一次成功证明恢复」。
+
+    两个来源都要认，缺一个就有漏洞：
+
+    * 内存里的 ``_risk_streak``（本进程内命中过、还没成功过）；
+    * **持久化的冷却类别**——进程重启会把 ``_risk_streak`` 清零，但
+      ``cooldowns.json`` 里的 ``risk_control`` / ``client_blocked`` 标记还在。
+      只看内存就会出现：重启 → 冷却到点 → 直接当健康号全速打 → 又撞一次封禁。
+      2026-11-26 01:50 实测过这个循环（那时还没有探路机制，5 个号全在冷却、
+      重启后 +3 秒全部重打上游）。
+
+    用一个「已证明恢复」的集合做判据，比看计数更直接：命中就记进 ``_needs_probe``，
+    成功（``note_risk_recovered``）才摘掉。
+    """
     with _risk_lock:
-        return _risk_streak.get(account_id, 0) > 0
+        return account_id in _probe_pending
 
 
 #: 属于「账号级限制」的冷却类别（都走半开探路）。
@@ -509,3 +547,12 @@ def accounts_status() -> dict[str, Any]:
 def _clear_all_cooldowns() -> None:
     """测试隔离用。"""
     _tracker.clear_all()
+    with _risk_lock:
+        _probe_pending.clear()
+        _risk_streak.clear()
+        _risk_last_hit.clear()
+
+
+# 进程启动即从落盘冷却里恢复待探路集合——重启不该让一个被封过的号变成
+# 「看起来健康」的全速账号。
+_restore_probe_pending()
