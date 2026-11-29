@@ -188,6 +188,96 @@ console.log(JSON.stringify({
     assert result["benefitsFetches"] == 1, "额度与模型必须同步刷新"
 
 
+def test_provider_toggle_renders_models_when_benefits_refresh_fails():
+    """非当前页的额度查询 503，不能阻止已启用的模型行移除旧徽标。"""
+    out = _run_js(
+        (STATIC / "app_model_actions.js").read_text(encoding="utf-8")
+        + (STATIC / "app_order_rows.js").read_text(encoding="utf-8")
+        + """
+MODELS = {groups: [{id: 'traepat', disabled: true}]};
+LOADED.models = true;
+currentTab = () => 'order';
+globalThis.esc = s => String(s);
+const badge = () => orderRow({provider: 'traepat', model: 'glm-5.3'}, 0, {}, 'glm-5.3', {})
+  .includes('通道已停用');
+let shownBadge = badge();
+const messages = [];
+toast = (message, error) => messages.push({message, error: !!error});
+render = () => { shownBadge = badge(); };
+globalThis.fetch = async path => {
+  if (String(path).startsWith('/ui/api/benefits'))
+    return {ok: false, status: 503, json: async () => ({detail: 'quota unavailable'})};
+  const data = path === '/ui/api/models'
+    ? {groups: [{id: 'traepat', disabled: false}]} : {};
+  return {ok: true, json: async () => data};
+};
+await toggleProvider('traepat', true);
+console.log(JSON.stringify({shownBadge, cachedDisabled: disabledProviderSet().has('traepat'), messages}));
+"""
+    )
+    result = json.loads(out.strip().splitlines()[-1])
+    assert result["cachedDisabled"] is False, result
+    assert result["shownBadge"] is False, "额度失败不能留下旧的停用 DOM"
+    assert any(m["error"] and "刷新失败" in m["message"] for m in result["messages"]), result
+
+
+def test_provider_toggle_renders_after_inflight_models_and_tab_change():
+    """写前请求在飞时切页，必须等补发的新状态落定后再画当前页。"""
+    out = _run_js(
+        (STATIC / "app_model_actions.js").read_text(encoding="utf-8")
+        + (STATIC / "app_order_rows.js").read_text(encoding="utf-8")
+        + """
+MODELS = {groups: [{id: 'traepat', disabled: false}]};
+LOADED.models = true;
+let tab = 'overview';
+currentTab = () => tab;
+globalThis.esc = s => String(s);
+let shownBadge = false, modelFetches = 0, releaseOld, releaseNew, signalNew;
+const newStarted = new Promise(resolve => { signalNew = resolve; });
+render = () => {
+  if (tab === 'order') shownBadge = orderRow(
+    {provider: 'traepat', model: 'glm-5.3'}, 0, {}, 'glm-5.3', {}
+  ).includes('通道已停用');
+};
+globalThis.fetch = async path => {
+  if (path === '/ui/api/models') {
+    modelFetches++;
+    return new Promise(resolve => {
+      const finish = disabled => resolve({ok: true, json: async () => ({groups: [{id: 'traepat', disabled}]})});
+      if (modelFetches === 1) releaseOld = () => finish(false);
+      else { releaseNew = () => finish(true); signalNew(); }
+    });
+  }
+  return {ok: true, json: async () => ({providers: []})};
+};
+const old = ensureData('models', true);
+let signalForce;
+const forceStarted = new Promise(resolve => { signalForce = resolve; });
+const originalEnsure = ensureData;
+ensureData = (key, force) => {
+  const pending = originalEnsure(key, force);
+  if (key === 'models' && force) signalForce();
+  return pending;
+};
+const toggle = toggleProvider('traepat', false);
+await forceStarted;
+tab = 'order';
+const switched = loadData(dataForTab(tab));
+releaseOld();
+await newStarted;
+await old;
+await switched;  // 切页会先在旧请求落定时 render；不能把它当最终写后结果。
+releaseNew();
+await toggle;
+console.log(JSON.stringify({shownBadge, cachedDisabled: disabledProviderSet().has('traepat'), modelFetches}));
+"""
+    )
+    result = json.loads(out.strip().splitlines()[-1])
+    assert result["cachedDisabled"] is True, result
+    assert result["shownBadge"] is True, "写后补发请求的重绘不能被切页的 LOAD_SEQ 吞掉"
+    assert result["modelFetches"] == 2, result
+
+
 def test_log_poll_does_not_refresh_benefits():
     """日志页 5s 轮询只更新日志相关数据，不得连带重查额度/签到快照。"""
     out = _run_js("""
