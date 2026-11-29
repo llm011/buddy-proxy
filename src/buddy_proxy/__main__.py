@@ -277,22 +277,15 @@ def _install_copilot_model_warmup(provider) -> None:
 
 
 def _print_inkstone_login_guide() -> None:
-    """没有端砚登录态时打印可照做的步骤（不做自动登录，见 credentials 模块说明）。"""
+    """没有端砚登录态时提示主动打开官方浏览器登录。"""
     from buddy_proxy.inkstone import credentials as ink_creds
 
     print("")
-    print("  端砚不支持命令行登录（网页登录强制阿里云验证码，脚本无法通过）。")
-    print("  请在**书生·端砚桌面端**里登录，buddy 会自动读取它的登录态：")
-    print("")
-    print("    1. 打开「书生·端砚」客户端（macOS app）")
-    print("    2. 用邮箱+密码或手机号完成登录（要手动过验证码）")
-    print("    3. 回到终端执行：  ./buddy login inkstone   ← 检查凭据是否读到")
-    print("    4. 执行：          ./buddy restart")
-    print("")
-    print(f"  凭据目录: {ink_creds.credentials_dir()}")
-    print("  客户端换号可能覆盖原凭据文件；每登录一个账号就执行一次上述 login 命令，")
-    print("  buddy 会保存独立快照，额度卡自动按账号分组（多账号无需额外配置）。")
-    print("  token 有效期 14 天，过期后重复步骤 1-4 即可。")
+    print("  端砚登录需要官方网页验证码，buddy 会打开本机浏览器，不下载浏览器内核。")
+    print("  执行 ./buddy login inkstone，或在额度页端砚账号卡片点击「登录」。")
+    print("  登录成功后执行 ./buddy restart；同号刷新，新号追加为独立快照。")
+    print("  token 有效期 14 天，过期后需主动重新登录，不会自动弹出浏览器。")
+    print(f"  也可从桌面端导入现有凭据: {ink_creds.credentials_dir()}")
     print("")
 
 def _install_kiro_model_warmup(provider) -> None:
@@ -453,12 +446,11 @@ def main():
                              "按积分计费（usage.points_consumed 落日志）；"
                              "签到为 pet-work 每日奖励。显式走用 loomy/<模型>")
     parser.add_argument("--inkstone", action="store_true", default=os.getenv("INKSTONE_ENABLED", "") == "1",
-                        help="启用 inkstone provider（书生·端砚桌面端的私有推理网关，"
-                             "适配成 openai + anthropic 双协议、流式、工具调用）。凭据复用桌面端"
-                             "SSO 登录态（Electron safeStorage 加密，14 天有效）。"
-                             "**登录只能在「书生·端砚」桌面端做**（网页登录强制验证码，命令行登不了），"
-                             "每登录一个账号后运行 ./buddy login inkstone 保存快照，"
-                             "额度卡按账号分组。额度为 Token Plan 双窗口（5 小时 + 7 天）。"
+                        help="启用 inkstone provider（书生·端砚的私有推理网关，"
+                             "适配成 openai + anthropic 双协议、流式、工具调用）。"
+                             "运行 ./buddy login inkstone 或点额度卡「登录」，用本机浏览器完成"
+                             "官方 SSO（验证码手动完成，14 天有效）；也可导入桌面端登录态。"
+                             "同号刷新，新号追加。额度为 Token Plan 双窗口（5 小时 + 7 天）。"
                              "显式走用 inkstone/<模型>")
     parser.add_argument("--kiro", action="store_true", default=os.getenv("KIRO_ENABLED", "") == "1",
                         help="启用 kiro provider（AWS CodeWhisperer / Kiro IDE 直连，"
@@ -833,9 +825,7 @@ def main():
             print(f"[Inkstone] Enabled ({_ih.get('models')} 个模型; "
                   f"账号 {_ih.get('account')})")
         else:
-            # 通道注册了但没登录态：**必须把怎么做说清楚**。
-            # 端砚没有命令行登录（网页登录强制阿里云验证码，脚本过不去），
-            # 用户唯一的路是在桌面端里登。只打「未登录」等于把人扔在原地。
+            # 登录必须由用户显式触发；服务启动时绝不自动弹出浏览器。
             print("[Inkstone] Enabled 但**没有登录态**，通道暂时不可用。")
             _print_inkstone_login_guide()
     else:

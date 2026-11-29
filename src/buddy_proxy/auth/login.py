@@ -700,29 +700,32 @@ def _login_loomy(open_browser: bool = True, **_kwargs) -> int:
 
 
 def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
-    """inkstone：**不是登录，是体检**——读桌面端已登录的凭据并校验可用性。
+    """inkstone：显式打开官方 SSO 登录页，换码后保存独立账号快照。
 
-    端砚没有可供脚本使用的登录接口：
-
-    - 网页登录 ``POST sso.openxlab.org.cn/gw/uaa-be/api/v1/login/byAccount``
-      要 ``password = RSA(pubkey, account + "||" + password + 时间戳)``，
-      **并且强制阿里云验证码**（``captchaVerifyParam`` / ``sceneId`` / ``prefix``
-      三个 header 由浏览器 SDK 生成）。缺了它们一律回 ``A0101 request parameter
-      validation error``，与「密码错误」无法区分——所以脚本登不进去。
-    - 客户端登录后把 JWT 加密存进 ``credentials/credential_<uuid>.bin``
-      （AES-128-CBC + 钥匙串口令），有效期 14 天。
-
-    所以授权只发生在官方客户端里，本命令复用其结果（与 loomy 同口径）。
-    这里做四件事：解出**全部**账号 → 校验网关 → 打印每个账号的双窗口余量 →
-    提示怎么启用。
-
-    客户端换号可能覆盖原 credential 文件，所以每次登录都要立刻导入快照，
-    再合并 buddy 账号库列出全部账号，而不是把客户端目录当成完整账号列表。
+    验证码仍在浏览器里由用户完成，不尝试复现阿里云验证码 SDK。密码可选用于
+    本次自动填表，绝不落盘；``--no-browser`` 保留桌面凭据导入与体检路径。
     """
+    import getpass
+
     from buddy_proxy.inkstone import credentials as ink_creds
+    from buddy_proxy.inkstone.login import login_with_browser
     from buddy_proxy.inkstone.provider import InkstoneProvider
 
-    ink_creds.import_desktop_sessions()
+    if open_browser:
+        account = ""
+        password = ""
+        if sys.stdin.isatty():
+            account = input("[Inkstone] 邮箱/手机号/用户名（留空则在浏览器手动输入）: ").strip()
+            if account:
+                password = getpass.getpass("[Inkstone] 密码（仅本次填表，不保存）: ")
+        try:
+            result = login_with_browser(account, password)
+        except (ink_creds.AuthError, KeyboardInterrupt) as exc:
+            print(f"[X] 端砚浏览器登录失败：{exc}", file=sys.stderr)
+            return 1
+        print(f"[OK] 端砚登录成功：{result['label']}（账号 id={result['id']}）")
+    else:
+        ink_creds.import_desktop_sessions()
     accounts = ink_creds.load_sessions()
     if not accounts:
         # 枚举为空时用单账号加载**抛一次**，错误信息才具体
@@ -771,7 +774,7 @@ def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
             print(f"       {item.get('label')}: 剩余 {shown}")
 
     print("     启动代理时加 --inkstone（或 INKSTONE_ENABLED=1）即可启用该通道。")
-    print("     要加账号：每在端砚客户端登录一个号，就执行一次本命令保存快照。")
+    print("     要加账号或刷新过期登录态：重跑本命令；同号更新，新号追加。")
     print("     若网关正在运行，需 `buddy restart` 才会加载新凭据。")
     return 0
 

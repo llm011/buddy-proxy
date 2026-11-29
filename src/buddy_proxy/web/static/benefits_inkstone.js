@@ -1,5 +1,5 @@
 // ---- 书生·端砚：逐账号额度与管理 ----
-const INKSTONE_STATE = {accts: null};
+const INKSTONE_STATE = {accts: null, logging: false};
 let INKSTONE_MOVING = false;
 
 function renderInkstonePanel() {
@@ -26,7 +26,8 @@ function renderInkstonePanel() {
     const acct = accts.find(a => a.index === idx);
     const name = acct ? acct.label : (its[0] ? String(its[0].label).split(' · ')[0] : `账号 #${idx}`);
     const buttons = acct
-      ? acctRenameButton('inkstone', acct) + acctMoveButtons('inkstone', idx, count, acct.id) +
+      ? '<button class="ghost" onclick="inkstoneBrowserLogin()">登录</button>' +
+        acctRenameButton('inkstone', acct) + acctMoveButtons('inkstone', idx, count, acct.id) +
         acctDeleteButton('inkstone', acct, '本地保存的登录快照会一并删除')
       : '';
     return `<div class="pat-pkg"><span class="pat-pkg-name">${esc(name)}</span>
@@ -39,14 +40,27 @@ function renderInkstonePanel() {
     <span class="name">书生·端砚</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
     <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
     <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('inkstone', count > 1)}
-      ${providerRefreshButton('inkstone')}<button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button></span>
-    </div>${fold.bodyStart}${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号，请先在桌面端登录后导入</div>'}${fold.bodyEnd}</div>`;
+      ${providerRefreshButton('inkstone')}<button class="ghost" onclick="inkstoneBrowserLogin()">浏览器登录</button><button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button></span>
+    </div>${fold.bodyStart}${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号，请点击“浏览器登录”</div>'}${fold.bodyEnd}</div>`;
   loadInkstoneAccounts();
 }
 
 function loadInkstoneAccounts() {
   return acctLoad({pid: 'inkstone', render: renderInkstonePanel,
     fill: renderInkstonePanel}, INKSTONE_STATE);
+}
+
+async function inkstoneBrowserLogin() {
+  if (INKSTONE_STATE.logging) return;
+  INKSTONE_STATE.logging = true;
+  toast('已打开本机浏览器，请完成端砚登录和验证码');
+  try {
+    const r = await api('/ui/api/inkstone/accounts/login', {method: 'POST', body: '{}'});
+    INKSTONE_STATE.accts = r.accounts || [];
+    toast(`✓ 已登录 ${r.account.label}，当前共 ${INKSTONE_STATE.accts.length} 个端砚账号`);
+    refreshAll();
+  } catch (e) { toast('登录失败: ' + e.message, true); }
+  finally { INKSTONE_STATE.logging = false; }
 }
 
 async function inkstoneImportAccounts() {

@@ -1172,10 +1172,9 @@ def test_chat_cache_is_isolated_by_account(monkeypatch):
     assert asyncio.run(run()) == (101, 102, 101)
     assert created == ["1", "2"]
 def test_login_inkstone_lists_every_account(monkeypatch, capsys):
-    """``buddy login inkstone`` 必须列出**全部**账号，且措辞不能说成「登录」。
+    """``--no-browser`` 的桌面凭据导入/体检路径必须列出全部账号。
 
-    它是体检不是登录：端砚网页登录强制阿里云验证码（``captchaVerifyParam`` /
-    ``sceneId`` / ``prefix`` 三个 header 由浏览器 SDK 生成），脚本永远过不去。
+    网页登录的阿里云验证码由官方浏览器页面处理，不在 CLI 内复现。
     # 已导入快照按顺位列出；删除操作由账号库保持，不再与客户端目录临时合并。
     """
     from pathlib import Path
@@ -1247,20 +1246,16 @@ def test_login_inkstone_explains_when_no_account(monkeypatch, capsys):
 def test_missing_credential_message_explains_how_to_login():
     """没登录时的报错要能照着做，不能只说「请先登录」。
 
-    端砚**没有命令行登录**（网页登录强制阿里云验证码），用户唯一的路径是桌面端。
-    早先的文案就一句「请先启动书生·端砚并完成登录」——没说是哪个 app、登完怎么
-    确认、多账号怎么加。
+    官方登录必须过验证码，因此指引应给出显式浏览器入口，而不是直连密码接口。
     """
     from buddy_proxy.inkstone.credentials import _LOGIN_GUIDE
 
-    assert "书生·端砚桌面端" in _LOGIN_GUIDE
-    # 必须给出可执行的两步：检查凭据 + 重启
+    assert "浏览器" in _LOGIN_GUIDE
     assert "./buddy login inkstone" in _LOGIN_GUIDE
     assert "./buddy restart" in _LOGIN_GUIDE
-    # 多账号怎么加
-    assert "保存独立快照" in _LOGIN_GUIDE
-    # 说明为什么不能命令行登，否则用户会以为是自己没找对命令
+    assert "独立快照" in _LOGIN_GUIDE
     assert "验证码" in _LOGIN_GUIDE
+    assert "不会自动弹出浏览器" in _LOGIN_GUIDE
 
 
 def test_expired_message_reuses_same_steps():
@@ -1271,17 +1266,17 @@ def test_expired_message_reuses_same_steps():
     assert "14 天" in _STEPS
 
 
-def test_settings_hint_points_at_desktop_app():
-    """设置页的 hint 也要指向桌面端，不能只说「完成登录」。"""
+def test_settings_hint_points_at_browser_login():
+    """设置页的 hint 要给出主动浏览器登录入口。"""
     from buddy_proxy.core.settings import PROVIDER_ENABLE_HINTS
 
     hint = PROVIDER_ENABLE_HINTS["inkstone"]
-    assert "桌面端" in hint
+    assert "浏览器" in hint
     assert "buddy login inkstone" in hint
 
 
 def test_buddy_help_documents_login_constraint(capsys=None):
-    """``--inkstone`` 的 help 要说明登录只能在桌面端做。"""
+    """``--inkstone`` 的 help 要说明浏览器登录与手动验证码。"""
     import subprocess
     import sys
     from pathlib import Path
@@ -1299,5 +1294,6 @@ def test_buddy_help_documents_login_constraint(capsys=None):
     idx = out.find("--inkstone            启用")
     assert idx >= 0, "help 里没找到 --inkstone 的选项说明"
     seg = out[idx:idx + 900]
-    assert "桌面端" in seg
+    assert "本机浏览器" in seg
+    assert "验证码手动完成" in seg
     assert "buddy login inkstone" in seg

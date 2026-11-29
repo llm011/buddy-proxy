@@ -680,6 +680,18 @@ async def ui_inkstone_accounts_import(request: Request):
     return {**_inkstone_reload_accounts(), "ok": True}
 
 
+@app.post("/ui/api/inkstone/accounts/login")
+async def ui_inkstone_accounts_login(request: Request):
+    _ensure_local(request)
+    from ...inkstone import credentials as creds
+    from ...inkstone.login import login_with_browser
+    try:
+        account = await asyncio.to_thread(login_with_browser)
+    except creds.AuthError as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
+    return {**_inkstone_reload_accounts(), "ok": True, "account": account}
+
+
 @app.post("/ui/api/inkstone/accounts/order")
 async def ui_inkstone_accounts_order(request: Request):
     _ensure_local(request)
