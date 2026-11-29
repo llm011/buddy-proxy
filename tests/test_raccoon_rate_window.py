@@ -429,13 +429,17 @@ def test_risk_control_stops_failover_instead_of_trying_next_account(monkeypatch)
             {"model": "sn-glm-5-3", "stream": True, "messages": []}, "openai"))
 
     assert ei.value.status_code == 429
-    assert len(spy.sent_tokens) == 1, (
-        f"账号风控后不该继续换号，实际打了 {len(spy.sent_tokens)} 个账号："
+    # 允许换**一个**号再确认一次（见 provider._MAX_RISK_STOPS_PER_REQUEST）：
+    # 冻结是逐账号的，实测同一秒有号回 200109 而同轮其它号回 200。原来「撞到
+    # 第一个就整轮放弃」会让 4 个健康号也被当成不可用。但上限只到 1 次——
+    # 每多试一个号就多一次「异常调用」形态的上游调用。
+    assert len(spy.sent_tokens) == 2, (
+        f"账号风控后应最多换 1 个号确认，实际打了 {len(spy.sent_tokens)} 个："
         f"{spy.sent_tokens}")
     assert "200108" in ei.value.detail["error"]["message"]
     # 被风控的号要进冷却，且是整号级（不是模型级）
-    assert cooled == ["a1"]
-    assert risk_flags == [True], "200108 必须落成独立风控类别，面板才能正确展示"
+    assert cooled == ["a1", "a2"], f"两个撞墙的号都该进冷却，实际 {cooled}"
+    assert risk_flags == [True, True], "200108 必须落成独立风控类别，面板才能正确展示"
     assert ei.value.detail["error"]["retry_after_s"] == int(
         failover._RISK_CONTROL_COOLDOWN_S)
 
@@ -456,7 +460,12 @@ def test_model_rate_limit_still_fails_over(monkeypatch):
             self.sent_tokens.append(tok)
             import httpx
 
-            body = ('{"error":{"code":200109,"message":'
+            # 模型级限流用**上游真实的**「账号×模型」频率窗口语义。
+            # 这里原来写的是 200109 —— 但 2026-11-30 实测确认 200109 是
+            # 「非官方客户端访问，整号限制数小时」，属于账号级封禁，不是模型级
+            # 限流。用它冒充模型级会把一条账号级封禁测成「应当换号成功」，
+            # 测试通过反而掩盖了 200109 没被识别的问题。
+            body = ('{"error":{"code":429,"message":'
                     '"user_model_rate_limited","type":"rate_limit_error"}}')
             return httpx.Response(
                 429, content=body.encode(),
@@ -476,3 +485,91 @@ def test_model_rate_limit_still_fails_over(monkeypatch):
     assert ei.value.status_code == 429
     assert len(spy.sent_tokens) == 2, (
         f"模型级限流应当换号继续，实际只打了 {spy.sent_tokens}")
+
+
+# ---------------------------------------------------------------------------
+# 200109 / device_id 污染（2026-11-30 实测回归）
+# ---------------------------------------------------------------------------
+
+
+def test_200109_is_account_level_not_model_level():
+    """``200109`` 必须被认成账号级封禁。
+
+    它的文案是「检测到异常调用或**非官方客户端访问**，账号已临时限制使用，
+    限制将在**几小时后**自动解除，期间不支持提前恢复」，而原来的判定只匹配
+    「存在异常调用」——差两个字就落到兜底 ``mark_cooldown`` = **60 秒**。
+    上游说几小时，我们每分钟重打一次，每次都算新的异常调用。
+    """
+    from buddy_proxy.raccoon import failover
+
+    msg = ("检测到异常调用或非官方客户端访问，账号已临时限制使用，"
+           "限制将在几小时后自动解除，期间不支持提前恢复 [200109]")
+    assert failover.is_account_risk_control(429, "200109", msg) is True
+    assert failover.is_client_blocked(429, "200109", msg) is True
+    # 只有文案、没有结构化 code 时也要认
+    assert failover.is_account_risk_control(429, "", msg) is True
+    # 200108 不能被误当成 200109
+    msg108 = "系统检测到当前账号存在异常调用，模型调用功能已暂时受限。"
+    assert failover.is_account_risk_control(429, "200108", msg108) is True
+    assert failover.is_client_blocked(429, "200108", msg108) is False
+    # 普通模型级限流不该被吃进来
+    assert failover.is_account_risk_control(429, "", "user_model_rate_limited") is False
+
+
+def test_client_blocked_uses_its_own_ladder(monkeypatch):
+    """200109 走 4h 起步的档位，不能套 200108 的 12h，也不能是 60s。
+
+    上游只说「几小时」，没有具体值。取 4h（「几小时」的下沿）比 200108 的
+    12h 短，因为后者的实测中位数就有 6.5h；而 60s 兜底等于半小时内撞 60 次。
+    """
+    from buddy_proxy.raccoon import failover
+
+    monkeypatch.setattr(failover, "_risk_last_hit", {})
+    monkeypatch.setattr(failover, "_risk_streak", {})
+    got = failover._client_blocked_seconds("acct-x")
+    assert got == failover._CLIENT_BLOCKED_ESCALATION_S[0] == 14400.0
+    assert got < failover._RISK_CONTROL_COOLDOWN_S, "200109 起步应比 200108 短"
+    assert got > 3600.0, "「几小时」不能被退化成 1 小时内"
+
+
+def test_device_id_derivation_ignores_stored_value():
+    """``device_id`` 派生只能依赖 account_id。
+
+    历史 bug：把已写回的 ``device_id`` 再当哈希输入，于是每绑一次值就变一次，
+    最后变成 58 字符的拼接怪（``dev<32hex>`` + sha256 结果），上游一律回
+    ``400 param device_session_mismatch invalid``，设备永远绑不上、账号长期
+    ``trusted=false``——这正是 200108/200109 抓的形态。
+    """
+    from buddy_proxy.raccoon.provider import _derive_device_id
+
+    first = _derive_device_id("pu-01a1fc0d-b0dc")
+    assert first == _derive_device_id("pu-01a1fc0d-b0dc"), "必须稳定"
+    assert len(first) <= 64, "上游 device_id 列宽 64"
+    assert first != _derive_device_id("pu-01a20449-f6e0"), "不同账号必须不同"
+
+
+def test_probe_pending_survives_restart(monkeypatch):
+    """重启后仍记得「这个号被封过、还没成功过」，不会直接当健康号全速打。
+
+    ``_risk_streak`` 只在内存，冷却标记却落盘。重启后若只看 streak，就会把
+    一个刚解封的号当成全速健康账号——2026-11-26 01:50 实测过这个循环
+    （5 个号全在冷却、重启后 +3 秒全部重打上游、又全被判封禁）。
+    """
+    from buddy_proxy.raccoon import failover
+
+    monkeypatch.setattr(failover, "_probe_pending", set())
+    monkeypatch.setattr(failover, "_risk_last_hit", {})
+    monkeypatch.setattr(failover, "_risk_streak", {})
+
+    # 模拟「盘上有冷却、内存已清零」的重启状态
+    monkeypatch.setattr(
+        failover, "_tracker",
+        type("T", (), {"snapshot": lambda self: {"acct-a": (3600.0, "risk_control"),
+                                                 "acct-b": (3600.0, "account")}})())
+    failover._restore_probe_pending()
+    assert "acct-a" in failover._probe_pending, "风控类冷却应恢复为待探路"
+    assert "acct-b" not in failover._probe_pending, "普通账号冷却不需要探路"
+
+    # 成功一次后摘掉标记
+    failover.note_risk_recovered("acct-a")
+    assert "acct-a" not in failover._probe_pending
