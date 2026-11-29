@@ -308,6 +308,10 @@ cmd_login() {
     done
     if [[ "$provider" == "codebuddy" ]]; then
         log "开始 codebuddy 登录（workbuddy 同义）..."
+    elif [[ "$provider" == "inkstone" ]]; then
+        # 端砚不能在这里登录：网页登录强制阿里云验证码，脚本过不去。
+        # 这条命令只是读桌面端已登录的凭据做体检，措辞不能说成「登录」。
+        log "检查 inkstone 凭据（端砚不走命令行登录，授权在桌面端完成）..."
     else
         log "开始 $provider 登录...（别名由登录模块归一）"
     fi

@@ -1080,7 +1080,6 @@ class In_:
         return prov
 
 
-
 def test_health_and_headers_expose_selected_accounts():
     prov = In_._make_provider_with_accounts([("tok-a", "1", "甲"), ("tok-b", "2", "乙")])
     health = prov.health()
@@ -1134,3 +1133,69 @@ def test_chat_cache_is_isolated_by_account(monkeypatch):
 
     assert asyncio.run(run()) == (101, 102, 101)
     assert created == ["1", "2"]
+def test_login_inkstone_lists_every_account(monkeypatch, capsys):
+    """``buddy login inkstone`` 必须列出**全部**账号，且措辞不能说成「登录」。
+
+    它是体检不是登录：端砚网页登录强制阿里云验证码（``captchaVerifyParam`` /
+    ``sceneId`` / ``prefix`` 三个 header 由浏览器 SDK 生成），脚本永远过不去。
+    而 ``credentials/`` 下每个文件都是一个账号，只读最新那个就会出现
+    「明明登了 5 个号，buddy 只认 1 个」——恰好在排查登录问题时看不出来。
+    """
+    from pathlib import Path
+
+    from buddy_proxy.auth import login as login_mod
+    from buddy_proxy.inkstone import credentials as creds_mod
+    import buddy_proxy.inkstone.provider as prov_mod
+
+    accounts = [
+        creds_mod.AccountSession(
+            session=creds_mod.InkstoneSession(
+                token="tok", sso_uid=str(i), username=name,
+                environment="production", expires_at_ms=0,
+            ),
+            path=Path(f"/tmp/credential_{i}.bin"),
+            index=i,
+        )
+        for i, name in enumerate(["甲", "乙", "丙"])
+    ]
+    monkeypatch.setattr(creds_mod, "load_sessions", lambda **_kw: accounts)
+    monkeypatch.setattr(creds_mod, "credential_files", lambda: [a.path for a in accounts])
+
+    class _FakeProv:
+        def ensure_auth(self):
+            return None
+
+        def health(self):
+            return {"models": 12}
+
+        def quota(self):
+            return {"items": []}
+
+    monkeypatch.setattr(prov_mod, "InkstoneProvider", _FakeProv)
+
+    rc = login_mod._login_inkstone(open_browser=False)
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "读到 3 个端砚账号" in out
+    for name in ("甲", "乙", "丙"):
+        assert name in out
+
+
+def test_login_inkstone_explains_when_no_account(monkeypatch, capsys):
+    """一个账号都没有时，要给出可操作的原因而不是空白。"""
+    from buddy_proxy.auth import login as login_mod
+    from buddy_proxy.inkstone import credentials as creds_mod
+
+    monkeypatch.setattr(creds_mod, "load_sessions", lambda **_kw: [])
+
+    def _boom():
+        raise creds_mod.AuthError("未找到端砚登录态（/x）。请先启动书生·端砚并完成登录。")
+
+    monkeypatch.setattr(creds_mod, "load_session", _boom)
+    monkeypatch.setattr(creds_mod, "credential_file", lambda: None)
+    monkeypatch.setattr(creds_mod, "credentials_dir", lambda: "/x")
+
+    rc = login_mod._login_inkstone(open_browser=False)
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "未找到端砚登录态" in out
