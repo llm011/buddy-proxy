@@ -1,6 +1,7 @@
 // ---- 数据加载：按需拉取 ----
 // 四个数据集各有归属页，惰性加载：
-//   overview/benefits  轻量，首屏 + 轮询常驻（顶栏状态与页签角标要用）
+//   overview          轻量，随当前页轮询更新顶栏状态
+//   benefits          额度/签到共享，只在对应页按低频轮询更新
 //   stats              各页的统计区块与筛选候选，见 dataForTab()
 //   models             模型页，首次进入时拉
 //   logs               请求日志页，仅在日志页可见时拉
@@ -168,8 +169,7 @@ async function loadData(keys, manual, poll) {
   } catch (e) { toast('加载失败: ' + e.message, true); }
 }
 
-// 首屏 + 30s 轮询：overview/benefits 常驻，当前页所需数据集一并保持新鲜
-// （总览页 → stats 图表与卡片；模型页 → models + stats）。
+// 首屏加载当前页所需数据；自动刷新按页签分频，日志的 5s 节奏不能带动额度上游。
 // 合并成一次 loadData，保证只 render 一次（否则日志页会被渲染多遍 → 重复请求）。
 // poll=true（定时轮询）：走 force 真正重取——ensureData 对已 LOADED 的键会直接返回，
 //   只清 RECENT_QS 的话轮询就是空转（顶栏 uptime、掉线状态、打卡角标全冻住）。
@@ -177,7 +177,10 @@ async function loadData(keys, manual, poll) {
 //   不动 GET 去重条目、不弹 toast。
 async function loadAll(manual, poll) {
   const cur = currentTab();
-  const keys = new Set(['overview', 'benefits', ...dataForTab(cur)]);
+  const quotaTab = cur === 'benefits' || cur === 'checkin';
+  const keys = new Set(['overview', ...dataForTab(cur)]);
+  // 额度/签到共享同一份快照，只在对应页低频拉取；手动刷新与首屏仍照常加载。
+  if (poll && !quotaTab) keys.delete('benefits');
   if (poll) { RECENT_QS = null; MIX_QS = null; }  // 轮询：日志查询是活数据，需重取
   await loadData([...keys], manual, poll);
 }

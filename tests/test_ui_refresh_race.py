@@ -20,6 +20,7 @@ import pytest
 STATIC = pathlib.Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static"
 APP_JS = STATIC / "app.js"
 API_JS = STATIC / "ui_api.js"
+RUN_TEST_JS = STATIC / "app_run_test.js"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("node") is None, reason="需要 node 跑前端 JS（CI 有，本机可选）"
@@ -60,7 +61,7 @@ def _run_js(body: str) -> str:
     script = (
         _STUB
         + API_JS.read_text(encoding="utf-8") + "\n"
-        + "let RECENT_QS = null;\n"  # loadAll 引用但本测试不调用
+        + "let RECENT_QS = null, MIX_QS = null;\n"
         + m.group(0)
         + """
 // render() 在切片里是真函数，引用一堆 DOM 重活——桩掉，调用可观察
@@ -131,6 +132,80 @@ console.log(JSON.stringify({fetches: statsFetches}));
 """)
     data = json.loads(out.strip().splitlines()[-1])
     assert data["fetches"] == 1, f"非 force 并发要去重成单发: {data}"
+
+
+def test_log_poll_does_not_refresh_benefits():
+    """日志页 5s 轮询只更新日志相关数据，不得连带重查额度/签到快照。"""
+    out = _run_js("""
+const paths = [];
+globalThis.fetch = async path => {
+  paths.push(String(path));
+  return {ok: true, json: async () => ({daily: [], providers: []})};
+};
+currentTab = () => 'log';
+await loadAll(false, true);
+console.log(JSON.stringify(paths));
+""")
+    paths = json.loads(out.strip().splitlines()[-1])
+    assert any("/ui/api/stats" in path for path in paths), paths
+    assert not any("/ui/api/benefits" in path for path in paths), paths
+
+
+def test_quota_poll_keeps_manual_and_initial_refresh():
+    """额度页自动轮询仍取共享快照，手动刷新行为不受分频改造影响。"""
+    out = _run_js("""
+const calls = [];
+loadData = async (keys, manual, poll) => { calls.push({keys, manual: !!manual, poll: !!poll}); };
+currentTab = () => 'benefits';
+await loadAll();
+await loadAll(true);
+await loadAll(false, true);
+console.log(JSON.stringify(calls));
+""")
+    calls = json.loads(out.strip().splitlines()[-1])
+    assert all("benefits" in call["keys"] for call in calls), calls
+    assert calls[0]["manual"] is False and calls[0]["poll"] is False, calls
+    assert calls[1]["manual"] is True, calls
+    assert calls[2]["poll"] is True, calls
+
+
+def _run_poll_ticks(tab: str, ticks: int) -> dict:
+    """用可控计时器跑生产轮询体，覆盖间隔和离开页面即停两条契约。"""
+    src = RUN_TEST_JS.read_text(encoding="utf-8")
+    timer = src[src.index("// 日志需要较快看到新请求"):]
+    script = f"""
+const calls = [];
+let activeTab = {json.dumps(tab)};
+let timerCallback = null;
+globalThis.currentTab = () => activeTab;
+globalThis.loadAll = (manual, poll) => calls.push({{tab: activeTab, manual: !!manual, poll: !!poll}});
+globalThis.setInterval = callback => {{ timerCallback = callback; }};
+globalThis.document = {{getElementById: () => null}};
+{timer}
+for (let i = 0; i < {ticks}; i++) timerCallback();
+console.log(JSON.stringify({{calls, refreshCountdown, quietRefreshCountdown}}));
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_poll_timer_isolates_log_and_quota_frequencies():
+    log = _run_poll_ticks("log", 60)
+    assert len(log["calls"]) == 12, log
+    assert all(call["tab"] == "log" and call["poll"] for call in log["calls"]), log
+
+    for tab in ("benefits", "checkin"):
+        quota = _run_poll_ticks(tab, 60)
+        assert len(quota["calls"]) == 1, (tab, quota)
+        assert quota["calls"][0]["poll"] is True, quota
+        assert _run_poll_ticks(tab, 59)["calls"] == []
+
+
+def test_poll_timer_does_not_run_for_inactive_pages():
+    for tab in ("overview", "models", "order"):
+        result = _run_poll_ticks(tab, 120)
+        assert result["calls"] == [], (tab, result)
 
 
 # --- api() 错误消息提取：FastAPI 嵌套 detail 不能变成 [object Object] --------
