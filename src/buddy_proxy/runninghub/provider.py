@@ -7,10 +7,14 @@ import json
 import os
 import time
 import uuid
+from types import SimpleNamespace
 from typing import Any, AsyncIterator
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core import load_balance as lb_mod
+from buddy_proxy.core.metrics import ACCOUNT_META
+from buddy_proxy.core.state import get_state
 from buddy_proxy.runninghub.client import RunningHubError, query_task, submit_task
 from buddy_proxy.runninghub.store import get_active_accounts
 
@@ -174,7 +178,8 @@ class RunningHubProvider:
                 status_code=501,
             )
 
-        accounts = get_active_accounts()
+        # 网页登录账号也会出现在 active 池，但 OpenAPI 转发只能使用带 API key 的账号。
+        accounts = [a for a in get_active_accounts() if a.get("api_key")]
         if not accounts:
             return JSONResponse(
                 {"error": {"message": "未配置 RunningHub 账号，请在管理页添加 API Token", "type": "auth_error"}},
@@ -201,7 +206,26 @@ class RunningHubProvider:
             if k in body:
                 payload[k] = body[k]
 
-        api_key = accounts[0]["api_key"]
+        try:
+            state = get_state()
+        except Exception:  # noqa: BLE001 - 离线调用不启用运行态策略
+            state = None
+        # 字典账号适配稳定 account_id；不把密钥当 identity，也不把它放进 adapter。
+        refs = [SimpleNamespace(id=str(a["account_id"])) for a in accounts]
+        ordered = lb_mod.reorder(state, self.id, refs, model=model)
+        if not ordered:
+            return JSONResponse(
+                {"error": {"message": "RunningHub 无已启用的 API 账号", "type": "auth_error"}},
+                status_code=401,
+            )
+        by_id = {str(a["account_id"]): a for a in accounts}
+        account = by_id[ordered[0].id]
+        api_key = account["api_key"]
+        meta = ACCOUNT_META.get()
+        if meta is not None:
+            meta["account"] = ordered[0].id
+        # 提交之后任务属于这个账号；流式/非流式轮询闭包始终捕获同一个 key。
+        # 提交失败不尝试跨号重放，避免未知创建结果导致重复任务与计费。
         try:
             created = await submit_task(api_key, endpoint, payload)
         except RunningHubError as exc:
@@ -216,8 +240,11 @@ class RunningHubProvider:
         max_wait = float(os.environ.get("RUNNINGHUB_MAX_WAIT", "600.0"))
 
         if stream:
+            # 延迟生成器启动前即标记未成功，断连/查询失败不能借正常 DONE 提交绑定。
+            if meta is not None:
+                meta["_session_success"] = False
             return StreamingResponse(
-                self._stream_task(api_key, task_id, model, poll_interval, max_wait),
+                self._stream_task(api_key, task_id, model, poll_interval, max_wait, meta=meta),
                 media_type="text/event-stream",
             )
 
@@ -288,6 +315,8 @@ class RunningHubProvider:
         model: str,
         poll_interval: float,
         max_wait: float,
+        *,
+        meta: dict[str, Any] | None = None,
     ) -> AsyncIterator[str]:
         chunk_id = f"chatcmpl-{uuid.uuid4().hex[:12]}"
         yield _sse_chunk(chunk_id, model, {"role": "assistant", "content": ""})
@@ -298,6 +327,8 @@ class RunningHubProvider:
                 res = await query_task(api_key, task_id)
                 status = str(res.get("status") or res.get("taskStatus") or "").upper()
                 if status == "SUCCESS":
+                    if meta is not None:
+                        meta["_session_success"] = True
                     content = _format_outputs_markdown(_extract_output_urls(res))
                     yield _sse_chunk(chunk_id, model, {"content": content})
                     yield _sse_chunk(chunk_id, model, {}, finish_reason="stop")

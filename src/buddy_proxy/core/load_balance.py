@@ -289,13 +289,18 @@ def reorder(state: Any, provider_id: str, accounts: Sequence[Any],
     开关（同均衡/轮转），故在本函数入口统一剔除，不属于上述健康过滤。
     """
     pool = _filter_disabled(state, provider_id, list(accounts or ()))
-    if len(pool) < 2:
+    if not pool:
         return pool
     if session_rotation_enabled(state, provider_id):
         sid = current_session_key() if session_key is None else _normalize_session_id(session_key)
         if not sid:
             return pool
-        return _SESSION_ROUTER.order(provider_id, sid, pool)
+        selection = _SESSION_ROUTER.select(provider_id, sid, pool, model=model or "")
+        from .metrics import ACCOUNT_META
+        meta = ACCOUNT_META.get()
+        if meta is not None:
+            meta["_session_selection"] = selection
+        return selection.accounts
     if not enabled(state, provider_id):
         return pool
     if model and is_account_scoped(provider_id, model):
@@ -562,21 +567,63 @@ def reset_session_key(token: Token[str]) -> None:
     SESSION_KEY.reset(token)
 
 
+class SessionSelection:
+    """Request-local snapshot; success cannot undo a newer successful failover."""
+
+    def __init__(self, router, key, accounts, preferred, account_id) -> None:
+        self.router = router
+        self.key = key
+        self.accounts = accounts
+        self.preferred = preferred
+        self.account_id = account_id
+
+    def success(self, account: Any) -> bool:
+        chosen = account if isinstance(account, str) else self.account_id(account)
+        if self.key is None or not chosen:
+            return False
+        now = time.monotonic()
+        with self.router._lock:
+            current = self.router._bindings.get(self.key)
+            if current is not None and current[0] != self.preferred:
+                return False
+            self.router._bindings[self.key] = (chosen, now)
+            self.router._prune_locked(now)
+        return True
+
+
+def record_session_success(meta: Any, provider_id: str, model_id: str = "") -> bool:
+    """Commit the final account to the matching provider's authoritative model scope."""
+    if not isinstance(meta, dict):
+        return False
+    selection = meta.get("_session_selection")
+    if not isinstance(selection, SessionSelection) or selection.key is None:
+        return False
+    # The selected scope is authoritative: some providers reorder by upstream
+    # model (including effort suffixes) but report metrics under a client alias.
+    if selection.key[0] != str(provider_id):
+        return False
+    account = meta.get("account")
+    if not isinstance(account, str) or not account:
+        return False
+    return selection.success(account)
+
+
 class SessionRouter:
     """按通道维护「会话 → 账号」粘性绑定与轮转游标（线程安全）。
 
     - 新会话按可用账号列表做严格轮转（第 1 个会话先试账号 1，第 2 个会话先试账号 2…）；
     - 同一会话在 TTL 内再次请求时固定把原绑定账号排在首位（保持前缀缓存命中，
       同时保留其余账号在后面作 failover 兜底）；
-    - 原绑定账号因冷却/停用不在当前候选池时，顺位轮转到下一个可用账号并更新绑定。
+    - 请求路径的原绑定不可用时保留旧绑定，只有备用真正成功才更新；
+      ``order`` 保留旧直接调用者的预选绑定契约。
+    - 按 provider/model 隔离，显式 sid 只存哈希；CAS 防旧请求晚成功覆盖新备用。
     """
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        # (provider_id, session_key) -> (account_id, last_used_ts)
-        self._bindings: dict[tuple[str, str], tuple[str, float]] = {}
-        # provider_id -> next round-robin index
-        self._cursors: dict[str, int] = {}
+        # Raw session IDs never survive in the shared cache.
+        self._bindings: dict[tuple[str, str, str], tuple[str, float]] = {}
+        self._cursors: dict[tuple[str, str], int] = {}
 
     def _prune_locked(self, now: float) -> None:
         expired = [
@@ -585,48 +632,60 @@ class SessionRouter:
         ]
         for k in expired:
             del self._bindings[k]
-        if len(self._bindings) >= MAX_SESSIONS:
+        if len(self._bindings) > MAX_SESSIONS:
             # 超过容量上限时淘汰最久未活跃的会话，避免内存无界增长
-            excess = len(self._bindings) - MAX_SESSIONS + 1
+            excess = len(self._bindings) - MAX_SESSIONS
             oldest = sorted(self._bindings.items(), key=lambda kv: kv[1][1])[:excess]
             for k, _ in oldest:
                 self._bindings.pop(k, None)
 
-    def order(
-        self,
-        provider_id: str,
-        session_key: str,
-        accounts: Sequence[Any],
-        *,
+    def select(
+        self, provider_id: str, session_key: str, accounts: Sequence[Any], *,
+        model: str = "", account_id: Callable[[Any], str] | None = None,
+        rotation: bool = True, rebind_unavailable: bool = False,
         now: float | None = None,
-    ) -> list[Any]:
+    ) -> SessionSelection:
         pool = list(accounts or ())
-        if len(pool) < 2 or not session_key:
-            return pool
-        ts = now if now is not None else time.time()
+        identity = account_id or (lambda a: str(getattr(a, "id", "") or ""))
+        if not pool or not session_key:
+            return SessionSelection(self, None, pool, None, identity)
+        ts = now if now is not None else time.monotonic()
         pid = str(provider_id or "")
-        bkey = (pid, session_key)
-
+        scope = (pid, str(model or ""))
+        bkey = (*scope, hashlib.sha256(session_key.encode()).hexdigest())
         with self._lock:
+            self._prune_locked(ts)
             entry = self._bindings.get(bkey)
             if entry is not None:
-                bound_id, last_ts = entry
-                if (ts - last_ts) <= SESSION_TTL_S:
-                    for idx, acct in enumerate(pool):
-                        if str(getattr(acct, "id", "") or "") == bound_id:
-                            self._bindings[bkey] = (bound_id, ts)
-                            return pool[idx:] + pool[:idx]
-                else:
-                    self._bindings.pop(bkey, None)
-
-            self._prune_locked(ts)
-            cur = self._cursors.get(pid, 0)
-            idx = cur % len(pool)
-            self._cursors[pid] = cur + 1
-            chosen_id = str(getattr(pool[idx], "id", "") or "")
+                bound_id, _ = entry
+                for idx, acct in enumerate(pool):
+                    if identity(acct) == bound_id:
+                        self._bindings[bkey] = (bound_id, ts)
+                        return SessionSelection(self, bkey, pool[idx:] + pool[:idx], bound_id, identity)
+                if not rebind_unavailable:
+                    # Do not claim a backup until it succeeds; unavailable does not
+                    # prove that any candidate can actually complete this request.
+                    self._bindings[bkey] = (bound_id, ts)
+                    return SessionSelection(self, bkey, pool, bound_id, identity)
+            cur = self._cursors.get(scope, 0)
+            idx = cur % len(pool) if rotation else 0
+            if rotation:
+                self._cursors[scope] = cur + 1
+            chosen_id = identity(pool[idx])
             if chosen_id:
                 self._bindings[bkey] = (chosen_id, ts)
-            return pool[idx:] + pool[:idx]
+            self._prune_locked(ts)
+            return SessionSelection(self, bkey, pool[idx:] + pool[:idx], chosen_id, identity)
+
+    def order(
+        self, provider_id: str, session_key: str, accounts: Sequence[Any], *,
+        now: float | None = None, model: str = "",
+        account_id: Callable[[Any], str] | None = None,
+    ) -> list[Any]:
+        # Preserve the legacy direct-order contract; request paths use select and
+        # promote unavailable bindings only after confirmed final success.
+        return self.select(provider_id, session_key, accounts, now=now, model=model,
+                           account_id=account_id, rebind_unavailable=True).accounts
 
     def clear(self) -> None:
         with self._lock:

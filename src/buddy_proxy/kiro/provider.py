@@ -55,6 +55,7 @@ from . import stream as kiro_stream
 from .credentials import KIRO_UA_VERSION, KiroAccount
 from ..providers.base import BaseProvider
 from ..core.errors import describe_exception
+from ..core.metrics import ACCOUNT_META
 from ..core import load_balance as lb_mod
 
 log = logging.getLogger(__name__)
@@ -984,6 +985,9 @@ class KiroProvider(BaseProvider):
                     raise HTTPException(status_code=resp.status_code, detail={"error": {
                         "message": f"kiro 上游错误: {body_text[:300]}",
                         "type": "upstream_error"}})
+                meta = ACCOUNT_META.get()
+                if meta is not None:
+                    meta["account"] = acct.id
                 return await self._respond(resp, protocol, model_id, stream,
                                            input_chars=_input_chars(payload))
             except HTTPException:

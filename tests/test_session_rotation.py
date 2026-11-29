@@ -140,6 +140,15 @@ def test_session_rotation_rebinds_when_bound_account_unavailable():
     rebound_id = next_order[0].id
     assert rebound_id in ("a2", "a3")
     # 即使 a1 随后恢复，s1 也继续粘在新绑定的账号上（避免来回抖动掉缓存）
+    from buddy_proxy.core.metrics import ACCOUNT_META
+    meta = {}
+    token = ACCOUNT_META.set(meta)
+    try:
+        rebound = lb.reorder(st_obj, "codebuddy", [a2, a3], session_key="s1")
+        meta["account"] = rebound[0].id
+        assert lb.record_session_success(meta, "codebuddy")
+    finally:
+        ACCOUNT_META.reset(token)
     assert lb.reorder(st_obj, "codebuddy", [a1, a2, a3], session_key="s1")[0].id == rebound_id
 
 
@@ -159,6 +168,25 @@ def test_session_router_evicts_oldest_over_capacity():
     for i in range(lb.MAX_SESSIONS + 5):
         router.order("p", f"s-{i}", accts, now=t0 + i)
     assert len(router._bindings) <= lb.MAX_SESSIONS
+
+
+def test_shared_selection_model_identity_success_and_single_pool():
+    from buddy_proxy.core.metrics import ACCOUNT_META
+    state = SimpleNamespace(session_rotation={"p"}, load_balance=set())
+    a, b = _Acct("a"), _Acct("b")
+    meta = {}
+    token = ACCOUNT_META.set(meta)
+    try:
+        lb.reorder(state, "p", [a, b], model="upstream", session_key="sid")
+        assert lb.reorder(state, "p", [b], model="upstream", session_key="sid") == [b]
+        meta["account"] = "b"
+        assert lb.record_session_success(meta, "p", "client-alias")
+        assert lb.reorder(state, "p", [a, b], model="upstream", session_key="sid")[0] == b
+        assert lb.reorder(state, "p", [a, b], model="other", session_key="sid")[0] == a
+        assert not lb.record_session_success(meta, "different-provider")
+    finally:
+        ACCOUNT_META.reset(token)
+    assert all(len(key[2]) == 64 for key in lb.session_router()._bindings)
 
 
 # -- 3. 路由层 ContextVar 集成 ----------------------------------------------

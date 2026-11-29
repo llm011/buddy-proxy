@@ -869,9 +869,6 @@ class QoderProvider(BaseProvider):
         model = self.resolve_model(str(body.get("model") or "auto"))
 
         accounts = failover.available_accounts(self._region.key)
-        # 负载均衡（额度页开关）：只改「先试谁」，过滤已在上一步完成。
-        # 用子通道自己的 id（qoder / qoderintl），开关按面板分别控制。
-        accounts = lb_mod.reorder(_lb_state(), self.id, accounts, model=model)
         if not accounts:
             other = failover.available_accounts()
             if other:
@@ -916,6 +913,12 @@ class QoderProvider(BaseProvider):
                                 "——per-account 模型限制，见 qoder/models.json"),
                     "type": "invalid_request_error"}},
             )
+
+        # 能力过滤必须先于绑定，避免把会话分配给无法调用此模型的账号。
+        # 子通道使用自己的 id，CN / Global 的会话与开关互不串用。
+        accounts = lb_mod.reorder(_lb_state(), self.id, accounts, model=model)
+        if not accounts:
+            raise HTTPException(status_code=429, detail="qoder 无已启用的可用账号")
 
         started = time.monotonic()
         tried = 0

@@ -9,9 +9,10 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from fastapi import HTTPException
 
+from buddy_proxy.core import load_balance as session
 from buddy_proxy.core.load_balance import SESSION_KEY, extract_session_key
 from buddy_proxy.trae import pat
-from buddy_proxy.trae.pat import chat, models, pacing, session
+from buddy_proxy.trae.pat import chat, models, pacing
 from buddy_proxy.trae.pat_provider import TraePatProvider
 
 OK = 'event: output\ndata: {"response":"ok"}\n\nevent: done\ndata: {}\n\n'
@@ -37,11 +38,23 @@ def isolated(monkeypatch, tmp_path):
         "token", p.id, "machine", "device"))
     token = SESSION_KEY.set("")
     pacing._reset_for_tests()
-    session._reset_for_tests()
+    session.clear_sessions()
     yield
     SESSION_KEY.reset(token)
     pacing._reset_for_tests()
-    session._reset_for_tests()
+    session.clear_sessions()
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_rotation_toggle_off_preserves_primary_and_on_rotates(monkeypatch, stream):
+    calls, _, _ = install(monkeypatch)
+    request(stream, "a", rotation=False)
+    request(stream, "b", rotation=False)
+    assert not session.session_router()._bindings
+    request(stream, "a")
+    request(stream, "b")
+    request(stream, "a")
+    assert calls == ["primary", "primary", "primary", "backup", "primary"]
 
 
 def install(monkeypatch, *, failure=None):
@@ -65,10 +78,16 @@ def install(monkeypatch, *, failure=None):
     return calls, payloads, failing
 
 
-def request(stream, sid="s", model="m"):
+def selection(profiles, model):
+    return session.session_router().select("traepat", SESSION_KEY.get(), profiles,
+                                          model=model, account_id=lambda p: p.cache_key)
+
+
+def request(stream, sid="s", model="m", rotation=True):
     token = SESSION_KEY.set(sid)
     try:
-        return list(pat.stream_pat_native([], model)) if stream else pat.send_pat_native([], model, False)
+        return (list(pat.stream_pat_native([], model, session_rotation=rotation)) if stream
+                else pat.send_pat_native([], model, False, session_rotation=rotation))
     finally:
         SESSION_KEY.reset(token)
 
@@ -85,9 +104,9 @@ def test_successful_failover_sticks_after_cooldown_recovers(monkeypatch, stream)
     request(stream, sid="different")
     request(stream, sid="s", model="other")
     request(stream, sid="")
-    assert calls == ["primary", "backup", "backup", "primary", "primary", "primary"]
+    assert calls == ["primary", "backup", "backup", "backup", "primary", "primary"]
     assert payloads[2]["session_id"] != payloads[0]["session_id"]
-    assert all(key[2] not in {"s", "different"} for key in session._bindings)
+    assert all(key[2] not in {"s", "different"} for key in session.session_router()._bindings)
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -138,7 +157,7 @@ def test_failed_backup_does_not_rebind(monkeypatch, stream):
     install(monkeypatch)
     profiles = pat.ensure_pat_config()
     session_key = SESSION_KEY.set("s")
-    binding = session.SessionBinding(profiles, "m")
+    binding = selection(profiles, "m")
     SESSION_KEY.reset(session_key)
     pacing.mark_rate_limited(profiles[0], "m")
     if stream:
@@ -148,7 +167,7 @@ def test_failed_backup_does_not_rebind(monkeypatch, stream):
     else:
         monkeypatch.setattr(pat, "_post_chat", lambda *_: 'event: error\ndata: {"code":3003}\n\n')
         request(stream)
-    assert session._bindings[binding.key][0] == profiles[0].cache_key
+    assert session.session_router()._bindings[binding.key][0] == profiles[0].cache_key
     pacing._reset_for_tests()
     calls, _, _ = install(monkeypatch)
     request(stream)
@@ -198,7 +217,7 @@ def test_ttl_capacity_provider_model_and_thread_safety(monkeypatch):
     def bind(i):
         token = SESSION_KEY.set(f"sid-{i}")
         try:
-            binding = session.SessionBinding(profiles, "m")
+            binding = selection(profiles, "m")
             binding.success(profiles[1])
             return binding
         finally:
@@ -206,17 +225,17 @@ def test_ttl_capacity_provider_model_and_thread_safety(monkeypatch):
 
     with ThreadPoolExecutor(max_workers=12) as pool:
         bindings = list(pool.map(bind, range(200)))
-    assert len(session._bindings) == 8
-    assert all(k[0] == "traepat" and len(k[2]) == 64 for k in session._bindings)
+    assert len(session.session_router()._bindings) == 8
+    assert all(k[0] == "traepat" and len(k[2]) == 64 for k in session.session_router()._bindings)
     now[0] += 11
     latest = bindings[-1]
     token = SESSION_KEY.set("sid-199")
     try:
-        assert session.SessionBinding(profiles, "m").preferred == profiles[0].cache_key
+        assert selection(profiles, "m").preferred == profiles[0].cache_key
     finally:
         SESSION_KEY.reset(token)
-    assert latest.key in session._bindings
-    assert len(session._bindings) == 1
+    assert latest.key in session.session_router()._bindings
+    assert len(session.session_router()._bindings) == 1
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -253,11 +272,11 @@ def test_late_primary_success_does_not_undo_successful_failover():
     profiles = pat.ensure_pat_config()
     token = SESSION_KEY.set("same")
     try:
-        slow_primary = session.SessionBinding(profiles, "m")
-        fast_backup = session.SessionBinding(profiles, "m")
+        slow_primary = selection(profiles, "m")
+        fast_backup = selection(profiles, "m")
         fast_backup.success(profiles[1])
         slow_primary.success(profiles[0])
-        assert session.SessionBinding(profiles, "m").preferred == profiles[1].cache_key
+        assert selection(profiles, "m").preferred == profiles[1].cache_key
     finally:
         SESSION_KEY.reset(token)
 
@@ -270,7 +289,7 @@ def test_concurrent_first_turns_claim_same_primary(monkeypatch):
         token = SESSION_KEY.set("same")
         try:
             barrier.wait()
-            return session.SessionBinding(profiles, "m").preferred
+            return selection(profiles, "m").preferred
         finally:
             SESSION_KEY.reset(token)
 
@@ -282,13 +301,17 @@ def test_concurrent_first_turns_claim_same_primary(monkeypatch):
 def test_provider_forward_propagates_session_context(monkeypatch, stream):
     calls, _, _ = install(monkeypatch)
     observed = []
-    original = chat.SessionBinding
+    original = session.session_router().select
 
-    def binding(profiles, model):
+    def binding(*args, **kwargs):
         observed.append(SESSION_KEY.get())
-        return original(profiles, model)
+        return original(*args, **kwargs)
 
-    monkeypatch.setattr(chat, "SessionBinding", binding)
+    monkeypatch.setattr(session.session_router(), "select", binding)
+    from types import SimpleNamespace
+    from buddy_proxy.trae import pat_provider
+    monkeypatch.setattr(pat_provider, "_lb_state",
+                        lambda: SimpleNamespace(session_rotation={"traepat"}))
 
     async def run():
         token = SESSION_KEY.set(extract_session_key({"X-Session-ID": "provider-sid"}))

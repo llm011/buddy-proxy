@@ -557,12 +557,11 @@ class AntigravityProvider(BaseProvider):
         # failover 循环：按登录顺位尝试可用账号（429/403/凭据失效 → 冷却换号）
         # 带上模型：429 只冷却 (账号, 模型) 这一格，别的模型仍能用这批账号。
         accounts = failover.available_accounts(model=upstream_model)
-        # 负载均衡（额度页开关）：只改"先试谁"，不改"谁能试"——
-        # 冷却/权限等过滤已在上一行完成。关着时顺序与历史完全一致。
+        # 先做频控错峰，再应用用户选号策略：后续排序不能把粘性首选挤走。
+        # 粘性账号暂忙时由 acquire 有界等待，不把本地排队误当账号失败。
+        accounts = self._rate_limiter.pick_account_order(accounts)
         accounts = lb_mod.reorder(_lb_state(), 'antigravity', accounts,
                                   model=upstream_model)
-        # 频控错峰：把此刻无需排队的账号提前，都忙则按预计等待最短排序。
-        accounts = self._rate_limiter.pick_account_order(accounts)
         if not accounts:
             # 模型级冷却不出现在 cooldown_report 里（后者只查纯账号 id），
             # 不补一句就会得到「冷却中：」后面一片空白的报错。

@@ -15,6 +15,8 @@ from typing import Any, Sequence
 from fastapi import HTTPException
 
 from ..core.metrics import ACCOUNT_META
+from ..core.load_balance import session_rotation_enabled
+from .provider_policy import _lb_state
 from .pat import ensure_pat_config, pat_enabled, pat_model_names, fetch_pat_ent_usage
 from .provider import TraeProvider
 
@@ -84,7 +86,8 @@ class TraePatProvider(TraeProvider):
         # ``max_mode`` 等 kwargs 被忽略：PAT 通道独立计费口径，不注入个人通道的
         # Max 开关（PAT models_config 自带 max_input，窗口守卫走它）。
         return send_pat_native(native_msgs, model, stream, tools,
-                               meta=ACCOUNT_META.get())
+                               meta=ACCOUNT_META.get(),
+                               session_rotation=session_rotation_enabled(_lb_state(), self.id))
 
     def _keeps_native_error(self, model: str) -> bool:
         return True
@@ -92,7 +95,8 @@ class TraePatProvider(TraeProvider):
     def _stream_native_events(self, native_msgs, model, tools, stop, **kwargs):
         from .pat import stream_pat_native
         return stream_pat_native(native_msgs, model, tools, stop=stop,
-                                 meta=ACCOUNT_META.get())
+                                 meta=ACCOUNT_META.get(),
+                               session_rotation=session_rotation_enabled(_lb_state(), self.id))
 
     def _uses_native_mode(self) -> bool:
         # PAT 只有独立原生传输路径；不受个人通道开关影响，杜绝凭证穿透。

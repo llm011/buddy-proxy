@@ -59,7 +59,7 @@ from .credentials import _pat_headers
 from .keeper import start_token_keeper
 from .models import pat_gateway_is_plus
 from .pacing import _max_wait_s, mark_rate_limited, try_reserve, wait_for_slot
-from .session import SessionBinding
+from buddy_proxy.core.load_balance import current_session_key, session_router
 from . import net
 
 log = logging.getLogger(__name__)
@@ -333,11 +333,15 @@ class _PacedProfiles:
     迭代并置 ``starved``，由调用方报 429 交给 model_order 换备选通道。
     """
 
-    def __init__(self, profiles, model: str, stop: threading.Event | None = None) -> None:
+    def __init__(self, profiles, model: str, stop: threading.Event | None = None,
+                 session_rotation: bool = False) -> None:
         self._pending = list(profiles)
         self._model = model
         self._stop = stop
-        self.binding = SessionBinding(self._pending, model)
+        self.binding = session_router().select(
+            "traepat", current_session_key() if session_rotation else "", self._pending,
+            model=model, account_id=lambda profile: profile.cache_key)
+        self._pending = self.binding.accounts
         self.starved = False
 
     def __iter__(self) -> Iterator[Any]:
@@ -394,6 +398,7 @@ def stream_pat_native(
     *,
     stop: threading.Event | None = None,
     meta: dict[str, Any] | None = None,
+    session_rotation: bool = False,
 ) -> Iterator[tuple[str, dict[str, Any]]]:
     """稳定主备的 PAT 真流式入口；首个语义事件后永不重放或拼流。
 
@@ -426,7 +431,7 @@ def stream_pat_native(
     accounts_4031 = 0
 
     rate_limited = False
-    paced = _PacedProfiles(profiles, model, stop)
+    paced = _PacedProfiles(profiles, model, stop, session_rotation=session_rotation)
 
     have_credentials = False
     for profile in paced:
@@ -587,7 +592,8 @@ def stream_pat_native(
 
 def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
                     tools: list[dict[str, Any]] | None = None,
-                    meta: dict[str, Any] | None = None) -> str:
+                    meta: dict[str, Any] | None = None, *,
+                    session_rotation: bool = False) -> str:
     """稳定主备发送；同一序列化 payload/session 在所有账号和重放间保持不变。
 
     ``meta`` 语义同 :func:`stream_pat_native`：记录最终使用的账号 id。
@@ -618,7 +624,7 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
     accounts_4031 = 0
 
     rate_limited = False
-    paced = _PacedProfiles(profiles, model)
+    paced = _PacedProfiles(profiles, model, session_rotation=session_rotation)
 
     have_credentials = False
     for profile in paced:

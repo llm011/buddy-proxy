@@ -271,7 +271,7 @@ function providerRefreshButton(pid) {
  * 状态来自 GET /ui/api/settings 的 ``load_balance`` 数组（运行态，即时生效）。
  * 多账号才显示：单账号开不开都一样，摆个按钮只会让人以为它有作用。
  * 账号数取本通道额度卡的分组数（与面板渲染同源），不从全局推断。 */
-function providerLoadBalanceToggle(pid, multi) {
+function providerLoadBalanceToggle(pid, multi, showLoadBalance = true) {
   if (!multi) return '';
   const lbOn = (LOAD_BALANCE_ON || []).includes(pid);
   const srOn = (SESSION_ROTATION_ON || []).includes(pid);
@@ -291,14 +291,19 @@ function providerLoadBalanceToggle(pid, multi) {
   const srHint = srOn
     ? '已开启：检测到显式会话标识（x-session-id 等）时按会话在账号间轮转，同一会话粘在同一账号（含缓存隔离模型）；未带会话标识的请求保持原顺位'
     : '开启后对带显式会话标识（x-session-id 等）的请求按会话轮转账号，同一会话固定走同一账号以保缓存；未带会话标识保持原顺位（与负载均衡互斥）';
-  return `<label class="lb-toggle" title="${esc(lbHint)}">` +
+  const lbToggle = showLoadBalance ? `<label class="lb-toggle" title="${esc(lbHint)}">` +
     `<input type="checkbox" ${lbOn ? 'checked' : ''} ` +
     `onchange="setProviderLoadBalance('${pid}', this.checked, this)">` +
-    `<span>负载均衡</span></label>` + skippedNote +
-    `<label class="lb-toggle" title="${esc(srHint)}">` +
+    `<span>负载均衡</span></label>` + skippedNote : '';
+  return lbToggle + `<label class="lb-toggle" title="${esc(srHint)}">` +
     `<input type="checkbox" ${srOn ? 'checked' : ''} ` +
     `onchange="setProviderSessionRotation('${pid}', this.checked, this)">` +
     `<span>会话轮转</span></label>`;
+}
+
+/** 没有额度权重读数的通道仅提供会话选号，不展示无效的负载均衡承诺。 */
+function providerSessionRotationToggle(pid, multi) {
+  return providerLoadBalanceToggle(pid, multi, false);
 }
 
 /** 展开「已跳过 N 个」的模型清单（点一下弹 toast，不占版面）。 */
