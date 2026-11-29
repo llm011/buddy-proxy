@@ -977,6 +977,8 @@ Trae stream tuning: `WB_TRAE_HEARTBEAT_INTERVAL` (heartbeat while waiting for th
 
 Trae PAT rate limits: some extended models are rate-limited per account and per model upstream (queue-full / too-many-requests codes). Before any content is sent, the PAT channel switches to another account; when every account is limited it returns 429 so `model_order` fails over to the next target (429 targets cool down for only 60s and never escalate). A model can declare `"rate_limit": {"requests": N, "window_s": W}` in `models_config.json` to be paced proactively; when every account's window is full the request waits up to `TRAE_PAT_PACE_MAX_WAIT_S` seconds (default 30, heartbeats keep flowing) before giving up with 429.
 
+PAT session affinity (streaming and non-streaming): an explicit session ID from the supported headers/body fields sticks to the first available priority account, isolated by provider + model + session. New sessions do not rotate; requests without an explicit ID retain stable primary/backup behavior. Bindings are in-memory, idle-expire after 6 hours, and are capped at 4096 (session IDs are hashed). A full local window first waits for the bound account within the same `TRAE_PAT_PACE_MAX_WAIT_S` budget (default 30s); if it cannot wait within that budget, it may use a backup to avoid stalling. Confirmed upstream rate/quota failures switch promptly. Only a successful backup response updates the binding, preventing a return to the old account on the next turn; committed streams are never replayed. Upstream `session_id` generation is unchanged. `gpt-6.1-sol` now permits **9 requests per account per 75 seconds** locally (6 → 9, +50%); this is not an upstream capacity guarantee.
+
 ## API endpoints
 
 | Method | Path | Purpose |

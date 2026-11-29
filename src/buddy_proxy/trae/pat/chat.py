@@ -58,7 +58,8 @@ from .cooldown import (
 from .credentials import _pat_headers
 from .keeper import start_token_keeper
 from .models import pat_gateway_is_plus
-from .pacing import mark_rate_limited, try_reserve, wait_for_slot
+from .pacing import _max_wait_s, mark_rate_limited, try_reserve, wait_for_slot
+from .session import SessionBinding
 from . import net
 
 log = logging.getLogger(__name__)
@@ -145,6 +146,17 @@ def _sse_has_semantic_content(raw: str) -> bool:
     except Exception:
         pass
     return False
+
+
+def _binding_success(raw: str) -> bool:
+    # Telemetry's legacy outcome only recognizes 4001; other error events must
+    # retain passthrough behavior without promoting a failed backup to sticky.
+    if raw.lstrip().startswith("{"):
+        return _sse_has_semantic_content(raw)
+    events = list(_parse_sse(raw))
+    return (any(event == "done" for event, _ in events)
+            and not any(event == "error" for event, _ in events)
+            and any(_semantic_event(event, data) for event, data in events))
 
 
 # ───────────────────────── 聊天转发 ─────────────────────────
@@ -325,16 +337,45 @@ class _PacedProfiles:
         self._pending = list(profiles)
         self._model = model
         self._stop = stop
+        self.binding = SessionBinding(self._pending, model)
         self.starved = False
 
     def __iter__(self) -> Iterator[Any]:
+        if self._stop is not None and self._stop.is_set():
+            return
+        deadline = (time.monotonic() + _max_wait_s()
+                    if self.binding.key is not None else None)
+        preferred = next((p for p in self._pending
+                          if p.cache_key == self.binding.preferred), None)
+        if preferred is not None:
+            # A local full window is not an account failure. Preserve affinity by
+            # waiting for this account alone; upstream cooldown returns immediately.
+            while not try_reserve(preferred, self._model):
+                if not wait_for_slot([preferred], self._model, self._stop, deadline=deadline):
+                    self._pending.remove(preferred)
+                    if not self._pending:
+                        self.starved = True
+                    if self._stop is not None and self._stop.is_set():
+                        return
+                    log.info("PAT %s sticky account window unavailable; trying backup", self._model)
+                    break
+                if time.monotonic() >= deadline:
+                    self._pending.remove(preferred)
+                    if not self._pending:
+                        self.starved = True
+                    break
+            else:
+                self._pending.remove(preferred)
+                yield preferred
         while self._pending:
+            if self._stop is not None and self._stop.is_set():
+                return
             for profile in self._pending:
                 if try_reserve(profile, self._model):
                     self._pending.remove(profile)
                     break
             else:
-                if not wait_for_slot(self._pending, self._model, self._stop):
+                if not wait_for_slot(self._pending, self._model, self._stop, deadline=deadline):
                     self.starved = True
                     return
                 continue
@@ -464,6 +505,7 @@ def stream_pat_native(
                         saw_terminal = True
                         finish_attempt(attempt_meta, outcome="response")
                         mark_final_success(attempt_meta, telemetry_meta)
+                        paced.binding.success(profile)
                         yield event, data
                         return
                     yield event, data
@@ -519,6 +561,8 @@ def stream_pat_native(
                 log.warning("PAT stream 传输失败，账号序号=%d（%s）", profile.index, type(exc).__name__)
                 raise HTTPException(status_code=502, detail="trae PAT chat transport failed") from None
 
+    if stop.is_set():
+        return
     if paced.starved:
         # 等不到频控名额：与撞限频码同口径报 429（不是凭据问题）
         rate_limited = True
@@ -714,6 +758,8 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
             finish_attempt(attempt_meta, outcome=outcome)
             if outcome == "response":
                 mark_final_success(attempt_meta, telemetry_meta)
+                if _binding_success(raw):
+                    paced.binding.success(profile)
             return raw
 
     if paced.starved:
