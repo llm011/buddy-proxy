@@ -1806,6 +1806,104 @@ async def ui_raccoon_accounts_import(request: Request):
     return status
 
 
+@app.post("/ui/api/raccoon/accounts/clear-cooldown")
+async def ui_raccoon_accounts_clear_cooldown(request: Request):
+    """手动解除账号冷却（管理页「解除冷却」按钮）。
+
+    ``{"id": "<账号 id>"}`` 解除单个；``{"id": "*"}`` 解除全部可解除的。
+
+    ## 为什么要 ``verify`` 参数，默认先探一次上游
+
+    本地冷却只是**我们自己的记账**，它和上游是否真的解封是两件事：
+
+    * 冷却剩余 3h，但上游其实早就解了 → 白等（这是用户抱怨的场景）
+    * 冷却已过期，但上游仍封着 → 清了立刻重试，而**重试本身会被算作新的
+      「异常调用」**，等于自己把封禁续上（2026-11-30 实测：连续几次 bind 就把
+      账号打成 200109）
+
+    所以默认 ``verify=true``：先发一个**极小**的 chat 请求（``max_tokens=1``）
+    探真实状态，200 才清。探到 429/200108/200109 就不清，并把上游原文回给前端
+    ——用户能看到「不是本地记错了，是真的还在封」。
+
+    传 ``verify=false`` 才无条件清（排障用）。
+    """
+    _ensure_local(request)
+    try:
+        from ...raccoon import credentials as creds
+        from ...raccoon import failover
+    except Exception:
+        raise HTTPException(status_code=503,
+                            detail={"error": {"message": "raccoon 通道不可用"}})
+
+    body = await request.json() if await request.body() else {}
+    target = str((body or {}).get("id") or "").strip()
+    verify = bool((body or {}).get("verify", True))
+    if not target:
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "缺少 id"}})
+
+    accounts = await asyncio.to_thread(creds.list_accounts)
+    if target == "*":
+        ids = [a.id for a in accounts if failover.cooldown_left(a.id)[0] > 0]
+    else:
+        if target not in {a.id for a in accounts}:
+            raise HTTPException(status_code=404,
+                                detail={"error": {"message": f"账号不存在: {target}"}})
+        ids = [target]
+
+    cleared: list[str] = []
+    still_blocked: list[dict[str, str]] = []
+    for aid in ids:
+        if verify:
+            state = await asyncio.to_thread(_raccoon_probe_state, aid)
+            if state != "ok":
+                still_blocked.append({"id": aid, "state": state})
+                continue
+        await asyncio.to_thread(failover.clear_cooldown, aid)
+        cleared.append(aid)
+
+    status = await asyncio.to_thread(failover.accounts_status)
+    status["cleared"] = cleared
+    status["still_blocked"] = still_blocked
+    return status
+
+
+def _raccoon_probe_state(account_id: str) -> str:
+    """用**一个极小请求**探该账号上游真实状态；返回 ``ok`` 或错误摘要。
+
+    刻意用 ``max_tokens=1`` + 最短 prompt：只为看状态码，尽量少花额度。
+    任何异常都当成「不确定」返回，调用方据此拒绝清冷却（宁可白等，也不
+    因为探测失败就把一个仍在封着的号放出来重打）。
+    """
+    try:
+        from ...raccoon.credentials import ensure_account_token
+        from ...raccoon.login import endpoint
+        from ...raccoon.upstream import CHAT_PATH, build_headers
+        from ...core import net as core_net
+        from ...raccoon import devices
+
+        token, _cred = ensure_account_token(account_id)
+        headers = build_headers(token, devices.client_id_for(account_id))
+        headers["Accept"] = "application/json"
+        payload = {
+            "model": "sn-deepseek-v4-1-flash-1017",
+            "stream": False,
+            "max_tokens": 1,
+            "messages": [{"role": "user", "content": "hi"}],
+        }
+        with core_net.client(timeout=30) as c:
+            resp = c.post(f"{endpoint()}{CHAT_PATH}", headers=headers, json=payload)
+        if resp.status_code == 200:
+            return "ok"
+        text = resp.text[:200]
+        for code in ("200109", "200108"):
+            if code in text:
+                return code
+        return f"HTTP {resp.status_code}"
+    except Exception as exc:  # noqa: BLE001 - 探不到就不清
+        return f"探测失败: {str(exc)[:80]}"
+
+
 @app.post("/ui/api/raccoon/accounts/order")
 async def ui_raccoon_accounts_order(request: Request):
     """调整 raccoon 账号的 failover 顺位（管理页上移/下移按钮）。"""
