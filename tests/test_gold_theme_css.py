@@ -77,8 +77,13 @@ def test_hardcoded_white_lines_replaced_by_tokens():
 
 def test_gold_tokens_complete():
     root = _root_block()
-    for name in ["--gold", "--gold-soft", "--gold-dim", "--gold-deep", "--line-soft"]:
+    # 派生族每个都要被用上：定义了没人用的 token 是死代码，读的人会以为
+    # 它在别处生效（--gold-dim 曾这样定义后零引用，已删）。
+    css = _css()
+    for name in ["--gold", "--gold-soft", "--gold-deep", "--line-soft"]:
         assert re.search(rf"{re.escape(name)}\s*:", root), f"缺少金系派生 token {name}"
+        uses = len(re.findall(rf"var\({re.escape(name)}\)", css))
+        assert uses >= 1, f"{name} 定义了但没有任何使用点"
 
 
 def test_key_components_use_gold_tokens():
