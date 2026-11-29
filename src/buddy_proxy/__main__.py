@@ -475,11 +475,11 @@ def main():
 
     # restart 时 kimi-code-cli 报 fetch failed 的根因之一是端口空窗：
     # 旧实现 uvicorn.run 在 main() 尾部，要等全部 provider import/初始化完才
-    # bind（实测 ~12s），期间客户端的新请求全部 ECONNREFUSED。这里在重活
-    # 之前预 bind 端口（此刻距进程拉起约 0.5s），连接堆在内核 backlog
-    # （uvicorn 默认 2048），uvicorn 起来后一并处理——空窗从秒级压到亚秒。
-    # Server.run(sockets=...) 是 uvicorn 官方支持的入口（gunicorn worker
-    # 同款）；bind 失败（端口被占）让 OSError 原样上抛，与旧行为一致。
+    # bind（本机实测冷启动 ~0.7s，冷盘/首启更久），期间客户端的新请求全部
+    # ECONNREFUSED。这里在重活之前预 bind 端口（实测空窗 0.7s→0.2s；restart
+    # 全程含脚本开销 4.3s→1.9s），连接堆在内核 backlog（2048），uvicorn 起来
+    # 后一并处理。Server.run(sockets=...) 是 uvicorn 官方支持的入口（gunicorn
+    # worker 同款）；bind 失败（端口被占）让 OSError 原样上抛，与旧行为一致。
     # --login 走交互流程会长时间不出结果，先不占端口免得干扰诊断。
     server_sock = None
     if not args.login:
