@@ -155,7 +155,7 @@ cmd_start() {
         --port "$PROXY_PORT" \
         --log-file "$LOG_DIR/buddy-proxy.jsonl" \
         $EXTRA_ARGS \
-        >>"$LOG_FILE" 2>&1 &
+        >>"$LOG_FILE" 2>&1 9>&- &
     local new_pid=$!
 
     echo "$new_pid" > "$PID_FILE"
@@ -164,7 +164,8 @@ cmd_start() {
         sleep 1
         if ! is_running "$new_pid"; then
             log "FAILED to start, see $LOG_FILE"
-            rm -f "$PID_FILE"
+            # 外部管理器可能已写入替代实例，失败者不能删掉别人的状态。
+            [[ "$(read_pid)" != "$new_pid" ]] || rm -f "$PID_FILE"
             tail -n 20 "$LOG_FILE" || true
             return 1
         fi
@@ -270,7 +271,7 @@ cmd_ui() {
         echo "$url"
         return 0
     fi
-    "$opener" "$url" </dev/null >/dev/null 2>&1 &
+    "$opener" "$url" </dev/null >/dev/null 2>&1 9>&- &
     local opener_pid=$!
     local opener_timeout="${BUDDY_OPEN_UI_TIMEOUT:-10}"
     (
@@ -279,7 +280,7 @@ cmd_ui() {
             sleep 1
         done
         kill "$opener_pid" 2>/dev/null || true
-    ) </dev/null >/dev/null 2>&1 &
+    ) </dev/null >/dev/null 2>&1 9>&- &
 }
 
 cmd_login() {
@@ -322,6 +323,32 @@ cmd_login() {
     PYTHONPATH="$SCRIPT_DIR/src" $PYTHON_BIN -m buddy_proxy.auth.login "$provider" \
         ${extra[@]+"${extra[@]}"}
 }
+
+# macOS 没有 flock 命令，借 Python 标准库持内核锁后 exec 回 shell。
+# PID 文件跨端口共享，所以锁也按仓库共享；路径别名打开的是同一 inode。
+# 不删锁文件（删除会让等待者锁住旧 inode）；FD 9 随管理 shell 退出释放，
+# nohup / UI 后台进程必须关闭它，否则服务器会永久占锁。
+if [[ "${1:-}" == "--lifecycle-locked" ]]; then
+    shift  # 仅供下面的 exec 重入；不是环境标记，避免子命令意外继承跳过锁。
+else
+    case "${1:-}" in
+        start|stop|restart|ui)
+            exec $PYTHON_BIN - "$LOG_DIR/proxy.lock" "$SCRIPT_DIR/proxy.sh" "$@" <<'PY'
+import fcntl
+import os
+import sys
+
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+os.dup2(fd, 9, inheritable=True)
+if fd != 9:
+    os.close(fd)
+os.set_inheritable(9, True)
+os.execvp("bash", ["bash", sys.argv[2], "--lifecycle-locked", *sys.argv[3:]])
+PY
+            ;;
+    esac
+fi
 
 case "${1:-}" in
     start)   shift; cmd_start "$@" ;;
