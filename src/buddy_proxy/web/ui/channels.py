@@ -1998,7 +1998,11 @@ async def ui_runninghub_accounts_refresh(request: Request):
             elif acc.get("api_key"):
                 info = await rh_client.fetch_account_status(acc["api_key"])
                 rh_store.update_account_info(aid, info)
+        except rh_client.AccountBannedError as exc:
+            # OpenAPI 侧回 USER_BANNED：落 banned 标记，下次 get_active_accounts 就不含它
+            rh_store.mark_banned(aid, str(exc))
         except (rh_client.RunningHubError, websession.WebSessionError):
+            # 站内登录被封时 WebAccountSession.ensure 已顺手 mark_banned，这里不用重复
             pass
 
     targets = [a for a in rh_store.get_active_accounts() if not target_id or a.get("account_id") == target_id]
@@ -2083,7 +2087,13 @@ async def ui_runninghub_accounts_relogin(request: Request):
         session = await websession.login(acc["email"], acc["password"])
         rh_store.update_session(aid, session.to_dict())
     except websession.WebSessionError as exc:
+        if exc.kind == "ban":
+            # 重登还是封禁文案：确认标记（多半已在 ensure 路径标过），把原文带回
+            rh_store.mark_banned(aid, str(exc))
+            raise HTTPException(status_code=403, detail={"error": {"message": f"账号仍被封禁：{exc}"}})
         raise HTTPException(status_code=400, detail={"error": {"message": f"登录失败：{exc}"}})
+    # 登录成功 = 封禁已解除（申诉通过 / 误伤），清掉标记恢复 active
+    rh_store.clear_ban(aid)
     return {"accounts": rh_store.list_accounts(include_secret=False)}
 
 
@@ -2266,11 +2276,9 @@ async def ui_runninghub_workflows_run(request: Request):
     if not isinstance(node_info_list, list):
         raise HTTPException(status_code=400, detail={"error": {"message": "nodeInfoList 必须是数组"}})
 
-    accounts = [a for a in rh_store.get_active_accounts() if a.get("email") and a.get("password")]
-    if not accounts:
-        raise HTTPException(status_code=400, detail={"error": {"message": "请先导入一个 RunningHub 邮箱账号（需要账号密码才能走站内运行）"}})
-    acc = rh_runner.WebAccountSession(accounts[0], persist=rh_store.update_session)
-    aid = accounts[0].get("account_id", "")
+    account = _rh_email_account()
+    acc = rh_runner.WebAccountSession(account, persist=rh_store.update_session)
+    aid = account.get("account_id", "")
     wf = next((w for w in rh_store.list_workflows() if str(w.get("webappId")) == webapp_id), None)
 
     # 顺手刷余额（登录态在 ensure 里续过已经写回）
@@ -2286,6 +2294,11 @@ async def ui_runninghub_workflows_run(request: Request):
         # 任务失败：把 taskResultDesc 里的 exception_message 挖出来（之前只显示 FAILED）
         msg = str(exc)
         status_code = 400 if exc.kind == "login" else 502
+        if exc.kind == "ban":
+            # 账号被封：403 + 说人话（和 tasks/submit 一致），别落成 502「上游错误」
+            status_code = 403
+            msg = ("账号已被 RunningHub 平台封禁，登录/重登都无法恢复；请申诉解封或换号。"
+                   f"上游原文：{msg}")
         closed = False
         if "605" in msg or "NOT_ENOUGH_BALANCE" in msg or "balance is insufficient" in msg.lower():
             closed = True
@@ -2336,6 +2349,13 @@ def _rh_email_account():
 
     accounts = [a for a in rh_store.get_active_accounts() if a.get("email") and a.get("password")]
     if not accounts:
+        # 全军覆没时区分「没导入过」和「导入了但全被封」——后者说清原因，
+        # 否则用户会以为要重新导入（其实导入了也没用）
+        banned = [a for a in rh_store.list_accounts() if a.get("banned")]
+        if banned:
+            raise HTTPException(status_code=403, detail={"error": {
+                "message": f"所有 {len(banned)} 个邮箱账号都已被平台封禁，无法站内运行；请申诉解封或换号"
+            }})
         raise HTTPException(status_code=400, detail={"error": {"message": "请先导入一个 RunningHub 邮箱账号（需要账号密码才能走站内运行）"}})
     return accounts[0]
 
@@ -2388,6 +2408,12 @@ async def ui_runninghub_tasks_submit(request: Request):
         rh_store.update_account_info(account["account_id"], bal)
         balance_before = bal.get("transitionCoins")
     except websession.WebSessionError as exc:
+        if exc.kind == "ban":
+            # 账号被平台封禁：说人话，别让用户对着「登录态不可用」猜
+            raise HTTPException(status_code=403, detail={"error": {
+                "message": ("账号已被 RunningHub 平台封禁（user agreement violation），登录/重登都无法恢复；"
+                            f"需要申诉解封或换号。上游原文：{exc}")
+            }})
         raise HTTPException(status_code=400, detail={"error": {"message": f"登录态不可用：{exc}"}})
 
     task_id = _new_local_task_id()

@@ -83,12 +83,48 @@ def _public(acc: dict[str, Any]) -> dict[str, Any]:
     out["masked_email"] = _mask_email(str(acc.get("email") or ""))
     out["masked_key"] = _mask_key(str(acc.get("api_key") or ""))
     out["web_session_status"] = _session_status(acc.get("web_session"))
+    out["banned"] = bool(acc.get("banned"))
     # account_info 是上游 dict 整个存进来的，万一哪天接口多回一个 apiKey/token 字段，
     # 这里兜底抹掉——别指望上游永远不加字段
     info = out.get("account_info")
     if isinstance(info, dict):
         out["account_info"] = {k: v for k, v in info.items() if not _looks_secret(k)}
     return out
+
+
+def mark_banned(account_id: str, reason: str | None = None) -> bool:
+    """把账号标记为「已被平台封禁」。之后 ``get_active_accounts`` 不再返回它。
+
+    为什么需要显式标记而不是靠 last_error：封禁是**永久性**状态，靠冷却字段
+    （last_error_at + 5 分钟）挡不住 dailygift 的退避循环——退避到期它还会再撞。
+    落成独立字段后，循环 / 提交 / 刷新三条路都在入口就把它过滤掉。
+    ``reason`` 存封禁原文（截断），UI 徽标的 tooltip 用。
+    """
+    data = _read_raw()
+    for item in data["accounts"]:
+        if item.get("account_id") == account_id:
+            item["banned"] = True
+            if reason:
+                item["banned_reason"] = str(reason)[:200]
+            item["banned_at"] = int(time.time())
+            _write_raw(data)
+            return True
+    return False
+
+
+def clear_ban(account_id: str) -> bool:
+    """用户在网页上申诉解封后手动恢复该账号（relogin 成功时也自动调）。"""
+    data = _read_raw()
+    for item in data["accounts"]:
+        if item.get("account_id") == account_id:
+            if not (item.get("banned") or item.get("banned_reason")):
+                return False
+            item.pop("banned", None)
+            item.pop("banned_reason", None)
+            item.pop("banned_at", None)
+            _write_raw(data)
+            return True
+    return False
 
 
 def _looks_secret(key: str) -> bool:
@@ -107,10 +143,16 @@ def list_accounts(*, include_secret: bool = False) -> list[dict[str, Any]]:
 
 
 def get_active_accounts() -> list[dict[str, Any]]:
-    """返回能用的账号（按用户排序）：有邮箱密码（网页端）或 api_key（OpenAPI）都算。"""
+    """返回能用的账号（按用户排序）：有邮箱密码（网页端）或 api_key（OpenAPI）都算。
+
+    被平台封禁的账号**不**算 active：再撞登录只会把退避循环变成永久后台噪音。
+    要看被封的号走 ``list_accounts``（banned 字段随脱敏视图带出）。
+    """
     out: list[dict[str, Any]] = []
     for item in _read_raw().get("accounts", []):
         if not isinstance(item, dict):
+            continue
+        if item.get("banned"):
             continue
         if (item.get("email") and item.get("password")) or item.get("api_key"):
             out.append(dict(item))

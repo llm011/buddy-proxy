@@ -11,10 +11,10 @@
 </head>
 <body>
 <div class="topbar">
-  <div class="topbar-inner">
+  <div class="topbar-row">
     <header>
       <h1 style="display:inline-flex;align-items:center;gap:10px;">
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="26" height="26" fill="none" style="flex:none;">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="22" height="22" fill="none" style="flex:none;">
           <defs>
             <linearGradient id="bp-logo-grad" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
               <stop offset="0%" stop-color="#dfc084"/>
@@ -28,7 +28,7 @@
           <path d="M32 14V32M32 32L48 23.5M32 32L16 23.5M32 32V50" stroke="url(#bp-logo-grad)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" opacity="0.85"/>
           <circle cx="32" cy="32" r="4" fill="#d8b664"/>
         </svg>
-        <span>Buddy Proxy</span>
+        <span style="font-size:15px">Buddy Proxy</span>
       </h1>
       <span class="pill"><span class="dot" id="status-dot"></span><span id="status-text">加载中…</span></span>
       <span class="spacer"></span>
@@ -36,10 +36,10 @@
     </header>
     <nav class="tabs">
       <button class="tab active" data-tab="overview">📊 总览</button>
-      <button class="tab" data-tab="log">📜 请求日志</button>
+      <button class="tab" data-tab="log">📜 日志</button>
       <button class="tab" data-tab="models">🧩 模型<span class="cnt" id="cnt-models"></span></button>
-      <button class="tab" data-tab="order">🔀 模型顺序<span class="cnt" id="cnt-order"></span></button>
-      <button class="tab" data-tab="checkin">✅ 每日签到<span class="cnt" id="cnt-checkin"></span></button>
+      <button class="tab" data-tab="order">🔀 顺序<span class="cnt" id="cnt-order"></span></button>
+      <button class="tab" data-tab="checkin">✅ 签到<span class="cnt" id="cnt-checkin"></span></button>
       <button class="tab" data-tab="benefits">💳 额度<span class="cnt" id="cnt-benefits"></span></button>
       <button class="tab" data-tab="runninghub" hidden>🎨 RunningHub</button>
     </nav>
@@ -162,27 +162,20 @@
   </section>
 
   <section class="page" id="page-order">
-    <div class="sec-head">
-      <h2>模型顺序 <span class="sub">同一模型的候选上游按序尝试，未输出任何内容就失败时自动换下一档</span></h2>
-      <span class="spacer"></span>
-      <span class="muted" style="font-size:12px" id="order-summary"></span>
-      <button class="ghost" onclick="orderAddModel()">+ 新增模型</button>
+  <div class="order-toolbar">
+    <span class="muted" id="order-summary"></span>
+    <button class="ghost" onclick="orderAddModel()">+ 新增模型</button>
+  </div>
+  <div class="card order-guide">
+    <div class="muted" style="font-size:13px;line-height:1.7">
+      从上往下按序尝试，某个渠道<b>失败就换下一个</b>（未输出内容才换，已流式不重试）。
+      <b>拖拽 ⠿ 或按 ▲▼</b> 调整顺序；<span class="mono">通道/模型</span> 前缀写法不参与换档。
+      <span class="og-toggle muted" onclick="this.closest('.order-guide').classList.toggle('open')">详情</span>
+      <div class="og-detail">仅当尚未向客户端输出任何内容就失败时才换档（防止重复计费），codebuddy 的流式错误因此不会换档，建议排末位。反复失败的渠道自动打 5 分钟冷却（最长 1 小时）。清空全部目标 = 恢复按模型 id 自动匹配。</div>
     </div>
-    <div class="card" style="margin-bottom:14px">
-      <div class="muted" style="font-size:13px;line-height:1.7">
-        从上往下按序尝试，某个渠道<b>失败就换下一个</b>，并给失败渠道打 5 分钟冷却标记
-        （反复失败延长至 1 小时），期间请求自动跳过它。<br>
-        仅当<b>尚未向客户端输出任何内容</b>就失败时才会换档——已开始流式返回后不再重试
-        （防止上游重复计费）。因此 <b>codebuddy 通道的流式错误不会换档</b>
-        （上游把错误放在流里，代理无法感知），把它排在末位更实用。<br>
-        模型名可下拉选择或手输（上游实际接受的 id 可能与目录名不同）；<b>拖拽 ⠿ 或按 ▲▼</b>
-        调整顺序。清空全部目标 = 恢复历史路由（按模型 id 自动匹配）。<br>
-        <b>注意</b>：客户端把 model 写成 <span class="mono">通道/模型</span> 时是明确指定通道，
-        会<b>直接走该通道、不参与这里的换档</b>；想要自动换档请让客户端只传模型名。
-      </div>
-    </div>
-    <div id="order-list"><div class="empty">加载中…</div></div>
-  </section>
+  </div>
+  <div id="order-list"><div class="empty">加载中…</div></div>
+</section>
 
   <section class="page" id="page-checkin">
     <!-- 签到独立成页（2026-11-07 用户要求）：原先与额度挤在「打卡 & 额度」，

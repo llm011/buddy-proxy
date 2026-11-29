@@ -45,13 +45,64 @@ _UA = (
 )
 
 
+@dataclass
+class _KnownError:
+    """上游回包里可识别的「永久性账号封禁」特征。命中即熔断，不再重试。"""
+
+    code: int | str | None
+    kind: str  # login | ban
+
+
+# 2026-11-29 实测：5 个邮箱号全部回「This account has violated the user agreement
+# and has been restricted from logging in」（pwdLogin 的 msg，非 0 code）。
+# 这是**账号级**封禁，重登 / 换 token 都没用，必须和「密码错」区分开，否则
+# dailygift 循环会带着退避无限重试、每次 UI 提交都撞一次登录。
+_BAN_MARKERS = (
+    "violated the user agreement",
+    "restricted from logging in",
+    "account has been banned",
+    "account is banned",
+    "USER_BANNED",
+    "ACCOUNT_BANNED",
+    "ACCOUNT_SUSPENDED",
+)
+
+
+def is_ban_message(message: str) -> bool:
+    """上游文案是否表示「账号被平台封禁」（永久性，重试无意义）。"""
+    text = str(message or "").lower()
+    return any(m.lower() in text for m in _BAN_MARKERS)
+
+
+def classify_message(message: str, *, code: int | str | None = None) -> _KnownError | None:
+    """登录/续期失败的回包分类：封禁 → ban；其余 None（按原逻辑走）。"""
+    if is_ban_message(message):
+        return _KnownError(code=code, kind="ban")
+    return None
+
+
+def _raise_known(
+    message: str,
+    *,
+    code: int | str | None = None,
+    default_kind: str = "upstream",
+) -> None:
+    """抛 WebSessionError 前先过一遍封禁识别：命中就标 kind=ban，熔断方认这个。"""
+    known = classify_message(message, code=code)
+    if known is not None:
+        raise WebSessionError(
+            f"账号已被平台封禁: {message}", code=code, kind="ban"
+        )
+    raise WebSessionError(message, code=code, kind=default_kind)
+
+
 class WebSessionError(RunningHubError):
     """网页端会话异常（登录失败 / token 失效 / 上游业务错误）。"""
 
     def __init__(self, message: str, *, code: int | str | None = None, kind: str = "upstream"):
         super().__init__(message, status_code=502, code=code if isinstance(code, int) else None)
         self.raw_code = code
-        self.kind = kind  # login | refresh | upstream | network
+        self.kind = kind  # login | refresh | upstream | network | ban
 
 
 @dataclass
@@ -179,6 +230,14 @@ async def _post(
     if resp.status_code == 401:
         raise WebSessionError("登录态已失效 (HTTP 401)", code=401, kind="refresh")
     if resp.status_code >= 400:
+        body_text = ""
+        try:
+            body_text = str((resp.json() or {}).get("msg") or resp.text or "")
+        except Exception:
+            body_text = str(resp.text or "")
+        # 封禁可能以 401/403 + 文案的形式直接回（不带 code=0 信封），先识别再抛
+        if is_ban_message(body_text):
+            raise WebSessionError(f"账号已被平台封禁: {body_text}", code=resp.status_code, kind="ban")
         raise WebSessionError(f"网页端请求失败 {path} (HTTP {resp.status_code})", code=resp.status_code)
     try:
         data = resp.json()
@@ -188,13 +247,14 @@ async def _post(
         raise WebSessionError(f"网页端响应非对象: {path}")
     code = data.get("code")
     if code not in (0, None):
-        # 站内约定：401/412 = token 失效；其余是业务错误，原文透传给用户
+        # 站内约定：401/412 = token 失效；其余是业务错误，原文透传给用户。
+        # 封禁类文案（violated the user agreement…）在这里被识别成 kind=ban，
+        # 上层据此熔断——否则 dailygift 会带着退避无限重试。
         if code in (401, 412):
             raise WebSessionError(f"登录态已失效 (code={code})", code=code, kind="refresh")
-        raise WebSessionError(
+        _raise_known(
             str(data.get("msg") or data.get("errorMessage") or f"未知错误 code={code}"),
             code=code,
-            kind="upstream",
         )
     return data
 
@@ -220,7 +280,10 @@ async def login(email: str, password: str, *, timeout: float = 30.0) -> WebSessi
             timeout=timeout,
         )
     except WebSessionError as exc:
-        exc.kind = "login"
+        # 封禁（kind=ban）不能被改写成 login：上层熔断方认的是 ban。
+        # 其余失败确实发生在登录这一步，标 login。
+        if exc.kind != "ban":
+            exc.kind = "login"
         raise
     inner = data.get("data") if isinstance(data.get("data"), dict) else data
     return WebSession.from_login(inner)
@@ -274,11 +337,19 @@ async def ensure_session(
         try:
             return await refresh(session)
         except WebSessionError as exc:
+            # refresh 撞到封禁：直接抛出去，**不要**继续用密码撞 pwdLogin——
+            # 封禁是账号级的，登录也一定是同样的结果，多打一次只会多留一条风控记录
+            if exc.kind == "ban":
+                raise
             session.last_error_at = time.time()
             session.last_error = f"续期失败: {exc}"
     try:
         return await login(email, password)
     except WebSessionError as exc:
+        # 封禁不入冷却（冷却是给「密码错/验证码」这种可恢复失败的）；
+        # 直接抛，上层（WebAccountSession.ensure）会落 banned 标记
+        if exc.kind == "ban":
+            raise
         session.last_error_at = time.time()
         session.last_error = f"登录失败: {exc}"
         raise
@@ -332,8 +403,8 @@ async def claim_daily_gift(token: str, *, timeout: float = 30.0) -> bool | None:
         data = await _post("/api/welfare/daily-gift/claim", {}, token=token, timeout=timeout)
         return bool(data.get("data"))
     except WebSessionError as exc:
-        if exc.kind == "refresh":
-            raise  # 401/412 让上层续期重试，别吞
+        if exc.kind in ("refresh", "ban"):
+            raise  # 401/412 让上层续期重试；ban 让上层熔断——这两种都不能吞成「不知道」
         return None  # 其他（业务码非 0 / 网络）：交给调用方按「不知道领没领」处理
 
 

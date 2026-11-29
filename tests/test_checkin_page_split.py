@@ -29,7 +29,8 @@ def _read(name: str) -> str:
 
 def test_tabs_are_split_into_checkin_and_quota():
     html = _read("index.html")
-    assert 'data-tab="checkin"' in html and '每日签到' in html
+    # 2026-11-30 tab 文案精简为「签到」（顶栏单行化，省横向空间）
+    assert 'data-tab="checkin"' in html and '签到' in html
     assert 'data-tab="benefits"' in html and '额度' in html
     # 老的合并标题不该再出现
     assert "打卡 &amp; 额度" not in html

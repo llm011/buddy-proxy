@@ -25,9 +25,14 @@
   .topbar { position: sticky; top: 0; z-index: 30; background: rgba(23,25,26,.88);
             backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
   [data-theme="light"] .topbar { background: rgba(255,255,255,.88); }
-  .topbar-inner { max-width: 1180px; margin: 0 auto; padding: 12px 24px 0; }
-  header { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin: 0 0 2px; }
-  .tabs { display: flex; gap: 2px; margin-top: 8px; overflow-x: auto; }
+  /* 单行顶栏：左 logo/状态 + 右 tab（2026-11-30 用户要求：非主体信息少占空间，
+     原先 header 一行 + tabs 一行要 ~110px）。窄屏放不下再折回两行。 */
+  .topbar-row { max-width: 1180px; margin: 0 auto; padding: 0 24px;
+                display: flex; align-items: stretch; gap: 18px; flex-wrap: wrap; }
+  .topbar-row header { display: flex; align-items: center; gap: 12px;
+                       flex-wrap: wrap; margin: 0; padding: 8px 0; }
+  .topbar-row .tabs { margin: 0 0 0 auto; display: flex; gap: 2px;
+                      overflow-x: auto; align-items: stretch; }
   .tab { border: none; background: transparent; color: var(--muted); padding: 8px 14px 9px;
          font-size: 13.5px; border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent;
          white-space: nowrap; }
@@ -230,7 +235,7 @@
            border-radius: 8px; padding: 5px 9px; font-size: 12.5px; font-family: inherit;
            outline: none; transition: border-color .15s, box-shadow .15s; }
   input:not([type="checkbox"]):not([type="radio"]):focus, select:focus, textarea:focus {
-           border-color: var(--accent); box-shadow: 0 0 0 2px rgba(79,140,255,.18); }
+           border-color: var(--accent); box-shadow: 0 0 0 2px rgba(216,182,100,.18); }
   input::placeholder, textarea::placeholder { color: var(--muted); opacity: .75; }
   select { cursor: pointer; appearance: none; padding-right: 26px;
            /* 用 SVG 画下拉箭头：暗色主题下默认箭头不可见，且各浏览器外观不一 */
@@ -241,13 +246,20 @@
   input[type="date"]::-webkit-calendar-picker-indicator,
   input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(.65); cursor: pointer; }
   /* ── 模型顺序页 ── */
+  /* 页内工具行：计数 + 新增按钮（2026-11-30 用户要求去掉 h2 一行，tab 已表明页面身份） */
+  .order-toolbar { display: flex; align-items: center; gap: 10px; margin: 0 0 10px; }
+  .order-toolbar .muted { font-size: 12.5px; flex: 1; }
+  /* 说明卡：默认两三行，展开才看全文（原文 8 行太占空间，2026-11-30 用户要求简化） */
+  .order-guide { margin-bottom: 12px; padding: 10px 14px; }
+  .order-guide .og-toggle { cursor: pointer; border-bottom: 1px dashed var(--muted); }
+  .order-guide .og-detail { display: none; margin-top: 6px; padding-top: 6px;
+                            border-top: 1px solid var(--line-soft); }
+  .order-guide.open .og-detail { display: block; }
   .order-card { margin-bottom: 10px; padding: 0; overflow: hidden; }
-  /* 置顶卡片：左侧一道主色竖线 + 微弱底色，一眼看出哪几张是钉住的 */
-  .order-card.order-pinned { border-left: 3px solid var(--ok); }
-  /* 置顶按钮：带文字、不淡化（之前 📍 12px + opacity .45，用户看不出是什么操作）。
-     已置顶用绿色描边 + 字色，和左侧竖线呼应。 */
+  /* 置顶卡片：左侧一道主题色竖线（2026-11-30 用户：不要绿色，用主题金色） */
+  .order-card.order-pinned { border-left: 3px solid var(--gold); }
   .order-pin { padding: 2px 8px; font-size: 11px; white-space: nowrap; }
-  .order-pin.active { color: var(--ok); border-color: var(--ok); }
+  .order-pin.active { color: var(--gold); border-color: var(--gold); }
   .order-head { display: flex; align-items: center; gap: 9px;
                 padding: 7px 14px 7px 0; transition: background .15s; }
   .order-head-main { display: flex; align-items: center; gap: 9px; cursor: pointer;
@@ -292,15 +304,15 @@
   .opick-item { padding: 6px 10px; border-radius: 7px; font-size: 12.5px;
                 color: var(--text); cursor: pointer; white-space: nowrap;
                 overflow: hidden; text-overflow: ellipsis; }
-  .opick-item:hover { background: rgba(79,140,255,.13); }
-  .opick-item.on { color: var(--accent); background: rgba(79,140,255,.08); }
+  .opick-item:hover { background: rgba(216,182,100,.13); }
+  .opick-item.on { color: var(--accent); background: rgba(216,182,100,.08); }
   .opick-cur { float: right; font-size: 10.5px; color: var(--muted); }
   .opick-more { margin-top: 4px; border-top: 1px solid var(--line); padding: 8px 10px 5px;
                 font-size: 12px; color: var(--muted); cursor: pointer; white-space: nowrap;
                 overflow: hidden; text-overflow: ellipsis; }
   .opick-more:hover { color: var(--text); }
     .order-actions { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
-  button.danger:hover { border-color: #e5534b; color: #e5534b; }
+  button.danger:hover { border-color: var(--err); color: var(--err); }
   /* 窄屏：模型名那行变窄后按钮仍要够点，通道下拉收一收 */
   @media (max-width: 720px) {
     .order-provider { max-width: 92px; }
@@ -312,7 +324,7 @@
   .card .v { font-size: 19px; font-weight: 600; }
   .card .v small { font-size: 12px; color: var(--muted); font-weight: 400; }
   .card .v .chip { display: inline-block; font-size: 11px; padding: 1px 8px; border-radius: 6px;
-                   background: rgba(79,140,255,.15); color: var(--accent); margin-right: 6px;
+                   background: rgba(216,182,100,.15); color: var(--accent); margin-right: 6px;
                    vertical-align: 2px; }
   h2 { font-size: 14.5px; margin: 26px 0 10px; color: var(--text); }
   h2 .sub { color: var(--muted); font-size: 12px; font-weight: 400; margin-left: 8px; }
@@ -349,7 +361,7 @@
                cursor: pointer; }  /* 无 href 的 <a> 默认不给 pointer */
   .sidenav a:hover { color: var(--text); background: var(--card); }
   .sidenav a.active { color: var(--accent); border-left-color: var(--accent);
-                      background: rgba(79,140,255,.08); }
+                      background: rgba(216,182,100,.08); }
   .sidenav a .sn-dot { width: 8px; height: 8px; border-radius: 2px; flex: none; }
   .sidenav a .sn-label { flex: 1; min-width: 0; overflow: hidden;
                          text-overflow: ellipsis; }
@@ -365,13 +377,13 @@
   .legend-item i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; }
   .legend-item:hover { color: var(--text); border-color: var(--accent); }
   .legend-item.active { color: var(--text); border-color: var(--accent);
-                        background: rgba(79,140,255,.13); font-weight: 600; }
+                        background: rgba(216,182,100,.13); font-weight: 600; }
   table { width: 100%; border-collapse: separate; border-spacing: 0; }
   th { text-align: left; font-weight: 600; font-size: 12px; letter-spacing: .02em;
        padding: 9px 10px; white-space: nowrap; }
   td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   tr:last-child td { border-bottom: none; }
-  tr:hover td { background: rgba(79,140,255,.04); }
+  tr:hover td { background: rgba(216,182,100,.04); }
   /* 请求日志「通道」列的账号名：alias 是用户自由文本（rename 允许 64 字符），
      不限宽会把整行撑开，把后面的模型/客户端列挤出视口；完整原始值已在
      hover title 里，所以这里舍得狠切。9em 是实测值：再宽（原 14em）在
@@ -557,8 +569,8 @@
                   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .ck-pill.ok { color: var(--ok); border-color: rgba(62,207,142,.35);
                 background: rgba(62,207,142,.09); }
-  .ck-pill.pending { color: var(--accent); border-color: rgba(79,140,255,.4);
-                     background: rgba(79,140,255,.1); }
+  .ck-pill.pending { color: var(--accent); border-color: rgba(216,182,100,.4);
+                     background: rgba(216,182,100,.1); }
   .ck-pill.bad { color: var(--err); border-color: rgba(255,107,107,.35);
                  background: rgba(255,107,107,.09); }
   /* 胶囊里的 ✎ 改名按钮：跟胶囊等高。⚠ 必须带 .benefit-row 压过下面那条
@@ -591,8 +603,8 @@
                       background: currentColor; opacity: .85; flex: none; }
   .br-state.ok { color: var(--ok); border-color: rgba(62,207,142,.35);
                  background: rgba(62,207,142,.09); }
-  .br-state.pending { color: var(--accent); border-color: rgba(79,140,255,.4);
-                      background: rgba(79,140,255,.1); }
+  .br-state.pending { color: var(--accent); border-color: rgba(216,182,100,.4);
+                      background: rgba(216,182,100,.1); }
   .br-state.bad { color: var(--err); border-color: rgba(255,107,107,.35);
                   background: rgba(255,107,107,.09); }
   .br-state .sep { opacity: .45; margin: 0 1px; }
@@ -794,7 +806,7 @@
                     font-size: 10px; padding: 1px 6px; }
   /* 删除 ✕ 常红（危险样式）——小尺寸按钮里颜色是唯一的危险提示；
      悬停再有 button.danger:hover 的描边加重 */
-  .ag-move button.danger { color: #e5534b; }
+  .ag-move button.danger { color: var(--err); }
   .pat-acct { display: flex; gap: 8px; align-items: center; padding: 3px 0;
               border-bottom: 1px solid rgba(38,47,60,.4); font-size: 12px; }
   .pat-keeper { font-size: 12px; color: var(--muted); }
@@ -977,7 +989,7 @@
              background: transparent; text-align: left; font-size: 12.5px;
              transition: background .13s, opacity .13s; }
   .mix-row:hover { background: var(--card2); border-color: transparent; color: var(--text); }
-  .mix-row.on { background: rgba(79,140,255,.1); border-color: rgba(79,140,255,.35); }
+  .mix-row.on { background: rgba(216,182,100,.1); border-color: rgba(216,182,100,.35); }
   .mix-row.dim { opacity: .45; }
   /* 饼图错误态：圆环位置换成一块有指向的说明（而不是把后端原话「Not Found」
      直接铺在卡里）。宽度跟圆环列对齐，不把图例挤走。 */
@@ -1022,7 +1034,7 @@
 
 /* ---- 顶部概览 ---- */
 .ck-hero { display: flex; align-items: center; gap: 20px; flex-wrap: wrap;
-           background: linear-gradient(135deg, rgba(79,140,255,.10), rgba(79,140,255,.02) 55%, transparent);
+           background: linear-gradient(135deg, rgba(216,182,100,.10), rgba(216,182,100,.02) 55%, transparent);
            border: 1px solid var(--line); border-radius: 14px;
            padding: 18px 22px; margin-bottom: 14px; }
 .ck-hero-main { min-width: 0; flex: 1 1 260px; }
@@ -1047,10 +1059,10 @@
            background: var(--card); border: 1px solid var(--line);
            border-radius: 12px; padding: 13px 15px; min-width: 0;
            transition: border-color .15s ease, transform .15s ease; }
-.ck-card:hover { border-color: #33404f; }
+.ck-card:hover { border-color: var(--line); }
 /* 待签到整卡描蓝边：一屏扫过去，谁还要点一眼就找到 */
-.ck-card.ck-pending { border-color: rgba(79,140,255,.45);
-                      box-shadow: 0 0 0 1px rgba(79,140,255,.10) inset; }
+.ck-card.ck-pending { border-color: rgba(216,182,100,.45);
+                      box-shadow: 0 0 0 1px rgba(216,182,100,.10) inset; }
 .ck-card.ck-unknown { border-color: rgba(255,107,107,.28); }
 
 .ck-card-top { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -1072,8 +1084,8 @@
              background: var(--bg); color: var(--muted); }
 .ck-status.ck-done { color: var(--ok); border-color: rgba(62,207,142,.35);
                      background: rgba(62,207,142,.09); }
-.ck-status.ck-pending { color: var(--accent); border-color: rgba(79,140,255,.42);
-                        background: rgba(79,140,255,.12); }
+.ck-status.ck-pending { color: var(--accent); border-color: rgba(216,182,100,.42);
+                        background: rgba(216,182,100,.12); }
 .ck-status.ck-unknown { color: var(--err); border-color: rgba(255,107,107,.35);
                         background: rgba(255,107,107,.09); }
 .ck-status.ck-inactive, .ck-status.ck-unavailable { color: var(--muted); }
