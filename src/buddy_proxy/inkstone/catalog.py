@@ -79,14 +79,21 @@ class InkstoneModel:
         ``id`` 用**客户端名**（``书生-S2.1-Flash``）——那是端砚界面里显示的名字，
         用户从截图里抄的就是它；``canonical_id`` 放进 ``aliases``，路由侧
         ``accepts_model`` 也会认。
+
+        ⚠ **两套字段名都要给**，这是踩过的坑：聚合层
+        （``web/model_list.dsh_capability_fields``）读的是 ``context_window`` /
+        ``max_input`` / ``max_output``，而 OpenAI 客户端读 ``context_length`` /
+        ``max_output_tokens``。只给后面那套时，聚合层取不到窗口就兜底成 200k、
+        取不到输出就用默认 128k——实测满屏模型在 ``/v1/models`` 里全变成
+        「上下文 200000 / 输出 128000」，1M 窗口的模型看起来和 200k 的一样。
+        loomy 的 ``catalog.to_openai_model`` 注释里写过同一件事。
         """
-        return {
+        out: dict[str, Any] = {
             "id": f"{owner}/{self.id}" if owner else self.id,
             "object": "model",
             "created": 0,
             "owned_by": owner,
-            "context_length": self.context_window,
-            "max_output_tokens": self.max_output_tokens,
+            "name": self.display_name or self.id,
             "aliases": [self.canonical_id] if self.canonical_id and self.canonical_id != self.id else [],
             "capabilities": {
                 "reasoning": self.supports_thinking,
@@ -95,6 +102,15 @@ class InkstoneModel:
                 "streaming": True,
             },
         }
+        if self.context_window:
+            # 聚合层读前两个，原始 OpenAI 客户端读 context_length
+            out["context_window"] = self.context_window
+            out["max_input"] = self.context_window
+            out["context_length"] = self.context_window
+        if self.max_output_tokens:
+            out["max_output"] = self.max_output_tokens
+            out["max_output_tokens"] = self.max_output_tokens
+        return out
 
 
 def _as_int(value: Any) -> int | None:

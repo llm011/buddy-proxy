@@ -361,11 +361,32 @@ def test_accepts_model_rejects_unknown(offline_provider):
     assert not offline_provider.accepts_model("")
 
 
-def test_models_carry_context_length(offline_provider):
-    """上下文长度靠 ``models()`` 的 ``context_length`` 流出去，不单独开钩子。"""
+def test_models_carry_both_field_name_families(offline_provider):
+    """``models()`` 必须**同时**给两套字段名。
+
+    聚合层（``web/model_list.dsh_capability_fields``）读
+    ``context_window`` / ``max_input`` / ``max_output``；OpenAI 客户端读
+    ``context_length`` / ``max_output_tokens``。只给一套的话，另一侧会静默
+    兜底成 200k / 128k——实测就是这样，1M 窗口的模型全显示成 200k。
+    """
     rows = {m["id"]: m for m in offline_provider.models()}
-    assert rows["inkstone/书生-S2.1-Flash"]["context_length"] == 524288
-    assert rows["inkstone/GLM-5.3"]["context_length"] == 1000000
+    glm = rows["inkstone/GLM-5.3"]
+    assert glm["context_window"] == 1000000
+    assert glm["max_input"] == 1000000
+    assert glm["context_length"] == 1000000
+    assert glm["max_output"] == 131072
+    assert glm["max_output_tokens"] == 131072
+
+
+def test_models_declared_window_survives_aggregator_clamp(offline_provider):
+    """1M 窗口经聚合层钳制后仍应远大于兜底的 200k。"""
+    from buddy_proxy.web.model_list import dsh_capability_fields
+
+    rows = {m["id"]: m for m in offline_provider.models()}
+    fields = dsh_capability_fields(rows["inkstone/GLM-5.3"])
+    assert fields["context_window"] == 1000000
+    # 输出预留必须严格小于 窗口 - headroom，否则 DSH 压缩器会崩
+    assert fields["max_output_tokens"] < 1000000 - 65536
 
 
 def test_strip_prefix():
