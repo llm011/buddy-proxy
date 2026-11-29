@@ -32,6 +32,8 @@ def iso(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv("RUNNINGHUB_TASKS_PATH", str(tmp_path / "runninghub_tasks.json"))
     monkeypatch.setenv("RUNNINGHUB_GIFT_STATE_PATH", str(tmp_path / "runninghub_gift.json"))
     monkeypatch.setattr(dailygift, "_manager", None)
+    websession._ACCOUNT_CLIENTS.clear()
+    monkeypatch.setattr(dailygift, "scheduled_at", lambda _aid, now=None: 0.0)
     return p
 
 
@@ -65,6 +67,7 @@ def _sub_of(tok: str) -> str:
 
 def _install_routes(monkeypatch: pytest.MonkeyPatch, claim_by_sub: dict[str, object]):
     """按 JWT sub 决定 /claim 的结果：True / False / 抛 500。"""
+    websession._ACCOUNT_CLIENTS.clear()
     rec = _Recorder({})
     class _Client:
         async def __aenter__(self): return self
@@ -206,3 +209,73 @@ def test_refresh_balance_does_not_claim_behind_manager(iso: Path, monkeypatch: p
     assert [c for c in rec.calls if c[0] == "/api/welfare/daily-gift/claim"] == [], "refresh_balance 不该自己 claim"
     asyncio.run(dailygift.DailyGiftManager().tick())
     assert [c for c in rec.calls if c[0] == "/api/welfare/daily-gift/claim"], "manager 才是领的那条路"
+
+
+# ---------------------------------------------------------------------------
+# 风控收敛：稳定错峰、串行、退避跨重启
+# ---------------------------------------------------------------------------
+
+def test_daily_schedule_is_stable_and_spread_over_reset_hour():
+    t = datetime.fromisoformat("2026-11-30T16:00:00").replace(tzinfo=timezone.utc).timestamp()
+    ids = [f"account-{i}" for i in range(20)]
+    slots = [dailygift.scheduled_at(aid, t) for aid in ids]
+    assert all(t <= slot <= t + dailygift.SCHEDULE_SPREAD_S for slot in slots)
+    assert len(set(slots)) > 1
+    assert slots == [dailygift.scheduled_at(aid, t - 120) for aid in ids]
+    after_window = t + dailygift.SCHEDULE_SPREAD_S + 120
+    assert dailygift.scheduled_at(ids[0], after_window) == slots[0] + 86400
+
+
+def test_tick_is_serial_and_persists_backoff(iso: Path, monkeypatch: pytest.MonkeyPatch):
+    a, b = _acct("a@x.com", "1"), _acct("b@x.com", "2")
+    m = dailygift.DailyGiftManager()
+    active = 0
+    peak = 0
+
+    async def claim(acc):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        if acc["account_id"] == a["account_id"]:
+            raise WebSessionError("网页端请求被限流 (HTTP 429)", code=429, kind="rate_limit")
+        return True
+
+    monkeypatch.setattr(m, "_claim_one", claim)
+    assert asyncio.run(m.tick()) == [b["account_id"]]
+    assert peak == 1
+    saved = json.loads((iso.parent / "runninghub_gift.json").read_text())
+    retry_at = saved[a["account_id"]]["next_try_at"]
+    restarted = dailygift.DailyGiftManager()
+    assert asyncio.run(restarted.tick()) == []
+    assert restarted.status()["accounts"][a["account_id"]]["next_try_at"] == retry_at
+    assert restarted._fails[a["account_id"]] == 1
+
+
+def test_http_429_is_not_treated_as_unknown_claim():
+    class RateLimitedClient:
+        async def post(self, *args, **kwargs):
+            return type("R", (), {"status_code": 429})()
+    with pytest.raises(WebSessionError) as exc:
+        asyncio.run(websession.claim_daily_gift("token", client=RateLimitedClient()))
+    assert exc.value.kind == "rate_limit"
+
+
+def test_claim_now_is_also_serial(iso: Path, monkeypatch: pytest.MonkeyPatch):
+    _acct("a@x.com", "1"), _acct("b@x.com", "2")
+    m = dailygift.DailyGiftManager()
+    active = 0
+    peak = 0
+
+    async def claim(_acc):
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return True
+
+    monkeypatch.setattr(m, "_claim_one", claim)
+    out = asyncio.run(m.claim_now())
+    assert len(out["claimed"]) == 2 and peak == 1
