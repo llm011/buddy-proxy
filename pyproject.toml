@@ -1,6 +1,6 @@
 [project]
 name = "buddy-proxy"
-version = "2.0.27"
+version = "2.0.28"
 description = "Local OpenAI/Responses/Anthropic compatible proxy for CodeBuddy"
 readme = "README.md"
 requires-python = ">=3.10"
