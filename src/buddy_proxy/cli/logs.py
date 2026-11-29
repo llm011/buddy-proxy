@@ -123,6 +123,14 @@ def _scan_filters(args: Any) -> dict[str, Any]:
         # 两种都认，而不是要求用户先 `buddy usage` 去抄 id。
         accounts = list(dict.fromkeys(
             accounts + [a.lstrip("#") for a in accounts]))
+        # 也要认**显示名**。表格里既然印的是「凌云壮志」，用户照着敲
+        # `-a 凌云壮志` 是自然而然的事——而落库的是 ``24000318``，精确匹配会
+        # 一行都筛不出来，看着像「这个账号没请求」。名字→id 反查后两种写法
+        # 都通；反查不到就保持原样（可能是已删号，仍按 id 匹配）。
+        by_name = {v: k for k, v in account_labels.account_name_map().items()}
+        mapped = [by_name[a] for a in accounts if a in by_name]
+        if mapped:
+            accounts = list(dict.fromkeys(accounts + mapped))
     return {
         "start": start,
         "end": end,

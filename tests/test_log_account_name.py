@@ -262,3 +262,37 @@ def test_cli_account_table_keeps_raw_id_when_unknown():
              "errors": 0, "avg_ms": 10}]
     text = "\n".join(_account_table(rows, Palette(False)))
     assert "deleted-account" in text
+
+
+def test_cli_account_filter_accepts_display_name():
+    """``-a`` 要认显示名。
+
+    表格里既然印的是「凌云壮志」，用户照着敲 `-a 凌云壮志` 是自然而然的事。
+    落库的是 ``24000318``，精确匹配会一行都筛不出来、看着像「这个账号没请求」。
+    名字→id 反查后两种写法都通（``#2`` 那种序号写法照旧支持）。
+    """
+    from buddy_proxy.cli.logs import _scan_filters
+
+    class Args:
+        start = end = days = days = None
+        today = False
+        account = ["凌云壮志"]
+        provider = model = client = None
+
+    f = _scan_filters(Args())
+    assert "24000318" in f["accounts"], "显示名没反查成 id"
+    assert "凌云壮志" in f["accounts"], "原始输入要保留（已删号时仍按 id 匹配）"
+
+
+def test_cli_account_filter_keeps_unknown_values():
+    """反查不到的名字原样保留，不能被吞掉。"""
+    from buddy_proxy.cli.logs import _scan_filters
+
+    class Args:
+        start = end = days = None
+        today = False
+        account = ["no-such-name"]
+        provider = model = client = None
+
+    f = _scan_filters(Args())
+    assert f["accounts"] == ["no-such-name"]
