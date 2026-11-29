@@ -171,3 +171,94 @@ def test_raccoon_account_name_resolves_via_failover(monkeypatch):
     names = queries._account_name_map()
     assert names.get("Raccoon-pu-01a20449-aaaa") == "主号"
     assert names.get("Raccoon-pu-9b3f11cc-bbbb") == "备用号"
+
+
+# ---------------------------------------------------------------------------
+# 书生（inkstone）2026-11-29 用户：「写的账号，跟额度里标的名字都对不上」
+# ---------------------------------------------------------------------------
+
+def test_inkstone_is_registered_as_account_name_source():
+    """书生的 ``accounts_status`` 在 ``credentials.py``，不在 ``failover.py``。
+
+    早期实现只按 ``<channel>.failover`` 拼模块名，于是书生的日志永远只显示
+    ``24000318`` 这种 id —— 而额度页显示的是「凌云壮志」，同一个账号在页面和
+    「按账号」统计里成了两个东西。
+    """
+    from buddy_proxy.core import account_names
+
+    assert "inkstone.credentials" in account_names.source_modules(), \
+        "书生通道落在 credentials.py，不注册就会一直只显示 id"
+
+
+def test_inkstone_account_name_resolves_via_credentials(monkeypatch):
+    """端到端：书生的 label 要能进日志账号名解析表。"""
+    from buddy_proxy.inkstone import credentials
+
+    monkeypatch.setattr(
+        credentials, "accounts_status",
+        lambda: {"accounts": [
+            {"id": "24000318", "label": "凌云壮志", "name": "凌云壮志"},
+            {"id": "931900503", "label": "15153691559-1", "name": "15153691559-1"},
+        ]},
+    )
+    from buddy_proxy.core import account_names
+    account_names.reset_cache()
+    names = account_names.account_name_map()
+    assert names.get("24000318") == "凌云壮志"
+    assert names.get("931900503") == "15153691559-1"
+
+
+def test_cli_account_label_resolves_name_not_id():
+    """``buddy logs`` 的账号列表要显示名字，不能显示 id。
+
+    用户就是这么发现的：终端「按账号」里是 ``24000318``，额度页是「凌云壮志」。
+    """
+    from buddy_proxy.cli.logs import _account_label
+
+    assert _account_label({"account": "24000318"}) == "凌云壮志"
+    # 解析不到要原样返回，不能吞成空串——已删号时用户需要看到原始 id 去对账
+    assert _account_label({"account": "unknown-id-xyz"}) == "unknown-id-xyz"
+    assert _account_label({}) == ""
+
+
+def test_cli_full_name_takes_precedence():
+    """聚合行若已带解析好的名字（``full_name``），不再逐行查表。"""
+    from buddy_proxy.cli.logs import _account_label
+
+    assert _account_label({"account": "24000318", "full_name": "预设名"}) == "预设名"
+
+
+def test_display_account_falls_back_to_raw_id():
+    from buddy_proxy.core import account_names
+
+    assert account_names.display_account("24000318", {}) == "24000318"
+    assert account_names.display_account("", {}) == ""
+    assert account_names.display_account(None, {}) == ""
+
+
+def test_cli_account_table_resolves_names_in_aggregate_rows():
+    """「按账号」表要显示名字。
+
+    这张表的 `by_account` 行字段是 ``name``，值就是落库的原始 id。它也必须
+    过解析表——否则明细写「凌云壮志」、这张表还写 ``24000318``，同一屏两个名字
+    反而更容易看错（2026-11-29 实测过这个中间状态）。
+    """
+    from buddy_proxy.cli.logs import _account_table
+    from buddy_proxy.cli.render import Palette
+
+    rows = [{"name": "24000318", "providers": ["inkstone"], "count": 359,
+             "errors": 0, "avg_ms": 6500}]
+    text = "\n".join(_account_table(rows, Palette(False)))
+    assert "凌云壮志" in text, "聚合行没解析账号名"
+    assert "24000318" not in text, "仍在显示原始 id"
+
+
+def test_cli_account_table_keeps_raw_id_when_unknown():
+    """解析不到时不能吞成空串：已删号要能看到原始 id 去对账。"""
+    from buddy_proxy.cli.logs import _account_table
+    from buddy_proxy.cli.render import Palette
+
+    rows = [{"name": "deleted-account-id", "providers": ["x"], "count": 1,
+             "errors": 0, "avg_ms": 10}]
+    text = "\n".join(_account_table(rows, Palette(False)))
+    assert "deleted-account" in text

@@ -27,6 +27,7 @@ import sys
 import time
 from typing import Any, Optional
 
+from buddy_proxy import account_labels
 from buddy_proxy.core.metrics import MetricsCollector, is_error
 from buddy_proxy.core.metrics_protocol import log_matches
 
@@ -196,7 +197,7 @@ def _account_table(rows: list[dict[str, Any]], palette: Palette) -> list[str]:
                 text += f" 等 {len(provs)} 个"
             cols.append(text)
         cols.extend([
-            _short_account(r.get("full_name") or r.get("name") or "(未知账号)"),
+            _short_account(_account_label(r)),
             humanize_number(r.get("count")),
             humanize_number(r.get("errors")) if r.get("errors") else "-",
             humanize_ms(r.get("avg_ms")),
@@ -281,7 +282,7 @@ def _detail(scan: dict[str, Any], palette: Palette) -> list[str]:
         table_rows.append([
             humanize_ts(r.get("ts"))[5:],
             r.get("provider") or "",
-            _short_account(acct) if acct else "",
+            _short_account(_account_label(r)) if acct else "",
             r.get("model") or "",
             code_text,
             _ttft_text(r),
@@ -401,7 +402,7 @@ _ACCOUNT_WIDTH = 24
 _FOLLOW_COLUMNS: tuple[tuple[str, int, str, Any], ...] = (
     ("时间", 8, "left", lambda r: _clock(r)),
     ("通道", 11, "left", lambda r: r.get("provider") or "-"),
-    ("账号", _ACCOUNT_WIDTH, "left", lambda r: _short_account(r.get("account") or "-")),
+    ("账号", _ACCOUNT_WIDTH, "left", lambda r: _short_account(_account_label(r) or "-")),
     ("模型", 26, "left", lambda r: r.get("model") or "-"),
     ("状态", 3, "right", lambda r: _status_text(r)),
     ("首字", _TTFT_WIDTH, "right", lambda r: _ttft_text(r)),
@@ -418,6 +419,33 @@ def _clock(r: dict[str, Any]) -> str:
         return time.strftime("%H:%M:%S", time.localtime(float(ts))) if ts else "--:--:--"
     except (TypeError, ValueError, OSError):
         return "--:--:--"
+
+
+def _account_label(row: dict[str, Any]) -> str:
+    """一行日志的账号展示名。
+
+    日志库里落的是稳定 id（``24000318`` 这种），终端直接用就是「对不上额度页」
+    的那个样子。这里按当前 alias 链解析成名字，与 ``/ui/api/logs`` 走**同一张
+    表**（``core.account_names``）——两边各写一套的话，同一个账号会在页面和
+    终端里显示成两个东西，用户就得自己去猜哪个对应哪个。
+
+    三种输入形态都要认：
+
+    * 明细 / follow 行：``account`` 是落库的稳定 id → 查表换名字；
+    * ``scan`` 的聚合行：字段是 ``name``（不是 ``account``）→ 直接用它；
+    * 已预解析的聚合行：``full_name`` 优先，省掉查表。
+
+    最后回落到原始 id 而不是空串——已删号或通道不在解析表里时，用户需要看到
+    原始值才能对账；吞成空串会变成一行没有账号的空记录。
+    """
+    explicit = row.get("full_name")
+    if explicit:
+        return str(explicit)
+    # ``scan`` 的聚合行（``by_account``）只有 ``name``，且值就是落库的原始 id：
+    # 它必须同样过一遍解析表，否则明细显示「凌云壮志」、这张表还显示
+    # ``24000318``——同一屏两个名字，反而更容易看错。
+    raw = row.get("name") or row.get("account")
+    return account_labels.display_account(raw) if raw else ""
 
 
 def _short_account(name: str) -> str:

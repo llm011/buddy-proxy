@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import asyncio
 import bisect
-import importlib
 import time
 from typing import Any
 
 from fastapi import HTTPException, Request
 
+from buddy_proxy import account_labels
+from buddy_proxy.core import account_names as core_account_names
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state, _get_state_or_none
 from buddy_proxy.web.model_list import load_models_from_local_config
@@ -149,66 +150,52 @@ async def ui_logs(request: Request, start: str = "", end: str = "",
 
 
 # ---------------------------------------------------------------------------
-# 请求日志「通道」列的账号名解析（2026-10-07 用户：括号里放 id 看不出是谁）
+# 请求日志「通道」列的账号名解析
 # ---------------------------------------------------------------------------
 
-#: 有多账号且往日志 account 字段写 id 的通道（各自的 ``failover.accounts_status``
-#: 是纯本地读取，不触网）。Trae PAT 单独从 ``trae.pat.accounts_status`` 取 profile id。
-_ACCOUNT_NAME_SOURCES = (
-    "codebuddy_provider", "trae", "antigravity", "qoder", "kimi", "codex",
-    "copilot", "raccoon")
+#: 通道名（``raccoon``）或带模块的路径（``inkstone.credentials``）。
+#:
+#: 大多数通道的 ``accounts_status`` 在 ``<channel>.failover``，只有书生是
+#: ``inkstone.credentials``——所以**不能**一律补 ``.failover`` 后缀（那会让书生
+#: 这个模块名根本不存在，静默解析失败）。转发时只给不带点的名字补后缀。
+#:
+#: 测试会 monkeypatch 这个名字注入假通道，所以它必须是**真的被读**的。
+_ACCOUNT_NAME_SOURCES = tuple(
+    name.split(".", 1)[0] for name in core_account_names.source_modules()
+)
 
-_ACCT_NAME_TTL_S = 60.0
-_acct_name_cache: tuple[float, dict[str, str]] = (0.0, {})
+
+def _source_module(name: str) -> str:
+    """通道名 → 模块路径。
+
+    默认 ``raccoon`` → ``raccoon.failover``；但**不能无条件补后缀**：书生的
+    ``accounts_status`` 在 ``inkstone.credentials``（书生的账号就是凭据本身，
+    没有 failover 层），补成 ``inkstone.failover`` 会指向不存在的模块，表现为
+    静默解析失败、页面继续显示裸 id。所以先查默认来源里的完整路径。
+    """
+    if "." in name:
+        return name
+    for known in core_account_names.source_modules():
+        if known == f"{name}.failover" or known.split(".", 1)[0] == name:
+            return known
+    return f"{name}.failover"
 
 
 def _account_name_map() -> dict[str, str]:
-    """账号 id → 当前显示名（跨通道全局表；id 是 UUID/短 hex 不会跨通道撞）。
+    """账号 id → 当前显示名。
 
-    日志里落库的是稳定 id，名字在展示端解析——改名后所有历史日志行跟着用
-    新名字。显示名取各通道 ``accounts_status`` 的 alias 链（alias > nickname
-    > name > email > id）。解析不到的值原样透传：trae 历史行写的是**当时**
-    的 alias，无法映射回 id，如实显示旧名。
+    解析逻辑在 :mod:`buddy_proxy.account_labels`（CLI 的 ``buddy logs`` 调同一个
+    入口，否则同一个账号会在页面和终端里显示成两个东西）。这层包装保留
+    ``_ACCOUNT_NAME_SOURCES`` 这个名字，测试按它注入假通道。
     """
-    global _acct_name_cache
-    now = time.monotonic()
-    ts, cached = _acct_name_cache
-    if now - ts < _ACCT_NAME_TTL_S and cached:
-        return cached
-    out: dict[str, str] = {}
-    for mod_name in _ACCOUNT_NAME_SOURCES:
-        try:
-            mod = importlib.import_module(f"buddy_proxy.{mod_name}.failover")
-            status = mod.accounts_status()
-        except Exception:
-            continue
-        for a in (status or {}).get("accounts") or []:
-            if not isinstance(a, dict):
-                continue
-            aid = a.get("id")
-            display = (a.get("alias") or a.get("nickname") or a.get("name")
-                       or a.get("email") or "")
-            if aid and display and display != aid:
-                out[str(aid)] = str(display)
-    try:
-        from buddy_proxy.trae.pat import accounts_status as pat_accounts_status
-        pat_accounts = (pat_accounts_status(start_keeper=False) or {}).get("accounts") or []
-    except Exception:
-        pat_accounts = []
-    for index, account in enumerate(pat_accounts, start=1):
-        if isinstance(account, dict) and account.get("id"):
-            # PAT profile 没有可编辑 alias；标题本身就是用户识别它的稳定名称。
-            # accounts 按 priority 返回，显示序号则跟额度 label 一样取原配置下标。
-            display_index = account.get("display_index") or index
-            out[str(account["id"])] = f"PAT #{display_index}（{account['id']}）"
-    _acct_name_cache = (now, out)
-    return out
+    return account_labels.account_name_map(
+        tuple(_source_module(name) for name in _ACCOUNT_NAME_SOURCES)
+    )
 
 
 def _reset_account_name_cache() -> None:
-    """测试用：清掉解析表缓存。"""
-    global _acct_name_cache
-    _acct_name_cache = (0.0, {})
+    """清掉解析表缓存（测试用，也供改名后立即刷新）。"""
+    account_labels.reset_cache()
 
 
 async def _attach_account_names(rows: list[dict[str, Any]]) -> None:
