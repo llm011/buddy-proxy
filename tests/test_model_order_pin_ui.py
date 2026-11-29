@@ -83,12 +83,14 @@ console.log(JSON.stringify({
     html = out["html"]
     gamma_card = re.search(r'<div class="card order-card order-pinned" data-key="gamma">', html)
     assert gamma_card, "已置顶卡片必须有可辨识样式"
+    # 2026-11-30 置顶按钮简化为纯图标 📌（active 态靠 class 区分），文字状态
+    # 保留在 title 提示里；「已置顶/置顶」文案不再占卡片宽度。
     assert re.search(
         r'class="ghost order-pin active"[^>]*'
         r'onclick="event\.stopPropagation\(\);orderTogglePin\(&quot;gamma&quot;\)"'
-        r'>📌 已置顶</button>', html), "已置顶按钮要显示状态并使用安全编码后的模型键"
+        r'>📌</button>', html), "已置顶按钮要带 active 状态类（安全编码后的模型键）"
     assert re.search(
-        r'class="ghost order-pin"[^>]*>📌 置顶</button>', html), "未置顶卡片要有置顶按钮"
+        r'class="ghost order-pin"[^>]*>📌</button>', html), "未置顶卡片要有置顶按钮"
 
 
 def test_pin_button_posts_toggles_updates_state_and_rerenders():

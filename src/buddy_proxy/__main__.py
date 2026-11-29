@@ -28,6 +28,7 @@ Usage with uv:
 from __future__ import annotations
 
 import argparse
+import socket
 import asyncio
 import json
 import logging
@@ -471,6 +472,21 @@ def main():
 
     def provider_disabled(provider_id: str) -> bool:
         return provider_id in startup_disabled_providers
+
+    # restart 时 kimi-code-cli 报 fetch failed 的根因之一是端口空窗：
+    # 旧实现 uvicorn.run 在 main() 尾部，要等全部 provider import/初始化完才
+    # bind（实测 ~12s），期间客户端的新请求全部 ECONNREFUSED。这里在重活
+    # 之前预 bind 端口（此刻距进程拉起约 0.5s），连接堆在内核 backlog
+    # （uvicorn 默认 2048），uvicorn 起来后一并处理——空窗从秒级压到亚秒。
+    # Server.run(sockets=...) 是 uvicorn 官方支持的入口（gunicorn worker
+    # 同款）；bind 失败（端口被占）让 OSError 原样上抛，与旧行为一致。
+    # --login 走交互流程会长时间不出结果，先不占端口免得干扰诊断。
+    server_sock = None
+    if not args.login:
+        server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server_sock.bind((args.host, args.port))
+        server_sock.listen(2048)
 
     # 设置日志
     log_dir = args.log_file.parent if args.log_file else pathlib.Path("logs")
@@ -1106,7 +1122,15 @@ def main():
 
     # 启动 uvicorn
     try:
-        uvicorn.run(app, host=args.host, port=args.port, log_level="warning")
+        config = uvicorn.Config(
+            app, host=args.host, port=args.port, log_level="warning",
+            # SIGTERM 后给 in-flight 流 30s 排空（kimi cli 的长会话流常见
+            # 1~3 分钟，30s 覆盖大多数；超时仍未完成的按 uvicorn 语义截断）。
+            # proxy.sh cmd_stop 的等待窗口与此对齐（45s），别再 10s 就 kill -9。
+            timeout_graceful_shutdown=30,
+        )
+        uvicorn.Server(config).run(
+            sockets=[server_sock] if server_sock is not None else None)
     finally:
         # 会话内（非 persist）兜底拉起的 dumate-main-server 随本进程退出而清理，
         # 不留孤儿 Go 进程占着端口/凭据（BUDDY_DUMATE_STANDALONE=persist 时不清理）。

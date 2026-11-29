@@ -197,18 +197,21 @@ cmd_stop() {
         kill "$port_pid" 2>/dev/null || true
     fi
 
-    # 等端口真正释放（最多 10s）
-    for _ in 1 2 3 4 5 6 7 8 9 10; do
+    # 等进程真正退出（最多 45s）：进程已设 timeout_graceful_shutdown=30，
+    # SIGTERM 后会给 in-flight 流排空 30s 才退。旧值 10s 会在流没排完时就
+    # kill -9——kimi cli 正在读的流被硬掐，报 fetch failed。45 = 30 + 余量。
+    # 注意等的是「进程退出」而不是「端口释放」：graceful 期间端口还在服务
+    # 旧连接（新连接已拒），单看端口会误判「已停」然后抢跑启动。
+    for _ in $(seq 1 45); do
         sleep 1
-        port_pid="$(find_port_pid || true)"
-        if [[ -z "$port_pid" ]] && ! is_running "$pid"; then
+        if ! is_running "$pid"; then
             rm -f "$PID_FILE"
             log "stopped"
             return 0
         fi
     done
 
-    log "force killing (pid=$pid, listener=$port_pid)"
+    log "force killing (pid=$pid, listener=$port_pid)（45s 内未排空，放弃 graceful）"
     [[ -n "$pid" ]] && kill -9 "$pid" 2>/dev/null
     [[ -n "$port_pid" ]] && kill -9 "$port_pid" 2>/dev/null
     pattern_kill

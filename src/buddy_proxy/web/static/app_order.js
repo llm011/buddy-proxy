@@ -154,9 +154,6 @@ function orderTargetsToItems(targets) {
   });
 }
 
-// 只数填了模型名的档位：末尾那个刚点「+ 添加目标」还没填名的空行不算一档
-function orderCount(items) { return (items || []).filter(i => i.model).length; }
-
 // 「未保存」= 草稿与服务端值**内容**不同，而不是「草稿存在」。
 // 草稿在展开时就会建立（renderOrderRows 的首次填充），若只看存在性，
 // 每张展开过的卡片都会永远挂着「未保存」——撤销修改后也摘不掉。
@@ -229,17 +226,16 @@ function orderPageCard(r) {
       <div class="order-head-main" onclick="orderToggle('${esc(key)}')">
         <span class="chev" style="transform:rotate(${open ? 0 : -90}deg)">▾</span>
         <span class="mono order-title">${esc(r.m)}</span>
-        <button class="ghost copy-model" data-label="复制键名"
-                title="复制 ${esc(key)}（本卡片的键；要带通道前缀的全名请用下面某一档的「复制」）"
-                onclick="event.stopPropagation();copyModelName(this,${jsq(key)})">复制键名</button>
-        <span class="tag order-count">${orderCount(items)} 档</span>
         ${markCount ? `<span class="tag bad" style="cursor:pointer" title="有目标处于冷却中，点击清除全部冷却，立即重试" onclick="event.stopPropagation();clearOrderMarks('${esc(key)}','${esc(key)}')">⏸ ${markCount}</span>` : ''}
         <span class="tag bad order-dirty" title="有未保存的修改" style="${orderIsDirty(key) ? '' : 'display:none'}">未保存</span>
         <span class="order-chain mono">${esc(chain)}</span>
       </div>
       ${configured ? `<button class="ghost order-pin${pinned ? ' active' : ''}" title="${pinned ? '已置顶，点击取消' : '置顶：排到最前面（可多个，最近置顶的在最上）'}"
-              onclick="event.stopPropagation();orderTogglePin(${jsq(key)})">📌 ${pinned ? '已置顶' : '置顶'}</button>` : ''}
-      <button class="primary order-test" onclick="runTest('','${esc(key)}')">测试</button>
+              onclick="event.stopPropagation();orderTogglePin(${jsq(key)})">📌</button>` : ''}
+      <button class="ghost copy-model" data-label="复制键名"
+              title="复制 ${esc(key)}（本卡片的键；要带通道前缀的全名请用下面某一档的「复制」）"
+              onclick="event.stopPropagation();copyModelName(this,${jsq(key)})">⧉</button>
+      <button class="ghost order-test" onclick="runTest('','${esc(key)}')">测试</button>
     </div>
     ${open ? `<div class="order-body">
       <div class="order-rows" data-key="${esc(key)}"></div>
@@ -382,14 +378,12 @@ function orderPageDrag(ev, phase) {
   if (key) { renderOrderRows(key); renderOrderPageHead(key); }
 }
 
-// 只更新卡片头部（档位数/未保存标记/链路），不整页重绘
+// 只更新卡片头部（未保存标记/链路），不整页重绘
 function renderOrderPageHead(key) {
   const card = document.querySelector(`.order-card[data-key="${CSS.escape(key)}"]`);
   if (!card) return;
   const head = card.querySelector('.order-head');
   const items = ORDER_DRAFT[key] || [];
-  const cnt = head.querySelector('.order-count');
-  if (cnt) cnt.textContent = `${orderCount(items)} 档`;
   const dirty = head.querySelector('.order-dirty');
   if (dirty) dirty.style.display = orderIsDirty(key) ? '' : 'none';
   // 标题里的通道顺序随编辑实时更新（拖拽/换 provider 后立刻反映）。
