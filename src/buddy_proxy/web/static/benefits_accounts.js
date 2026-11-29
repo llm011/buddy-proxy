@@ -118,6 +118,7 @@ function acctRenamePrompt(pid, id, current) {
       (typeof CODEBUDDY_INTL_ACCTS !== 'undefined' ? CODEBUDDY_INTL_ACCTS : []) || [],
       (typeof DUMATE_STATE !== 'undefined' && DUMATE_STATE ? DUMATE_STATE.accts : []) || [],
       (typeof KIRO_ACCTS !== 'undefined' ? KIRO_ACCTS : []) || [],
+      (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : []) || [],
       // 签到明细行（各通道 checkin.accounts[].name，后端按 alias 链下发）兜底——
       // 快照数组未到位（首屏）时从这里也能拿到显示名
       (typeof BENEFITS !== 'undefined' && BENEFITS.providers
@@ -164,12 +165,13 @@ async function acctRenameSubmit(pid, id) {
       (typeof CODEBUDDY_INTL_ACCTS !== 'undefined' ? CODEBUDDY_INTL_ACCTS : null),
       (typeof DUMATE_STATE !== 'undefined' && DUMATE_STATE ? DUMATE_STATE.accts : null),
       (typeof KIRO_ACCTS !== 'undefined' ? KIRO_ACCTS : null),
+      (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : null),
     ];
     for (const arr of snaps) {
       const a = (arr || []).find(x => x.id === id);
       if (a) {
         a.alias = newAlias;
-        if (pid === 'kiro') a.label = newAlias || a.id;
+        if (pid === 'kiro' || pid === 'inkstone') a.label = newAlias || a.name || a.id;
       }
     }
     // Trae/Qoder 签到明细行的名字来自后端，不在明细里复制 alias——照 rename
@@ -515,7 +517,7 @@ function acctFor(state, idx) {
 const ACCT_MOVE_PREFIX = {
   antigravity: 'ag', kimi: 'kimi', codex: 'codex', copilot: 'copilot',
   qoder: 'qoder', trae: 'trae', codebuddy: 'codebuddy', kiro: 'kiro',
-  raccoon: 'raccoon',
+  raccoon: 'raccoon', inkstone: 'inkstone',
 };
 
 function acctMove(pid, idx, delta, id, pin) {

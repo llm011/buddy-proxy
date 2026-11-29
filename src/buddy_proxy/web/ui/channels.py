@@ -657,11 +657,80 @@ async def ui_loomy_usage_logs(request: Request):
                 "page_size": page_size, "view": view}
 
 
+def _inkstone_reload_accounts() -> dict[str, Any]:
+    from ...inkstone import credentials as creds
+    provider = getattr(get_state(), "providers", {}).get("inkstone")
+    if provider is not None:
+        provider.reload_accounts()
+    return creds.accounts_status()
+
+
+@app.get("/ui/api/inkstone/accounts")
+async def ui_inkstone_accounts(request: Request):
+    _ensure_local(request)
+    from ...inkstone import credentials as creds
+    return await asyncio.to_thread(creds.accounts_status)
+
+
+@app.post("/ui/api/inkstone/accounts/import")
+async def ui_inkstone_accounts_import(request: Request):
+    _ensure_local(request)
+    from ...inkstone import credentials as creds
+    await asyncio.to_thread(creds.import_desktop_sessions)
+    return {**_inkstone_reload_accounts(), "ok": True}
+
+
+@app.post("/ui/api/inkstone/accounts/order")
+async def ui_inkstone_accounts_order(request: Request):
+    _ensure_local(request)
+    from ...inkstone import credentials as creds
+    body = await request.json()
+    ids = body.get("ids")
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少完整账号 ids"}})
+    try:
+        await asyncio.to_thread(creds.reorder_accounts, ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
+    return {**_inkstone_reload_accounts(), "ok": True}
+
+
+@app.post("/ui/api/inkstone/accounts/rename")
+async def ui_inkstone_accounts_rename(request: Request):
+    _ensure_local(request)
+    from ...inkstone import credentials as creds
+    body = await request.json()
+    aid, alias = body.get("id"), body.get("alias")
+    if not isinstance(aid, str) or not aid.strip() or not isinstance(alias, str):
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id 或 alias"}})
+    if len(alias.strip()) > 64:
+        raise HTTPException(status_code=400, detail={"error": {"message": "别名过长（≤64 字符）"}})
+    try:
+        await asyncio.to_thread(creds.rename_account, aid.strip(), alias)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail={"error": {"message": str(exc)}}) from exc
+    return {**_inkstone_reload_accounts(), "ok": True}
+
+
+@app.post("/ui/api/inkstone/accounts/delete")
+async def ui_inkstone_accounts_delete(request: Request):
+    _ensure_local(request)
+    from ...inkstone import credentials as creds
+    body = await request.json()
+    aid = body.get("id")
+    if not isinstance(aid, str) or not aid.strip():
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少账号 id"}})
+    removed = await asyncio.to_thread(creds.delete_account, aid.strip())
+    if not removed:
+        raise HTTPException(status_code=404, detail={"error": {"message": "账号不存在"}})
+    return {**_inkstone_reload_accounts(), "ok": True}
+
+
 @app.get("/ui/api/inkstone/usage-logs")
 async def ui_inkstone_usage_logs(request: Request):
     """拉取端砚官方积分流水（``/api/tokenplan/v1/credits/transactions``）。
 
-    端砚是**单账号**通道（复用桌面端 SSO 登录态），所以 ``id`` 可省略。
+    端砚按 SSO uid 保存多账号快照；``id`` 省略时兼容地读取首个账号。
 
     ### 这个接口是怎么找到的
 
@@ -696,7 +765,14 @@ async def ui_inkstone_usage_logs(request: Request):
                             detail={"error": {"message": "inkstone 通道不可用"}})
 
     def _fetch() -> dict[str, Any]:
-        session = creds.load_session()
+        account_id = (request.query_params.get("id") or "").strip()
+        accounts = creds.load_sessions()
+        if not accounts:
+            raise creds.AuthError("端砚没有可用登录态，请先在桌面端登录并导入")
+        account = next((a for a in accounts if a.id == account_id), None) if account_id else accounts[0]
+        if account is None:
+            raise ValueError("端砚账号不存在或已删除，请刷新账号列表")
+        session = account.session
         ledger = quota_mod.fetch_transactions(
             creds.resolve_billing_base_url(),
             session.token,

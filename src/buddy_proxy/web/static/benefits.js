@@ -751,10 +751,10 @@ function renderBenefits(opts) {
   // 排除表里是「有专属面板」的通道：它们的额度在各自面板里展示，这里不再重复。
   // ⚠ 新增通道时**只有确实做了专属面板**才能加进这个表；否则它在两个地方都
   // 不出现——踩过一次：kiro 既没有专属面板、又没被排除表之外的逻辑覆盖，
-  // 结果额度卡整块消失（后端数据明明有）。现在 kiro 走通用额度卡，不排除。
+  // 结果额度卡整块消失（后端数据明明有）。各专属面板都在这里登记。
   const _PANEL_PROVIDERS = new Set(['traepat', 'antigravity', 'kimi', 'raccoon', 'codex',
     'qoder', 'qoderintl', 'trae', 'traeintl', 'codebuddy', 'codebuddyintl',
-    'dumate', 'kiro']);
+    'dumate', 'kiro', 'inkstone']);
   const qps = (BENEFITS.providers || []).filter(
     p => !p.disabled && p.quota.supported && !_PANEL_PROVIDERS.has(p.id));
   // zcode / zcode-start 是同一家产品的两档套餐，卡片排一起好对照——providers
@@ -807,6 +807,7 @@ function renderBenefits(opts) {
   renderAntigravityPanel();
   renderDumatePanel();
   renderKiroPanel();
+  renderInkstonePanel();
   syncQuotaFold();  // 样式与布局就位后按实际高度校准（各面板都已重建完）
   renderBenefitsNav();
 }

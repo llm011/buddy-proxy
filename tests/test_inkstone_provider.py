@@ -1017,6 +1017,15 @@ def test_import_preserves_accounts_when_client_reuses_credential_file(tmp_path, 
     assert (tmp_path / "state" / "100.json").stat().st_mode & 0o777 == 0o600
     assert (tmp_path / "state" / "200.json").stat().st_mode & 0o777 == 0o600
 
+    creds_mod.rename_account("100", "主号")
+    assert [a.session.username for a in creds_mod.load_sessions()] == ["主号", "新号"]
+    creds_mod.reorder_accounts(["200", "100"])
+    assert [a.id for a in creds_mod.load_sessions()] == ["200", "100"]
+
+    # 客户端仍是新号：删掉它的快照后也不能从桌面目录自动复活。
+    assert creds_mod.delete_account("200") is True
+    assert [a.id for a in creds_mod.load_sessions()] == ["100"]
+
 
 def test_load_sessions_skips_broken_accounts(tmp_path, monkeypatch):
     """坏账号跳过而不是抛——一个号过期不该让整个通道消失。"""
@@ -1026,26 +1035,26 @@ def test_load_sessions_skips_broken_accounts(tmp_path, monkeypatch):
     assert creds_mod.load_sessions() == []
 
 
-def test_quota_multi_account_labels_groupable():
-    """多账号时标签必须是 ``Inkstone #N · <账号>``。
+def test_quota_multi_account_labels_groupable(monkeypatch):
+    """双账号、双窗口必须各自成组，且编号能映射回真实账号。"""
+    prov = In_._make_provider_with_accounts([("tok-a", "1", "甲"), ("tok-b", "2", "乙")])
+    monkeypatch.setattr(q, "fetch_balance", lambda *_a: q.parse_balance(BALANCE_PAYLOAD))
+    items = prov.quota()["items"]
+    assert [i["label"] for i in items] == [
+        "Inkstone #1 · 甲 · TokenPlan 积分", "Inkstone #1 · 甲 · TokenPlan 积分",
+        "Inkstone #2 · 乙 · TokenPlan 积分", "Inkstone #2 · 乙 · TokenPlan 积分",
+    ]
+    assert [i["window"] for i in items] == ["rolling_5h", "weekly"] * 2
+    assert prov._quota_account_ids() == {"1": "1", "2": "2"}
 
-    前端 ``_quota_account_count`` 只认 ``^\\S+ #(\\d+) · ``，``groupAccountsByPrefix``
-    按第一个 ``" · "`` 切组。写成 ``账号名 · 标签`` 两处都不匹配，多账号会被当成
-    单账号渲染——这正是要守住的形状。
-    """
-    import re
 
-    label = "Inkstone #2 · 凌云壮志"
-    assert re.match(r"^\S+ #(\d+) · ", label)
-    assert label.split(" · ")[0] == "Inkstone #2"
-
-
-def test_single_account_has_no_prefix():
-    """单账号不加 ``#N`` 前缀：只挂一个号却顶着编号只是噪音。"""
-    import re
-
-    label = "TokenPlan 积分"
-    assert not re.match(r"^\S+ #(\d+) · ", label)
+def test_single_account_keeps_stable_prefix(monkeypatch):
+    """专属面板即使只有一个账号，也靠稳定的 ``#1`` 分组挂账号操作。"""
+    prov = In_._make_provider_with_accounts([("tok-a", "1", "甲")])
+    monkeypatch.setattr(q, "fetch_balance", lambda *_a: q.parse_balance(BALANCE_PAYLOAD))
+    labels = [item["label"] for item in prov.quota()["items"]]
+    assert labels == ["Inkstone #1 · 甲 · TokenPlan 积分"] * 2
+    assert prov._quota_account_ids() == {"1": "1"}
 
 
 def test_quota_failed_account_becomes_notice_not_silence(monkeypatch):
@@ -1167,7 +1176,7 @@ def test_login_inkstone_lists_every_account(monkeypatch, capsys):
 
     它是体检不是登录：端砚网页登录强制阿里云验证码（``captchaVerifyParam`` /
     ``sceneId`` / ``prefix`` 三个 header 由浏览器 SDK 生成），脚本永远过不去。
-    客户端换号可能覆盖原文件，已导入的快照与当前凭据必须合并列出。
+    # 已导入快照按顺位列出；删除操作由账号库保持，不再与客户端目录临时合并。
     """
     from pathlib import Path
 
