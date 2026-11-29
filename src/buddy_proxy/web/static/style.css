@@ -864,6 +864,23 @@
   .modal { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
            width: min(620px, calc(100vw - 40px)); max-height: 80vh; overflow: auto; padding: 20px 22px; }
   .modal h3 { margin: 0 0 12px; font-size: 15px; }
+  /* 界面设置弹窗的「通道」开关区：两列固定 + 单行截断（用户 2026-11-30：
+     「要不就分两列放，要不大多折行很丑」）。
+     - 两列 1fr 1fr（每列 ≈280px）而不是 auto-fill：实测通道名中位宽 200px+，
+       3 列 180px 时 27 个里 18 个折行；两列全部单行，仅 Antigravity(292px)
+       超 12px 截断——title 已带全名，截断不丢信息。
+     - .prov-name 截断：nowrap + ellipsis 必须落在**名字 span** 上而不是整个
+       label 上——label 是 flex 容器，overflow 会连 checkbox 一起裁；
+       span 设 min-width:0 才能在 flex 里收缩（默认 flex-item 不收缩内容）。 */
+  .prov-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+  .prov-grid label { display: flex; align-items: center; gap: 8px; }
+  .prov-grid .prov-name { flex: 1 1 auto; min-width: 0;
+                          white-space: nowrap; overflow: hidden;
+                          text-overflow: ellipsis; }
+  /* 窄屏（<560px）退单列：两列 280px 以下截断面扩大，单列整行更可读 */
+  @media (max-width: 560px) {
+    .prov-grid { grid-template-columns: 1fr; }
+  }
   .modal-foot { margin-top: 16px; display: flex; flex-wrap: nowrap; justify-content: flex-end;
                  gap: 8px; align-items: center; }
   /* 分页条子项不允许被 flex 挤压、按钮文字不换行：否则 620px 弹窗里页码按钮被
