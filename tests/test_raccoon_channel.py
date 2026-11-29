@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import datetime
 import json
 import time
 
@@ -494,13 +495,21 @@ def test_used_derived_from_real_grants_not_invented():
     """
     from buddy_proxy.raccoon.provider import RaccoonProvider
 
+    # 到期时间取「未来」而不是写死日期：2026-11-30 当天起，写死的
+    # 2026-11-29 23:59:59 已过期，provider 会按过期丢弃该包（契约见
+    # test_expired_packs_are_not_rendered），fixture 从此取不到「每日积分
+    # 发放」，断言全部失配——CI 连续两天红（2026-11-30 实录）。
+    tz = datetime.timezone(datetime.timedelta(hours=8))
+    expire_at = (datetime.datetime.now(tz) + datetime.timedelta(days=6)
+                 ).strftime("%Y-%m-%dT23:59:59+08:00")
+
     provider = RaccoonProvider()
     parsed = {"credits": 3300.0, "daily_points": 300.0,
               "reward_points": 3000.0, "monthly_points": 0.0, "topup_points": 0.0}
     bills = [
         {"event": "每日积分发放", "points": 300.0,
          "grant_at": "2026-11-23T00:00:00+08:00",
-         "expire_at": "2026-11-29T23:59:59+08:00"},
+         "expire_at": expire_at},
         {"event": "新人注册礼包", "points": 3000.0, "grant_at": "", "expire_at": ""},
     ]
     items = provider._items_from_balance(parsed, "", bills)
@@ -582,12 +591,18 @@ def test_expire_ts_is_epoch_seconds_not_iso_string():
     """
     from buddy_proxy.raccoon.provider import RaccoonProvider
 
+    # 同 test_used_derived_from_real_grants_not_invented：到期取未来，
+    # 写死日期过了当口整个包被过期过滤掉（2026-11-30 CI 红）。
+    tz = datetime.timezone(datetime.timedelta(hours=8))
+    future_day = datetime.datetime.now(tz) + datetime.timedelta(days=6)
+    expire_at = future_day.strftime("%Y-%m-%dT23:59:59+08:00")
+
     provider = RaccoonProvider()
     parsed = {"credits": 3300.0}
     bills = [
         {"event": "每日积分发放", "points": 300.0,
          "grant_at": "2026-11-23T00:00:00+08:00",
-         "expire_at": "2026-11-29T23:59:59+08:00"},
+         "expire_at": expire_at},
         {"event": "新人注册礼包", "points": 3000.0, "grant_at": "", "expire_at": ""},
     ]
     items = provider._items_from_balance(parsed, "", bills)
@@ -598,13 +613,12 @@ def test_expire_ts_is_epoch_seconds_not_iso_string():
             f"expire_ts 必须是 epoch 秒或 None，实际 {exp!r}（ISO 字符串会让前端"
             f"渲染成 NaN-NaN-NaN）：{it['label']}")
 
-    # 有到期时间的那笔要转成正确的 epoch（2026-11-29 23:59:59 +08:00）
+    # 有到期时间的那笔要转成正确的 epoch（就是上面构造的 23:59:59 +08:00）
     pack = next(it for it in items if "每日积分发放" in it["label"])
     assert pack["expire_ts"] is not None
-    import datetime
-    dt = datetime.datetime.fromtimestamp(pack["expire_ts"],
-                                        datetime.timezone(datetime.timedelta(hours=8)))
-    assert dt.year == 2026 and dt.month == 11 and dt.day == 29
+    dt = datetime.datetime.fromtimestamp(pack["expire_ts"], tz)
+    assert dt.date() == future_day.date()
+    assert (dt.hour, dt.minute, dt.second) == (23, 59, 59)
 
 
 def test_expired_packs_are_not_rendered():
