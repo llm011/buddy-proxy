@@ -25,14 +25,23 @@
   .topbar { position: sticky; top: 0; z-index: 30; background: rgba(23,25,26,.88);
             backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); }
   [data-theme="light"] .topbar { background: rgba(255,255,255,.88); }
-  /* 单行顶栏：左 logo/状态 + 右 tab（2026-11-30 用户要求：非主体信息少占空间，
-     原先 header 一行 + tabs 一行要 ~110px）。窄屏放不下再折回两行。 */
+  /* 设置属于全局操作，固定最右；菜单占中间剩余空间，不夹在 logo 与设置之间。
+     窄屏菜单独占第二行并横向滚动，避免设置被挤走或整个页面溢出。 */
   .topbar-row { max-width: 1180px; margin: 0 auto; padding: 0 24px;
-                display: flex; align-items: stretch; gap: 18px; flex-wrap: wrap; }
+                display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+                align-items: stretch; column-gap: 18px; }
   .topbar-row header { display: flex; align-items: center; gap: 12px;
                        flex-wrap: wrap; margin: 0; padding: 8px 0; }
-  .topbar-row .tabs { margin: 0 0 0 auto; display: flex; gap: 2px;
-                      overflow-x: auto; align-items: stretch; }
+  .topbar-row .tabs { margin: 0; display: flex; gap: 2px; min-width: 0;
+                      overflow-x: auto; align-items: stretch; justify-self: center;
+                      max-width: 100%; }
+  #ui-settings-toggle { align-self: center; justify-self: end; }
+  @media (max-width: 1000px) {
+    .topbar-row { grid-template-columns: minmax(0, 1fr) auto; }
+    .topbar-row header { grid-column: 1; grid-row: 1; }
+    #ui-settings-toggle { grid-column: 2; grid-row: 1; }
+    .topbar-row .tabs { grid-column: 1 / -1; grid-row: 2; }
+  }
   .tab { border: none; background: transparent; color: var(--muted); padding: 8px 14px 9px;
          font-size: 13.5px; border-radius: 8px 8px 0 0; border-bottom: 2px solid transparent;
          white-space: nowrap; }
