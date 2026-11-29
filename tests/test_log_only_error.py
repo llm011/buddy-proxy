@@ -177,3 +177,30 @@ def test_only_error_state_survives_url_roundtrip():
     assert "url.searchParams.set('only_error', '1')" in js, "没写回 URL"
     # 默认态不该在 URL 里留 ?only_error=0 这种噪音
     assert "searchParams.delete('only_error')" in js
+
+def test_err_toggle_css_does_not_depend_on_log_filters_ancestor():
+    """警示色选择器不能带 `.log-filters` 前缀。
+
+    按钮渲染在日期行的旁槽 `#log-toolbar-aside` 里，**不在** `#log-filters`
+    内部。一旦选择器写成 `.log-filters .rb-btn.err-toggle`，三条规则全部失配，
+    选中态退化回 `.rb-btn.active` 的通用深黑（#111827）——「现在看的是坏的
+    那些」这层警示语义当场丢掉，而颜色变黑看着并不像坏掉，只是没那么扎眼，
+    极易漏看。
+
+    真实数据（2026-11-29 CDP 实测）：移出容器后 ON 态 bg=rgb(17,24,39)，
+    移回容器内才恢复 rgb(220,38,38)。
+    """
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    offenders = [
+        line.strip() for line in css.splitlines()
+        if ".log-filters" in line and "err-toggle" in line
+    ]
+    assert not offenders, (
+        "err-toggle 的样式又挂在 .log-filters 后代选择器上了；按钮不在那个容器里，"
+        f"这些规则会全部失配：{offenders}"
+    )
+    # 正向钉：不带前缀的规则必须存在，且选中态用的是错误色而非通用深色
+    assert ".rb-btn.err-toggle.active" in css, "缺少选中态规则"
+    active = css[css.index(".rb-btn.err-toggle.active"):]
+    active = active[:active.index("}")]
+    assert "var(--err)" in active, "选中态没用错误色（警示语义会丢）"
