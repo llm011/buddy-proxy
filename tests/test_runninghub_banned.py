@@ -306,3 +306,30 @@ def test_public_view_banned_field_in_json(isolated_store: Path):
     s = json.dumps(view)
     assert "pw" not in s.split("banned_reason")[0] or "password" not in s
     assert "password" not in s
+
+
+def test_claim_daily_gift_propagates_ban(isolated_store: Path, monkeypatch: pytest.MonkeyPatch):
+    """任务中途被封（token 还有效）：claim 撞 ban 必须冒出来，不能吞成 None。
+
+    如果吞成 None，dailygift 会按「不知道领没领」走退避——token 不过期的窗口内
+    每轮 tick 都白撞一次上游。
+    """
+    acc = _acct(isolated_store)
+    store.update_session(acc["account_id"], WebSession(access_token=_fake_jwt(), refresh_token="r").to_dict())
+    rec = _Recorder({"/api/welfare/daily-gift/claim": {"code": 444, "msg": BAN_MSG}})
+    rec.install(monkeypatch)
+    with pytest.raises(WebSessionError) as ei:
+        asyncio.run(websession.claim_daily_gift(_fake_jwt()))
+    assert ei.value.kind == "ban"
+
+
+def test_ui_workflows_run_reports_all_banned(isolated_store: Path, monkeypatch: pytest.MonkeyPatch):
+    """workflows/run 的入口和 tasks/submit 一致：全被封时报 403「都已被封」，
+    不是误导的「请先导入账号」；运行中撞 ban 也是 403 + 说人话。"""
+    a = _acct(isolated_store, "a@x.com")
+    store.mark_banned(a["account_id"], BAN_MSG)
+    c = _ui_client(monkeypatch)
+    r = c.post("/ui/api/runninghub/workflows/run", json={"webapp_id": "w", "nodeInfoList": []})
+    assert r.status_code == 403, r.text
+    msg = r.json()["detail"]["error"]["message"]
+    assert "封禁" in msg and "导入" not in msg

@@ -2276,11 +2276,9 @@ async def ui_runninghub_workflows_run(request: Request):
     if not isinstance(node_info_list, list):
         raise HTTPException(status_code=400, detail={"error": {"message": "nodeInfoList 必须是数组"}})
 
-    accounts = [a for a in rh_store.get_active_accounts() if a.get("email") and a.get("password")]
-    if not accounts:
-        raise HTTPException(status_code=400, detail={"error": {"message": "请先导入一个 RunningHub 邮箱账号（需要账号密码才能走站内运行）"}})
-    acc = rh_runner.WebAccountSession(accounts[0], persist=rh_store.update_session)
-    aid = accounts[0].get("account_id", "")
+    account = _rh_email_account()
+    acc = rh_runner.WebAccountSession(account, persist=rh_store.update_session)
+    aid = account.get("account_id", "")
     wf = next((w for w in rh_store.list_workflows() if str(w.get("webappId")) == webapp_id), None)
 
     # 顺手刷余额（登录态在 ensure 里续过已经写回）
@@ -2296,6 +2294,11 @@ async def ui_runninghub_workflows_run(request: Request):
         # 任务失败：把 taskResultDesc 里的 exception_message 挖出来（之前只显示 FAILED）
         msg = str(exc)
         status_code = 400 if exc.kind == "login" else 502
+        if exc.kind == "ban":
+            # 账号被封：403 + 说人话（和 tasks/submit 一致），别落成 502「上游错误」
+            status_code = 403
+            msg = ("账号已被 RunningHub 平台封禁，登录/重登都无法恢复；请申诉解封或换号。"
+                   f"上游原文：{msg}")
         closed = False
         if "605" in msg or "NOT_ENOUGH_BALANCE" in msg or "balance is insufficient" in msg.lower():
             closed = True

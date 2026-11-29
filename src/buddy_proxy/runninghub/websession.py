@@ -403,8 +403,8 @@ async def claim_daily_gift(token: str, *, timeout: float = 30.0) -> bool | None:
         data = await _post("/api/welfare/daily-gift/claim", {}, token=token, timeout=timeout)
         return bool(data.get("data"))
     except WebSessionError as exc:
-        if exc.kind == "refresh":
-            raise  # 401/412 让上层续期重试，别吞
+        if exc.kind in ("refresh", "ban"):
+            raise  # 401/412 让上层续期重试；ban 让上层熔断——这两种都不能吞成「不知道」
         return None  # 其他（业务码非 0 / 网络）：交给调用方按「不知道领没领」处理
 
 
