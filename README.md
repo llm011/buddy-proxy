@@ -141,7 +141,8 @@ The script:
 - Detects `.venv/bin/python` automatically (preferring the project venv).
 - Uses `nohup ... &` so `start` returns immediately — terminal is **not** blocked.
 - Writes the PID to `logs/proxy.pid` and startup output to `logs/proxy.sh.log`; app logs rotate daily (`logs/proxy.log` + `logs/buddy-proxy.jsonl`, 30 days kept).
-- Stops cleanly with `kill`; falls back to `kill -9` after 10s if the process doesn't exit.
+- Serializes the entire `start` / `stop` / `restart` lifecycle (and `ui` startup) using Python's kernel file lock, including concurrent calls through repository path aliases. The lock is repository-wide because the PID file is shared across ports; macOS needs no `flock` command. Background children do not retain the lock, and a failed startup only removes its own PID.
+- Stops cleanly with `kill`; falls back to `kill -9` after 45s if the process doesn't exit.
 
 ---
 

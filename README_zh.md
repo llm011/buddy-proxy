@@ -146,7 +146,8 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 - 自动检测 `.venv/bin/python`（优先使用项目 venv）
 - 用 `nohup ... &` 启动，`start` 命令**立即返回**，不会阻塞终端
 - PID 写到 `logs/proxy.pid`，启动输出写到 `logs/proxy.sh.log`；应用日志按天滚动（`logs/proxy.log` 与 `logs/buddy-proxy.jsonl`，保留 30 天）
-- 停止用 `kill` 优雅退出；10s 内未退出会 fallback 到 `kill -9`
+- 用 Python 内核文件锁串行化完整 `start` / `stop` / `restart` 生命周期（以及 `ui` 的启动），通过同一仓库路径别名并发调用也共用锁。PID 文件跨端口共享，因此锁按仓库共享；macOS 无需安装 `flock` 命令。后台子进程不保留锁，启动失败只删除属于本次启动的 PID。
+- 停止用 `kill` 优雅退出；45s 内未退出会 fallback 到 `kill -9`
 
 ## 通道（Providers）
 
