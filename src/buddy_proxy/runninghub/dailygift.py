@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import os
@@ -22,6 +23,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+
+from buddy_proxy.core.account_store import atomic_write_json, read_json_dict
 
 from . import store, websession
 from .runner import WebAccountSession, refresh_balance
@@ -38,6 +41,21 @@ BACKOFF_BASE_S = 900
 BACKOFF_MAX_S = 4 * 3600
 #: 领完顺手刷一次余额，让账号卡立刻显示 30 分
 REFRESH_AFTER_CLAIM = True
+#: 同一站点多账号不整点齐发：稳定散列到清零后的 60 分钟窗口，账号增加/重启不改时间。
+SCHEDULE_SPREAD_S = 3600
+RATE_LIMIT_BACKOFF_S = 3600
+
+
+def scheduled_at(account_id: str, now: float | None = None) -> float:
+    current = now if now is not None else time.time()
+    t = datetime.fromtimestamp(current, tz=timezone.utc)
+    reset = t.replace(hour=DAILY_GIFT_RESET_HOUR_UTC, minute=0, second=0, microsecond=0)
+    if t < reset:
+        reset -= timedelta(days=1)
+    digest = hashlib.sha256(account_id.encode("utf-8")).digest()
+    offset = int.from_bytes(digest[:8], "big") % (SCHEDULE_SPREAD_S + 1)
+    target = reset.timestamp() + offset
+    return target if target > current else target + 86400
 
 
 def _state_path() -> Path:
@@ -56,20 +74,12 @@ def site_day_key(now: float | None = None) -> str:
 
 
 def _read_state() -> dict[str, Any]:
-    try:
-        data = json.loads(_state_path().read_text())
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
+    data = read_json_dict(_state_path())
+    return data if isinstance(data, dict) else {}
 
 
 def _write_state(state: dict[str, Any]) -> None:
-    p = _state_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=2))
-    os.chmod(tmp, 0o600)
-    tmp.replace(p)
+    atomic_write_json(_state_path(), state)
 
 
 class DailyGiftManager:
@@ -80,7 +90,10 @@ class DailyGiftManager:
         self._state = _read_state()
         self._last_attempt: dict[str, float] = {}
         self._next_try: dict[str, float] = {}
-        self._fails: dict[str, int] = {}
+        self._fails: dict[str, int] = {
+            aid: int(value.get("fails") or 0)
+            for aid, value in self._state.items() if isinstance(value, dict)
+        }
 
     # ---- 状态查询（给 UI / 测试）----
     def claimed_day(self, account_id: str) -> str | None:
@@ -99,7 +112,8 @@ class DailyGiftManager:
                     "day": v.get("day"),
                     "claimed_at": v.get("at"),
                     "error": v.get("error"),
-                    "next_try_in": max(0, int(self._next_try.get(aid, 0) - time.time())) or None,
+                    "next_try_at": v.get("next_try_at") or scheduled_at(aid),
+                    "next_try_in": max(0, int(v.get("next_try_at") or scheduled_at(aid)) - int(time.time())) or None,
                 }
                 for aid, v in self._state.items()
                 if isinstance(v, dict)
@@ -140,13 +154,16 @@ class DailyGiftManager:
 
         返回这一轮**成功领到**的 account_id。单号失败只记状态不影响其他号。
         """
-        # 先决定要打哪些号（同步、不耗 IO），再并行打——和 accounts/refresh 对齐
+        # 自动领取单账号串行、按稳定时刻错峰；重启不能把所有补跑账号同时打出去。
         targets: list[dict[str, Any]] = []
         now = time.time()
         for acc in self._accounts():
             aid = str(acc.get("account_id") or "")
             if not aid:
                 continue
+            saved = self._state.get(aid) or {}
+            self._last_attempt[aid] = float(saved.get("last_attempt_at") or 0)
+            self._next_try[aid] = float(saved.get("next_try_at") or 0)
             # 已经领过站点今天的 → 跳。状态是落盘的，启动后首轮靠这个就能判断，
             # 不需要额外的「首轮补领」逻辑
             if not force and self.is_claimed_today(aid, now):
@@ -155,11 +172,13 @@ class DailyGiftManager:
             if not force:
                 if now - self._last_attempt.get(aid, 0.0) < RETRY_THROTTLE_S:
                     continue
-                if now < self._next_try.get(aid, 0.0):
+                if now < self._next_try.get(aid, 0.0) or now < scheduled_at(aid, now):
                     continue
             self._last_attempt[aid] = now
             targets.append(acc)
-        results = await asyncio.gather(*(self._claim_guarded(a) for a in targets))
+        results = []
+        for acc in targets:
+            results.append(await self._claim_guarded(acc))
         return [aid for (aid, ok) in results if ok]
 
     async def _claim_guarded(self, acc: dict[str, Any]) -> tuple[str, bool]:
@@ -170,22 +189,29 @@ class DailyGiftManager:
             ok = await self._claim_one(acc)
         except WebSessionError as exc:
             self._fails[aid] = self._fails.get(aid, 0) + 1
-            backoff = min(BACKOFF_MAX_S, BACKOFF_BASE_S * (2 ** (self._fails[aid] - 1)))
+            backoff = RATE_LIMIT_BACKOFF_S if exc.kind == "rate_limit" else min(
+                BACKOFF_MAX_S, BACKOFF_BASE_S * (2 ** (self._fails[aid] - 1))
+            )
             self._next_try[aid] = now + backoff
             self._state[aid] = {"day": self.claimed_day(aid), "error": str(exc)[:200],
-                                "error_at": now, "backoff_s": backoff}
+                                "error_at": now, "backoff_s": backoff,
+                                "next_try_at": self._next_try[aid],
+                                "last_attempt_at": now, "fails": self._fails[aid]}
             _write_state(self._state)
             log.warning("runninghub 自动领积分失败 %s: %s（%d 分钟后重试）", acc.get("label") or aid, exc, backoff // 60)
             return aid, False
         self._fails[aid] = 0
         self._next_try.pop(aid, None)
+        if ok and isinstance(self._state.get(aid), dict):
+            self._state[aid].pop("next_try_at", None)
+            _write_state(self._state)
         return aid, ok
 
     async def _claim_one(self, acc: dict[str, Any]) -> bool:
         """领一个号并落状态。返回「这次是否领到」。"""
         aid = str(acc.get("account_id") or "")
         ws = WebAccountSession(acc, persist=store.update_session)
-        ok, _ = await ws.call(lambda t: websession.claim_daily_gift(t))
+        ok, _ = await ws.call(lambda t: websession.claim_daily_gift(t, client=ws._client))
         if ok is None:
             # claim_daily_gift 把上游业务错误 / 网络错误吞成 None 了（为了不炸 get_balance）；
             # 这里必须当成失败走退避，别记成「已领」
@@ -221,7 +247,10 @@ class DailyGiftManager:
                 return aid, False, str(exc)[:200]
 
         out: dict[str, Any] = {"claimed": [], "already": [], "failed": {}}
-        for aid, ok, err in await asyncio.gather(*(_one(a) for a in targets)):
+        results = []
+        for acc in targets:
+            results.append(await _one(acc))
+        for aid, ok, err in results:
             if err:
                 out["failed"][aid] = err
             else:

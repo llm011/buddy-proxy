@@ -20,10 +20,18 @@ import time
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from buddy_proxy.runninghub import runner, store, websession
 from buddy_proxy.runninghub.websession import WebSession, WebSessionError
+
+
+@pytest.fixture(autouse=True)
+def isolate_account_clients():
+    websession._ACCOUNT_CLIENTS.clear()
+    yield
+    websession._ACCOUNT_CLIENTS.clear()
 
 # ---------------------------------------------------------------------------
 # helpers
@@ -852,3 +860,56 @@ def test_get_balance_survives_claim_and_coin_list_failures(monkeypatch: pytest.M
     bal = asyncio.run(websession.get_balance("tok"))
     assert bal["transitionCoins"] == 1000.0 and bal["transitionCoinExpireAt"] is None
     assert bal["freeImageLeft"] is None and bal["freeVideoLeft"] is None
+
+
+# ---------------------------------------------------------------------------
+# 每账号会话：连接/Cookie 独立复用，不落敏感值到日志或公开视图
+# ---------------------------------------------------------------------------
+
+def test_account_clients_are_isolated_and_reused(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("RUNNINGHUB_GIFT_STATE_PATH", "/tmp/buddy-rh-session-test.json")
+    websession._ACCOUNT_CLIENTS.clear()
+    a = websession.account_client("account-a", {"rh_a": "a-secret"})
+    b = websession.account_client("account-b", {"rh_b": "b-secret"})
+    assert websession.account_client("account-a") is a
+    assert a is not b
+    assert a.cookies.get("rh_a") == "a-secret"
+    assert b.cookies.get("rh_a") is None
+    assert b.cookies.get("rh_b") == "b-secret"
+
+
+def test_web_account_persists_response_cookies(isolated_store: Path, monkeypatch: pytest.MonkeyPatch):
+    acc = _acct(isolated_store)
+    store.update_session(acc["account_id"], WebSession(
+        access_token=_fake_jwt(), refresh_token="r", extra={"cookies": {"old": "old-value"}}
+    ).to_dict())
+    rec = _Recorder({"/uc/getUserInfo": {"code": 0, "data": {"id": "1"}}})
+    rec.install(monkeypatch)
+    ws = runner.WebAccountSession(store.get_account(acc["account_id"]), persist=store.update_session)
+    ws._client.cookies = httpx.Cookies()
+    ws._client.cookies.set("session-id", "cookie-secret")
+    asyncio.run(ws.call(lambda t: websession.get_user_info(t, client=ws._client)))
+    saved = store.get_account(acc["account_id"])["web_session"]
+    assert saved["extra"]["cookies"]["session-id"] == "cookie-secret"
+    public = store.list_accounts()[0]
+    assert "cookie-secret" not in json.dumps(public)
+    assert websession.account_client(acc["account_id"]) is ws._client
+
+
+def test_direct_login_persists_client_cookies(monkeypatch: pytest.MonkeyPatch):
+    rec = _Recorder({"/uc/abroad/pwdLogin": {"code": 0, "data": {
+        "access_token": _fake_jwt(), "refresh_token": "rf"}}})
+    rec.install(monkeypatch)
+    client = websession.account_client("direct-login")
+    client.cookies = httpx.Cookies()
+    client.cookies.set("rh-session", "secret-cookie")
+    session = asyncio.run(websession.login("me@x.com", "pw", client=client))
+    assert session.extra["cookies"] == {"rh-session": "secret-cookie"}
+
+
+def test_headers_have_consistent_browser_language_hints():
+    headers = websession._headers("token")
+    assert headers["Accept-Language"] == "en-US,en;q=0.9"
+    assert headers["sec-ch-ua-mobile"] == "?0"
+    assert headers["sec-ch-ua-platform"] == '"macOS"'
+    assert "131" in headers["User-Agent"] and "131" in headers["sec-ch-ua"]

@@ -126,6 +126,8 @@ class WebAccountSession:
         self.banned = bool(account.get("banned"))
         self.ban_reason = str(account.get("banned_reason") or "")
         self.session = WebSession.from_dict(account.get("web_session") or {})
+        saved_cookies = (self.session.extra.get("cookies") if self.session else None) or {}
+        self._client = websession.account_client(self.account_id, saved_cookies)
         self._persist = persist
         if not (self.email and self.password):
             raise WebSessionError(
@@ -136,6 +138,7 @@ class WebAccountSession:
     def _save(self) -> None:
         # 登录失败时 ensure 会返回一个空 token 的会话对象（只为了记冷却），不能把它写回 store
         if self._persist and self.session is not None and self.session.access_token:
+            self.session.extra["cookies"] = websession.session_cookies(self._client)
             self._persist(self.account_id, self.session.to_dict())
 
     def _raise_if_banned(self) -> None:
@@ -166,7 +169,7 @@ class WebAccountSession:
             self.session = WebSession(access_token="", refresh_token="", expires_at=0.0)
         try:
             self.session = await websession.ensure_session(
-                self.session, self.email, self.password, force=force
+                self.session, self.email, self.password, force=force, client=self._client
             )
         except WebSessionError as exc:
             # 封禁是永久状态，落库熔断；其余（密码错 / 验证码）走原有冷却逻辑
@@ -176,6 +179,11 @@ class WebAccountSession:
         self._save()
         return self.session.access_token
 
+    def _save_token(self, token: str) -> str:
+        # 请求可能新增/续期 Cookie，即使 JWT 没变也要持久化；公开视图会剥离 extra。
+        self._save()
+        return token
+
     async def call(self, fn, *, force_fresh: bool = False):
         """``fn(token)`` → ``(result, token)``；遇 401/412 自动续一次。
 
@@ -184,10 +192,10 @@ class WebAccountSession:
         """
         if force_fresh:
             token = await self.ensure(force=True)
-            return await fn(token), token
+            return await fn(token), self._save_token(token)
         token = await self.ensure()
         try:
-            return await fn(token), token
+            return await fn(token), self._save_token(token)
         except WebSessionError as exc:
             if exc.kind == "ban":
                 self._mark_banned(str(exc))
@@ -201,7 +209,7 @@ class WebAccountSession:
                 self.session.last_error = f"token 失效: {exc}"
         try:
             token = await self.ensure(force=True)
-            return await fn(token), token
+            return await fn(token), self._save_token(token)
         except WebSessionError as exc:
             if exc.kind == "ban":
                 self._mark_banned(str(exc))
@@ -217,7 +225,9 @@ async def refresh_balance(
     ``claim_gift`` 默认 False：领积分收口到 ``dailygift.DailyGiftManager``（它有状态文件），
     这里顺手领会让徽标显示「待领取」而积分其实已经领了。只有 manager 自己传 True。
     """
-    balance, _ = await acc.call(lambda t: websession.get_balance(t, include_welfare=include_welfare, claim_gift=claim_gift))
+    balance, _ = await acc.call(lambda t: websession.get_balance(
+        t, include_welfare=include_welfare, claim_gift=claim_gift, client=acc._client
+    ))
     return balance
 
 
@@ -233,10 +243,10 @@ async def submit_task(
     ``estimate_only=True`` 只做价格预估（免费、不扣任何东西），不提交。
     """
     inputs = websession.normalize_inputs(node_info_list)
-    estimate, _ = await acc.call(lambda t: websession.price_estimate(webapp_id, inputs, t))
+    estimate, _ = await acc.call(lambda t: websession.price_estimate(webapp_id, inputs, t, client=acc._client))
     if estimate_only:
         return {"taskId": "", "status": "ESTIMATE", "estimate": estimate, "inputs": inputs}
-    created, _ = await acc.call(lambda t: websession.create_task(webapp_id, inputs, t))
+    created, _ = await acc.call(lambda t: websession.create_task(webapp_id, inputs, t, client=acc._client))
     return {"taskId": created["taskId"], "status": created.get("status") or "RUNNING",
             "estimate": estimate, "inputs": inputs}
 
@@ -263,7 +273,7 @@ async def poll_task(
     while asyncio.get_running_loop().time() < deadline:
         if should_cancel is not None and should_cancel():
             raise WebSessionError(f"任务已取消 (taskId={task_id})", kind="cancel")
-        recs, _ = await acc.call(lambda t: websession.task_list(t, task_id=task_id))
+        recs, _ = await acc.call(lambda t: websession.task_list(t, task_id=task_id, client=acc._client))
         if recs:
             status = str(recs[0].get("taskStatus") or status).upper()
             last_raw = recs[0]
@@ -277,7 +287,9 @@ async def poll_task(
         raise WebSessionError(
             f"任务失败: {parse_task_failure(last_raw)} (taskId={task_id})", kind="upstream"
         )
-    hist, _ = await acc.call(lambda t: websession.output_history(t, webapp_id=webapp_id, task_id=task_id))
+    hist, _ = await acc.call(lambda t: websession.output_history(
+        t, webapp_id=webapp_id, task_id=task_id, client=acc._client
+    ))
     return WebRunResult(task_id=task_id, status=status, outputs=_outputs_from_history(hist),
                         estimate={}, raw=last_raw)
 

@@ -139,10 +139,23 @@
      叠 --card 色会显出一条比周围亮的横带（额度折叠同款用 mask，此处跟齐）。 */
   .lf-clip.clipped { mask-image: linear-gradient(180deg, #000 72%, transparent);
                      -webkit-mask-image: linear-gradient(180deg, #000 72%, transparent); }
-  .lf-main { display: flex; flex-direction: column; gap: 7px; }
-  .lf-more { align-self: flex-start; background: transparent; border: 1px solid var(--line);
+  .lf-main { display: flex; flex-direction: column; gap: 7px;
+             /* 右侧给绝对定位的「更多筛选」留位：不预留的话第一行按钮会顶满
+                整行宽，按钮（right:0）直接压在最右侧按钮上。96px = 按钮 83
+                + 一点余量；展开后每行右侧同样留这条空隙——比盖住按钮好。 */
+             padding-right: 96px; }
+  /* 「更多筛选」不单独占一行（用户 2026-11-30：「收到右侧去」）：绝对定位到
+     筛选区右上角，与折叠态露出的第一行按钮同行（headless Chrome 实测
+     sameTop=0、无重叠；原来独占一行 y=179）。
+     - 挂 #log-filters（而非 .lf-clip）上：clip 是 overflow:hidden 的裁剪层，
+       绝对定位子元素照样被裁；log-filters 是普通块、full 宽，右缘稳定。
+     - 展开后按钮仍在右上（文案变「收起 ▴」），位置不动语义变——与 .lf-main
+       的 padding-right 配合，展开态也不挡按钮。 */
+  .log-filters { position: relative; }
+  .lf-more { position: absolute; top: 0; right: 0;
+             background: transparent; border: 1px solid var(--line);
              color: var(--muted); border-radius: 999px; padding: 2px 12px; font-size: 11.5px;
-             cursor: pointer; margin-top: 2px; }
+             cursor: pointer; z-index: 1; }
   .lf-more:hover { color: var(--text); background: var(--card2); border-color: var(--muted); }
   .lf-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
   .log-filters .lf-label { font-size: 11.5px; color: var(--muted); background: var(--card2);
@@ -430,6 +443,19 @@
   /* tag 不收缩，保持完整；右侧计数+chev 也保持一行 */
   .group-head .tag { flex-shrink: 0; }
   .group-head .muted { flex-shrink: 0; }
+  .group-head .name { font-size: 13px; }
+  .group-head .provider-id { font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+                             font-size: 11px; }
+  .group-head .provider-health { flex-shrink: 0; font-size: 12px; }
+  .group-head .provider-health.ok { color: var(--ok); }
+  .group-head .provider-health.bad { color: var(--err); }
+  .group-head .provider-enable { display: flex; align-items: center; gap: 4px;
+                                 flex-shrink: 0; font-size: 12px; cursor: pointer; }
+  .group.collapsed { margin-bottom: 8px; border-radius: 8px; }
+  .group.collapsed .group-head { min-height: 42px; padding: 8px 12px;
+                                 border-bottom-color: transparent; border-radius: 8px; }
+  .group.collapsed .group-head .provider-id { display: none; }
+  .group.collapsed .group-head .chev { margin-left: 0; }
   .chev { display: inline-block; transition: transform .15s ease; color: var(--muted);
           font-size: 11px; margin-left: 2px; }
   .group.collapsed .chev { transform: rotate(-90deg); }
@@ -851,6 +877,23 @@
   .modal { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
            width: min(620px, calc(100vw - 40px)); max-height: 80vh; overflow: auto; padding: 20px 22px; }
   .modal h3 { margin: 0 0 12px; font-size: 15px; }
+  /* 界面设置弹窗的「通道」开关区：两列固定 + 单行截断（用户 2026-11-30：
+     「要不就分两列放，要不大多折行很丑」）。
+     - 两列 1fr 1fr（每列 ≈280px）而不是 auto-fill：实测通道名中位宽 200px+，
+       3 列 180px 时 27 个里 18 个折行；两列全部单行，仅 Antigravity(292px)
+       超 12px 截断——title 已带全名，截断不丢信息。
+     - .prov-name 截断：nowrap + ellipsis 必须落在**名字 span** 上而不是整个
+       label 上——label 是 flex 容器，overflow 会连 checkbox 一起裁；
+       span 设 min-width:0 才能在 flex 里收缩（默认 flex-item 不收缩内容）。 */
+  .prov-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
+  .prov-grid label { display: flex; align-items: center; gap: 8px; }
+  .prov-grid .prov-name { flex: 1 1 auto; min-width: 0;
+                          white-space: nowrap; overflow: hidden;
+                          text-overflow: ellipsis; }
+  /* 窄屏（<560px）退单列：两列 280px 以下截断面扩大，单列整行更可读 */
+  @media (max-width: 560px) {
+    .prov-grid { grid-template-columns: 1fr; }
+  }
   .modal-foot { margin-top: 16px; display: flex; flex-wrap: nowrap; justify-content: flex-end;
                  gap: 8px; align-items: center; }
   /* 分页条子项不允许被 flex 挤压、按钮文字不换行：否则 620px 弹窗里页码按钮被

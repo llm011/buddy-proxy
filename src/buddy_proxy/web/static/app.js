@@ -384,12 +384,18 @@ async function openUiSettings() {
     <div class="muted" style="margin-top:8px;font-size:12px">页签设置仅控制控制台展示，不影响 RunningHub 接口和账号数据。</div>
     <div style="margin-top:24px;font-weight:600">通道</div>
     <div class="muted" style="margin:6px 0 12px;font-size:12px">关闭后禁止该通道调用，并隐藏其额度与签到；账号和模型配置都会保留。</div>
-    <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px 16px">
+    ${/* 两列固定（用户 2026-11-30：「通道要不就分两列放就好，要不大多折行很丑」）。
+        原来 auto-fill minmax(180px,1fr) 在 620px 弹窗里出 3 列、每列 180px，
+        而通道名中位宽 200px+，27 个里 18 个折行（headless Chrome 实测）。
+        两列每列 280px：全部单行，仅 Antigravity(292px) 超 12px 被截断——
+        截断配 title 全名（下见 label），2 个截断 vs 18 个折行。 */ ''}
+    <div class="prov-grid">
       ${providers.map(p => `
-        <label style="display:flex;align-items:center;gap:8px;cursor:${p.id === 'codebuddy' ? 'not-allowed' : 'pointer'}">
+        <label style="display:flex;align-items:center;gap:8px;cursor:${p.id === 'codebuddy' ? 'not-allowed' : 'pointer'}"
+               title="${esc(p.name)}${p.id === 'codebuddy' ? '（默认通道，不可关闭）' : ''}">
           <input type="checkbox" ${p.enabled ? 'checked' : ''} ${p.id === 'codebuddy' ? 'disabled' : ''}
                  onchange='toggleProvider(${jsq(p.id)}, this.checked)'>
-          ${esc(p.name)}
+          <span class="prov-name">${esc(p.name)}</span>
         </label>`).join('')}
     </div>`;
 }
