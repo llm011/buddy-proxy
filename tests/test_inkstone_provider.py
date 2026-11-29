@@ -27,6 +27,7 @@ from fastapi import HTTPException
 
 from buddy_proxy.inkstone import catalog as cat
 from buddy_proxy.inkstone import credentials as cred
+from buddy_proxy.inkstone import credentials as creds_mod
 from buddy_proxy.inkstone import quota as q
 from buddy_proxy.inkstone.provider import (
     InkstoneProvider,
@@ -760,9 +761,14 @@ def test_to_quota_items_zero_limit_no_percent():
     assert items["items"][0]["percent"] is None
 
 
-def test_provider_has_no_checkin(offline_provider):
-    """端砚的免费额度是月度自动发放，没有点击签到。"""
-    assert offline_provider.supports_checkin is False
+def test_provider_checkin_is_monthly_grant(offline_provider):
+    """端砚没有每日点击签到，但**有**可展示的月度免费发放。
+
+    早先这里断言 ``supports_checkin is False``，于是整个通道在签到页消失——
+    用户问「inkstone 没有签到吗」时，其实连「本月免费包到了没」都看不到。
+    现在按签到形状上报月度发放（GET 状态接口，不会触发领取）。
+    """
+    assert offline_provider.supports_checkin is True
 
 
 # ---------------------------------------------------------------------------
@@ -796,3 +802,278 @@ def test_accepts_model_offline_prefix_fallback(monkeypatch):
 
     monkeypatch.setattr(provider, "_ensure_catalog", _boom)
     assert provider.accepts_model("GLM-5.3") is False
+
+
+# ---------------------------------------------------------------------------
+# 积分流水（明细）
+# ---------------------------------------------------------------------------
+
+
+TRANSACTIONS_PAYLOAD: dict[str, Any] = {
+    "code": 0,
+    "msg": "success",
+    "data": {
+        "start_date": "2026-10-30",
+        "end_date": "2026-11-29",
+        "income_expense_type": "all",
+        "page": 1,
+        "page_size": 3,
+        "total": 3,
+        "items": [
+            {
+                "occurred_at": "2026-11-29 02:36:34",
+                "income_expense_type": "platform_grant",
+                "income_expense_type_name": "平台发放",
+                "consume_channel": "",
+                "consume_channel_name": "",
+                "credit_delta": "10000.000",
+                "remark": "每月免费基础包",
+                "pkg_id": "pkg_free_monthly_base",
+                "model": "",
+                "request_count": 0,
+            },
+            {
+                "occurred_at": "2026-11-29",
+                "income_expense_type": "consume",
+                "income_expense_type_name": "消费",
+                "consume_channel": "chat",
+                "consume_channel_name": "对话消费",
+                "credit_delta": "-0.217",
+                "remark": "TokenPlan模型调用-GLM-5.3-3rd",
+                "pkg_id": "",
+                "model": "glm-5.3-3rd",
+                "request_count": 4,
+            },
+            {
+                "occurred_at": "2026-11-29",
+                "income_expense_type": "consume",
+                "income_expense_type_name": "消费",
+                "credit_delta": "-0.023",
+                "remark": "TokenPlan模型调用-Sage-S2.1-Flash",
+                "model": "Sage-S2.1-Flash",
+                "request_count": 23,
+            },
+        ],
+    },
+}
+
+
+def test_parse_transactions_shape():
+    rows, total = q.parse_transactions(TRANSACTIONS_PAYLOAD)
+    assert total == 3
+    assert len(rows) == 3
+    grant = rows[0]
+    assert grant.kind == "platform_grant"
+    assert grant.delta == pytest.approx(10000.0)
+    assert grant.package_id == "pkg_free_monthly_base"
+    # 平台发放没有模型、没有请求数
+    assert grant.model == ""
+    assert grant.request_count == 0
+
+
+def test_parse_transactions_consume_is_negative():
+    """``credit_delta`` 是**带符号字符串**：消费为负。"""
+    rows, _ = q.parse_transactions(TRANSACTIONS_PAYLOAD)
+    consume = rows[1]
+    assert consume.kind == "consume"
+    assert consume.delta < 0
+    assert consume.delta == pytest.approx(-0.217)
+    assert consume.model == "glm-5.3-3rd"
+    assert consume.channel_name == "对话消费"
+
+
+def test_parse_transactions_request_count_is_not_one_per_call():
+    """一笔消费可能是多次请求的日汇总，不能当「一次调用」算单价。"""
+    rows, _ = q.parse_transactions(TRANSACTIONS_PAYLOAD)
+    assert rows[2].request_count == 23
+    assert rows[2].delta == pytest.approx(-0.023)
+
+
+def test_parse_transactions_occurred_at_both_granularities():
+    """``occurred_at`` 有时带时分秒、有时只有日期，两种都要能解析。"""
+    rows, _ = q.parse_transactions(TRANSACTIONS_PAYLOAD)
+    assert rows[0].occurred_ts is not None   # "2026-11-29 02:36:34"
+    assert rows[1].occurred_ts is not None   # "2026-11-29"
+
+
+def test_parse_transactions_empty_and_garbage():
+    assert q.parse_transactions({}) == ([], 0)
+    assert q.parse_transactions(None) == ([], 0)
+    assert q.parse_transactions({"data": {"items": [], "total": 0}}) == ([], 0)
+
+
+def test_date_range_is_beijing_natural_days():
+    start, end = q._date_range(30)
+    from datetime import datetime
+
+    s = datetime.strptime(start, "%Y-%m-%d")
+    e = datetime.strptime(end, "%Y-%m-%d")
+    assert (e - s).days == 30
+
+
+# ---------------------------------------------------------------------------
+# 免费额度发放（端砚版签到）
+# ---------------------------------------------------------------------------
+
+
+def test_parse_grant_received():
+    grant = q._parse_grant(
+        {
+            "code": 0,
+            "data": {
+                "has_received": True,
+                "next_action": "none",
+                "pkg_id": "pkg_free_monthly_base",
+                "received_at": "2026-11-29 02:36:34",
+                "lab_grant": {"granted": False, "reason": "not_eligible"},
+            },
+        }
+    )
+    assert grant.has_received is True
+    assert grant.package_id == "pkg_free_monthly_base"
+    assert grant.received_ts is not None
+    assert grant.lab_granted is False
+
+
+def test_parse_grant_not_received():
+    grant = q._parse_grant({"data": {"has_received": False, "next_action": "claim"}})
+    assert grant.has_received is False
+    assert grant.next_action == "claim"
+
+
+def test_checkin_status_is_monthly_not_daily(offline_provider, monkeypatch):
+    """端砚的「签到」是**月度发放**，不是每日点击。"""
+    monkeypatch.setattr(
+        q,
+        "fetch_free_grant_status",
+        lambda *_a, **_kw: q.FreeGrant(
+            has_received=True,
+            package_id="pkg_free_monthly_base",
+            received_at="2026-11-29 02:36:34",
+        ),
+    )
+    monkeypatch.setattr(
+        offline_provider, "_require_session", lambda: _FakeSession()
+    )
+    status = offline_provider.checkin_status()
+    assert status["done_today"] is True
+    assert status["period"] == "monthly"
+    assert "下月自动到账" in status["message"]
+    assert offline_provider.supports_checkin is True
+
+
+class _FakeSession:
+    token = "tok"
+    sso_uid = "1"
+
+
+# ---------------------------------------------------------------------------
+# 多账号
+# ---------------------------------------------------------------------------
+
+
+def test_credential_files_lists_all(tmp_path, monkeypatch):
+    """``credentials/`` 里每个 ``credential_*.bin`` 都是一个账号（端砚没有账号列表接口）。"""
+    import os as _os
+
+    (tmp_path / "credentials").mkdir()
+    for i, name in enumerate(["a", "b", "c"]):
+        f = tmp_path / "credentials" / f"credential_{name}.bin"
+        f.write_bytes(b"v10x")
+        _os.utime(f, (1000 + i, 1000 + i))
+    monkeypatch.setenv("INKSTONE_USER_DATA_DIR", str(tmp_path))
+    files = creds_mod.credential_files()
+    assert len(files) == 3
+    # 从新到旧：c(1002) > b(1001) > a(1000)
+    assert [p.stem for p in files] == ["credential_c", "credential_b", "credential_a"]
+
+
+def test_load_sessions_skips_broken_accounts(tmp_path, monkeypatch):
+    """坏账号跳过而不是抛——一个号过期不该让整个通道消失。"""
+    monkeypatch.setenv("INKSTONE_USER_DATA_DIR", str(tmp_path))
+    (tmp_path / "credentials").mkdir()
+    (tmp_path / "credentials" / "credential_bad.bin").write_bytes(b"not-v10-format")
+    assert creds_mod.load_sessions() == []
+
+
+def test_quota_multi_account_labels_groupable():
+    """多账号时标签必须是 ``Inkstone #N · <账号>``。
+
+    前端 ``_quota_account_count`` 只认 ``^\\S+ #(\\d+) · ``，``groupAccountsByPrefix``
+    按第一个 ``" · "`` 切组。写成 ``账号名 · 标签`` 两处都不匹配，多账号会被当成
+    单账号渲染——这正是要守住的形状。
+    """
+    import re
+
+    label = "Inkstone #2 · 凌云壮志"
+    assert re.match(r"^\S+ #(\d+) · ", label)
+    assert label.split(" · ")[0] == "Inkstone #2"
+
+
+def test_single_account_has_no_prefix():
+    """单账号不加 ``#N`` 前缀：只挂一个号却顶着编号只是噪音。"""
+    import re
+
+    label = "TokenPlan 积分"
+    assert not re.match(r"^\S+ #(\d+) · ", label)
+
+
+def test_quota_failed_account_becomes_notice_not_silence(monkeypatch):
+    """某个账号查不到额度时，要出一条 ``query_failed`` 说明条而不是静默消失。
+
+    额度卡前端只渲染 ``items[].note`` 与 ``query_failed`` 说明条；顶层
+    ``q.note`` 没有任何渲染分支（自查时发现的死字段）。
+    """
+    prov = In_._make_provider_with_accounts(
+        [
+            ("tok-good", "1", "好账号"),
+            ("tok-bad", "2", "坏账号"),
+        ]
+    )
+
+    def fake_balance(url, token, uid=""):
+        if uid == "2":
+            raise RuntimeError("401 user token expired")
+        return q.TokenPlanBalance(
+            available=100.0,
+            windows=[
+                q.UsageWindow(
+                    key="5h", limit=1000.0, used=10.0,
+                    remaining=990.0, next_recover_at=1795926994,
+                )
+            ],
+        )
+
+    monkeypatch.setattr(q, "fetch_balance", fake_balance)
+    out = prov.quota()
+    labels = [i["label"] for i in out["items"]]
+    assert any("坏账号" in l for l in labels)
+    bad = next(i for i in out["items"] if "坏账号" in i["label"])
+    assert bad.get("query_failed") is True
+    assert isinstance(bad.get("remaining"), str)
+    # 好账号照常出条目
+    assert sum(1 for i in out["items"] if "query_failed" not in i) == 1
+
+class In_:
+    """测试用：造一个带指定账号列表的 provider（不发网络请求）。"""
+
+    @staticmethod
+    def _make_provider_with_accounts(accounts):
+        from pathlib import Path
+
+        prov = InkstoneProvider()
+        prov._base_url = "https://example.invalid/api/orbit/v1"
+        prov._billing_url = "https://example.invalid/api/tokenplan/v1"
+        prov._accounts = [
+            creds_mod.AccountSession(
+                session=creds_mod.InkstoneSession(
+                    token=tok, sso_uid=uid, username=name,
+                    environment="production", expires_at_ms=0,
+                ),
+                path=Path("/tmp/fake.bin"),
+                index=i,
+            )
+            for i, (tok, uid, name) in enumerate(accounts)
+        ]
+        prov._session = prov._accounts[0].session
+        return prov

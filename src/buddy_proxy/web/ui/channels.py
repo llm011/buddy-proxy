@@ -657,6 +657,73 @@ async def ui_loomy_usage_logs(request: Request):
                 "page_size": page_size, "view": view}
 
 
+@app.get("/ui/api/inkstone/usage-logs")
+async def ui_inkstone_usage_logs(request: Request):
+    """拉取端砚官方积分流水（``/api/tokenplan/v1/credits/transactions``）。
+
+    端砚是**单账号**通道（复用桌面端 SSO 登录态），所以 ``id`` 可省略。
+
+    ### 这个接口是怎么找到的
+
+    它的错误提示比「404」难缠：不带日期参数时回 **400
+    ``field "start_date" is not set``**——不是 404，所以按路径猜一圈
+    （``/credits/records`` / ``/credits/usage`` / ``/credits/history`` ...）全是
+    404 时很容易误判成「端砚没有流水接口」。真正存在的只有这一个，且
+    ``start_date`` / ``end_date`` **都必填**。
+
+    ### 返回粒度
+
+    每一笔带 ``occurred_at`` / ``income_expense_type``（``platform_grant`` 平台
+    发放、``consume`` 消费）/ ``credit_delta``（**带符号的字符串**，消费为负）/
+    ``model`` / ``request_count`` / ``remark``。所以「哪次调用花了几分」是拿得到
+    的，不是只有窗口余额。
+
+    ``request_count`` 很关键：一笔消费行可能是**多次请求的日汇总**（实测
+    ``request_count=23`` 配 ``credit_delta=-0.023``），所以「一笔 = 一次调用」
+    只在 ``request_count <= 1`` 时成立，前端不能把它当逐次流水来算单次单价。
+    """
+    _ensure_local(request)
+    page = _query_int(request, "page", 1)
+    page_size = _query_int(request, "page_size", 30, maximum=100)
+    days = _query_int(request, "days", 30, maximum=365)
+    kind = (request.query_params.get("kind") or "all").strip().lower()
+
+    try:
+        from ...inkstone import credentials as creds
+        from ...inkstone import quota as quota_mod
+    except Exception:
+        raise HTTPException(status_code=503,
+                            detail={"error": {"message": "inkstone 通道不可用"}})
+
+    def _fetch() -> dict[str, Any]:
+        session = creds.load_session()
+        ledger = quota_mod.fetch_transactions(
+            creds.resolve_billing_base_url(),
+            session.token,
+            session.sso_uid,
+            page=page,
+            page_size=page_size,
+            days=days,
+            kind=kind,
+        )
+        return {
+            "rows": ledger["rows"],
+            "total": ledger["total"],
+            "page": page,
+            "page_size": page_size,
+            "currency": "credits",
+            "kind": ledger["kind"],
+            "start_date": ledger["start_date"],
+            "end_date": ledger["end_date"],
+        }
+
+    try:
+        return await asyncio.to_thread(_fetch)
+    except Exception as exc:
+        return {"error": str(exc)[:400], "rows": [], "total": 0, "page": page,
+                "page_size": page_size, "kind": kind}
+
+
 @app.get("/ui/api/kimi/accounts")
 async def ui_kimi_accounts(request: Request):
     """kimi 各账号本地凭证/冷却状态（纯本地，不触网，不含秘密）。"""

@@ -558,12 +558,17 @@ class InkstoneProvider(BaseProvider):
     id = "inkstone"
     name = "书生·端砚 (Intern AI)"
 
-    #: 端砚没有点击签到（免费额度是月度自动发），见 ``quota.py``。
-    supports_checkin = False
+    #: 端砚**没有每日点击签到**：免费额度是**月度平台发放**（每月自动到账）。
+    #: 但「这个月的免费包到了没」仍然是用户关心的，所以按签到的形状上报——
+    #: 一个月的周期用一次打卡语义表达，比什么都不显示有用。
+    supports_checkin = True
 
     def __init__(self) -> None:
         self._catalog = CatalogCache()
         self._session: InkstoneSession | None = None
+        #: 全部账号（``credentials/`` 里的每个 credential_*.bin）；主账号就是
+        #: 列表第一项。空列表 = 没登录任何账号。
+        self._accounts: list[creds.AccountSession] = []
         self._base_url = ""
         self._billing_url = ""
         self._last_catalog_error = ""
@@ -576,10 +581,18 @@ class InkstoneProvider(BaseProvider):
 
     def ensure_auth(self) -> None:
         """校验登录态并预热模型目录；失败抛 401（带可操作提示）。"""
-        try:
-            session = creds.load_session()
-        except AuthError as exc:
-            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        # 先枚举全部账号（多账号额度卡要用），一个有登录态的都没有才报 401
+        accounts = creds.load_sessions()
+        if not accounts:
+            # 枚举为空时再用单账号加载**抛一次**：这样错误信息是具体的
+            # （「未找到登录态」/「已过期」/「解密失败」），而不是笼统的「不可用」
+            try:
+                creds.load_session()
+            except AuthError as exc:
+                raise HTTPException(status_code=401, detail=str(exc)) from exc
+            raise HTTPException(status_code=401, detail="端砚没有可用登录态")
+        session = accounts[0].session
+        self._accounts = accounts
 
         self._session = session
         self._base_url = creds.resolve_base_url()
@@ -596,12 +609,14 @@ class InkstoneProvider(BaseProvider):
             log.warning("端砚模型目录预热失败（不影响启动）：%s", self._last_catalog_error)
 
     def _require_session(self) -> InkstoneSession:
-        """取登录态；缓存为空时重读（用户可能刚在客户端里重登）。"""
+        """取主账号登录态；缓存为空时重读（用户可能刚在客户端里重登）。"""
         if self._session is None:
             try:
                 self._session = creds.load_session()
             except AuthError as exc:
                 raise HTTPException(status_code=401, detail=str(exc)) from exc
+            if not self._accounts:
+                self._accounts = creds.load_sessions()
         if not self._base_url:
             self._base_url = creds.resolve_base_url()
         if not self._billing_url:
@@ -717,25 +732,150 @@ class InkstoneProvider(BaseProvider):
     # ------------------------------------------------------------------
 
     def quota(self) -> dict[str, Any] | None:
-        """套餐额度 → 管理页额度卡。
+        """套餐额度 → 管理页额度卡（**多账号**）。
 
         端砚的额度是 **Token Plan**（5 小时窗 + 7 天窗双窗口），不是积分余额。
-        两个窗口都要展示：5h 窗短、7d 窗长，用户关心的是「现在还能不能用」和
-        「这周还剩多少」。
+
+        ### 多账号怎么表达
+
+        前端的多账号面板靠**标签前缀**分组：``groupAccountsByPrefix`` 按
+        ``label`` 里第一个 ``" · "`` 切出「组名 · 条目名」。所以这里给每个账号的
+        条目加上 ``"<账号名> · "`` 前缀，前端不用改一行就能画出分组面板。
+
+        单账号时不加前缀：只挂一个号却顶着「凌云壮志 · TokenPlan 积分」只是噪音。
+
+        ### 单个账号失败不能拖垮整张卡
+
+        某个账号 token 过期/网络失败时，只跳过它并在 ``note`` 里说明；其余账号
+        照常显示。全失败才返回 ``None``（前端显示「查询失败」）。
+        """
+        self._require_session()
+        accounts = self._accounts or [None]
+        multi = len(accounts) > 1
+
+        items: list[dict[str, Any]] = []
+        failed: list[tuple[int, str]] = []
+        for acct in accounts:
+            session = acct.session if acct is not None else self._session
+            if session is None:
+                continue
+            name = session.display or "账号"
+            try:
+                balance = quota_mod.fetch_balance(
+                    self._billing_url, session.token, session.sso_uid
+                )
+            except Exception as exc:  # noqa: BLE001 - 逐账号隔离
+                log.warning(
+                    "端砚额度查询失败（%s）：%s", name, describe_exception(exc)
+                )
+                # 记下位次，稍后补一条说明条——**不能**只塞进顶层的
+                # ``note``：额度卡的前端只渲染 ``items[].note`` 和
+                # ``query_failed`` 说明条，顶层 ``q.note`` 没有任何渲染分支，
+                # 写进去等于丢进黑洞（自查时发现的）。
+                failed.append((acct.index if acct is not None else 0, name))
+                continue
+            quota = quota_mod.to_quota_items(balance)
+            for item in quota.get("items") or []:
+                if multi:
+                    item = dict(item)
+                    # 用 ``Inkstone #N · 账号名`` 而不是 ``账号名 · 标签``：
+                    # 通用额度卡的 ``_quota_account_count`` 只认
+                    # ``^\S+ #(\d+) · `` 这个形状来决定「是不是多账号通道」
+                    # （要不要显示负载均衡开关），而 ``groupAccountsByPrefix``
+                    # 也按第一个 ``" · "`` 切分组。写成账号名在前就不匹配任何一处，
+                    # 多账号会被当成单账号渲染。
+                    # 窗口名不塞进 label——它已经由 ``window`` 渲染成 5h/7d 标签了。
+                    item["label"] = f"Inkstone #{acct.index + 1} · {name}"
+                items.append(item)
+
+        if not items and not failed:
+            return None
+
+        # 失败账号补说明条：前端的「查询失败」配色分支读的正是
+        # ``query_failed`` + 字符串 ``remaining``（``it.query_failed === true``）。
+        # 不设 sum_items：双窗口是并存约束，相加没有意义（见 to_quota_items）。
+        for index, name in failed:
+            prefix = f"Inkstone #{index + 1} · {name}" if multi or len(failed) > 1 else name
+            items.append(
+                {
+                    "label": prefix,
+                    "remaining": "额度查询失败（token 可能已过期，请到端砚客户端确认登录态）",
+                    "query_failed": True,
+                    "unit": "credit",
+                }
+            )
+        return {"items": items, "level": None}
+
+    def checkin_status(self) -> dict[str, Any] | None:
+        """月度免费额度发放状态 → 签到卡。
+
+        ### 为什么这里叫「签到」但其实是月度发放
+
+        端砚没有每日点击领取（见 ``quota.FreeGrant``）。用户能看到的最接近
+        「签到」的东西是**每月免费包的到账**：``pkg_free_monthly_base``，
+        实测每月 1 号自动进 10000 积分。
+
+        用 ``done_today`` 表达「本月已到账」，前端就落进「已签到」，再把具体
+        月份和积分写进 ``message``——比显示「无活动」清楚得多。
+
+        注意用 **GET** ``/users/free-grant-status`` 查，不是 POST
+        ``/users/free-grant``：后者是真正的领取动作，每 30 秒轮询一次状态时
+        不该触发它。
         """
         try:
-            # 只取一次 session：``_require_session()`` 在缓存为空时会读盘 + 解密，
-            # 调两次等于把凭据解两遍（还要两次 Keychain）。
             session = self._require_session()
-            balance = quota_mod.fetch_balance(
+            grant = quota_mod.fetch_free_grant_status(
                 self._billing_url, session.token, session.sso_uid
             )
         except AuthError:
             raise
-        except Exception as exc:  # noqa: BLE001 - 额度查询失败不该影响转发
-            log.warning("端砚额度查询失败：%s", describe_exception(exc))
+        except Exception as exc:  # noqa: BLE001 - 查询失败不该影响其它通道
+            log.warning("端砚免费额度状态查询失败：%s", describe_exception(exc))
             return None
-        return quota_mod.to_quota_items(balance)
+
+        claimable = (not grant.has_received) and grant.next_action not in ("none", "")
+        if grant.has_received:
+            when = grant.received_at or "本月"
+            message = f"本月免费额度已发放（{when} · {grant.package_id or '月度包'}），下月自动到账"
+        elif claimable:
+            message = "本月免费额度可领取"
+        else:
+            message = "本月免费额度尚未发放（每月自动到账，无需手动操作）"
+
+        return {
+            "checked_in": grant.has_received,
+            "done_today": grant.has_received,
+            "claimable": claimable,
+            # 月度发放没有「今天还没攒够」这种中间态
+            "progress_only": False,
+            "inactive": False,
+            "streak_days": 0,
+            "message": message,
+            "package_id": grant.package_id,
+            "received_at": grant.received_at,
+            "period": "monthly",
+        }
+
+    def checkin_claim(self) -> dict[str, Any] | None:
+        """领取本月免费额度（上游对已领过的重复调用是幂等的，不会重复发放）。"""
+        try:
+            session = self._require_session()
+            grant = quota_mod.claim_free_grant(
+                self._billing_url, session.token, session.sso_uid
+            )
+        except AuthError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.warning("端砚免费额度领取失败：%s", describe_exception(exc))
+            return None
+
+        if not grant.has_received:
+            return {"ok": False, "message": "领取未成功，请稍后重试或到端砚客户端查看"}
+        # 领完顺手让额度卡重查（缓存里还是旧余额就白显示了）
+        return {
+            "ok": True,
+            "message": f"本月免费额度已到账（{grant.received_at or '刚刚'}）",
+        }
 
     # ------------------------------------------------------------------
     # 转发

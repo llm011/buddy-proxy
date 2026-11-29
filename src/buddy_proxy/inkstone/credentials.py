@@ -144,20 +144,27 @@ def credentials_dir() -> Path:
     return _app_support_dir() / "credentials"
 
 
-def credential_file() -> Path | None:
-    """最新的凭据文件；没有则 ``None``。
+def credential_files() -> list[Path]:
+    """**所有**凭据文件，按 mtime **从新到旧**。
 
-    端砚按账号存多个 ``credential_<uuid>.bin``，取 **mtime 最新**的那个——用户
-    换号登录后会新建一个，最新的就是当前在用的。
+    端砚按账号存多个 ``credential_<uuid>.bin``：换号登录会新建一个，旧的**不会
+    删**。所以这个目录本身就是端砚的「账号列表」，不用另建账号库——用户想在
+    buddy 里加一个端砚账号，只要在端砚客户端里登录一次，这里就会多一个文件。
+
+    排序把最新的放前面，因为「最近登录的那个」通常就是用户此刻想用的主账号。
     """
     directory = credentials_dir()
     try:
         candidates = [p for p in directory.glob("credential_*.bin") if p.is_file()]
     except OSError:
-        return None
-    if not candidates:
-        return None
-    return max(candidates, key=lambda p: p.stat().st_mtime)
+        return []
+    return sorted(candidates, key=lambda p: p.stat().st_mtime, reverse=True)
+
+
+def credential_file() -> Path | None:
+    """最新的凭据文件；没有则 ``None``（即主账号）。"""
+    files = credential_files()
+    return files[0] if files else None
 
 
 def _keychain_password(service: str) -> bytes | None:
@@ -257,24 +264,35 @@ def load_session() -> InkstoneSession:
         raw = plain
 
     if plain is None:
-        password = _keychain_password(
-            os.getenv("INKSTONE_SAFESTORAGE_SERVICE", "").strip() or SAFESTORAGE_SERVICE
-        )
-        if password is None:
-            raise AuthError(
-                "取不到端砚的 safeStorage 口令（钥匙串条目 "
-                f"「{SAFESTORAGE_SERVICE}」）。"
-                "请在端砚里重新登录一次（会重建该钥匙串条目），再重启 buddy。"
-            )
-        if not raw.startswith(b"v10"):
-            raise AuthError(f"端砚登录态格式不认识（{path}）：缺少 v10 magic")
-        plain = _decrypt_v10(raw[3:], password)
-        if plain is None:
-            raise AuthError(
-                f"端砚登录态解密失败（{path}）。"
-                "口令可能已轮换：请在端砚里重新登录后再试。"
-            )
+        plain = _decrypt_credential_file(raw, path)
 
+    return _session_from_plain(plain, path)
+
+
+def _decrypt_credential_file(raw: bytes, path: Path) -> bytes:
+    """``v10`` 密文文件 → 明文；失败抛 :class:`AuthError`。"""
+    password = _keychain_password(
+        os.getenv("INKSTONE_SAFESTORAGE_SERVICE", "").strip() or SAFESTORAGE_SERVICE
+    )
+    if password is None:
+        raise AuthError(
+            "取不到端砚的 safeStorage 口令（钥匙串条目 "
+            f"「{SAFESTORAGE_SERVICE}」）。"
+            "请在端砚里重新登录一次（会重建该钥匙串条目），再重启 buddy。"
+        )
+    if not raw.startswith(b"v10"):
+        raise AuthError(f"端砚登录态格式不认识（{path}）：缺少 v10 magic")
+    plain = _decrypt_v10(raw[3:], password)
+    if plain is None:
+        raise AuthError(
+            f"端砚登录态解密失败（{path}）。"
+            "口令可能已轮换：请在端砚里重新登录后再试。"
+        )
+    return plain
+
+
+def _session_from_plain(plain: bytes, path: Path) -> InkstoneSession:
+    """已解密的凭据 JSON → :class:`InkstoneSession`。"""
     try:
         data = json.loads(plain.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -312,6 +330,54 @@ def load_session() -> InkstoneSession:
             "端砚登录态已过期。请在端砚里重新登录（token 有效期 14 天），再重启 buddy。"
         )
     return session
+
+
+@dataclass(frozen=True)
+class AccountSession:
+    """一个账号的登录态 + 它来自哪个凭据文件（定位/排障用）。"""
+
+    session: InkstoneSession
+    path: Path
+    index: int
+
+    @property
+    def account_key(self) -> str:
+        """稳定标识（跨重启不变）：优先 ssoUid，退回用户名、文件名。"""
+        s = self.session
+        return s.sso_uid or s.username or self.path.stem
+
+
+def load_sessions(include_env: bool = True) -> list[AccountSession]:
+    """枚举**所有**可用账号，按凭据 mtime 从新到旧。
+
+    端砚没有「账号列表接口」——它的账号就是 ``credentials/`` 目录下的
+    ``credential_<uuid>.bin`` 文件（换号登录会新增、旧的留着）。所以这里直接
+    枚举文件，不需要另建账号库。
+
+    坏账号（token 过期 / 解密失败）**跳过而不是抛**：多账号场景下，一个账号
+    的登录态坏掉不该让整个通道消失——其余账号照常可用。全坏时才由调用方决定
+    是否报错（见 :func:`load_session`）。
+
+    ``INKSTONE_CREDENTIAL_JSON`` 指定时只用它（测试/排查用），不枚举目录。
+    """
+    override = os.getenv("INKSTONE_CREDENTIAL_JSON", "").strip()
+    if override:
+        try:
+            return [AccountSession(session=load_session(), path=Path(override), index=0)]
+        except AuthError:
+            return []
+
+    out: list[AccountSession] = []
+    for path in credential_files():
+        try:
+            raw = path.read_bytes()
+            plain = _decrypt_credential_file(raw, path)
+            session = _session_from_plain(plain, path)
+        except (AuthError, OSError):
+            # 过期/解不开的旧账号跳过：它不影响其它账号可用
+            continue
+        out.append(AccountSession(session=session, path=path, index=len(out)))
+    return out
 
 
 def resolve_base_url() -> str:
