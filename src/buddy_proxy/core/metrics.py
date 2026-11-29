@@ -16,8 +16,15 @@ from typing import Any, Optional
 from .metrics_protocol import (
     _TAIL_BYTES, ACCOUNT_META, KEEP_DAYS, MAX_RECENT, RECENT_LATENCY_N,
     SSEErrorExtractor, SSEUsageExtractor, _credit_field, _date_str,
-    log_matches, normalize_usage,
+    is_error, log_matches, normalize_usage,
 )
+
+#: 本模块内沿用的短名（历史调用点很多，不必全部改名）。
+#:
+#: 直接绑协议层那个函数对象，**不要再包一层**
+#: ``def is_error(): return _is_error(rec)``——那样 ``_is_error`` 会解析回
+#: 包装函数自己，成为无限递归。
+_is_error = is_error
 
 #: 前缀复用率的上限。理论上「上一轮的 prompt 全部命中」是 1.0，但上游的
 #: token 计数有 ±几十的抖动（分块边界、tokenizer 版本），实测会略超 1.0；
@@ -105,26 +112,6 @@ def _sum_credits(rows: list[dict[str, Any]]) -> dict[str, Any]:
         "estimated": round(estimated, 4),
         "total": round(actual + estimated, 4),
     }
-
-
-def is_error(rec: dict[str, Any]) -> bool:
-    """一条记录算不算失败。
-
-    日志里 ``status`` 缺失时视为成功（老记录没这字段），``error`` 字段有值
-    就算失败——网关会把上游异常折成 200+error，只看状态码会漏掉这类。
-
-    公开名供 ``cli.logs`` 的 ``-f`` 复用：统计里的「错误 N」和实时流里标红的行
-    必须是同一批，口径抄一份迟早漂移。
-    """
-    try:
-        code = int(rec.get("status") if rec.get("status") is not None else 200)
-    except (TypeError, ValueError):
-        code = 200
-    return code >= 400 or bool(rec.get("error"))
-
-
-#: 本模块内沿用的短名（历史调用点很多，不必全部改名）。
-_is_error = is_error
 
 
 class MetricsCollector:
@@ -468,17 +455,31 @@ class MetricsCollector:
         self._backfill_mix_archives()
 
     def _rebuild_mix_counts(self) -> None:
-        """整读所有在期文件，重建饼图计数表（调用方须持有 self._lock）。
+        """整读所有在期文件，重建饼图计数表 + 按天聚合桶（调用方须持有 self._lock）。
 
-        ``_load_tail`` 的 ``_recent`` / ``_daily`` 只能读尾部（2MB 截断，且每次
-        请求都会 append，没法续读），所以计数表不跟着尾部走，而是启动时从文件
-        整读一遍：当前文件 + KEEP_DAYS 内的每个归档，各读一次。
+        ``_load_tail`` 的 ``_recent`` / ``_recent_ms`` / ``_prev_prompt`` 只能读
+        尾部（2MB 截断，且每次请求都会 append，没法续读）——这些留给它没问题，
+        它们本来就是「最近」语义。但**按天聚合桶 ``_daily`` 不该跟尾部走**：
+        它要回答的是「所选日期范围内发生了什么」，而日期范围可以拉到 30 天。
 
-        用「整文件」而非「尾部」是为了和下面日志表的「共 N 条」同口径——归档
-        超过 2MB 时尾部只会少算前半段，且没有任何标记能提示；重复读同一份文件
-        则会翻倍，所以这里一律先清空再重建。
+        真实症状（2026-11-29，用户报「图也有混乱」）：``_load_tail`` 只回读
+        昨日归档 + 当前文件，于是总览页选「14 天」时，请求趋势图里只有**最后两
+        天**有柱子，前面 12 天全是 0，Top10 和耗时图同理。而饼图（读
+        ``_model_counts``，本方法全量重建）却是完整的——同屏两张图一个 3606、
+        一个 31971，差 8.9 倍，用户无从判断哪个对。
+
+        所以这里把 ``_daily`` 也一起全量重建：**同一轮文件扫描**，多算几个累加
+        字段几乎零成本（本来每个文件都已在逐行 json 解析），却让趋势图/Top10/
+        耗时图/积分图/饼图/日志表「共 N 条」全部共享同一份历史口径。
+
+        用「整文件」而非「尾部」还顺带修掉另一个静默错误：归档超过 2MB 时尾部
+        只会少算前半段，且没有任何标记能提示。重复读同一份文件则会翻倍，所以
+        两个表都一律先清空再重建。
         """
         self._model_counts.clear()
+        # 与 _model_counts 同步清空：_load_tail 刚按「尾部」灌过一部分，
+        # 这里整份重来，否则同一批记录会被算两遍（尾部那份 + 全量这份）。
+        self._daily.clear()
         if self.log_path is None:
             return
         cutoff = time.time() - KEEP_DAYS * 86400
@@ -487,6 +488,27 @@ class MetricsCollector:
                 if rec.get("ts", 0) < cutoff:
                     continue
                 self._count_add(rec)
+                # 按天聚合桶：字段从原始记录取，缺失的按 _bucket_add 的既有约定
+                # 兜底（与 _load_tail 里那份 normalized 保持一致的口径）。
+                self._bucket_add(
+                    self._bucket(
+                        _date_str(rec.get("ts") or time.time()),
+                        rec.get("provider") or "codebuddy",
+                        rec.get("model") or "(unknown)",
+                    ),
+                    {
+                        "status": rec.get("status", 200),
+                        "duration_ms": rec.get("duration_ms", 0) or 0,
+                        "prompt_tokens": rec.get("prompt_tokens", 0) or 0,
+                        "completion_tokens": rec.get("completion_tokens", 0) or 0,
+                        "error": rec.get("error", ""),
+                        "credit": rec.get("credit"),
+                        "credit_estimated": rec.get("credit_estimated", False),
+                        # last_ts 取的是这个字段：不回填的话每个桶的 last_ts
+                        # 恒为 0，「最近一次请求」列会整列显示成 1970。
+                        "ts": rec.get("ts", 0) or 0,
+                    },
+                )
         self._mix_floor = min((k[0] for k in self._model_counts), default=None)
 
     def _backfill_mix_archives(self) -> None:
@@ -572,12 +594,14 @@ class MetricsCollector:
         models: Optional[list[str]] = None,
         clients: Optional[list[str]] = None,
         accounts: Optional[list[str]] = None,
+        only_error: bool = False,
     ) -> dict[str, Any]:
         """按日期范围（YYYY-MM-DD，含端点）分页读日志文件，按 ts 倒序返回。
 
         数据源：当前 metrics.jsonl + 落在 [start, end] 的按天归档文件。未落盘
         （log_path=None）时退回内存 recent。范围缺省为最近 KEEP_DAYS 天。
         providers/models/clients：非空时按白名单过滤（组内 OR，供 UI 快速筛选）。
+        ``only_error``：只留失败行（判据见 :func:`is_error`，含 200+error 那种）。
         响应额外带 ``clients``：日期范围内出现过的非空客户端值（按出现次数
         降序），供前端生成「客户端」筛选按钮——候选不随已选筛选收缩。
         """
@@ -610,10 +634,10 @@ class MetricsCollector:
                         sorted(account_counts.items(), key=lambda kv: (-kv[1], kv[0]))]
 
         # 逐条按日期范围 + 通道/模型/客户端白名单过滤（内存 recent 分支也走这里）
-        if start or end or providers or models or clients or accounts:
+        if start or end or providers or models or clients or accounts or only_error:
             rows = [r for r in rows if log_matches(
                 r, start=start, end=end, providers=providers, models=models,
-                clients=clients, accounts=accounts)]
+                clients=clients, accounts=accounts, only_error=only_error)]
 
         total = len(rows)
         pages = max(1, (total + page_size - 1) // page_size)

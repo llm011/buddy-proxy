@@ -102,7 +102,10 @@ const document = {{ getElementById: id => els[id] || null }};
 const RANGE = {{ start: '2026-10-01', end: '2026-10-20' }};
 const LOG_FILTERS = {{ provider: new Set(), model: new Set() }};
 let requests = 0;
-function currentTab() {{ return 'log'; }}
+// 饼图 2026-11-29 从请求日志页搬到总览页「流量」区，可见性判断随之改成
+// mixTabVisible()（内部比 'overview'）。桩里要跟着改成 'overview'，否则
+// renderModelMix / loadModelMix 一进门就 return，全部用例只剩空输出。
+function currentTab() {{ return 'overview'; }}
 function rangeLabel() {{ return '14 天'; }}
 function esc(s) {{ return String(s ?? ''); }}
 function modelMixKey(m) {{ return m.model; }}

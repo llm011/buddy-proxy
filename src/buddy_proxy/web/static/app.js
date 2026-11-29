@@ -285,8 +285,13 @@ function render() {
   if (tab === 'overview') {
     renderDaily(); renderModelBars(); renderLatency();
     renderCreditsDaily(); renderCreditsBars();
+    // 各模型使用占比（从日志页搬来，见 chart_mix.js 顶部说明）。
+    // 数据源是内存计数表，不扫磁盘，随范围/筛选联动。
+    loadModelMix();
+    // 副标题 = 说明句 + 当前范围。原来只写范围（「14 天 · 上游实扣与本地估算
+    // 分开显示…」），读者得自己猜这张图要回答什么；补上说明句，与另两区一致。
     document.getElementById('credits-sub').textContent =
-      `${rangeLabel()} · 上游实扣与本地估算分开显示；不含只报倍率的通道`;
+      `钱花在哪个通道 · ${rangeLabel()} · 实扣与本地估算分开显示；不含只报倍率的通道`;
   } else if (tab === 'models') {
     if (MODELS) renderGroups();
   } else if (tab === 'order') {

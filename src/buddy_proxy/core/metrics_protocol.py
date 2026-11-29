@@ -29,6 +29,26 @@ def _date_str(ts: float) -> str:
     return time.strftime("%Y-%m-%d", time.localtime(ts))
 
 
+def is_error(rec: dict[str, Any]) -> bool:
+    """一条记录算不算失败。
+
+    日志里 ``status`` 缺失时视为成功（老记录没这字段），``error`` 字段有值
+    就算失败——网关会把上游异常折成 200+error，只看状态码会漏掉这类。
+
+    放在协议层而不是 ``MetricsCollector`` 里：``log_matches`` 的「只看异常」
+    筛选要调它，而 ``metrics.py`` 已经导入了本模块——放那边会绕成循环导入。
+    ``metrics.py`` 再把它导出一次，``cli.logs`` 等历史调用点不用改。
+
+    公开名供 ``cli.logs`` 的 ``-f`` 复用：统计里的「错误 N」和实时流里标红的行
+    必须是同一批，口径抄一份迟早漂移。
+    """
+    try:
+        code = int(rec.get("status") if rec.get("status") is not None else 200)
+    except (TypeError, ValueError):
+        code = 200
+    return code >= 400 or bool(rec.get("error"))
+
+
 def log_matches(
     rec: dict[str, Any],
     *,
@@ -38,6 +58,7 @@ def log_matches(
     models: Optional[list[str]] = None,
     clients: Optional[list[str]] = None,
     accounts: Optional[list[str]] = None,
+    only_error: bool = False,
 ) -> bool:
     """一条日志行是否落在筛选条件内（组内 OR、组间 AND）。
 
@@ -48,6 +69,11 @@ def log_matches(
 
     日期用 ``_date_str(ts)`` 比较（本地时区、YYYY-MM-DD 定长可直接比大小），
     与 ``_logs_in_range`` 的按文件日期裁剪同口径。
+
+    ``only_error``：只留失败行，判据就是 :func:`is_error`（status>=400 或
+    有 error 字段）。**不要**在这里另写一套 ``status >= 400``——网关会把上游
+    异常折成 200+error，只看状态码会把这类漏掉，于是「只看异常」筛出来的行
+    比表里标红的少。
     """
     ts = rec.get("ts")
     if start or end:
@@ -58,6 +84,8 @@ def log_matches(
             return False
         if end and day > end:
             return False
+    if only_error and not is_error(rec):
+        return False
     for key, allowed in (
         ("provider", providers),
         ("model", models),

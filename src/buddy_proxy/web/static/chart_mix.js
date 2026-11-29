@@ -1,4 +1,9 @@
-// ---- 请求日志页头部：各模型使用占比饼图（纯 SVG 圆环）----
+// ---- 总览页「流量」区：各模型使用占比饼图（纯 SVG 圆环）----
+//
+// 位置变更（2026-11-29）：原来在请求日志页顶部，用户指出「各模型使用占比」
+// 回答的是「谁占大头」这种总览问题，与日志页「逐条排查」的用途不同，挪到
+// 总览页「流量」区、紧跟模型 Top10——两张图同口径（按模型计请求数），
+// 放一起才读得出「前几名占了多少」。
 //
 // 数据来自 /ui/api/model-mix（MetricsCollector 的内存计数表，按天聚合，不扫
 // 磁盘），所以它随日期范围联动，且与 /ui/api/stats 同价——30s 轮询不会额外读文件。
@@ -12,6 +17,13 @@ let MIX_FOCUS = null;  // 当前聚焦的模型键 `provider/model`（null = 全
 // innerHTML，挂 DOM 上的状态会被下一轮刷掉——用户刚展开、30 秒后自己收回去。
 // （与额度折叠 QUOTA_FOLD 同一套思路。）
 let MIX_FOLD_OPEN = false;
+
+// 饼图只属于总览页的「流量」区（2026-11-29 从请求日志页搬来）。两个调用点
+// （renderModelMix / loadModelMix）都用它判可变——写死 `=== 'log'` 的话
+// 搬到总览页后整张图永远不刷新。
+function mixTabVisible() {
+  return currentTab() === 'overview';
+}
 
 // 把折叠态套到卡片上：头部常显（标题+副标题+箭头），`.mix-body` 收起。
 // renderModelMix 每次重渲都要调它——重渲不改 DOM 结构，但会让卡片 class 与
@@ -121,7 +133,7 @@ function donutArcPath(cx, cy, rOuter, rInner, from, to) {
 }
 
 function renderModelMix() {
-  if (currentTab() !== 'log') return;   // 其它页签不可见，别空转
+  if (!mixTabVisible()) return;   // 其它页签不可见，别空转
   const donutEl = document.getElementById('mix-donut');
   const legendEl = document.getElementById('mix-legend');
   const subEl = document.getElementById('mix-sub');
@@ -194,16 +206,15 @@ function renderModelMix() {
     </button>`;
   }).join('');
 
-  // 副标题：范围 + 覆盖度（内存计数表只能覆盖启动回读的部分历史）
-  // 筛选生效时明确写出来：否则和下面筛选前的「共 N 条」对不上会被当成 bug
-  const flt = [...LOG_FILTERS.provider].concat([...LOG_FILTERS.model]);
+  // 副标题：范围 + 覆盖度（内存计数表只能覆盖启动回读的部分历史）。
+  // **不再提日志页的筛选**——这张图已经不看那些筛选了（见 loadModelMix），
+  // 副标题要是还写「已按 X 筛选」就成了纯造谣。
   const bits = [rangeLabel(), `共 ${total.toLocaleString()} 次 · ${(MIX && MIX.models_total) || slices.length} 个模型`];
-  if (flt.length) bits.push(`已按 ${flt.join(' / ')} 筛选`);
   if (MIX && MIX.partial) bits.push('≈ 更早的归档未计入');
   if (subEl) subEl.textContent = bits.join(' · ') + ' · 点图例行可只看该模型';
 }
 
-// 拉取 + 渲染（只在日志页可见时发请求）
+// 拉取 + 渲染（只在总览页可见时发请求）
 // 接口挂了（典型：进程还没重启，路由表里没有 /ui/api/model-mix）时画一个有指引的
 // 错误态，而不是把后端原话「Not Found」直接益给用户——那句话既不说哪里坏了，
 // 也不说该怎么办。用户 2026-10-19 报的就是这个。
@@ -227,16 +238,14 @@ function mixErrorHtml(msg, status) {
 }
 
 async function loadModelMix(force) {
-  if (currentTab() !== 'log') return;
+  if (!mixTabVisible()) return;
   // 已确认是「接口不存在」：别每轮白打一次（force = 用户点「重试」，要放行）
   if (MIX_BROKEN && !force) return;
-  // 与日志表同一套查询串：日期范围 + 通道/模型筛选（客户端维度计数表里没有）。
-  // 只传日期的话，勾了「只看某通道」下面表格缩了、饼图却还是全量。
-  let qs = `start=${encodeURIComponent(RANGE.start)}&end=${encodeURIComponent(RANGE.end)}`;
-  if (LOG_FILTERS.provider.size)
-    qs += `&providers=${encodeURIComponent([...LOG_FILTERS.provider].join(','))}`;
-  if (LOG_FILTERS.model.size)
-    qs += `&models=${encodeURIComponent([...LOG_FILTERS.model].join(','))}`;
+  // 查询串只带日期范围：**不再带日志页的通道/模型筛选**。
+  // 这张图现在在总览页，而筛选按钮在日志页——跟着筛选走的话，用户在日志页
+  // 勾了「只看 trae」再回总览，饼图会静默少一块，而总览页上根本看不到是哪来的
+  // 条件，只会以为数据错了。图与控件必须同页，否则宁可只看范围。
+  const qs = `start=${encodeURIComponent(RANGE.start)}&end=${encodeURIComponent(RANGE.end)}`;
   if (!force && qs === MIX_QS) return;   // 同查询已渲染：不重复请求
   const seq = ++MIX_SEQ;
   try {

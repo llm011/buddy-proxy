@@ -116,10 +116,13 @@ async def ui_model_mix(request: Request, start: str = "", end: str = "",
 async def ui_logs(request: Request, start: str = "", end: str = "",
                   page: int = 1, page_size: int = 20,
                   provider: str = "", model: str = "", client: str = "",
-                  account: str = ""):
+                  account: str = "", only_error: bool = False):
     """请求日志分页查询：按日期范围直接读 metrics.jsonl + 30 天归档（服务端分页）。
 
     provider/model/client/account：逗号分隔白名单（UI 快速筛选，组内 OR、组间 AND），空 = 不筛。
+    only_error：只返回失败行（UI 的「只看异常」开关）。判据同统计口径
+    （``status >= 400 或 error 非空``），不是单看状态码——网关会把上游异常
+    折成 200+error。
     """
     _ensure_local(request)
     state = get_state()
@@ -133,7 +136,7 @@ async def ui_logs(request: Request, start: str = "", end: str = "",
     accts = [a.strip() for a in account.split(",") if a.strip()] or None
     result = await asyncio.to_thread(
         metrics.query_logs, start or None, end or None, page, page_size,
-        provs, mds, cls, accts)
+        provs, mds, cls, accts, only_error)
     await _attach_account_names(result.get("rows") or [])
     await _attach_dumate_credits(result.get("rows") or [])
     raw_accts = result.get("accounts") or []

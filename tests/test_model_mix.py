@@ -258,3 +258,72 @@ def test_recent_avg_is_none_without_samples(tmp_path):
     row = next(r for r in m.snapshot()["models"] if r["model"] == "glm-5.3")
     assert row["recent_count"] == 0
     assert row["recent_avg_ms"] is None
+
+
+# ---------------------------------------------------------------------------
+# 回归钉：趋势图 / Top10 / 饼图 / 日志表必须同口径
+# ---------------------------------------------------------------------------
+
+def test_archived_days_are_backfilled_into_daily_buckets(tmp_path):
+    """归档里的历史日期必须进 ``_daily``，否则趋势图只有最后两天有柱子。
+
+    真实事故（2026-11-29，用户报「图也有混乱，你再理理」）：``_load_tail``
+    只回读**昨日归档 + 当前文件**，于是总览页选「14 天」时趋势图前 12 天全是
+    0；而饼图走 ``_model_counts``（启动时全量整读归档），是完整的。同屏两张图
+    一个 3606、一个 31971，差 8.9 倍，用户无从判断哪个对。
+
+    这里造 5 天归档 + 1 天当前文件，断言 ``_daily`` 覆盖全部 6 天、
+    且 ``snapshot()['daily']`` 的合计与 ``model_distribution()['total']`` 一致
+    ——两个数字同屏出现，必须相等。
+    """
+    import time as _t
+    now = _t.time()
+    # 5 个历史归档，每天 3 条
+    for back in range(1, 6):
+        stamp = _t.strftime("%Y-%m-%d", _t.localtime(now - back * 86400))
+        rows = "".join(
+            json.dumps({"ts": now - back * 86400, "provider": "p",
+                        "model": "m%d" % back, "status": 200}) + "\n"
+            for _ in range(3))
+        (tmp_path / f"metrics.jsonl.{stamp}").write_text(rows, encoding="utf-8")
+    # 当前文件 4 条
+    (tmp_path / "metrics.jsonl").write_text(
+        "".join(json.dumps({"ts": now, "provider": "p", "model": "today",
+                            "status": 200}) + "\n" for _ in range(4)),
+        encoding="utf-8")
+
+    c = MetricsCollector(tmp_path / "metrics.jsonl")
+
+    # _daily 必须覆盖 6 个不同日期（5 归档 + 今天）
+    days = {k[0] for k in c._daily}
+    assert len(days) == 6, f"归档没进 _daily，只覆盖 {sorted(days)}"
+
+    snap = c.snapshot(days=30)
+    daily_total = sum(d["total"] for d in snap["daily"] if d["total"])
+    assert daily_total == 19, f"趋势图合计应为 3*5+4=19，实际 {daily_total}"
+    # 同一批数据：饼图（_model_counts）与趋势图（_daily）必须相等
+    assert c.model_distribution()["total"] == daily_total
+
+
+def test_daily_not_double_counted_after_rebuild(tmp_path):
+    """``_daily`` 全量重建前必须清空，否则尾部那份会被算两遍。
+
+    构造期 ``_load_tail`` 先按「尾部」灌了一部分记录，紧接着
+    ``_rebuild_mix_counts`` 整份重来。若不清 ``_daily``，昨日归档与当前文件
+    里的记录就会各算两次——现象是趋势图的柱子偏高一倍，且只在重启后发生。
+    """
+    import time as _t
+    now = _t.time()
+    stamp = _t.strftime("%Y-%m-%d", _t.localtime(now - 86400))
+    (tmp_path / f"metrics.jsonl.{stamp}").write_text(
+        "".join(json.dumps({"ts": now - 86400, "provider": "p", "model": "m",
+                            "status": 200}) + "\n" for _ in range(5)),
+        encoding="utf-8")
+    (tmp_path / "metrics.jsonl").write_text(
+        "".join(json.dumps({"ts": now, "provider": "p", "model": "m",
+                            "status": 200}) + "\n" for _ in range(7)),
+        encoding="utf-8")
+
+    c = MetricsCollector(tmp_path / "metrics.jsonl")
+    total = sum(b["count"] for b in c._daily.values())
+    assert total == 12, f"应为 5+7=12，实际 {total}（翻倍说明没清空）"
