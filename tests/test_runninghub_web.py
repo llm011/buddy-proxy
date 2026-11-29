@@ -896,6 +896,17 @@ def test_web_account_persists_response_cookies(isolated_store: Path, monkeypatch
     assert websession.account_client(acc["account_id"]) is ws._client
 
 
+def test_direct_login_persists_client_cookies(monkeypatch: pytest.MonkeyPatch):
+    rec = _Recorder({"/uc/abroad/pwdLogin": {"code": 0, "data": {
+        "access_token": _fake_jwt(), "refresh_token": "rf"}}})
+    rec.install(monkeypatch)
+    client = websession.account_client("direct-login")
+    client.cookies = httpx.Cookies()
+    client.cookies.set("rh-session", "secret-cookie")
+    session = asyncio.run(websession.login("me@x.com", "pw", client=client))
+    assert session.extra["cookies"] == {"rh-session": "secret-cookie"}
+
+
 def test_headers_have_consistent_browser_language_hints():
     headers = websession._headers("token")
     assert headers["Accept-Language"] == "en-US,en;q=0.9"

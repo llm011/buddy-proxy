@@ -318,7 +318,10 @@ async def login(
             exc.kind = "login"
         raise
     inner = data.get("data") if isinstance(data.get("data"), dict) else data
-    return WebSession.from_login(inner)
+    session = WebSession.from_login(inner)
+    if client is not None:
+        session.extra["cookies"] = session_cookies(client)
+    return session
 
 
 async def refresh(
@@ -342,6 +345,8 @@ async def refresh(
     session.user_id = session.user_id or str(claims.get("sub") or "")
     session.expires_at = float(claims.get("exp") or time.time() + 30 * 86400)
     session.refreshed_at = time.time()
+    if client is not None:
+        session.extra["cookies"] = session_cookies(client)
     session.last_error_at = 0.0
     session.last_error = ""
     return session
