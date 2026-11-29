@@ -244,56 +244,59 @@ def test_multi_model_shows_card():
     assert "glm-5.3-flash" in out["legend"]
 
 
-# --- 默认折叠（用户 2026-11-01：占比图默认收起） -----------------------------
+# --- 默认展开（用户 2026-11-30：在总览页就是主角，收起多一次点击） -------------
 
 
-def test_mix_card_collapsed_by_default():
-    """首次渲染后卡片处于折叠态（.collapsed），箭头是收起态的 ▸。"""
+def test_mix_card_open_by_default():
+    """首次渲染后卡片处于展开态（无 .collapsed），箭头是 ▾。
+
+    历史包袱：2026-11-01 这张图在日志页顶部、离表格远，默认折叠合理；
+    2026-11-29 挪进总览「流量」区后它回答的是核心总览问题，2026-11-30 用户
+    明确反馈「为什么要收起来，没必要呀」。
+    """
     out = _run("await loadModelMix();", _ok(MULTI))
     assert out["cardHidden"] is False
-    assert out["collapsed"] is True, "占比图应默认折叠"
-    assert out["toggleText"] == '▸'
-    assert out["toggleExpanded"] == 'false'
+    assert out["collapsed"] is False, "占比图应默认展开"
+    assert out["toggleText"] == '▾'
+    assert out["toggleExpanded"] == 'true'
 
 
-def test_toggle_expands_and_collapses():
-    """点箭头展开 → .collapsed 摘掉、箭头变 ▾；再点收回。"""
+def test_toggle_collapses_and_expands():
+    """点箭头收起 → .collapsed 挂上、箭头变 ▸；再点弹回展开。"""
     out = _run("""
       await loadModelMix();
-      toggleMixFold();               // 展开
-      const openState = {c: els['log-mix'].classList.contains('collapsed'),
-                         t: els['mix-toggle'].textContent};
-      toggleMixFold();               // 收回
+      toggleMixFold();               // 收起
       const closedState = {c: els['log-mix'].classList.contains('collapsed'),
                            t: els['mix-toggle'].textContent};
-      globalThis.__open = openState; globalThis.__closed = closedState;
+      toggleMixFold();               // 弹回
+      const openState = {c: els['log-mix'].classList.contains('collapsed'),
+                         t: els['mix-toggle'].textContent};
+      globalThis.__closed = closedState; globalThis.__open = openState;
     """, _ok(MULTI))
-    # 用日志带出中间态：这里通过重新跑一次读全局不现实，直接断言终态为收起
-    assert out["collapsed"] is True, "两次 toggle 后回到收起"
-    assert out["toggleText"] == '▸'
+    assert out["collapsed"] is False, "两次 toggle 后回到展开"
+    assert out["toggleText"] == '▾'
 
 
 def test_fold_state_survives_rerender():
-    """展开后再触发一次渲染（模拟 30s 轮询/换范围），展开态必须保持。"""
+    """收起后再触发一次渲染（模拟 30s 轮询/换范围），收起态必须保持。"""
     fetch = """() => Promise.resolve(%s)""" % json.dumps(MULTI, ensure_ascii=False)
     out = _run("""
       await loadModelMix();
-      toggleMixFold();               // 用户展开
+      toggleMixFold();               // 用户收起
       RANGE.start = '2026-09-01';    // 换范围 -> 重新请求 + 重渲
       await loadModelMix();
     """, fetch)
     assert out["requests"] == 2
-    assert out["collapsed"] is False, "重渲后要保住用户的展开态（状态不能挂 DOM）"
-    assert out["toggleText"] == '▾'
+    assert out["collapsed"] is True, "重渲后要保住用户的收起态（状态不能挂 DOM）"
+    assert out["toggleText"] == '▸'
 
 
 def test_error_auto_expands_so_message_is_visible():
     """用户把卡片收起后接口挂了——错误提示在 .mix-body 里，必须隐式展开，
     否则用户只看到一条折叠的标题、问题被藏起来。"""
-    fetch = """() => Promise.reject(new Error('Not Found'))"""
+    fetch = "() => Promise.reject(new Error('Not Found'))"
     out = _run("""
-      toggleMixFold();       // 先把默认折叠…（默认已折叠，这次切成展开）
-      toggleMixFold();       // …再切回收起：确保处于收起态
+      toggleMixFold();       // 默认展开，这次切成收起
       await loadModelMix();
     """, fetch)
     assert out["collapsed"] is False, "出错时必须展开，让错误提示可见"

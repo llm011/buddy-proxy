@@ -267,7 +267,7 @@ function render() {
     const rDurSum = dRange.reduce((n, d) => n + (d.duration_ms_sum || 0), 0);
     const rAvg = rTotal ? Math.round(rDurSum / rTotal) : 0;
     document.getElementById('cards').innerHTML = `
-    <div class="card" style="cursor:pointer" title="点击去模型页修改。仅在客户端请求未带 model 字段时生效；不影响已指定 model 的请求" onclick="switchTab('models')"><div class="k">默认启用模型 ↗</div>
+    <div class="card" style="cursor:pointer" title="${dm.raw ? '当前：' + esc(dm.raw) + '。' : ''}点击去模型页修改。仅在客户端请求未带 model 字段时生效；不影响已指定 model 的请求" onclick="switchTab('models')"><div class="k">默认启用模型 ↗</div>
       <div class="v">${dm.raw ? `<span class="chip">${esc(dm.provider || 'codebuddy')}</span>${esc(dm.model)}` :
         '<small>未设置（不影响正常使用）</small>'}</div></div>
     <div class="card"><div class="k">${esc(rl)} 请求</div><div class="v">${rTotal}
