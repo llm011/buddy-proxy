@@ -716,13 +716,13 @@ def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
     这里做四件事：解出**全部**账号 → 校验网关 → 打印每个账号的双窗口余量 →
     提示怎么启用。
 
-    为什么必须列出全部账号：多账号改动之后，``credentials/`` 下每个
-    ``credential_<uuid>.bin`` 都是一个账号。只读最新那个（旧实现）会让用户
-    「明明登了 5 个号，buddy 只认 1 个」——恰好在这里看不出来。
+    客户端换号可能覆盖原 credential 文件，所以每次登录都要立刻导入快照，
+    再合并 buddy 账号库列出全部账号，而不是把客户端目录当成完整账号列表。
     """
     from buddy_proxy.inkstone import credentials as ink_creds
     from buddy_proxy.inkstone.provider import InkstoneProvider
 
+    ink_creds.import_desktop_sessions()
     accounts = ink_creds.load_sessions()
     if not accounts:
         # 枚举为空时用单账号加载**抛一次**，错误信息才具体
@@ -738,7 +738,7 @@ def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
 
     base_url = ink_creds.resolve_base_url()
     total_files = len(ink_creds.credential_files())
-    print(f"[OK] 读到 {len(accounts)} 个端砚账号（凭据目录共 {total_files} 个文件）")
+    print(f"[OK] 已导入并读取 {len(accounts)} 个端砚账号（客户端当前 {total_files} 个凭据文件）")
     for acct in accounts:
         s = acct.session
         print(f"     #{acct.index + 1} {s.display}  ({s.environment})")
@@ -771,7 +771,7 @@ def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
             print(f"       {item.get('label')}: 剩余 {shown}")
 
     print("     启动代理时加 --inkstone（或 INKSTONE_ENABLED=1）即可启用该通道。")
-    print("     要加账号：在端砚客户端里登录一次即可，本命令和代理都会自动认出来。")
+    print("     要加账号：每在端砚客户端登录一个号，就执行一次本命令保存快照。")
     print("     若网关正在运行，需 `buddy restart` 才会加载新凭据。")
     return 0
 

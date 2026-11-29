@@ -64,6 +64,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from buddy_proxy.core.account_store import AccountStore, is_valid_account_id
+
 log = logging.getLogger(__name__)
 
 #: 端砚生产网关（``MAIN_VITE_CORE_API_BASE_URL``）。模型目录、会话、推理都挂在
@@ -111,8 +113,8 @@ _STEPS = """\
   3. 执行 ./buddy login inkstone   检查凭据是否读到
   4. 执行 ./buddy restart
 
-登录一次会生成一个 credential_<uuid>.bin；每多登一个账号就多一个，
-buddy 会全部识别，额度卡自动按账号分组（多账号无需额外配置）。
+每登录一个账号，都要执行一次 ./buddy login inkstone 保存独立快照；
+客户端换号可能覆盖原凭据文件，buddy 保存的快照不会被覆盖。
 token 有效期 14 天，过期后重复步骤 1-4 即可。"""
 
 _LOGIN_GUIDE = "未找到端砚登录态，inkstone 通道暂时不可用。\n\n" + _STEPS
@@ -162,18 +164,23 @@ def _app_support_dir() -> Path:
 
 
 def credentials_dir() -> Path:
-    """``credentials/`` 目录（一个账号一个 ``credential_<uuid>.bin``）。"""
+    """端砚客户端的凭据目录；同一文件可能被换号登录覆盖。"""
     return _app_support_dir() / "credentials"
 
 
+def state_dir() -> Path:
+    override = os.getenv("INKSTONE_STATE_DIR", "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".buddy-proxy" / "inkstone"
+
+
+_STORE = AccountStore(label="inkstone", state_dir_fn=state_dir)
+
+
 def credential_files() -> list[Path]:
-    """**所有**凭据文件，按 mtime **从新到旧**。
+    """客户端当前可见的凭据文件，按 mtime 从新到旧。
 
-    端砚按账号存多个 ``credential_<uuid>.bin``：换号登录会新建一个，旧的**不会
-    删**。所以这个目录本身就是端砚的「账号列表」，不用另建账号库——用户想在
-    buddy 里加一个端砚账号，只要在端砚客户端里登录一次，这里就会多一个文件。
-
-    排序把最新的放前面，因为「最近登录的那个」通常就是用户此刻想用的主账号。
+    实测换号可能覆盖原来的文件，因此这里不是完整账号列表；完整列表还要合并
+    ``buddy login inkstone`` 保存到 buddy 账号库里的快照。
     """
     directory = credentials_dir()
     try:
@@ -370,19 +377,44 @@ class AccountSession:
         return self.account_key
 
 
-def load_sessions(include_env: bool = True) -> list[AccountSession]:
-    """枚举**所有**可用账号，按凭据 mtime 从新到旧。
+def _read_desktop_sessions() -> list[tuple[AccountSession, dict[str, Any]]]:
+    out: list[tuple[AccountSession, dict[str, Any]]] = []
+    for path in credential_files():
+        try:
+            plain = _decrypt_credential_file(path.read_bytes(), path)
+            data = json.loads(plain.decode("utf-8"))
+            session = _session_from_plain(plain, path)
+        except (AuthError, OSError, UnicodeDecodeError, json.JSONDecodeError):
+            continue
+        account = AccountSession(session=session, path=path, index=len(out))
+        out.append((account, data))
+    return out
 
-    端砚没有「账号列表接口」——它的账号就是 ``credentials/`` 目录下的
-    ``credential_<uuid>.bin`` 文件（换号登录会新增、旧的留着）。所以这里直接
-    枚举文件，不需要另建账号库。
 
-    坏账号（token 过期 / 解密失败）**跳过而不是抛**：多账号场景下，一个账号
-    的登录态坏掉不该让整个通道消失——其余账号照常可用。全坏时才由调用方决定
-    是否报错（见 :func:`load_session`）。
+def _stored_id(account: AccountSession) -> str:
+    key = account.account_key
+    if is_valid_account_id(key):
+        return key
+    digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:24]
+    return f"u-{digest}"
 
-    ``INKSTONE_CREDENTIAL_JSON`` 指定时只用它（测试/排查用），不枚举目录。
+
+def import_desktop_sessions() -> list[AccountSession]:
+    """把客户端当前账号按 ssoUid 保存快照；同号刷新，换号追加。
+
+    官方客户端可能复用并覆盖同一个 credential 文件，不能等下次启动再读，
+    否则旧账号的 token 已经丢了。凭据由 AccountStore 原子写成 0600。
     """
+    imported: list[AccountSession] = []
+    for account, data in _read_desktop_sessions():
+        data["account_id"] = _stored_id(account)
+        _STORE.upsert(data, derive_id=lambda cred: str(cred["account_id"]))
+        imported.append(account)
+    return imported
+
+
+def load_sessions(include_env: bool = True) -> list[AccountSession]:
+    """合并 buddy 已保存的账号与客户端当前凭据，按 ssoUid 去重。"""
     override = os.getenv("INKSTONE_CREDENTIAL_JSON", "").strip()
     if override:
         try:
@@ -390,16 +422,27 @@ def load_sessions(include_env: bool = True) -> list[AccountSession]:
         except AuthError:
             return []
 
-    out: list[AccountSession] = []
-    for path in credential_files():
+    candidates: list[AccountSession] = []
+    for entry in _STORE.list_entries(logger=log):
+        path = _STORE.cred_path(str(entry["id"]))
         try:
-            raw = path.read_bytes()
-            plain = _decrypt_credential_file(raw, path)
-            session = _session_from_plain(plain, path)
-        except (AuthError, OSError):
-            # 过期/解不开的旧账号跳过：它不影响其它账号可用
+            plain = json.dumps(_STORE.load_cred(str(entry["id"]))).encode("utf-8")
+            candidates.append(AccountSession(
+                session=_session_from_plain(plain, path), path=path, index=0,
+            ))
+        except AuthError:
             continue
-        out.append(AccountSession(session=session, path=path, index=len(out)))
+    candidates.extend(account for account, _data in _read_desktop_sessions())
+
+    out: list[AccountSession] = []
+    seen: set[str] = set()
+    for account in candidates:
+        if account.account_key in seen:
+            continue
+        seen.add(account.account_key)
+        out.append(AccountSession(
+            session=account.session, path=account.path, index=len(out),
+        ))
     return out
 
 

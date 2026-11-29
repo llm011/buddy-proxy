@@ -290,8 +290,8 @@ def _print_inkstone_login_guide() -> None:
     print("    4. 执行：          ./buddy restart")
     print("")
     print(f"  凭据目录: {ink_creds.credentials_dir()}")
-    print("  登录一次会生成一个 credential_<uuid>.bin；**每多登一个账号就多一个**，")
-    print("  buddy 会全部识别，额度卡自动按账号分组（多账号无需额外配置）。")
+    print("  客户端换号可能覆盖原凭据文件；每登录一个账号就执行一次上述 login 命令，")
+    print("  buddy 会保存独立快照，额度卡自动按账号分组（多账号无需额外配置）。")
     print("  token 有效期 14 天，过期后重复步骤 1-4 即可。")
     print("")
 
@@ -457,7 +457,7 @@ def main():
                              "适配成 openai + anthropic 双协议、流式、工具调用）。凭据复用桌面端"
                              "SSO 登录态（Electron safeStorage 加密，14 天有效）。"
                              "**登录只能在「书生·端砚」桌面端做**（网页登录强制验证码，命令行登不了），"
-                             "登录后运行 ./buddy login inkstone 检查凭据；每多登一个账号自动多一个，"
+                             "每登录一个账号后运行 ./buddy login inkstone 保存快照，"
                              "额度卡按账号分组。额度为 Token Plan 双窗口（5 小时 + 7 天）。"
                              "显式走用 inkstone/<模型>")
     parser.add_argument("--kiro", action="store_true", default=os.getenv("KIRO_ENABLED", "") == "1",

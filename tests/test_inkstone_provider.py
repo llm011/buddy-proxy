@@ -974,7 +974,7 @@ class _FakeSession:
 
 
 def test_credential_files_lists_all(tmp_path, monkeypatch):
-    """``credentials/`` 里每个 ``credential_*.bin`` 都是一个账号（端砚没有账号列表接口）。"""
+    """客户端当前有多个凭据文件时都要枚举。"""
     import os as _os
 
     (tmp_path / "credentials").mkdir()
@@ -987,6 +987,35 @@ def test_credential_files_lists_all(tmp_path, monkeypatch):
     assert len(files) == 3
     # 从新到旧：c(1002) > b(1001) > a(1000)
     assert [p.stem for p in files] == ["credential_c", "credential_b", "credential_a"]
+
+
+def test_import_preserves_accounts_when_client_reuses_credential_file(tmp_path, monkeypatch):
+    """客户端换号覆盖同一文件时，buddy 快照仍要保留旧账号。"""
+    import json
+
+    monkeypatch.setenv("INKSTONE_USER_DATA_DIR", str(tmp_path / "app"))
+    monkeypatch.setenv("INKSTONE_STATE_DIR", str(tmp_path / "state"))
+    directory = tmp_path / "app" / "credentials"
+    directory.mkdir(parents=True)
+    path = directory / "credential_same.bin"
+    monkeypatch.setattr(creds_mod, "_decrypt_credential_file", lambda raw, _path: raw)
+
+    def login(uid, name):
+        path.write_text(json.dumps({"credential": {
+            "token": f"token-{uid}",
+            "user": {"ssoUid": uid, "nickname": name},
+        }}), encoding="utf-8")
+        creds_mod.import_desktop_sessions()
+
+    login("100", "旧号")
+    login("200", "新号")
+    accounts = creds_mod.load_sessions()
+
+    assert [(a.session.sso_uid, a.session.username) for a in accounts] == [
+        ("100", "旧号"), ("200", "新号"),
+    ]
+    assert (tmp_path / "state" / "100.json").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "state" / "200.json").stat().st_mode & 0o777 == 0o600
 
 
 def test_load_sessions_skips_broken_accounts(tmp_path, monkeypatch):
@@ -1138,8 +1167,7 @@ def test_login_inkstone_lists_every_account(monkeypatch, capsys):
 
     它是体检不是登录：端砚网页登录强制阿里云验证码（``captchaVerifyParam`` /
     ``sceneId`` / ``prefix`` 三个 header 由浏览器 SDK 生成），脚本永远过不去。
-    而 ``credentials/`` 下每个文件都是一个账号，只读最新那个就会出现
-    「明明登了 5 个号，buddy 只认 1 个」——恰好在排查登录问题时看不出来。
+    客户端换号可能覆盖原文件，已导入的快照与当前凭据必须合并列出。
     """
     from pathlib import Path
 
@@ -1176,7 +1204,7 @@ def test_login_inkstone_lists_every_account(monkeypatch, capsys):
     rc = login_mod._login_inkstone(open_browser=False)
     out = capsys.readouterr().out
     assert rc == 0
-    assert "读到 3 个端砚账号" in out
+    assert "已导入并读取 3 个端砚账号" in out
     for name in ("甲", "乙", "丙"):
         assert name in out
 
@@ -1186,6 +1214,7 @@ def test_login_inkstone_explains_when_no_account(monkeypatch, capsys):
     from buddy_proxy.auth import login as login_mod
     from buddy_proxy.inkstone import credentials as creds_mod
 
+    monkeypatch.setattr(creds_mod, "import_desktop_sessions", lambda: [])
     monkeypatch.setattr(creds_mod, "load_sessions", lambda **_kw: [])
 
     def _boom():
@@ -1220,7 +1249,7 @@ def test_missing_credential_message_explains_how_to_login():
     assert "./buddy login inkstone" in _LOGIN_GUIDE
     assert "./buddy restart" in _LOGIN_GUIDE
     # 多账号怎么加
-    assert "每多登一个账号就多一个" in _LOGIN_GUIDE
+    assert "保存独立快照" in _LOGIN_GUIDE
     # 说明为什么不能命令行登，否则用户会以为是自己没找对命令
     assert "验证码" in _LOGIN_GUIDE
 
