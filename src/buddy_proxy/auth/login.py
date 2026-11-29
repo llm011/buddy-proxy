@@ -753,7 +753,7 @@ def _login_inkstone(open_browser: bool = True, **_kwargs) -> int:
     except Exception as exc:  # noqa: BLE001 - 命令里给完整可读原因
         detail = getattr(exc, "detail", None) or str(exc)
         print(f"[X] 网关校验失败: {detail}")
-        print("     若提示登录失效，请重新登录书生·端砚。")
+        print("     若提示登录失效，请运行 buddy login inkstone 或点额度卡「登录」。")
         return 1
 
     health = provider.health()

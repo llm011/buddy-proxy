@@ -1250,7 +1250,7 @@ def _raise_for_envelope(resp: httpx.Response, action: str) -> None:
     if resp.status_code == 401:
         raise HTTPException(
             status_code=401,
-            detail="端砚登录态失效。请在端砚里重新登录，再重启 buddy。",
+            detail="端砚登录态失效。请运行 buddy login inkstone 或点账号卡「登录」，再重启 buddy。",
         )
     if resp.status_code >= 400:
         raise HTTPException(
