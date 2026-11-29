@@ -327,21 +327,12 @@ const TABS = ['overview', 'log', 'models', 'order', 'checkin', 'benefits', 'runn
 (function initTheme() {
   const saved = localStorage.getItem('bp_theme') || 'light';
   document.documentElement.setAttribute('data-theme', saved);
-  const btn = document.getElementById('theme-toggle');
-  if (btn) btn.textContent = saved === 'light' ? '🌙' : '☀️';
 })();
 
 function setTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('bp_theme', theme);
-  const btn = document.getElementById('theme-toggle');
-  if (btn) btn.textContent = theme === 'light' ? '🌙' : '☀️';
 }
-
-window.toggleTheme = function toggleTheme() {
-  const cur = document.documentElement.getAttribute('data-theme') || 'dark';
-  setTheme(cur === 'light' ? 'dark' : 'light');
-};
 
 let showRunningHub = false;
 try { showRunningHub = localStorage.getItem('bp-show-runninghub') === '1'; } catch (e) {}

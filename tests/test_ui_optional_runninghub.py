@@ -175,13 +175,14 @@ def test_saved_preference_restores_runninghub_tab():
     assert _run_settings("1")["initiallyEnabled"] is True
 
 
-def test_settings_button_is_next_to_theme_and_tab_is_hidden_by_default():
+def test_settings_button_next_to_status_and_tab_is_hidden_by_default():
+    """主题切换已并入设置弹窗，顶栏只剩 ⚙️ 一个入口（2026-11-29 用户要求）。"""
     html = (_STATIC / "index.html").read_text(encoding="utf-8")
+    assert 'id="theme-toggle"' not in html, "顶栏不应再有独立主题按钮"
+    assert 'toggleTheme' not in html, "主题只能走设置弹窗，不再有顶栏入口"
     assert re.search(
-        r'id="theme-toggle"[^>]*>.*?</button>\s*'
         r'<button[^>]*id="ui-settings-toggle"[^>]*onclick="openUiSettings\(\)"',
         html,
-        re.S,
     )
     assert re.search(r'data-tab="runninghub"[^>]*\shidden(?:\s|>)', html)
 
