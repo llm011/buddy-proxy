@@ -17,6 +17,7 @@
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from pathlib import Path
@@ -1079,6 +1080,59 @@ class In_:
         return prov
 
 
+def test_health_and_headers_expose_selected_accounts():
+    prov = In_._make_provider_with_accounts([("tok-a", "1", "甲"), ("tok-b", "2", "乙")])
+    health = prov.health()
+    assert [a["name"] for a in health["accounts"]] == ["甲", "乙"]
+    assert prov._headers(prov._accounts[1].session)["Authorization"] == "Bearer tok-b"
+    assert prov._headers(prov._accounts[1].session)["id"] == "2"
+
+
+def test_forward_fails_over_and_cools_failed_account(monkeypatch):
+    prov = In_._make_provider_with_accounts([("tok-a", "1", "甲"), ("tok-b", "2", "乙")])
+    monkeypatch.setattr(prov, "_resolve_model_name", lambda model: model)
+    calls = []
+    response = object()
+
+    async def attempt(acct, body, protocol, model):
+        calls.append(acct.account_key)
+        if acct.account_key == "1":
+            raise HTTPException(status_code=401, detail="expired")
+        return response
+
+    monkeypatch.setattr(prov, "_forward_with_account", attempt)
+    from buddy_proxy.inkstone import provider as provider_mod
+    holder = {}
+    provider_mod.ACCOUNT_META.set(holder)
+
+    async def run():
+        first = await prov.forward({"model": "m", "stream": False}, "openai")
+        second = await prov.forward({"model": "m", "stream": False}, "openai")
+        return first, second
+
+    assert asyncio.run(run()) == (response, response)
+    assert calls == ["1", "2", "2"]
+    assert holder == {"account": "2", "account_name": "乙"}
+
+
+def test_chat_cache_is_isolated_by_account(monkeypatch):
+    prov = In_._make_provider_with_accounts([("tok-a", "1", "甲"), ("tok-b", "2", "乙")])
+    created = []
+
+    async def create(session):
+        created.append(session.sso_uid)
+        return 100 + len(created)
+
+    monkeypatch.setattr(prov, "_create_chat", create)
+
+    async def run():
+        first = await prov._acquire_chat(prov._accounts[0])
+        second = await prov._acquire_chat(prov._accounts[1])
+        again = await prov._acquire_chat(prov._accounts[0])
+        return first, second, again
+
+    assert asyncio.run(run()) == (101, 102, 101)
+    assert created == ["1", "2"]
 def test_login_inkstone_lists_every_account(monkeypatch, capsys):
     """``buddy login inkstone`` 必须列出**全部**账号，且措辞不能说成「登录」。
 

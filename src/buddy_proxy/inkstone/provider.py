@@ -102,7 +102,9 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ..core import load_balance as lb_mod
 from ..core.errors import describe_exception
+from ..core.metrics import ACCOUNT_META
 from ..providers.base import BaseProvider
 from ..protocols.anthropic_adapter import (
     AnthropicStreamConverter,
@@ -115,6 +117,12 @@ from .catalog import CatalogCache, InkstoneModel
 from .credentials import AuthError, InkstoneSession
 
 log = logging.getLogger(__name__)
+
+
+def _lb_state():
+    from ..core import state
+    return getattr(state, "proxy_state", None)
+
 
 #: 上游超时（秒）。推理是流式的，首帧可能慢（思考模型尤其），给足。
 _TIMEOUT = httpx.Timeout(connect=15.0, read=300.0, write=60.0, pool=15.0)
@@ -572,8 +580,9 @@ class InkstoneProvider(BaseProvider):
         self._base_url = ""
         self._billing_url = ""
         self._last_catalog_error = ""
-        # chat 复用计数：chat_id -> 已用 turn 数
-        self._chat_uses: dict[int, int] = {}
+        # chat_id 由账号持有，不能跨账号复用。
+        self._chat_uses: dict[tuple[str, int], int] = {}
+        self._account_cooldowns: dict[str, float] = {}
 
     # ------------------------------------------------------------------
     # 认证 / 目录
@@ -630,13 +639,10 @@ class InkstoneProvider(BaseProvider):
         self._chat_uses.clear()
         return self._require_session()
 
-    def _headers(self, *, accept: str = "application/json") -> dict[str, str]:
-        """鉴权头。
-
-        ``Authorization: Bearer <jwt>`` + ``id: <ssoUid>``——两个都要，客户端
-        自己也这么发。缺 ``id`` 上游回 401（不是 400）。
-        """
-        session = self._require_session()
+    def _headers(self, session: InkstoneSession | None = None, *,
+                 accept: str = "application/json") -> dict[str, str]:
+        """鉴权头必须属于本次选中的账号，不能默默回退到主账号。"""
+        session = session or self._require_session()
         headers = {
             "Accept": accept,
             "Authorization": f"Bearer {session.token}",
@@ -723,9 +729,19 @@ class InkstoneProvider(BaseProvider):
             "name": self.name,
             "base_url": self._base_url or creds.resolve_base_url(),
             "account": session.display if session else "",
+            "accounts": [
+                {"id": acct.account_key, "index": acct.index + 1,
+                 "name": acct.session.display}
+                for acct in self._accounts
+            ],
             "models": len(self._catalog.models),
             "catalog_error": self._last_catalog_error,
         }
+
+    def has_model_capacity(self, model: str) -> bool:
+        if not self._accounts:
+            return True
+        return bool(self._available_accounts())
 
     # ------------------------------------------------------------------
     # 额度
@@ -894,33 +910,61 @@ class InkstoneProvider(BaseProvider):
         - ``stream=True``：边转边发，SSE 直通
         - ``stream=False``：内部走流式、聚合后返回一个完整 ``chat.completion``
         """
-        session = self._require_session()
+        self._require_session()
         model = _strip_prefix(str(body.get("model") or ""), self.id)
         if not model:
             raise HTTPException(status_code=400, detail="缺少 model 字段")
-
-        # canonical_id → 客户端名（上游两个都收，但用目录里的 id 更稳）
         model = self._resolve_model_name(model)
+        accounts = lb_mod.reorder(
+            _lb_state(), self.id, self._available_accounts(), model=model)
+        if not accounts:
+            raise HTTPException(status_code=429, detail="端砚所有账号暂时不可用，请稍后重试")
+
+        last_exc: HTTPException | None = None
+        for acct in accounts:
+            try:
+                response = await self._forward_with_account(
+                    acct, body, protocol, model)
+            except HTTPException as exc:
+                if exc.status_code not in {401, 402, 403, 408, 409, 429, 500, 502, 503, 504}:
+                    raise
+                last_exc = exc
+                ttl = 300.0 if exc.status_code in {401, 402, 403} else 60.0
+                self._account_cooldowns[acct.account_key] = time.monotonic() + ttl
+                log.warning("端砚账号 %s 请求失败（HTTP %s），尝试下一账号：%s",
+                            acct.session.display, exc.status_code, exc.detail)
+                continue
+            self._account_cooldowns.pop(acct.account_key, None)
+            meta = ACCOUNT_META.get()
+            meta["account"] = acct.account_key
+            meta["account_name"] = acct.session.display
+            return response
+        raise last_exc or HTTPException(status_code=502, detail="端砚没有可用账号")
+
+    def _available_accounts(self) -> list[creds.AccountSession]:
+        now = time.monotonic()
+        for key, until in list(self._account_cooldowns.items()):
+            if until <= now:
+                self._account_cooldowns.pop(key, None)
+        return [a for a in self._accounts
+                if self._account_cooldowns.get(a.account_key, 0.0) <= now]
+
+    async def _forward_with_account(
+        self, acct: creds.AccountSession, body: dict[str, Any],
+        protocol: str, model: str,
+    ) -> StreamingResponse | JSONResponse:
+        session = acct.session
         thinking = _wants_thinking(body)
         stream = bool(body.get("stream"))
-
-        chat_id = await self._acquire_chat(session)
+        chat_id = await self._acquire_chat(acct)
         turn_id = _new_uuid()
         await self._register_turn(session, chat_id, turn_id, model, thinking, body)
-
         upstream_body = build_inference_body(
-            body,
-            model=model,
-            chat_id=chat_id,
-            turn_id=turn_id,
-            thinking=thinking,
-        )
-
+            body, model=model, chat_id=chat_id, turn_id=turn_id, thinking=thinking)
         if stream:
             return await self._forward_stream(upstream_body, model, protocol, session)
         return await self._forward_aggregated(
-            upstream_body, model, protocol, session, original=body
-        )
+            upstream_body, model, protocol, session, original=body)
 
     def _resolve_model_name(self, model: str) -> str:
         """把 canonical_id / 显示名归一成目录里的 ``id``。
@@ -936,20 +980,18 @@ class InkstoneProvider(BaseProvider):
             return model
         return model
 
-    async def _acquire_chat(self, session: InkstoneSession) -> int:
-        """取一个可复用的 chat_id；用满 :data:`_MAX_TURNS_PER_CHAT` 次就换新的。
-
-        端砚的会话列表用户可见，所以不能每个请求都 ``/chat/new``。
-        """
-        for chat_id, used in list(self._chat_uses.items()):
-            if used < _MAX_TURNS_PER_CHAT:
-                self._chat_uses[chat_id] = used + 1
+    async def _acquire_chat(self, acct: creds.AccountSession) -> int:
+        """取当前账号可复用的 chat_id，绝不跨账号共享会话。"""
+        for key, used in list(self._chat_uses.items()):
+            account_id, chat_id = key
+            if account_id == acct.account_key and used < _MAX_TURNS_PER_CHAT:
+                self._chat_uses[key] = used + 1
                 return chat_id
-        chat_id = await self._create_chat(session)
+        chat_id = await self._create_chat(acct.session)
         # 简单上限：超过就清掉最旧的（dict 保序）
         while len(self._chat_uses) >= _MAX_CHATS_CACHED:
             self._chat_uses.pop(next(iter(self._chat_uses)))
-        self._chat_uses[chat_id] = 1
+        self._chat_uses[(acct.account_key, chat_id)] = 1
         return chat_id
 
     async def _create_chat(self, session: InkstoneSession) -> int:
@@ -957,7 +999,7 @@ class InkstoneProvider(BaseProvider):
         url = f"{self._base_url.rstrip('/')}/chat/new"
         payload = {"scenario": 2, "type": 0, "provider": 0, "agent": "local_agent"}
         async with httpx.AsyncClient(timeout=_ADMIN_TIMEOUT) as client:
-            resp = await client.post(url, json=payload, headers=self._headers())
+            resp = await client.post(url, json=payload, headers=self._headers(session))
         _raise_for_envelope(resp, "/chat/new")
         data = (resp.json() or {}).get("data")
         if not isinstance(data, dict):
@@ -998,7 +1040,7 @@ class InkstoneProvider(BaseProvider):
             "user_prompt": prompt or " ",
         }
         async with httpx.AsyncClient(timeout=_ADMIN_TIMEOUT) as client:
-            resp = await client.post(url, json=payload, headers=self._headers())
+            resp = await client.post(url, json=payload, headers=self._headers(session))
         _raise_for_envelope(resp, "/chat/{id}/local-turns")
 
     async def _forward_stream(
@@ -1091,7 +1133,7 @@ class InkstoneProvider(BaseProvider):
         ``Accept`` 必须是 ``text/event-stream``（给 json 回 406），见模块说明。
         """
         url = f"{self._base_url.rstrip('/')}/local-agent/messages"
-        headers = self._headers(accept="text/event-stream")
+        headers = self._headers(session, accept="text/event-stream")
         headers["Content-Type"] = "application/json"
 
         client = httpx.AsyncClient(timeout=_TIMEOUT)
@@ -1104,24 +1146,7 @@ class InkstoneProvider(BaseProvider):
                 status_code=502, detail=f"端砚上游连接失败：{describe_exception(exc)}"
             ) from exc
 
-        if response.status_code == 401:
-            await _close(response)
-            await client.aclose()
-            # 登录态可能刚在客户端里续过：重读一次再试
-            self._refresh_session()
-            headers = self._headers(accept="text/event-stream")
-            headers["Content-Type"] = "application/json"
-            client = httpx.AsyncClient(timeout=_TIMEOUT)
-            try:
-                request = client.build_request("POST", url, headers=headers, json=upstream_body)
-                response = await client.send(request, stream=True)
-            except httpx.HTTPError as exc:
-                await client.aclose()
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"端砚上游连接失败：{describe_exception(exc)}",
-                ) from exc
-
+        # 401 由外层换到下一个账号；不能在这里重读主账号并重放其它账号的会话。
         if response.status_code >= 400:
             detail = await _read_error(response)
             await _close(response)
