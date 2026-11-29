@@ -224,8 +224,9 @@ def _fake_inkstone(monkeypatch):
         ]},
     )
     from buddy_proxy.core import account_names
-    account_names.reset_cache()
-    yield
+    # 必须 reset：上一个用例可能已把「空结果」缓存住，不清就会继续读到空表。
+    # 注意这里**不能有 yield**——带 yield 的函数体要等迭代才执行，monkeypatch
+    # 就永远不生效；本机有真账号时看不出来，CI 上必红。
     account_names.reset_cache()
 
 
