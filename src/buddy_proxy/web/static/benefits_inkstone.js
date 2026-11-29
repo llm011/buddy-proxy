@@ -1,7 +1,94 @@
+// ---- 书生·端砚：逐账号额度与管理 ----
+const INKSTONE_STATE = {accts: null};
+let INKSTONE_MOVING = false;
+
+function renderInkstonePanel() {
+  const panel = document.getElementById('inkstone-panel');
+  if (!panel) return;
+  const provider = (BENEFITS.providers || []).find(p => p.id === 'inkstone' && !p.disabled);
+  if (!provider) { panel.innerHTML = ''; return; }
+  const items = (provider.quota && provider.quota.supported && provider.quota.items) || [];
+  const accts = INKSTONE_STATE.accts || [];
+  const count = Math.max(accts.length, ...items.map(it => {
+    const m = String(it.label || '').match(/^Inkstone #(\d+)/);
+    return m ? Number(m[1]) : 0;
+  }), 0);
+  const groups = new Map();
+  for (let i = 1; i <= count; i++) groups.set(i, []);
+  for (const it of items) {
+    const parts = String(it.label || '').split(' · ');
+    const m = parts[0].match(/^Inkstone #(\d+)$/);
+    const idx = m ? Number(m[1]) : 1;
+    if (!groups.has(idx)) groups.set(idx, []);
+    groups.get(idx).push({...it, label: parts.length >= 3 ? parts.slice(2).join(' · ') : it.label});
+  }
+  const cards = [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([idx, its]) => {
+    const acct = accts.find(a => a.index === idx);
+    const name = acct ? acct.label : (its[0] ? String(its[0].label).split(' · ')[0] : `账号 #${idx}`);
+    const buttons = acct
+      ? acctRenameButton('inkstone', acct) + acctMoveButtons('inkstone', idx, count, acct.id) +
+        acctDeleteButton('inkstone', acct, '本地保存的登录快照会一并删除')
+      : '';
+    return `<div class="pat-pkg"><span class="pat-pkg-name">${esc(name)}</span>
+      ${its.length ? quotaItemsHtml(its, 'inkstone:' + idx) : '<div class="muted">暂无额度数据</div>'}
+      <span class="ag-move">${buttons}<button class="ghost" onclick="openInkstoneUsageLogs('${acct ? acct.id : ''}')">📜 明细</button></span></div>`;
+  }).join('');
+  const fold = quotaProviderFold(items.length ? items : 'empty', 'inkstone');
+  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head">
+    <span class="name">书生·端砚</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
+    <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
+    <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('inkstone', count > 1)}
+      ${providerRefreshButton('inkstone')}<button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button></span>
+    </div>${fold.bodyStart}${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号，请先在桌面端登录后导入</div>'}${fold.bodyEnd}</div>`;
+  loadInkstoneAccounts();
+}
+
+function loadInkstoneAccounts() {
+  return acctLoad({pid: 'inkstone', render: renderInkstonePanel,
+    fill: renderInkstonePanel}, INKSTONE_STATE);
+}
+
+async function inkstoneImportAccounts() {
+  try {
+    const r = await api('/ui/api/inkstone/accounts/import', {method: 'POST', body: '{}'});
+    INKSTONE_STATE.accts = r.accounts || [];
+    toast(`已导入，当前共 ${INKSTONE_STATE.accts.length} 个端砚账号`);
+    refreshAll();
+  } catch (e) { toast('导入失败: ' + e.message, true); }
+}
+
+async function inkstoneMoveAccount(idx, delta, id, pin) {
+  if (INKSTONE_MOVING) return;
+  INKSTONE_MOVING = true;
+  try {
+    const ids = (INKSTONE_STATE.accts || []).map(a => a.id);
+    const from = ids.indexOf(id), to = pin ? 0 : from + delta;
+    if (from < 0 || to < 0 || to >= ids.length) return;
+    ids.splice(to, 0, ids.splice(from, 1)[0]);
+    await api('/ui/api/inkstone/accounts/order', {method: 'POST', body: JSON.stringify({ids})});
+    toast('顺位已更新');
+    refreshAll();
+  } catch (e) { toast('调整失败: ' + e.message, true); }
+  finally { INKSTONE_MOVING = false; }
+}
+
+async function inkstoneDeleteAccount(id) {
+  if (INKSTONE_MOVING) return;
+  const a = (INKSTONE_STATE.accts || []).find(x => x.id === id);
+  if (!(await confirmAccountDelete({title: '删除端砚账号', name: a ? a.label : id,
+    extra: '只删除 buddy 保存的登录快照，不影响官方客户端。删除后不会自动从客户端复活。'}))) return;
+  INKSTONE_MOVING = true;
+  try {
+    await api('/ui/api/inkstone/accounts/delete', {method: 'POST', body: JSON.stringify({id})});
+    toast('账号已删除');
+    refreshAll();
+  } catch (e) { toast('删除失败: ' + e.message, true); }
+  finally { INKSTONE_MOVING = false; ACCT_CONFIRM_OPEN = false; }
+}
+
 // ---- INKSTONE（书生·端砚）官方积分明细弹窗 ----
 //
-// 和 loomy 同一个位置、同一套骨架：走**通用额度卡**（没有专属面板），按钮由
-// benefits.js 的 inkstoneLogsButton() 内联挂到卡头。
+// 面板按账号分组，每卡有双窗口额度、改名、顺位、删除和该账号的官方明细。
 //
 // 数据来自 /ui/api/inkstone/usage-logs，上游是
 // `GET /api/tokenplan/v1/credits/transactions`。
@@ -54,10 +141,12 @@ function _inkstoneKindTabs() {
     `近 ${IUL ? IUL.days : 30} 天</span></div>`;
 }
 
-async function openInkstoneUsageLogs() {
+async function openInkstoneUsageLogs(accountId) {
+  const acct = (INKSTONE_STATE.accts || []).find(a => a.id === accountId);
   IUL = {page: 1, pageSize: 30, total: 0, days: 30, fetching: false,
-         seq: (IUL ? IUL.seq : 0) + 1};
-  document.getElementById('modal-title').textContent = '书生·端砚 积分明细';
+         accountId: accountId || '', seq: (IUL ? IUL.seq : 0) + 1};
+  document.getElementById('modal-title').textContent =
+    `书生·端砚 积分明细${acct ? ` · ${acct.label}` : ''}`;
   document.getElementById('modal-body').innerHTML =
     '<span class="spin"></span>拉取端砚积分流水…';
   setModalFoot('');
@@ -89,7 +178,7 @@ async function inkstoneLogsFetch() {
   try {
     body.innerHTML = '<span class="spin"></span>拉取中…';
     const r = await api(`/ui/api/inkstone/usage-logs?kind=${encodeURIComponent(INKSTONE_LOG_KIND)}` +
-      `&page=${IUL.page}&page_size=${IUL.pageSize}&days=${IUL.days}`);
+      `&page=${IUL.page}&page_size=${IUL.pageSize}&days=${IUL.days}&id=${encodeURIComponent(IUL.accountId)}`);
     if (!IUL || seq !== IUL.seq) return;   // 已切视图 / 已关闭
     if (r.error) {
       body.innerHTML = _inkstoneKindTabs() +

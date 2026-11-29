@@ -103,6 +103,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..core import load_balance as lb_mod
+from ..core.account_store import quota_epoch_from
 from ..core.errors import describe_exception
 from ..core.metrics import ACCOUNT_META
 from ..providers.base import BaseProvider
@@ -574,7 +575,7 @@ class InkstoneProvider(BaseProvider):
     def __init__(self) -> None:
         self._catalog = CatalogCache()
         self._session: InkstoneSession | None = None
-        #: buddy 已导入账号与客户端当前凭据的合并结果；主账号是列表第一项。
+        #: buddy 已导入账号的按顺位清单；主账号是列表第一项。
         self._accounts: list[creds.AccountSession] = []
         self._base_url = ""
         self._billing_url = ""
@@ -616,15 +617,31 @@ class InkstoneProvider(BaseProvider):
             self._last_catalog_error = describe_exception(exc)
             log.warning("端砚模型目录预热失败（不影响启动）：%s", self._last_catalog_error)
 
+    def reload_accounts(self) -> None:
+        """账号导入、删除或换序后刷新内存清单，保留模型目录缓存。"""
+        self._accounts = creds.load_sessions()
+        self._session = self._accounts[0].session if self._accounts else None
+        self._chat_uses.clear()
+        self._account_cooldowns.clear()
+
+    def _quota_account_ids(self) -> dict[str, str]:
+        return {str(a.index + 1): a.id for a in self._accounts}
+
+    def quota_epoch(self) -> str:
+        return quota_epoch_from(creds.load_sessions)
+
     def _require_session(self) -> InkstoneSession:
         """取主账号登录态；缓存为空时重读（用户可能刚在客户端里重登）。"""
         if self._session is None:
-            try:
-                self._session = creds.load_session()
-            except AuthError as exc:
-                raise HTTPException(status_code=401, detail=str(exc)) from exc
-            if not self._accounts:
-                self._accounts = creds.load_sessions()
+            accounts = self._accounts or creds.load_sessions()
+            if not accounts:
+                try:
+                    creds.load_session()
+                except AuthError as exc:
+                    raise HTTPException(status_code=401, detail=str(exc)) from exc
+                raise HTTPException(status_code=401, detail="端砚没有可用登录态，请从客户端导入")
+            self._accounts = accounts
+            self._session = accounts[0].session
         if not self._base_url:
             self._base_url = creds.resolve_base_url()
         if not self._billing_url:
@@ -753,11 +770,8 @@ class InkstoneProvider(BaseProvider):
 
         ### 多账号怎么表达
 
-        前端的多账号面板靠**标签前缀**分组：``groupAccountsByPrefix`` 按
-        ``label`` 里第一个 ``" · "`` 切出「组名 · 条目名」。所以这里给每个账号的
-        条目加上 ``"<账号名> · "`` 前缀，前端不用改一行就能画出分组面板。
-
-        单账号时不加前缀：只挂一个号却顶着「凌云壮志 · TokenPlan 积分」只是噪音。
+        标签固定为 ``Inkstone #N · 账号名 · TokenPlan 积分``，专属面板按编号
+        分组；单账号也保留编号，保证账号操作与负载均衡权重有稳定坐标。
 
         ### 单个账号失败不能拖垮整张卡
 
@@ -766,7 +780,6 @@ class InkstoneProvider(BaseProvider):
         """
         self._require_session()
         accounts = self._accounts or [None]
-        multi = len(accounts) > 1
 
         items: list[dict[str, Any]] = []
         failed: list[tuple[int, str]] = []
@@ -783,37 +796,22 @@ class InkstoneProvider(BaseProvider):
                 log.warning(
                     "端砚额度查询失败（%s）：%s", name, describe_exception(exc)
                 )
-                # 记下位次，稍后补一条说明条——**不能**只塞进顶层的
-                # ``note``：额度卡的前端只渲染 ``items[].note`` 和
-                # ``query_failed`` 说明条，顶层 ``q.note`` 没有任何渲染分支，
-                # 写进去等于丢进黑洞（自查时发现的）。
                 failed.append((acct.index if acct is not None else 0, name))
                 continue
             quota = quota_mod.to_quota_items(balance)
             for item in quota.get("items") or []:
-                if multi:
-                    item = dict(item)
-                    # 用 ``Inkstone #N · 账号名`` 而不是 ``账号名 · 标签``：
-                    # 通用额度卡的 ``_quota_account_count`` 只认
-                    # ``^\S+ #(\d+) · `` 这个形状来决定「是不是多账号通道」
-                    # （要不要显示负载均衡开关），而 ``groupAccountsByPrefix``
-                    # 也按第一个 ``" · "`` 切分组。写成账号名在前就不匹配任何一处，
-                    # 多账号会被当成单账号渲染。
-                    # 窗口名不塞进 label——它已经由 ``window`` 渲染成 5h/7d 标签了。
-                    item["label"] = f"Inkstone #{acct.index + 1} · {name}"
+                item = dict(item)
+                index = acct.index if acct is not None else 0
+                item["label"] = f"Inkstone #{index + 1} · {name} · {item['label']}"
                 items.append(item)
 
         if not items and not failed:
             return None
 
-        # 失败账号补说明条：前端的「查询失败」配色分支读的正是
-        # ``query_failed`` + 字符串 ``remaining``（``it.query_failed === true``）。
-        # 不设 sum_items：双窗口是并存约束，相加没有意义（见 to_quota_items）。
         for index, name in failed:
-            prefix = f"Inkstone #{index + 1} · {name}" if multi or len(failed) > 1 else name
             items.append(
                 {
-                    "label": prefix,
+                    "label": f"Inkstone #{index + 1} · {name} · 额度查询",
                     "remaining": "额度查询失败（token 可能已过期，请到端砚客户端确认登录态）",
                     "query_failed": True,
                     "unit": "credit",

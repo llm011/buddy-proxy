@@ -198,4 +198,5 @@ const ACCT_LOADERS = {
   copilot: () => loadCopilotAccounts(),
   dumate: () => loadDumateAccounts(),
   kiro: () => loadKiroAccounts(),
+  inkstone: () => loadInkstoneAccounts(),
 };

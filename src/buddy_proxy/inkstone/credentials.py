@@ -60,7 +60,7 @@ import logging
 import os
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -365,6 +365,7 @@ class AccountSession:
     session: InkstoneSession
     path: Path
     index: int
+    priority: int = 0
 
     @property
     def account_key(self) -> str:
@@ -414,7 +415,7 @@ def import_desktop_sessions() -> list[AccountSession]:
 
 
 def load_sessions(include_env: bool = True) -> list[AccountSession]:
-    """合并 buddy 已保存的账号与客户端当前凭据，按 ssoUid 去重。"""
+    """按导入顺位返回账号；只有从未导入过的旧安装才直接读客户端。"""
     override = os.getenv("INKSTONE_CREDENTIAL_JSON", "").strip()
     if override:
         try:
@@ -422,28 +423,55 @@ def load_sessions(include_env: bool = True) -> list[AccountSession]:
         except AuthError:
             return []
 
-    candidates: list[AccountSession] = []
-    for entry in _STORE.list_entries(logger=log):
+    entries = _STORE.list_entries(logger=log)
+    if not entries and not _STORE.index_path().exists():
+        return [
+            AccountSession(session=a.session, path=a.path, index=i, priority=i)
+            for i, (a, _data) in enumerate(_read_desktop_sessions())
+        ]
+
+    out: list[AccountSession] = []
+    for entry in entries:
         path = _STORE.cred_path(str(entry["id"]))
         try:
             plain = json.dumps(_STORE.load_cred(str(entry["id"]))).encode("utf-8")
-            candidates.append(AccountSession(
-                session=_session_from_plain(plain, path), path=path, index=0,
-            ))
+            session = _session_from_plain(plain, path)
         except AuthError:
             continue
-    candidates.extend(account for account, _data in _read_desktop_sessions())
-
-    out: list[AccountSession] = []
-    seen: set[str] = set()
-    for account in candidates:
-        if account.account_key in seen:
-            continue
-        seen.add(account.account_key)
+        alias = str(entry.get("alias") or "").strip()
+        if alias:
+            session = replace(session, username=alias)
         out.append(AccountSession(
-            session=account.session, path=account.path, index=len(out),
+            session=session, path=path, index=len(out),
+            priority=int(entry.get("priority") or 0),
         ))
     return out
+
+
+def accounts_status() -> dict[str, Any]:
+    return {"enabled": True, "accounts": [
+        {"id": a.id, "index": a.index + 1, "label": a.session.display,
+         "name": a.session.display, "priority": a.priority}
+        for a in load_sessions()
+    ]}
+
+
+def import_accounts() -> list[AccountSession]:
+    import_desktop_sessions()
+    return load_sessions()
+
+
+def delete_account(account_id: str) -> bool:
+    return _STORE.delete(account_id)
+
+
+def reorder_accounts(ids: list[str]) -> list[dict[str, Any]]:
+    _STORE.reorder(ids)
+    return accounts_status()["accounts"]
+
+
+def rename_account(account_id: str, alias: str) -> None:
+    _STORE.rename(account_id, alias)
 
 
 def resolve_base_url() -> str:
