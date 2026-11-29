@@ -115,6 +115,9 @@ async function claimNow(pid, btn) {
       body: JSON.stringify({provider: pid})});
     if (!r.ok) {
       toast(`打卡失败: ${r.message || r.error || '未知原因'}`, true);
+    } else if (r.already) {
+      // 入口状态门（claim_now）的已签到早退：没领东西，别说「打卡成功」
+      toast(`✓ ${pid} ${r.message || '今日已签到'}`);
     } else if (Array.isArray(r.accounts) && r.accounts.length > 1) {
       // 多账号通道：逐账号报结果——「成功」两个字盖不住个别账号的失败。
       // 已签到被跳过的号不算失败，也不该混进「成功 +X」里（它们没领到东西）。
