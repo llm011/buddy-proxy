@@ -14,6 +14,13 @@ import urllib.error
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _offline_hub_version(monkeypatch):
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.setattr(fp, "_refresh_latest_if_stale", lambda: None)
+
+
 def _cred(**over):
     cred = {
         "access_token": "at",
@@ -402,7 +409,8 @@ def test_post_sends_real_bearer_token(monkeypatch):
     assert fake.headers, "没有请求被发出"
     for headers in fake.headers:
         assert headers.get("authorization") == "Bearer tok-real"
-        assert headers.get("x-client-name") == "antigravity"  # 指纹头仍在
+        assert headers.get("user-agent", "").startswith("antigravity/hub/")
+        assert headers.get("x-client-name") == "antigravity"  # 管理接口保留既有指纹头
 
 
 def test_setup_onboard_free_tier_lro(monkeypatch):

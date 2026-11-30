@@ -2,7 +2,20 @@
 
 from __future__ import annotations
 
+import pytest
 
+
+@pytest.fixture(autouse=True)
+def _offline_fingerprint(monkeypatch):
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.setattr(fp, "_UA_VERSION", None)
+    monkeypatch.setattr(fp, "_LOCAL_UA_VERSION", "")
+    monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
+    monkeypatch.setattr(fp, "_LATEST_VERSION", fp.FALLBACK_UA_VERSION)
+    monkeypatch.setattr(fp, "_LATEST_CHECKED_AT", 0.0)
+    monkeypatch.setattr(fp, "_refresh_running", False)
+    monkeypatch.setattr(fp, "_schedule_refresh", lambda: None)
 
 # ---------------------------------------------------------------------------
 # envelope：chat → antigravity 包装体
@@ -28,10 +41,44 @@ def test_envelope_shape():
     assert payload["model"] == "gemini-3.8-flash"  # 裸名，无 models/ 前缀
     assert payload["userAgent"] == "antigravity"
     assert payload["requestType"] == "agent"
-    assert payload["requestId"].startswith("agent-")
+    assert payload["requestId"].startswith("agent/")
     req = payload["request"]
-    assert "session_id" not in req  # 参考实现不发 session_id
-    assert req["contents"][0]["parts"][0]["text"] == "hi"
+    assert req["sessionId"].isdigit()
+    assert req["contents"][0]["parts"][1]["text"] == "hi"
+    labels = req["labels"]
+    assert labels["cascade_id"] == labels["root_cascade_id"]
+    assert labels["last_step_index"] == "0"
+    assert labels["used_non_gemini_model"] == "false"
+
+
+def test_agent_session_is_stable_and_account_scoped():
+    from buddy_proxy.antigravity.convert import chat_to_antigravity_request
+
+    first = chat_to_antigravity_request(
+        _chat_body(), project_id="p1", model="gemini-4-hydrogen-high", account_id="a@x"
+    )
+    second = chat_to_antigravity_request(
+        _chat_body(), project_id="p1", model="gemini-4-hydrogen-high", account_id="a@x"
+    )
+    other = chat_to_antigravity_request(
+        _chat_body(), project_id="p1", model="gemini-4-hydrogen-high", account_id="b@x"
+    )
+    assert first["request"]["sessionId"] == second["request"]["sessionId"]
+    assert first["request"]["sessionId"] != other["request"]["sessionId"]
+    assert first["request"]["labels"]["cascade_id"] == second["request"]["labels"]["cascade_id"]
+    assert first["requestId"] != second["requestId"]
+
+    history = _chat_body(messages=[
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "user", "content": "again"},
+    ])
+    advanced = chat_to_antigravity_request(
+        history, project_id="p1", model="gemini-4-hydrogen-high", account_id="a@x"
+    )
+    assert advanced["request"]["sessionId"] == first["request"]["sessionId"]
+    assert advanced["request"]["labels"]["last_step_index"] == "1"
+    assert advanced["requestId"].endswith("/2")
 
 
 def test_system_instruction_identity_and_scrub():
@@ -40,11 +87,12 @@ def test_system_instruction_identity_and_scrub():
     payload = chat_to_antigravity_request(_chat_body(), project_id="p", model="m")
     parts = payload["request"]["systemInstruction"]["parts"]
     assert payload["request"]["systemInstruction"]["role"] == "user"
-    # 1) 身份断言 2) [ignore] 包裹副本 3) 用户 system（已被清洗）
-    assert parts[0]["text"] == _SYSTEM_IDENTITY
-    assert "[ignore]" in parts[1]["text"] and _SYSTEM_IDENTITY in parts[1]["text"]
-    assert "You are Claude Code" not in parts[2]["text"]
-    assert "the assistant" in parts[2]["text"]
+    # systemInstruction 只保留官方身份；调用方指令进入首条 user content。
+    assert len(parts) == 2
+    user_parts = payload["request"]["contents"][0]["parts"]
+    assert "<system-instructions>" in user_parts[0]["text"]
+    assert "You are Claude Code" not in user_parts[0]["text"]
+    assert "the assistant" in user_parts[0]["text"]
 
 
 def test_scrub_identity_rules_and_env(monkeypatch):
@@ -138,24 +186,50 @@ def test_scrub_identity_keeps_antigravity_identity_with_dsh_prefix():
     assert convert.scrub_identity(own) == own
 
 
-def test_chat_to_antigravity_request_neutralizes_claude_system():
-    """从 Claude Code 风格的 chat body 走完整 envelope，user system 必须是摘要。"""
+def test_chat_to_antigravity_request_preserves_agent_instructions_in_user_content():
+    """上游身份字段不含调用方模板，完整 agent 指令也不该被摘要掉。"""
     from buddy_proxy.antigravity.convert import chat_to_antigravity_request
-    from buddy_proxy.core.desensitize import _CLAUDE_HARNESS_SUMMARY
 
     body = {
         "model": "gemini-3.8-flash",
         "messages": [
             {"role": "system", "content":
                 "You are Claude Code, Anthropic's official CLI for Claude.\n\n"
-                "You are an interactive agent that helps users with software engineering tasks."},
+                "You are an interactive agent that helps users with software engineering tasks.\n"
+                "Always check the exit code before continuing."},
             {"role": "user", "content": "hi"},
         ],
     }
-    parts = chat_to_antigravity_request(body, project_id="p", model="m")[
-        "request"]["systemInstruction"]["parts"]
-    assert parts[2]["text"] == _CLAUDE_HARNESS_SUMMARY
-    assert "interactive agent" not in parts[2]["text"]
+    req = chat_to_antigravity_request(body, project_id="p", model="m")["request"]
+    assert len(req["systemInstruction"]["parts"]) == 2
+    injected = req["contents"][0]["parts"][0]["text"]
+    assert "You are Claude Code" not in injected
+    assert "You help users with software engineering tasks." in injected
+    assert "Always check the exit code before continuing." in injected
+    assert req["contents"][0]["parts"][1]["text"] == "hi"
+
+
+def test_system_moves_before_function_response_as_new_user_turn():
+    from buddy_proxy.antigravity.convert import chat_to_antigravity_request
+
+    body = {
+        "messages": [
+            {"role": "system", "content": "Keep all of these instructions."},
+            {"role": "assistant", "tool_calls": [{
+                "id": "call_1", "type": "function",
+                "function": {"name": "lookup", "arguments": "{}"},
+            }]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "ok"},
+        ]
+    }
+    req = chat_to_antigravity_request(body, project_id="p", model="m")["request"]
+    assert req["contents"][0]["role"] == "user"
+    assert "Keep all of these instructions." in req["contents"][0]["parts"][0]["text"]
+    assert any(
+        "functionResponse" in part
+        for content in req["contents"] for part in content.get("parts", [])
+    )
+    assert req["labels"]["last_step_index"] == "2"
 
 
 def test_effort_suffix():
@@ -209,20 +283,42 @@ def test_fingerprint_headers(monkeypatch):
     monkeypatch.setenv("ANTIGRAVITY_UA_VERSION", "2.18.1")
     monkeypatch.setenv("ANTIGRAVITY_CLIENT_VERSION", "1.110.0")
     monkeypatch.setattr(fp, "_UA_VERSION", None)
+    monkeypatch.setattr(fp, "_LOCAL_UA_VERSION", "")
     monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
 
     h = fp.auth_headers("tok", "gemini-3.8-flash", stream=True)
     assert h["Authorization"] == "Bearer tok"
     assert h["User-Agent"].startswith("antigravity/hub/2.18.1 (aidev_client; ")
-    assert h["User-Agent"].endswith(" gemini-3.8-flash")
-    assert h["X-Client-Name"] == "antigravity"
-    assert h["X-Client-Version"] == "1.110.0"
-    assert "gl-node/" in h["x-goog-api-client"]
-    assert h["Accept"] == "text/event-stream"  # 流式才有
+    assert " gemini-3.8-flash" not in h["User-Agent"]
+    assert set(h) == {"Authorization", "Content-Type", "User-Agent"}
 
     h2 = fp.auth_headers("tok", stream=False)
-    assert "Accept" not in h2
-    assert h2["User-Agent"] == fp.user_agent("")  # 无 model 不带尾巴
+    assert h2 == h
+
+
+def test_fingerprint_background_refresh_uses_latest_without_unknown_cl(monkeypatch):
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
+    monkeypatch.setattr(fp, "_product_json_paths", lambda: [])
+    monkeypatch.setattr(fp, "_LATEST_VERSION", "2.36.0")
+    assert fp.user_agent() == fp.user_agent()
+    assert "cl=" not in fp.user_agent()
+
+    monkeypatch.setattr(fp, "_LATEST_VERSION", "2.35.2")
+    monkeypatch.setattr(fp, "_UA_VERSION", None)
+    assert "cl=1029311855" in fp.user_agent()
+
+
+def test_fingerprint_stale_version_schedules_background_refresh(monkeypatch):
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    calls = []
+    monkeypatch.setattr(fp, "_schedule_refresh", lambda: calls.append(True))
+    monkeypatch.setattr(fp, "_LATEST_CHECKED_AT", 0.0)
+    monkeypatch.setattr(fp.time, "monotonic", lambda: fp._VERSION_TTL_S + 1)
+    assert fp.ua_version() == fp.FALLBACK_UA_VERSION
+    assert calls == [True]
 
 
 def test_fingerprint_fallback_without_product_json(monkeypatch):
@@ -232,6 +328,7 @@ def test_fingerprint_fallback_without_product_json(monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
     monkeypatch.setattr(fp, "_UA_VERSION", None)
+    monkeypatch.setattr(fp, "_LOCAL_UA_VERSION", "")
     monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
     monkeypatch.setattr(fp, "_product_json_paths", lambda: [])  # 模拟无安装
 
@@ -258,19 +355,18 @@ def test_fallback_ua_clears_upstream_version_gate(monkeypatch):
     monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
     monkeypatch.setattr(fp, "_UA_VERSION", None)
+    monkeypatch.setattr(fp, "_LOCAL_UA_VERSION", "")
     monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
     monkeypatch.setattr(fp, "_product_json_paths", lambda: [])
 
-    assert fp.FALLBACK_UA_VERSION == "2.32.1"
+    assert fp.FALLBACK_UA_VERSION == "2.36.0"
     assert fp._at_least(fp.FALLBACK_UA_VERSION, fp.MIN_UA_VERSION)
     assert fp.user_agent("gemini-3.8-flash-tiered").startswith(
-        "antigravity/hub/2.32.1 (aidev_client; os_type="
+        "antigravity/hub/2.36.0 (aidev_client; os_type="
     )
-    # 门槛只在 UA：X-Client-Version 保持参考实现的值不动。
-    assert fp.FALLBACK_CLIENT_VERSION == "1.110.0"
     h = fp.auth_headers("tok", stream=True)
-    assert h["X-Client-Version"] == "1.110.0"
-    assert h["User-Agent"].startswith("antigravity/hub/2.32.1 (aidev_client; ")
+    assert "X-Client-Version" not in h
+    assert h["User-Agent"].startswith("antigravity/hub/2.36.0 (aidev_client; ")
 
 
 def test_user_agent_shape_unlocks_gemini4_family():
@@ -287,8 +383,8 @@ def test_user_agent_shape_unlocks_gemini4_family():
     metadata = ua.split("(", 1)[1]
     assert metadata.startswith("aidev_client; os_type=")
     assert "; arch=" in metadata
-    # 尾巴可选，但不应影响形态判定。
-    assert fp.user_agent("gemini-4-argon-high").startswith(ua + " ")
+    # model 参数仅为兼容旧调用，不改变原生 UA。
+    assert fp.user_agent("gemini-4-argon-high") == ua
 
 
 def test_local_product_json_below_floor_falls_back(monkeypatch, tmp_path):
@@ -298,6 +394,7 @@ def test_local_product_json_below_floor_falls_back(monkeypatch, tmp_path):
     monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
     monkeypatch.setattr(fp, "_UA_VERSION", None)
+    monkeypatch.setattr(fp, "_LOCAL_UA_VERSION", "")
     monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
     product = tmp_path / "product.json"
     product.write_text('{"ideVersion": "2.10.0", "version": "1.90.0"}', encoding="utf-8")
@@ -315,6 +412,7 @@ def test_local_product_json_prerelease_suffix_kept(monkeypatch, tmp_path):
     monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
     monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
     monkeypatch.setattr(fp, "_UA_VERSION", None)
+    monkeypatch.setattr(fp, "_LOCAL_UA_VERSION", "")
     monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
     product = tmp_path / "product.json"
     product.write_text(

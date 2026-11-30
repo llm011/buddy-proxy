@@ -37,7 +37,7 @@ from ..core import net as core_net
 from ..core.metrics import ACCOUNT_META
 
 from ..gemini.convert import gemini_response_to_chat
-from . import failover
+from . import empty_health, failover
 from .convert import apply_effort_suffix, chat_to_antigravity_request
 from .rate_limit import AccountLease, AccountRateLimiter
 from .credentials import (
@@ -105,6 +105,8 @@ _GATE_BUFFER_MAX_LINES = 256
 #: 吃 402 → 双通道冷却 5 分钟，整段对话被打断。重发只针对「干净空流」，
 #: 读超时(timed_out)不重发（换号更快），避免把挂死账号再拖一遍 90s。
 _EMPTY_RETRY_MAX = 1
+#: 对齐 Hub 的 HTTP/1.1 长连接；不让 httpx 协商出另一套 ALPN/TLS 形态。
+_HTTP_CLIENT_OPTIONS = {"http1": True, "http2": False}
 
 def _load_models() -> list[dict[str, Any]]:
     """兼容旧导入路径；实际目录逻辑已拆到 ``model_catalog``。"""
@@ -557,6 +559,7 @@ class AntigravityProvider(BaseProvider):
         # failover 循环：按登录顺位尝试可用账号（429/403/凭据失效 → 冷却换号）
         # 带上模型：429 只冷却 (账号, 模型) 这一格，别的模型仍能用这批账号。
         accounts = failover.available_accounts(model=upstream_model)
+        accounts = empty_health.available_accounts(accounts, upstream_model)
         # 先做频控错峰，再应用用户选号策略：后续排序不能把粘性首选挤走。
         # 粘性账号暂忙时由 acquire 有界等待，不把本地排队误当账号失败。
         accounts = self._rate_limiter.pick_account_order(accounts)
@@ -567,6 +570,7 @@ class AntigravityProvider(BaseProvider):
             # 不补一句就会得到「冷却中：」后面一片空白的报错。
             reason = (failover.cooldown_report()
                       or failover.model_cooldown_report(upstream_model)
+                      or empty_health.cooldown_report(upstream_model)
                       or "无可用账号")
             raise HTTPException(
                 status_code=429,
@@ -621,7 +625,7 @@ class AntigravityProvider(BaseProvider):
                 continue
 
             upstream_body = chat_to_antigravity_request(
-                body, project_id=project_id, model=upstream_model
+                body, project_id=project_id, model=upstream_model, account_id=acct.id
             )
             try:
                 resp = await self._send_with_fallback(
@@ -768,7 +772,7 @@ class AntigravityProvider(BaseProvider):
             if gate.eof:
                 lease.release()
                 # 语义事件之前断流/空流（已重发过仍空）：没向客户端吐过字节，
-                # 换下一个账号。读超时额外短冷却；干净空内容不冷却。
+                # 换下一个账号。读超时走账号短冷却；干净空流计入独立连续健康状态。
                 if gate.timed_out:
                     last_status, last_detail = 504, "首事件前读超时"
                     failover.mark_cooldown(acct.id, reason="首事件前读超时")
@@ -792,10 +796,12 @@ class AntigravityProvider(BaseProvider):
                             "type": "content_filter",
                         }},
                     )
-                elif gate.empty:
+                elif gate.empty or not gate.evidence.get("exc"):
+                    consecutive = empty_health.record_empty(acct.id, upstream_model)
                     last_status = 502
                     last_detail = (f"空内容（finishReason={gate.message or 'n/a'}，"
-                                   f"已重发 {_EMPTY_RETRY_MAX} 次）")
+                                   f"已重发 {_EMPTY_RETRY_MAX} 次，"
+                                   f"连续 {consecutive} 次）")
                 await _drain_and_close(gate.resp, stream, gate.lines)
                 if gate.evidence:
                     # 空流的**结构性证据**：没有它，finishReason=n/a 这一个标签
@@ -805,11 +811,16 @@ class AntigravityProvider(BaseProvider):
                     # 纯 provider 单测里会直接抛 503，把「记录证据」变成新的失败点。
                     log.warning(
                         "antigravity_empty_stream: model=%s account=%s "
-                        "finish_reason=%s timed_out=%s evidence=%s",
+                        "finish_reason=%s timed_out=%s host=%s session_id=%s "
+                        "request_id=%s evidence=%s",
                         upstream_model, acct.id, gate.message or "n/a",
-                        gate.timed_out, gate.evidence,
+                        gate.timed_out, gate.resp.request.url.host,
+                        upstream_body["request"].get("sessionId", ""),
+                        upstream_body.get("requestId", ""), gate.evidence,
                     )
                 continue
+
+            empty_health.record_success(acct.id, upstream_model)
 
             # 积分估算的归属帧：observability._instrument 在请求开始时放进
             # ACCOUNT_META 的那个 dict（没有埋点时是 None，结算照样推进）。
@@ -879,7 +890,9 @@ class AntigravityProvider(BaseProvider):
         report = failover.cooldown_report()
         model_report = (failover.model_cooldown_report(upstream_model)
                         if last_status == 429 else "")
-        states = "；".join(part for part in (report, model_report) if part)
+        states = "；".join(part for part in (
+            report, model_report, empty_health.cooldown_report(upstream_model)
+        ) if part)
         tail = f"最后错误 HTTP {last_status or 'n/a'}{(': ' + last_detail) if last_detail else ''}"
         if last_status == 502 and last_detail.startswith("空内容"):
             # 所有账号都只给了空内容：不说「全部不可用」，直接点明上游空成功，
@@ -993,6 +1006,7 @@ class AntigravityProvider(BaseProvider):
                 _PROVIDER_ID,
                 timeout=_TIMEOUT,
                 limits=httpx.Limits(max_keepalive_connections=0),
+                **_HTTP_CLIENT_OPTIONS,
             )
         return self._retry_client
 
@@ -1028,7 +1042,8 @@ class AntigravityProvider(BaseProvider):
                              payload=payload if isinstance(payload, dict) else None)
             # 有 candidates 但只有 thinking/空 parts：假成功（空内容），换号
             return _Gate(resp=resp, eof=True, empty=True,
-                         message=_gate_finish_reason(_gate_candidates(payload)))
+                         message=_gate_finish_reason(_gate_candidates(payload)),
+                         evidence=_usage_evidence(payload))
 
         buffered: list[str] = []
         saw_candidates = False  # 见过 candidates 但没有真负载（纯 thinking/空 parts）
@@ -1037,6 +1052,7 @@ class AntigravityProvider(BaseProvider):
         # 是否根本不是 SSE）。
         ev: dict[str, Any] = {
             "data_lines": 0, "usage_seen": False,
+            "prompt_tokens": None, "candidates_tokens": None, "total_tokens": None,
             "block_reason": "", "non_sse": False, "exc": "",
         }
         # httpx 响应流一次性消费：迭代器只创建这一次，所有 return 都把它
@@ -1070,7 +1086,7 @@ class AntigravityProvider(BaseProvider):
                 if not isinstance(inner, dict):
                     continue
                 if isinstance(inner.get("usageMetadata"), dict):
-                    ev["usage_seen"] = True
+                    ev.update(_usage_evidence(payload))
                 # 内容拦截：上游给 promptFeedback.blockReason（或候选上的
                 # finishReason=SAFETY/RECITATION）时**根本没打算产出**。这是
                 # 确定性拒绝，重发和换号都无用，必须原样告诉客户端。
@@ -1158,7 +1174,9 @@ class AntigravityProvider(BaseProvider):
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = core_net.provider_async_client(_PROVIDER_ID, timeout=_TIMEOUT)
+            self._client = core_net.provider_async_client(
+                _PROVIDER_ID, timeout=_TIMEOUT, **_HTTP_CLIENT_OPTIONS
+            )
         return self._client
 
     def health(self) -> dict[str, Any]:
@@ -1616,6 +1634,20 @@ def _primary_token() -> str:
             status_code=401,
             detail={"error": {"message": str(exc), "type": "authentication_error"}},
         ) from exc
+
+
+def _usage_evidence(payload: Any) -> dict[str, Any]:
+    inner = payload.get("response") if isinstance(payload, dict) and isinstance(
+        payload.get("response"), dict
+    ) else payload
+    usage = inner.get("usageMetadata") if isinstance(inner, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    return {
+        "usage_seen": bool(usage),
+        "prompt_tokens": usage.get("promptTokenCount"),
+        "candidates_tokens": usage.get("candidatesTokenCount"),
+        "total_tokens": usage.get("totalTokenCount"),
+    }
 
 
 def _gate_candidates(payload: Any) -> list[dict[str, Any]]:

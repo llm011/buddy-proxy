@@ -19,11 +19,13 @@ import pytest
 
 @pytest.fixture(autouse=True)
 def _fresh_cooldowns():
-    from buddy_proxy.antigravity import failover
+    from buddy_proxy.antigravity import empty_health, failover
 
     failover._cooldowns.clear()
+    empty_health._states.clear()
     yield
     failover._cooldowns.clear()
+    empty_health._states.clear()
 
 
 def _gemini_ok(text: str = "pong") -> dict:
@@ -81,6 +83,7 @@ class _Upstream:
 
     def __init__(self):
         self.calls: list[str] = []  # 命中的 token 顺序
+        self.bodies: list[bytes] = []
         self.plan: dict[str, tuple] = {}  # token -> (status, payload, headers)
         self.sequences: dict[str, list] = {}  # token -> [tuple, ...]
         self._seq_idx: dict[str, int] = {}
@@ -96,6 +99,7 @@ class _Upstream:
     def __call__(self, request: httpx.Request) -> httpx.Response:
         tok = request.headers.get("authorization", "").removeprefix("Bearer ")
         self.calls.append(tok)
+        self.bodies.append(request.content)
         status, payload, headers = self._pick(tok)
         if isinstance(payload, Exception):
             raise payload  # 超时/网络错：client.send 或闸门迭代时抛出
@@ -489,9 +493,46 @@ def test_attempt_deadline_caps_chain(two_accounts, monkeypatch):
     assert up.calls == ["tok-u@x.com", "tok-u@x.com"], "预算用尽后不得再开第二个账号的尝试"
 
 
-# ---------------------------------------------------------------------------
-# 流式首事件闸门
-# ---------------------------------------------------------------------------
+def test_consecutive_clean_empty_demotes_only_same_account_model(two_accounts, monkeypatch):
+    """偶发空流不冷却；连续第二轮才把该账号的该模型短时降权。"""
+    from buddy_proxy.antigravity import empty_health, failover
+
+    provider, up = two_accounts
+    up.plan["tok-u@x.com"] = (200, b"", {})
+    up.plan["tok-v@y.com"] = (200, _SSE_OK, {})
+    _patch_token(monkeypatch)
+    model = _default_upstream_model()
+
+    assert _run(provider, stream=True).status_code == 200
+    assert empty_health._states[("u@x.com", model)].consecutive == 1
+    assert [a.id for a in empty_health.available_accounts(
+        failover.available_accounts(model=model), model
+    )] == ["u@x.com", "v@y.com"], "第一次偶发空流不能惩罚账号"
+
+    assert _run(provider, stream=True).status_code == 200
+    assert [a.id for a in empty_health.available_accounts(
+        failover.available_accounts(model=model), model
+    )] == ["v@y.com"]
+    assert [a.id for a in empty_health.available_accounts(
+        failover.available_accounts(model="other-model"), "other-model"
+    )] == ["u@x.com", "v@y.com"], "空流健康按模型隔离"
+    assert failover.cooldown_left("u@x.com") == (0.0, ""), "不能混用账号冷却/黑名单"
+
+    up.calls.clear()
+    assert _run(provider, stream=True).status_code == 200
+    assert up.calls == ["tok-v@y.com"], "降权期间不再反复触碰坏账号"
+
+
+def test_empty_health_success_resets_consecutive_count():
+    from buddy_proxy.antigravity import empty_health
+
+    empty_health.record_empty("a", "m")
+    empty_health.record_success("a", "m")
+    empty_health.record_empty("a", "m")
+    assert empty_health._states[("a", "m")].consecutive == 1
+    assert empty_health.cooldown_report("m") == ""
+
+
 
 def test_stream_gate_one_shot_body_not_double_consumed(two_accounts, monkeypatch):
     """闸门读过首事件后，剩余流必须还能继续读（#67 预存 bug）。
@@ -738,6 +779,7 @@ def test_empty_retry_uses_fresh_client(two_accounts, monkeypatch):
     assert used[0] is provider._client
     assert used[1] is provider._retry_client
     assert used[0] is not used[1]
+    assert up.bodies[0] == up.bodies[1], "同账号重试必须复用同一 requestId/envelope"
 
 
 def test_stream_gate_thinking_then_text_commits(two_accounts, monkeypatch):

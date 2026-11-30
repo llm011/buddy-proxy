@@ -6,17 +6,13 @@ API 家族，转换规则一致）；本模块只做 antigravity 特有的三件
 
 1. **envelope 不同**：``{project, model, request, userAgent, requestType,
    requestId}``——model 是裸名（不带 ``models/`` 前缀），无 ``user_prompt_id``。
-2. **systemInstruction 注入**：社区共识方案（CLIProxyAPI/gcli2api 同款）——
-   两个 part：身份断言 + ``[ignore]`` 包裹的同一份（让模型读到 Antigravity
-   身份过服务端风控，又指示它别自称 Antigravity，fix 参考实现 issue #76）；
-   用户自己的 system 追加在后面。
-3. **身份清洗**：用户 system 里「You are Claude/Codex/…」式断言会触发
-   cloudcode-pa 的 429 RESOURCE_EXHAUSTED（Adrian De Vera 逆向实测），替换
-   成中性表述。Claude Code 的 agent 模板另有一条精确句式指纹，命中必须整段
-   换成短摘要（见 :func:`scrub_identity`）；dsh（DeepSeek Harness）的固定
-   身份声明同样整段替换（2026-11-15 实测：单独一句即 429，换成中性句即 200）。
-   ``ANTIGRAVITY_SCRUB_IDENTITY``
-   （``term=>replacement,…``）可加规则。
+2. **会话关联**：按账号与首条 user 文本派生稳定 ``sessionId``，并把
+   cascade/trajectory/requestId/step 串成原生 agent 会话。
+3. **system 隔离**：``systemInstruction`` 只保留官方 Antigravity 身份断言；
+   调用方自己的 system 完整移到首条 user content，避免上游把常见 agent 模板
+   误判成配额错误，同时不再把工具约定压成摘要。
+4. **身份清洗**：只对迁到 user content 的文本做轻量身份句替换，保留其余
+   指令。兼容入口 ``scrub_identity`` 仍保留旧的整段摘要行为。
 
 响应方向（Gemini → OpenAI / SSE 解析）与 gemini 完全同构，直接复用。
 """
@@ -25,7 +21,6 @@ from __future__ import annotations
 
 import os
 import re
-import uuid
 from typing import Any
 
 from ..core.desensitize import (
@@ -36,6 +31,7 @@ from ..core.desensitize import (
 )
 from ..gemini.convert import gemini_response_to_chat, iter_gemini_sse_payloads  # noqa: F401 - re-export 供 provider 用
 from ..gemini.convert import chat_to_gemini_request
+from .session import apply_agent_envelope
 
 #: 服务端风控要求请求自称 Antigravity；[ignore] 段让模型别真信（issue #76）。
 _SYSTEM_IDENTITY = (
@@ -143,36 +139,76 @@ def apply_effort_suffix(entry: dict[str, Any], reasoning_effort: Any) -> str:
     return f"{base}-{effort}"
 
 
+def scrub_identity_for_content(text: str) -> str:
+    """迁移到 user content 后只替换身份句，保留完整工具与协作约定。"""
+    for marker in _CLAUDE_HARNESS_MARKERS:
+        text = re.sub(re.escape(marker), "You help users with software engineering tasks.",
+                      text, flags=re.IGNORECASE)
+    text = re.sub(
+        re.escape(_DEEPSEEK_HARNESS_MARKER),
+        "You are the assistant.", text, flags=re.IGNORECASE,
+    )
+    for term, repl in _scrub_rules():
+        text = re.sub(re.escape(term), repl, text, flags=re.IGNORECASE)
+    return text
+
+
+def _move_system_to_first_user(request: dict[str, Any]) -> None:
+    user_si = request.pop("systemInstruction", None)
+    texts = [
+        str(part["text"]) for part in user_si.get("parts") or []
+        if isinstance(part, dict) and part.get("text")
+    ] if isinstance(user_si, dict) else []
+    if not texts:
+        return
+    wrapped = "<system-instructions>\n" + scrub_identity_for_content(
+        "\n\n".join(texts)
+    ) + "\n</system-instructions>"
+    contents = request.setdefault("contents", [])
+    for content in contents:
+        if content.get("role") != "user":
+            continue
+        parts = content.setdefault("parts", [])
+        if any(
+            isinstance(part, dict)
+            and ("functionResponse" in part or "function_response" in part)
+            for part in parts
+        ):
+            break
+        content["parts"] = [{"text": wrapped}, *parts]
+        return
+    contents.insert(0, {"role": "user", "parts": [{"text": wrapped}]})
+
+
 def chat_to_antigravity_request(
     body: dict[str, Any],
     *,
     project_id: str,
     model: str,
+    account_id: str = "",
 ) -> dict[str, Any]:
     """OpenAI chat 请求 → antigravity envelope（流式/非流式同体，SSE 由 URL 决定）。"""
     inner = chat_to_gemini_request(
         body, project_id=project_id, model=model, stream=bool(body.get("stream"))
     )
     request = inner["request"]
-    request.pop("session_id", None)  # 参考实现不发 session_id
-
-    system_parts: list[dict[str, Any]] = [
-        {"text": _SYSTEM_IDENTITY},
-        {"text": _IGNORE_WRAP.format(text=_SYSTEM_IDENTITY)},
-    ]
-    user_si = request.get("systemInstruction")
-    if isinstance(user_si, dict):
-        for part in user_si.get("parts") or []:
-            if isinstance(part, dict) and part.get("text"):
-                system_parts.append({"text": scrub_identity(str(part["text"]))})
-    # 参考实现形态：systemInstruction 带 role: "user"，置于顶层 request
-    request["systemInstruction"] = {"role": "user", "parts": system_parts}
-
-    return {
+    request.pop("session_id", None)
+    _move_system_to_first_user(request)
+    request["systemInstruction"] = {
+        "role": "user",
+        "parts": [
+            {"text": _SYSTEM_IDENTITY},
+            {"text": _IGNORE_WRAP.format(text=_SYSTEM_IDENTITY)},
+        ],
+    }
+    envelope = {
         "project": project_id,
         "model": model,
         "request": request,
         "userAgent": "antigravity",
         "requestType": "agent",
-        "requestId": f"agent-{uuid.uuid4()}",
     }
+    apply_agent_envelope(
+        envelope, account_id=account_id or project_id, model=model
+    )
+    return envelope
