@@ -1200,6 +1200,28 @@ def test_model_order_options_lists_selectable_targets(env):
     assert fake.get("label") == "Fake Model"
 
 
+def test_model_order_options_excludes_disabled_providers(env):
+    """添加候选时不再列出停用通道；重新启用后恢复。"""
+    env.state.disabled_providers = {"fakeprov"}
+    groups = env.client.get("/ui/api/model-order/options").json()["groups"]
+    assert "fakeprov" not in {g["provider"] for g in groups}
+    env.state.disabled_providers = set()
+    groups = env.client.get("/ui/api/model-order/options").json()["groups"]
+    assert "fakeprov" in {g["provider"] for g in groups}
+
+
+def test_model_order_setter_rejects_disabled_provider(env):
+    """只过滤 UI 不够：手工调保存接口也不能把停用通道加回去。"""
+    env.state.disabled_providers = {"fakeprov"}
+    r = env.client.post("/ui/api/model-order", json={
+        "model": "fake-model",
+        "targets": [{"provider": "fakeprov", "model": "fake-model"}],
+    })
+    assert r.status_code == 400
+    assert "已停用" in json.dumps(r.json(), ensure_ascii=False)
+    assert "fake-model" not in env.state.model_order
+
+
 def test_model_order_options_targets_are_accepted_by_setter(env):
     """闭环：选择器给出的 target 拆开后喂给 POST /ui/api/model-order 必须被接受。
 

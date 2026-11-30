@@ -4,13 +4,19 @@ let ORDER_OPTIONS = null;     // /ui/api/model-order/options 的缓存：{provid
 let ORDER_PROVIDER_LIST = []; // 可选通道 id 列表
 let ORDER_DRAG_FROM = null;   // 拖拽中的行下标
 
+// 停用/启用通道后丢弃旧下拉缓存；下一轮渲染会重新拉已过滤的 options。
+function invalidateOrderProviderOptions() {
+  ORDER_OPTIONS = null;
+  ORDER_PROVIDER_LIST = [];
+}
+
 // 规范化比较：大小写/空白不敏感，避免「Glm-5.3」被判成不存在的模型
 function orderKey(provider, model) {
   return `${(provider || '').toLowerCase()}/${(model || '').trim().toLowerCase()}`;
 }
 
-async function loadOrderOptions() {
-  if (ORDER_OPTIONS) return ORDER_OPTIONS;
+async function loadOrderOptions(force = false) {
+  if (ORDER_OPTIONS && !force) return ORDER_OPTIONS;
   const r = await api('/ui/api/model-order/options');
   const map = {};
   (r.groups || []).forEach(g => { map[g.provider] = g.models || []; });
