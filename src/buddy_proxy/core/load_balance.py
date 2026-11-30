@@ -276,11 +276,11 @@ def reorder(state: Any, provider_id: str, accounts: Sequence[Any],
     入口先剔除被用户手动禁用的账号（``state.disabled_accounts``，政策开关，
     与均衡/轮转无关，始终生效）。剩余账号再按两条可选策略排序（开关互斥；
     同时出现时会话轮转优先）：
-    1. **会话轮转**（``state.session_rotation``）：仅当请求带有显式会话标识
-       （``session_key`` / ContextVar ``SESSION_KEY``）时生效——新会话按可用账号
+    1. **会话轮转**（``state.session_rotation``）：使用请求显式会话标识；Kimi
+       Code / DSH 这类不发 ID 的客户端由入口生成匿名内容指纹。新会话按可用账号
        顺位轮转分配，同一会话在有效期内粘在同一个账号上。因为同一会话不中途
-       换号，缓存按账号隔离的模型也照常参与轮转；未检测到会话标识时保持原顺位
-       不变。
+       换号，缓存按账号隔离的模型也照常参与轮转；既无显式 ID 又无法生成指纹时
+       保持原顺位不变。
     2. **负载均衡**（``state.load_balance``）：按剩余额度加权随机抽样。命中
        「缓存按账号隔离」名单的模型仍保持原顺位，避免每次请求白丢缓存。
 
@@ -527,16 +527,47 @@ def _extract_metadata_session(metadata: Any) -> str:
     return ""
 
 
+def _inferred_session_key(headers: Mapping[str, str] | None, body: Any) -> str:
+    """无显式 ID 时，用「客户端 + 第一条 user 消息」生成匿名会话指纹。
+
+    Kimi Code 与 DSH 都不发会话头，导致已开启的轮转恒不生效。第一条 user
+    消息在后续追加历史时保持不变，足够让同会话粘住、不同任务轮转。只保存
+    摘要，原文不进日志/绑定表；同客户端以完全相同开场新建的会话无法区分，
+    这是没有客户端会话 ID 时的已知边界。
+    """
+    if not isinstance(body, dict) or not headers:
+        return ""
+    lowered = {str(k).lower(): v for k, v in headers.items() if isinstance(v, str)}
+    # 去掉版本号：客户端升级不应把正在进行的会话突然换到另一个账号。
+    client = lowered.get("user-agent", "").split("/", 1)[0].strip().lower()
+    messages = body.get("messages")
+    if not isinstance(messages, list) and isinstance(body.get("input"), list):
+        messages = body["input"]
+    if not client or not isinstance(messages, list):
+        return ""
+    first_user = next((m for m in messages
+                       if isinstance(m, dict) and m.get("role") == "user"), None)
+    if first_user is None or "content" not in first_user:
+        return ""
+    try:
+        raw = json.dumps([client, first_user["content"]], ensure_ascii=False,
+                         sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError):
+        return ""
+    digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:32]
+    return f"sha256:{digest}"
+
+
 def extract_session_key(
     headers: Mapping[str, str] | None,
     body: Any = None,
 ) -> str:
-    """从请求头与请求体里提取显式会话标识；未检测到返回空串。
+    """提取会话标识：显式 ID 优先，缺失时为聊天客户端生成匿名指纹。
 
-    只认第一级显式标识（请求头 ``x-session-id`` / ``session-id`` 等、请求体
-    ``prompt_cache_key`` / ``session_id`` / ``conversation_id`` / ``metadata.user_id``
-    中的 session 段）。不做对话内容指纹猜测，确保未带会话标识的客户端行为与历史
-    完全一致。
+    显式标识包括请求头 ``x-session-id`` / ``session-id`` 等、请求体
+    ``prompt_cache_key`` / ``session_id`` / ``conversation_id`` /
+    ``metadata.user_id`` 中的 session 段。没有这些字段时，Kimi Code、DSH 等
+    客户端按「User-Agent 产品名 + 第一条 user 消息」获得稳定的哈希指纹。
     """
     if headers:
         lowered = {str(k).lower(): v for k, v in headers.items() if isinstance(v, str)}
@@ -552,7 +583,7 @@ def extract_session_key(
         sid = _extract_metadata_session(body.get("metadata"))
         if sid:
             return sid
-    return ""
+    return _inferred_session_key(headers, body)
 
 
 def current_session_key() -> str:

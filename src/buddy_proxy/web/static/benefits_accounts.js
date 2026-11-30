@@ -289,8 +289,8 @@ function providerLoadBalanceToggle(pid, multi, showLoadBalance = true) {
       + (skipped.length ? `；${skipped.length} 个缓存按账号隔离的模型保持原顺位` : '')
     : '开启后按剩余积分加权轮转。缓存按账号隔离的模型会自动跳过，避免白丢缓存';
   const srHint = srOn
-    ? '已开启：检测到显式会话标识（x-session-id 等）时按会话在账号间轮转，同一会话粘在同一账号（含缓存隔离模型）；未带会话标识的请求保持原顺位'
-    : '开启后对带显式会话标识（x-session-id 等）的请求按会话轮转账号，同一会话固定走同一账号以保缓存；未带会话标识保持原顺位（与负载均衡互斥）';
+    ? '已开启：新会话按账号顺位轮转，同一会话粘在同一账号（含缓存隔离模型）；显式会话 ID 优先，未带时按客户端与首轮消息生成匿名指纹'
+    : '开启后按会话轮转账号，同一会话固定走同一账号以保缓存；显式会话 ID 优先，Kimi Code / DSH 等未带 ID 的客户端会使用匿名会话指纹（与负载均衡互斥）';
   const lbToggle = showLoadBalance ? `<label class="lb-toggle" title="${esc(lbHint)}">` +
     `<input type="checkbox" ${lbOn ? 'checked' : ''} ` +
     `onchange="setProviderLoadBalance('${pid}', this.checked, this)">` +

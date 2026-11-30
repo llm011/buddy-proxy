@@ -1,7 +1,7 @@
 """会话轮转核心与入口路由测试（core/load_balance.py + web/routes.py）。
 
 覆盖：
-1. 第一级显式会话标识提取（请求头、prompt_cache_key、metadata.user_id），以及无标识时返回空串；
+1. 显式会话标识提取（请求头、prompt_cache_key、metadata.user_id），以及无 ID 客户端的匿名会话指纹；
 2. 严格轮转 + 会话粘性：会话 1→账号 1、会话 2→账号 2、同会话粘在同一账号；
 3. 缓存隔离模型（如 deepseek-v4.1-flash）在会话轮转下照常参与；
 4. 绑定账号进入冷却/不可用后自动切到下一个可用账号并刷新绑定；
@@ -71,8 +71,39 @@ def test_extract_session_key_claude_metadata():
 
 
 def test_extract_session_key_absent_returns_empty():
+    # 没有 User-Agent / 没有消息时不猜会话，非聊天请求保持原行为。
     assert lb.extract_session_key({}, {"model": "glm-5.3", "messages": [{"role": "user", "content": "hi"}]}) == ""
     assert lb.extract_session_key(None, None) == ""
+
+
+def test_extract_session_key_infers_stable_client_conversation():
+    headers = {"User-Agent": "kimi-code-cli/2.8.1"}
+    first = {"model": "sn-kimi-k3-1-pro", "messages": [
+        {"role": "system", "content": "agent"},
+        {"role": "user", "content": "修复登录页"},
+    ]}
+    followup = {"model": "sn-kimi-k3-1-pro", "messages": [
+        *first["messages"],
+        {"role": "assistant", "content": "先看代码"},
+        {"role": "user", "content": "继续"},
+    ]}
+    key = lb.extract_session_key(headers, first)
+
+    assert key.startswith("sha256:")
+    assert "修复登录页" not in key
+    assert lb.extract_session_key(headers, followup) == key
+    # 版本升级不换会话；不同任务、不同客户端必须是不同会话。
+    assert lb.extract_session_key({"User-Agent": "kimi-code-cli/9.0"}, first) == key
+    assert lb.extract_session_key({"User-Agent": "deepseek-harness/0.2.2"}, first) != key
+    other = {"messages": [{"role": "user", "content": "另一个任务"}]}
+    assert lb.extract_session_key(headers, other) != key
+
+
+def test_explicit_session_id_beats_inferred_fingerprint():
+    headers = {"User-Agent": "deepseek-harness/0.2.2", "X-Session-ID": "real-id"}
+    body = {"messages": [{"role": "user", "content": "hi"}]}
+
+    assert lb.extract_session_key(headers, body) == "real-id"
 
 
 def test_extract_session_key_long_id_is_hashed():
@@ -272,7 +303,8 @@ def test_routes_propagate_and_reset_session_key():
         )
         assert r4.status_code == 200
 
-    assert seen == ["ethan-sess-1", "cc-sess-2", "resp-sess-3", ""]
+    assert seen[:3] == ["ethan-sess-1", "cc-sess-2", "resp-sess-3"]
+    assert seen[3].startswith("sha256:")
 
 
 def test_routes_log_session_id_in_client_request_summary():
@@ -318,4 +350,5 @@ def test_routes_log_session_id_in_client_request_summary():
 
     assert log_mock.call_count == 4
     logged = [c.kwargs.get("session_id") for c in log_mock.call_args_list]
-    assert logged == ["log-sess-1", "log-sess-2", "log-sess-3", None]
+    assert logged[:3] == ["log-sess-1", "log-sess-2", "log-sess-3"]
+    assert logged[3].startswith("sha256:")
