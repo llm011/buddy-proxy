@@ -1,54 +1,49 @@
-"""请求指纹：对齐 Antigravity 客户端的请求头形态。
-
-antigravity-cli（agy，Go）不开源，指纹以社区验证过的 antigravity-claude-proxy /
-CLIProxyAPI / gcli2api 的形态为基准（JSON REST 已被服务端大量用户验证接受），
-版本号取值策略同参考实现：
-
-1. 环境变量覆盖；
-2. 本机安装的 Antigravity.app 的 product.json（``ideVersion`` 进 User-Agent、
-   ``version`` 进 X-Client-Version）；
-3. 写死 fallback（UA 2.32.1 / X-Client-Version 1.110.0）。
-
-User-Agent **形态**是 Gemini 4 族的准入开关，不只是版本门槛：2026-11-15 实测
-只有 ``antigravity/hub/<版本> (<元数据>)``（带字面 ``hub/`` 路径段 + 圆括号元数据
-``aidev_client; os_type=darwin; arch=arm64``）能路由 ``gemini-4-*``；
-``antigravity/<版本> <os>/<arch> <model>`` 旧形态对该族恒 404（其余模型正常）。
-且 UA 版本 ≥ 2.23.0（CLIProxyAPI 注释同款，云码端低于该版本拒绝新模型），
-故本地 product.json 版本低于门槛时仍抬到 fallback，避免装老客户端反而锁死新模型。
-
-与 gemini 通道的关键差异：antigravity 多 ``X-Client-Name`` / ``X-Client-Version``
-头，且 ``x-goog-api-client`` 模拟 Node 客户端环境（gl-node + fire + grpc）。
-"""
+"""对齐 Antigravity Hub 的请求头；版本后台刷新，不阻塞模型请求。"""
 
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
+import re
+import threading
+import time
+import urllib.request
 from pathlib import Path
 
-#: product.json 读不到时的兜底。
-#: UA 版本是上游的**版本门槛**，不是装饰：2026-11-15 实测 antigravity/2.0.3
-#: 及 2.5.0 请求 streamGenerateContent 恒返回单事件固定文案
-#: 「This version of Antigravity is no longer supported.」（无 usageMetadata、
-#: 无 finishReason，是网关短路，压根没进模型）；2.9.0 起才返回真回复。
-#: 且 Gemini 4 族要求 ≥ 2.23.0（见模块 docstring），故取本机官方客户端实测
-#: 最新版 2.32.1。只认 UA，不认 X-Client-Version——把后者从 1.110.0 单独提到
-#: 2.0.0 仍得到提示文本（同一轮交叉实测），所以那个值保持不动。
-FALLBACK_UA_VERSION = "2.32.1"
+log = logging.getLogger(__name__)
+
+FALLBACK_UA_VERSION = "2.36.0"
 FALLBACK_CLIENT_VERSION = "1.110.0"
-
-#: Gemini 4 族可用所需的最低 UA 版本（云码端低于该版本拒绝新模型）。
 MIN_UA_VERSION = "2.23.0"
-
-#: hub UA 的元数据段，必须带圆括号、``aidev_client`` 打头；形态错了新模型就 404。
 HUB_METADATA_PREFIX = "aidev_client"
-
-#: 模拟 Google Node.js 客户端环境的 x-goog-api-client（参考实现写死值）。
-GOOG_API_CLIENT = "gl-node/18.18.2 fire/0.8.6 grpc/1.10.x"
+MANIFEST_URL = (
+    "https://antigravity-hub-auto-updater-974169037036.us-central1.run.app/"
+    "manifest/latest-arm64-mac.yml"
+)
+_VERSION_TTL_S = 6 * 3600.0
+_VERSION_RETRY_S = 3600.0
+_CHANGE_LISTS = {
+    "2.23.0": "998057262",
+    "2.24.0": "1000335682",
+    "2.29.0": "1013060670",
+    "2.32.1": "1021296516",
+    "2.32.2": "1022991777",
+    "2.33.0": "1023160026",
+    "2.34.0": "1026637980",
+    "2.35.0": "1028447422",
+    "2.35.1": "1029194470",
+    "2.35.2": "1029311855",
+}
 
 _UA_VERSION: str | None = None
+_LOCAL_UA_VERSION = ""
 _CLIENT_VERSION: str | None = None
+_LATEST_VERSION = FALLBACK_UA_VERSION
+_LATEST_CHECKED_AT = 0.0
+_refresh_lock = threading.Lock()
+_refresh_running = False
 
 
 def _product_json_paths() -> list[Path]:
@@ -58,8 +53,6 @@ def _product_json_paths() -> list[Path]:
 
 
 def _version_tuple(text: str) -> tuple[int, ...] | None:
-    # 截掉 ``2.32.1-beta`` / ``2.32.1+build`` 这类预发布/构建后缀，只比数字段；
-    # 否则带后缀的本机真实版本会被判成不可解析，无谓地掉回 fallback。
     core = text.strip().split("-", 1)[0].split("+", 1)[0]
     try:
         return tuple(int(part) for part in core.split("."))
@@ -68,7 +61,6 @@ def _version_tuple(text: str) -> tuple[int, ...] | None:
 
 
 def _at_least(version: str, floor: str) -> bool:
-    """版本串比较；任一方无法解析时返回 False（按不达标处理）。"""
     got, need = _version_tuple(version), _version_tuple(floor)
     if got is None or need is None:
         return False
@@ -76,13 +68,59 @@ def _at_least(version: str, floor: str) -> bool:
     return got + (0,) * (width - len(got)) >= need + (0,) * (width - len(need))
 
 
-def _detect_versions() -> tuple[str, str]:
-    """(UA 版本, X-Client-Version)：env > 本机 product.json > fallback。
+def _fetch_latest_version() -> str:
+    from ..core import net as core_net
 
-    UA 版本低于 ``MIN_UA_VERSION`` 时抬到 fallback：本机装了老客户端不代表
-    该用老 UA——形态/版本不达标会直接丢掉 Gemini 4 族（见模块 docstring）。
-    env 显式覆盖不做抬升，留给排障时压测旧版本。
-    """
+    req = urllib.request.Request(
+        MANIFEST_URL,
+        headers={"User-Agent": "electron-builder", "Cache-Control": "no-cache"},
+    )
+    with core_net.provider_urlopen("antigravity", req, timeout=10) as resp:
+        raw = resp.read(4096).decode("utf-8")
+    match = re.search(r"^version:\s*['\"]?([0-9]+\.[0-9]+\.[0-9]+)", raw, re.MULTILINE)
+    if not match:
+        raise ValueError("Antigravity manifest 缺少合法 version")
+    return match.group(1)
+
+
+def _refresh_latest_version() -> None:
+    global _LATEST_VERSION, _LATEST_CHECKED_AT, _refresh_running
+    try:
+        latest = _fetch_latest_version()
+        if not _at_least(latest, MIN_UA_VERSION):
+            raise ValueError(f"Antigravity manifest 版本过低: {latest}")
+        with _refresh_lock:
+            _LATEST_VERSION = latest
+            _LATEST_CHECKED_AT = time.monotonic()
+        log.info("antigravity Hub 最新版本: %s", latest)
+    except Exception as exc:  # noqa: BLE001 - 版本刷新失败不能影响转发
+        with _refresh_lock:
+            _LATEST_CHECKED_AT = time.monotonic() - _VERSION_TTL_S + _VERSION_RETRY_S
+        log.debug("antigravity Hub 版本刷新失败，沿用缓存: %s", exc)
+    finally:
+        with _refresh_lock:
+            _refresh_running = False
+
+
+def _schedule_refresh() -> None:
+    global _refresh_running
+    with _refresh_lock:
+        if _refresh_running:
+            return
+        _refresh_running = True
+    threading.Thread(
+        target=_refresh_latest_version, name="antigravity-version", daemon=True
+    ).start()
+
+
+def _refresh_latest_if_stale() -> None:
+    if os.environ.get("ANTIGRAVITY_UA_VERSION", "").strip():
+        return
+    if time.monotonic() - _LATEST_CHECKED_AT >= _VERSION_TTL_S:
+        _schedule_refresh()
+
+
+def _detect_versions() -> tuple[str, str]:
     ua = os.environ.get("ANTIGRAVITY_UA_VERSION", "").strip()
     client = os.environ.get("ANTIGRAVITY_CLIENT_VERSION", "").strip()
     if not (ua and client):
@@ -100,14 +138,22 @@ def _detect_versions() -> tuple[str, str]:
     if os.environ.get("ANTIGRAVITY_UA_VERSION", "").strip():
         detected_ua = ua or FALLBACK_UA_VERSION
     else:
-        detected_ua = ua if ua and _at_least(ua, MIN_UA_VERSION) else FALLBACK_UA_VERSION
+        detected_ua = ua if ua and _at_least(ua, MIN_UA_VERSION) else _LATEST_VERSION
     return detected_ua, client or FALLBACK_CLIENT_VERSION
 
 
 def ua_version() -> str:
-    global _UA_VERSION
+    global _LOCAL_UA_VERSION, _UA_VERSION
+    _refresh_latest_if_stale()
     if _UA_VERSION is None:
         _UA_VERSION = _detect_versions()[0]
+        if not os.environ.get("ANTIGRAVITY_UA_VERSION", "").strip():
+            _LOCAL_UA_VERSION = _UA_VERSION if _UA_VERSION != _LATEST_VERSION else ""
+    elif _LOCAL_UA_VERSION:
+        # 本机版本优先；只有未安装或本机过旧的动态模式才跟随 manifest。
+        _UA_VERSION = _LOCAL_UA_VERSION
+    elif not os.environ.get("ANTIGRAVITY_UA_VERSION", "").strip():
+        _UA_VERSION = _LATEST_VERSION
     return _UA_VERSION
 
 
@@ -119,38 +165,33 @@ def client_version() -> str:
 
 
 def user_agent(model: str = "") -> str:
-    """``antigravity/hub/<version> (aidev_client; os_type=<os>; arch=<arch>)[ <model>]``。
-
-    Gemini 4 族的准入取决于这个**形态**，不是版本号（见模块 docstring）。版本
-    取 ``<_detect_versions>`` 的结果（≥ MIN_UA_VERSION）。``model`` 保留为可选
-    尾巴：实测不影响路由，调用方按需附带，便于上游侧遥测对账。
-    """
-    plat = platform.system().lower()  # darwin / linux / windows
+    del model  # 原生 Hub 请求不把模型名拼进 UA。
+    plat = platform.system().lower()
     arch = {"amd64": "x64", "x86_64": "x64", "arm64": "arm64"}.get(
         platform.machine().lower(), platform.machine().lower()
     )
+    version = ua_version()
     metadata = f"{HUB_METADATA_PREFIX}; os_type={plat}; arch={arch}"
-    out = f"antigravity/hub/{ua_version()} ({metadata})"
-    model = (model or "").strip()
-    if model:
-        out += f" {model}"
-    return out
+    changelist = _CHANGE_LISTS.get(version)
+    if changelist:
+        metadata += f"; cl={changelist}"
+    return f"antigravity/hub/{version} ({metadata})"
 
 
 def auth_headers(access_token: str, model: str = "", stream: bool = False) -> dict[str, str]:
-    headers = {
+    del stream
+    return {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
         "User-Agent": user_agent(model),
-        "X-Client-Name": "antigravity",
-        "X-Client-Version": client_version(),
-        "x-goog-api-client": GOOG_API_CLIENT,
     }
-    if stream:
-        headers["Accept"] = "text/event-stream"
-    return headers
 
 
 def metadata_headers() -> dict[str, str]:
-    """loadCodeAssist / onboardUser 等管理接口请求头（与对话请求同款）。"""
-    return auth_headers(access_token="")
+    headers = auth_headers(access_token="")
+    headers.update({
+        "X-Client-Name": "antigravity",
+        "X-Client-Version": client_version(),
+        "x-goog-api-client": "gl-node/18.18.2 fire/0.8.6 grpc/1.10.x",
+    })
+    return headers

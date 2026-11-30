@@ -357,8 +357,8 @@ def test_refreshed_model_routes_and_drives_quota_mapping(monkeypatch):
 
     captured: dict[str, str] = {}
 
-    def fake_convert(body, *, project_id, model):
-        captured.update(project_id=project_id, model=model)
+    def fake_convert(body, *, project_id, model, account_id=""):
+        captured.update(project_id=project_id, model=model, account_id=account_id)
         return {}
 
     async def fake_client():
@@ -383,4 +383,4 @@ def test_refreshed_model_routes_and_drives_quota_mapping(monkeypatch):
         "openai",
     ))
     assert response.status_code == 200
-    assert captured == {"project_id": "p1", "model": "gemini-4-pro-high"}
+    assert captured == {"project_id": "p1", "model": "gemini-4-pro-high", "account_id": "a1"}

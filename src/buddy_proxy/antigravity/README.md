@@ -16,7 +16,9 @@ Claude Sonnet/Opus 和 GPT-OSS。
 | 文件 | 职责 |
 |---|---|
 | `models.json` | 模型表（id/描述/配额组）。**加删模型改这里，不改代码** |
-| `fingerprint.py` | UA / X-Client-* / x-goog-api-client 请求头指纹（版本自动探测） |
+| `fingerprint.py` | 原生 Hub UA；每 6 小时后台读官方 manifest，不阻塞请求 |
+| `session.py` | 稳定 sessionId、cascade/trajectory/requestId 与 step 关联（按账号隔离） |
+| `empty_health.py` | 连续空流的账号/模型短时降权（独立于额度与黑名单） |
 | `credentials.py` | OAuth 凭证存取与刷新（多账号：`~/.buddy-proxy/antigravity/` 目录） |
 | `setup.py` | loadCodeAssist / onboardUser onboarding（项目 ID 获取；daily→prod 端点 fallback） |
 | `login.py` | `buddy login antigravity`（PKCE + 本地回调；含 agy 登录态采用） |
@@ -77,7 +79,7 @@ copy 迁移为账号 #1（旧文件保留作备份，迁移失败只告警不影
   `cooldown_report()` 逐账号画像（谁在冷却剩多久/疑似拉黑）。
 - **超时分级**（2026-10-03 实测驱动）：流式 read 90s（相邻两次读上限——
   首事件前卡死在闸门抛 TimeoutException、`_Gate.timed_out` 短冷却换号；流中
-  （首事件前的空内容不冷却，见下面「流式防重复计费」）
+  （首事件前的连续空流走独立降权，见下面「流式防重复计费」）
   卡死在转换器断）；非流式 read 120s（一次读拿全响应=总上限，实测成功最长
   16s）；connect 15s。旧值 600s 曾让挂死调用白等 10 分钟（5 单 504 实录）。
   failover 循环带 180s 尝试期预算（`_ATTEMPT_DEADLINE_S`，首个账号不受挡）：
@@ -90,13 +92,16 @@ copy 迁移为账号 #1（旧文件保留作备份，迁移失败只告警不影
 - **流式防重复计费**：首事件闸门（`_gate_first_event`）压住第一个上游事件
   再定性——带内 429/403 error（一个字节没出网）冷却换号；**真负载**
   （`text` / `functionCall` / `inlineData`）出现即 committed，缓冲行经
-  `_ReplayStream` 补放、绝不重放；语义前 EOF 视为假成功换号（不冷却）。
+  `_ReplayStream` 补放、绝不重放；语义前 EOF 先换全新连接重发，仍空再换号。
+  第一次偶发空流不惩罚；同账号同模型连续两轮空流后进入 2 分钟独立降权，
+  成功立即清零，不污染额度冷却或账号黑名单，也不连坐其它模型。内容策略拦截
+  与传输异常不计入空流健康。
   **纯 thinking 不算 commit**（2026-11-16）：上游偶发只发了 `thought: true`
   的 parts（或空 candidates）就 `finishReason: STOP`、0 output token 收尾，
   以前见 candidates 就透传，客户端拿到「成功但空内容」（dsh → EMPTY_RESPONSE
   重试 5 次后中止）；现在继续等真负载，带 finishReason 仍无真负载、或真负载前
-  EOF，一律按空内容换号（不冷却），全部账号都空时 502
-  `stream returned no content`。非流式走同一判定（`_has_real_payload`）。
+  EOF，一律按空内容换号；全部账号都空时 502
+  `stream returned no content`。连续空流按上面独立健康状态处理。非流式走同一判定
   闸门只创建一次 `resp.aiter_lines()`
   并把它（`_Gate.lines`）传下去：httpx 响应流一次性消费，重开必抛
   StreamConsumed 静默丢光剩余事件（claude 流式曾因此完全空流）。
@@ -145,68 +150,53 @@ yes）：access token 过期自动用同一 OAuth client 刷新、onboarding 自
 {
   "project": "<cloudaicompanionProject>",
   "model": "gemini-3.8-flash",
-  "request": { "contents": [...], "generationConfig": {...} },
+  "request": {
+    "sessionId": "1234567890123456789",
+    "contents": [...],
+    "generationConfig": {...},
+    "labels": {
+      "cascade_id": "<uuid>", "root_cascade_id": "<uuid>",
+      "trajectory_id": "<uuid>", "last_step_index": "0"
+    }
+  },
   "userAgent": "antigravity",
   "requestType": "agent",
-  "requestId": "agent-<uuid>"
+  "requestId": "agent/<cascade>/<millis>/<trajectory>/1"
 }
 ```
 
-与 gemini 通道的差异：`model` 是裸名（不带 `models/` 前缀）、内层 request
-不带 `session_id`、systemInstruction 走身份断言注入（见下）。
+与 gemini 通道的差异：`model` 是裸名（不带 `models/` 前缀）；内层 request
+带按「账号 + 首条 user 文本」派生的稳定 `sessionId`，同账号同会话的
+cascade/trajectory 保持一致，step 随历史推进。同账号空流重试复用完整 envelope，
+不会生成第二个 requestId。
 
-## 身份断言与 scrub（已知风控点）
+## 身份断言与 system 隔离
 
-免费层上游会检查 systemInstruction 里的身份自认。社区共识（issue #76）：
-不带 Antigravity 身份断言、或带着「You are Claude/Codex/ChatGPT」等竞品
-断言硬调，会触发 429 `RESOURCE_EXHAUSTED`。处理：
+`systemInstruction` 只保留两个 user-role part 的官方 Antigravity 身份断言
+（正文 + `[ignore]` 包裹版）。调用方自己的 system 用
+`<system-instructions>...</system-instructions>` 完整放到首条 user content；
+若首个 user turn 是工具结果，则新增一个 user turn，不破坏 tool 调用顺序。
 
-1. 注入两个 user-role part 的身份断言（正文 + `[ignore]` 包裹版各一）；
-2. 用户自己的 system prompt 先 scrub 竞品身份断言
-   （"You are Claude Code" → "You are the assistant" 这类，规则见
-   `convert.py` 的 `_DEFAULT_SCRUB_RULES`，可用 `ANTIGRAVITY_SCRUB_IDENTITY`
-   环境变量追加 `term=>replacement` 规则）。
-
-### agent 框架身份同样被拦（2026-11-15 实测，dsh）
-
-除了「竞品模型」身份，**agent 框架的自我介绍**也被同一套硬校验拦。dsh
-（DeepSeek Harness）的系统提示首行是
-`You are an AI agent powered by DeepSeek Harness.`，只要这句留在
-systemInstruction 里，上游就回一个**单事件 429 `RESOURCE_EXHAUSTED`**，
-不带 `Retry-After`、也不报原因；代理按 (账号, 模型) 记 5 分钟冷却，表现
-成「dsh 必 429、curl 必 200」。
-
-直连对照实验（同一份 4 KB 的 dsh 模板一字不改，只换这一句）：
-
-| systemInstruction 首行 | 上游 |
-|---|---|
-| `You are an AI agent powered by DeepSeek Harness.`（原文） | 429 |
-| `You are the assistant.` | 200 |
-
-零宽空格绕不过，必须整句替换。`scrub_identity` 对 dsh 走**整段替换**
-（复用 `core.desensitize._DEEPSEEK_HARNESS_SUMMARY`，与 CodeBuddy 通道
-同一份短摘要），因为模板其余部分（工具约定、exit code 契约）上游都放行。
-匹配前会先抹掉零宽字符，客户端把这句话拆开也一样命中。副作用是：整段
-替换后那些工具约定与 exit code 契约也一并变成摘要——实测这是安全的，
-dsh 侧的契约由客户端自己执行（读工具结果），不依赖模型记住这段话；若要
-保留，得改成只剪掉身份句、其余原样，但那样要多测一轮上游，暂不做。
-注入的 `_SYSTEM_IDENTITY` 本身含 "Antigravity" 字样，不受影响。
+这样避免常见 Claude Code / dsh agent 模板在身份字段里触发伪装 429，同时不再
+把整段工具约定压成摘要。迁移时只轻量替换 `You are Claude Code`、dsh 身份句
+等竞品身份断言，其余指令原样保留。`ANTIGRAVITY_SCRUB_IDENTITY` 仍可追加
+`term=>replacement` 规则；兼容函数 `scrub_identity` 的旧整段摘要行为不再用于
+转发主链路。
 
 ## 指纹对齐表
 
-版本探测顺序：env（`ANTIGRAVITY_UA_VERSION` / `ANTIGRAVITY_CLIENT_VERSION`）
-> 本机 `/Applications/Antigravity.app/.../product.json` > 内置 fallback。
-跟随客户端升级时优先确认这几个值。
+版本探测顺序：env（`ANTIGRAVITY_UA_VERSION`）> 本机有效 product.json >
+官方更新 manifest（后台每 6 小时刷新，失败沿用缓存）> 内置 fallback。对话请求
+仅带 `Authorization` / `Content-Type` / `User-Agent`，并固定 HTTP/1.1；管理接口
+仍复用同一 UA。未知版本不拼接旧版本的 changelist，避免伪造不匹配的构建号。
 
 | 项 | 值（fallback） | 来源 |
 |---|---|---|
 | client_id | `1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com` | agy strings + 参考实现一致 |
 | scopes | cloud-platform, userinfo.email, userinfo.profile, cclog, experimentsandconfigs | 同上 |
 | 端点 | `daily-cloudcode-pa.googleapis.com` → `cloudcode-pa.googleapis.com` | 参考实现同序；`CLOUD_CODE_URL` env 可覆盖（agy 内置） |
-| `X-Client-Name` | `antigravity` | 参考实现 |
-| `X-Client-Version` | 本机 product.json `version`（fallback `1.110.0`） | version-detector 同策略 |
-| UA | `antigravity/hub/<ideVersion> (aidev_client; os_type=<os>; arch=<arch>)[ <model>]`（ideVersion fallback `2.32.1`） | 见下方「UA 形态与版本门槛」 |
-| `x-goog-api-client` | `gl-node/18.18.2 fire/0.8.6 grpc/1.10.x` | 参考实现（Electron 内嵌 Node） |
+| `X-Client-*` / `x-goog-api-client` | 对话请求不再发送 | 与原生 Hub 最小三头对齐 |
+| UA | `antigravity/hub/<version> (aidev_client; os_type=<os>; arch=<arch>[; cl=<changelist>])`（fallback `2.36.0`） | 官方 manifest + 已验证 CL 映射 |
 | CLIENT_METADATA | 数字枚举 `{ideType: 9, platform: 1-5, pluginType: 2}` | agy 是数字枚举（与 gemini 通道的字符串枚举不同） |
 | redirect path | `/oauth-callback`（PKCE S256 + state） | agy strings |
 
@@ -226,7 +216,7 @@ dsh 侧的契约由客户端自己执行（读工具结果），不依赖模型�
 | **`antigravity/hub/2.32.1 (aidev_client; os_type=darwin; arch=arm64)`** | **200** |
 | `antigravity/hub/2.32.1 (...)` + 尾部模型名 | **200** |
 
-`hub/` 前缀与圆括号元数据**缺一不可**；尾部模型名无害（buddy 仍附带，便于上游对账）。
+`hub/` 前缀与圆括号元数据**缺一不可**。模型名不再拼在 UA 尾部。
 旧形态对其余模型全部正常，所以过去只表现为「gemini-4 就是没有」。
 
 同一 UA 下 `fetchAvailableModels` 返回 **31** 个模型（含 gemini-4 的
@@ -245,8 +235,7 @@ gemini-4。所以**修 UA 后模型目录自动恢复**，无需手工 seed。
 **低于门槛时抬到 fallback**，装老客户端也不会把新模型锁死；env 显式覆盖不抬升，
 留给排障时压测旧版本。
 
-`X-Client-Version` 不是门槛：单独把它从 `1.110.0` 提到 `2.0.0` 仍是提示文本，
-所以它保持 `1.110.0` 不动。
+对话请求不再发送 `X-Client-Version`；历史实验确认它不是版本门槛。
 
 判断某次响应是不是短路，看有没有 `usageMetadata` 即可——单事件、只有
 `candidates`、无 `finishReason` 的就是被版本门槛挡了，别当成模型回答。
