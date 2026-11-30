@@ -496,6 +496,27 @@ def test_convert_tools_to_input_schema():
     assert tools[0]["input_schema"]["properties"]["city"]["type"] == "string"
 
 
+def test_convert_tools_omits_empty_required_recursively():
+    schema = {
+        "type": "object",
+        "properties": {
+            "prefix": {"type": "string"},
+            "filter": {
+                "type": "object",
+                "properties": {"category": {"type": "string"}},
+                "required": [],
+            },
+        },
+        "required": [],
+    }
+    tools = _convert_tools([{"name": "doc_list", "parameters": schema}])
+    adapted = tools[0]["input_schema"]
+    assert "required" not in adapted
+    assert "required" not in adapted["properties"]["filter"]
+    assert adapted["properties"]["prefix"] == {"type": "string"}
+    assert adapted["properties"]["filter"]["properties"] == schema["properties"]["filter"]["properties"]
+
+
 def test_convert_tool_choice_variants():
     """``auto`` 字符串必须转成对象，否则上游报 must be an object。"""
     assert _convert_tool_choice("auto") == {"type": "auto"}
