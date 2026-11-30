@@ -828,6 +828,25 @@ class DoubaoProvider(BaseProvider):
 
         return self._run_checkin(_claim)
 
+    def quota(self) -> dict[str, Any]:
+        """订阅月度用量；与签到一样只搭现有 App 的便车，不被动拉起。"""
+        from . import quota as doubao_quota
+
+        result = self._run_checkin(doubao_quota.fetch_quota, allow_launch=False)
+        if isinstance(result, dict):
+            return result
+        if self._checkin_launch_skipped:
+            message = "豆包工作未运行：打开 App 后可查询额度（不会自动拉起）"
+        elif self._login_state is False:
+            message = "豆包未登录：请在豆包 App 里重新登录后重试"
+        else:
+            message = "豆包额度查询失败，请确认 App 已登录后重试"
+        # 查询失败也要声明 supported 并给出说明；返回 None 会让卡片显示成
+        # 「此通道不支持额度查询」，把暂时的登录/网络问题误报成能力缺失。
+        return {"items": [{
+            "label": "豆包订阅额度", "remaining": message, "query_failed": True,
+        }]}
+
     # ------------------------------------------------------------------
     # 登录辅助（供外部触发扫码）
     # ------------------------------------------------------------------
