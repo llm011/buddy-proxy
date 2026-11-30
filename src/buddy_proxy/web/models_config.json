@@ -82,12 +82,12 @@
       "max_output": 32000,
       "tool_call": true,
       "images": false,
-      "credits": "x0.00 credits",
-      "desc": "Hy4（原 hy4-preview；0 倍率）"
+      "credits": "x0.29 credits",
+      "desc": "Hy4（原 hy4-preview；2026-12-01 起付费 0.29 倍率，免费名额移到 hy4flash）"
     },
     {
-      "id": "hy4free",
-      "name": "hy4-free",
+      "id": "hy4flash",
+      "name": "Hy4-Flash",
       "vendor": "tencent",
       "max_input": 168000,
       "max_output": 32000,
@@ -96,7 +96,7 @@
       "onlyReasoning": true,
       "supportsReasoning": true,
       "credits": "x0.00 credits",
-      "desc": "Hy4 免费档（2026-11-04 实测 upstream usage.credit=0）。上游名必须写 hy4free（无横杠），回包 model 字段才是 hy4-free；请求写 hy4-free 会 11102"
+      "desc": "Hy4-Flash 限时免费档（2026-12-01 客户端截图 0.00x、实测可用；原 hy4free 已被上游下线，请求仍发 hy4free 会 11102 model not found）。上游名 hy4flash（无横杠），回包 model 字段同为 hy4flash"
     },
     {
       "id": "glm-5.4",
