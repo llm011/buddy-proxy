@@ -32,6 +32,23 @@
 ``sha256("raccoon-device:" + account_id)[:32]``：只依赖 account_id，与任何已存
 值无关（历史 bug 的第二种形态是拿已存值当哈希输入，导致每绑一次值就变一次）。
 
+## 「代际」：让换码真的可换，同时保持稳定
+
+派生值只依赖 account_id，于是**一个账号永远只有一个机器码**——这是 2026-12-01
+发现的第二个问题：台账里的 ``history`` 看着有七八条，去重后其实全是同一个值，
+``candidate_client_ids`` 退化成单元素列表，「回退到上一个候选」等于什么也没做。
+
+现在派生带一个 **generation**（代际）参数：
+
+    sha256("raccoon-device:{account_id}")        # gen=0，与历史值完全一致
+    sha256("raccoon-device:{account_id}:g1")     # gen=1
+    ...
+
+``gen=0`` 刻意与旧实现逐字节相同，所以升级**不会**导致所有账号重新绑定一次
+（那本身就会被算作异常行为）。换码只在 :func:`rotate_generation` 里发生，并且
+有冷却与上限——2026-11-30 实测：几分钟内连续几次 bind 就把账号打成 200109。
+**换码不是「越多越好」的工具，是设备被上游拉黑后的最后手段。**
+
 ## 台账结构
 
 ``devices.json``::
@@ -40,9 +57,11 @@
      "accounts": {
        "<account_id>": {
          "client_id": "9a56bb...32hex",      # 发出去的，稳定
+         "gen": 0,                            # 代际（换码计数）
          "record_id": "dev660e...",          # 上游回执，只做诊断
          "session_id": "web660e...",         # 上游回执，只做诊断
-         "bound_at": 1795975353.0,
+         "bound_at": 1795975353.0,           # 最近一次成功绑定
+         "rotated_at": 1795975353.0,          # 最近一次换码
          "history": [{"client_id": "...", "record_id": "...", "at": 1795...}]
        }}}
 
@@ -77,6 +96,14 @@ CLIENT_ID_LEN = 32
 #: 每个账号保留多少条绑定历史（够回退，又不至于无限长）。
 _HISTORY_LIMIT = 8
 
+#: 换码上限：最多换到第几代。上游对「同一账号反复出现新设备」本身就会警觉，
+#: 无限换码等于把账号主动打成 200109（2026-11-30 实测：几分钟内几次 bind 就中招）。
+MAX_GENERATION = 5
+
+#: 两次换码之间的最小间隔（秒）。与 provider 的 ``_BIND_MIN_INTERVAL_S``
+#: 同一个理由，但更严：换码是**新设备上线**，比重复绑定更显眼。
+ROTATE_MIN_INTERVAL_S = 6 * 3600.0
+
 _lock = threading.RLock()
 
 
@@ -84,14 +111,93 @@ def _path() -> Path:
     return raccoon_state_dir() / _FILE
 
 
-def derive_client_id(account_id: str) -> str:
-    """该账号的客户端设备 id。
+def derive_client_id(account_id: str, generation: int = 0) -> str:
+    """该账号第 ``generation`` 代的客户端设备 id。
 
-    **只能依赖 account_id。** 传任何「已存值」进来都会导致每绑一次值变一次，
-    最终上游判定会话不匹配——这是本模块存在的原因，别绕开它。
+    **只能依赖 account_id 与代际**，册子里存的任何值都不参与计算——传已存值
+    进来会每绑一次变一次，最终上游判会话不匹配（本模块存在的理由）。
+
+    ``generation=0`` 与历史实现逐字节一致（``sha256("raccoon-device:{id}")``），
+    这样升级不会让所有账号被动换码、白吃一轮 200109。
     """
-    return hashlib.sha256(f"raccoon-device:{account_id}".encode()).hexdigest()[
-        :CLIENT_ID_LEN]
+    seed = f"raccoon-device:{account_id}"
+    if generation > 0:
+        seed = f"{seed}:g{generation}"
+    return hashlib.sha256(seed.encode()).hexdigest()[:CLIENT_ID_LEN]
+
+
+def _entry(account_id: str) -> dict[str, Any]:
+    with _lock:
+        entry = _load()["accounts"].get(account_id)
+    return dict(entry) if isinstance(entry, dict) else {}
+
+
+def generation_for(account_id: str) -> int:
+    """该账号当前代际（读不出来按 0 算——0 代就是历史值，最安全）。"""
+    raw = _entry(account_id).get("gen")
+    try:
+        gen = int(raw)
+    except (TypeError, ValueError):
+        return 0
+    return max(0, min(gen, MAX_GENERATION))
+
+
+def rotate_generation(account_id: str, *, now: float | None = None) -> int | None:
+    """把账号推进到下一代，返回新代际；不允许换码时返回 ``None``。
+
+    什么时候才该换码：设备**被上游记住并一直在拒**（同一个 client_id 反复
+    ``device_session_mismatch`` / 重绑也救不回来）。普通 200108/200109 不该换——
+    那是调用行为的判罚，换码救不了，反而多一次「新设备上线」的异常信号。
+
+    两道闸：
+
+    * 代际上限 :data:`MAX_GENERATION`；
+    * 冷却 :data:`ROTATE_MIN_INTERVAL_S`。
+    """
+    now = time.time() if now is None else now
+    with _lock:
+        data = _load()
+        entry = data["accounts"].get(account_id)
+        entry = dict(entry) if isinstance(entry, dict) else {}
+        try:
+            gen = int(entry.get("gen") or 0)
+        except (TypeError, ValueError):
+            gen = 0
+        if gen >= MAX_GENERATION:
+            log.warning("raccoon 账号 %s 已换到第 %d 代（上限），不再换码",
+                        account_id, gen)
+            return None
+        rotated_at = entry.get("rotated_at")
+        if isinstance(rotated_at, (int, float)) and now - rotated_at < ROTATE_MIN_INTERVAL_S:
+            log.info("raccoon 账号 %s 距上次换码仅 %.0fs（下限 %.0fs），本轮不换",
+                     account_id, now - rotated_at, ROTATE_MIN_INTERVAL_S)
+            return None
+        gen += 1
+        entry["gen"] = gen
+        entry["rotated_at"] = now
+        data["accounts"][account_id] = entry
+        try:
+            _save(data)
+        except OSError as exc:  # noqa: BLE001
+            log.warning("raccoon 账号 %s 换码落盘失败: %s", account_id, exc)
+            return None
+    return gen
+
+
+def reset_generation(account_id: str) -> None:
+    """把代际与换码时间清掉（删账号 / 测试隔离用）。"""
+    with _lock:
+        data = _load()
+        entry = data["accounts"].get(account_id)
+        if not isinstance(entry, dict):
+            return
+        entry.pop("gen", None)
+        entry.pop("rotated_at", None)
+        data["accounts"][account_id] = entry
+        try:
+            _save(data)
+        except OSError:
+            pass
 
 
 def _load() -> dict[str, Any]:
@@ -135,6 +241,8 @@ def client_id_for(account_id: str) -> str:
     """发给上游的 ``client_device_id``。
 
     优先级：台账里记录的 client_id（上次真绑成功过的那个）> 派生值。
+    已确认被上游拒绝的绑定码不算——换码后它只能留在 history 供诊断，不能
+    继续被聊天与签到发回去（否则 ``rotate_generation`` 换了台账却没人用）。
 
     ⚠ **绝不读 cred 的 ``device_id`` 字段**。那是历史遗留的混合字段，
     里面可能存着上游 ``data.device_id`` 记录 id（58 字符）。
@@ -143,10 +251,19 @@ def client_id_for(account_id: str) -> str:
     """
     with _lock:
         entry = _load()["accounts"].get(account_id) or {}
+        rejected = entry.get("rejected")
+        rejected = rejected if isinstance(rejected, list) else []
     recorded = str(entry.get("client_id") or "").strip()
-    if recorded and len(recorded) <= MAX_ID_LEN:
+    fallback = derive_client_id(account_id, generation_for(account_id))
+    if (recorded and len(recorded) <= MAX_ID_LEN
+            and recorded not in rejected):
         return recorded
-    return derive_client_id(account_id)
+    if fallback not in rejected:
+        return fallback
+    # 连当前代的派生码也被拒时，不能把它再发出去（0 代主码恰好就是派生码
+    # 的常见场景）。留空让 provider 先走受冷却约束的换码流程；换码成功后
+    # 新码自然成为非拒绝的当前代派生值。
+    return ""
 
 
 def record_bind(account_id: str, *, client_id: str,
@@ -242,7 +359,7 @@ def candidate_client_ids(account_id: str) -> list[str]:
 
     1. 台账里**最近成功过**的 client_id（它最可能仍被上游认）；
     2. 台账历史里更早成功过的（会话可能还留着旧登记）；
-    3. 派生值（永远存在的兜底）。
+    3. 当前代际的派生值（永远存在的兜底；尚未启用的未来代际不在此列）。
 
     为什么只回退 **client_id**、不回退 ``record_id``：前者是会话的一部分，
     上游可能仍认旧的；后者是上游记录 id，发回去一定不匹配（实测 400
@@ -262,7 +379,12 @@ def candidate_client_ids(account_id: str) -> list[str]:
         for row in reversed(hist):
             if isinstance(row, dict):
                 _add(str(row.get("client_id") or ""))
-    _add(derive_client_id(account_id))
+    # 兜底候选必须是**当前代际**的派生值：不换代时它就是历史值（行为不变），
+    # 换代后它才是新机器码——否则「换码」只会把值换回被拉黑的旧码。
+    _add(derive_client_id(account_id, generation_for(account_id)))
+    # 不预先把未来代际全塞进候选：候选是「已经绑定成功或当前该用的码」，
+    # 未来代际只能由 rotate_generation 显式、受冷却约束地启用。否则一次失败
+    # 就会顺着候选悄悄试到下一代，写操作次数与设备更换都失控。
     # 被上游拒过的排到最后——它们大概率还是会失败，别浪费写操作配额
     rejected = set(_rejected(account_id))
     if rejected:
@@ -300,3 +422,33 @@ def _rejected(account_id: str) -> list[str]:
     entry = get(account_id)
     rejected = entry.get("rejected")
     return [str(x) for x in rejected] if isinstance(rejected, list) else []
+
+
+def is_device_mismatch_response(status_code: int, detail: str) -> bool:
+    """绑定接口是否明确说「会话里的设备码不匹配」。
+
+    不能把所有 ``>=400`` 都当设备拒绝：401 是会话过期，429 是调用频率/风控，
+    它们都会让绑定失败，但换码解决不了，还会额外制造「新设备上线」信号。
+    """
+    return status_code == 400 and "device_session_mismatch" in (detail or "").lower()
+
+
+def should_rotate(account_id: str) -> bool:
+    """设备这条路走不下去了吗：当前 client_id 已被上游拒过，且还有下一代可换。
+
+    判据刻意只认「**这个 client_id 被拒**」（``mark_client_id_rejected`` 记的），
+    不认 200108/200109。后者是调用行为的判罚：换台设备用同样的方式调用，一样
+    会被判——换码在这两种码上纯属增加「新设备上线」的异常信号。
+    """
+    entry = _entry(account_id)
+    # 查台账里「上次成功绑定的主码」，不能用 client_id_for 的回退值：自定义
+    # 主码被拒后它已经回落到派生值，拿回退值判断会永远看不到「主码被拒」。
+    current = str(entry.get("client_id") or "").strip()
+    if not current or current not in _rejected(account_id):
+        return False
+    if generation_for(account_id) >= MAX_GENERATION:
+        return False
+    rotated_at = _entry(account_id).get("rotated_at")
+    if isinstance(rotated_at, (int, float)):
+        return time.time() - rotated_at >= ROTATE_MIN_INTERVAL_S
+    return True

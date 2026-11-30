@@ -348,6 +348,13 @@ class RaccoonProvider(BaseProvider):
             # 确保设备已绑定（首次会打一次上游，之后走内存标记）。
             # 未绑定设备的会话调模型 = 200108 风控的触发形态，见 _ensure_device_bound。
             await asyncio.to_thread(_ensure_device_bound, acct.id, access_token)
+            if not _device_id_for(acct.id):
+                # 当前设备码已被上游明确拒绝，不能明知故犯再发一次聊天。
+                # 本轮先换其它账号；设备层会在绑定流程里按 6h 冷却推进代际。
+                failover.mark_cooldown(acct.id, retry_after=devices.ROTATE_MIN_INTERVAL_S,
+                                       reason="当前设备码已被上游拒绝，等待换码")
+                last_status, last_detail = 403, "设备码已被上游拒绝，等待换码"
+                continue
 
             # 并发闸门：上游上限约 5，超了会停摆 25 分钟，必须本地卡住。
             lease = await rate_limit.limiter().acquire(acct.id)
@@ -1172,8 +1179,13 @@ class RaccoonProvider(BaseProvider):
             token, _cred = ensure_account_token(acct.id)
         except AuthError as exc:
             return {"checked_in": False, "claimable": False, "error": str(exc)[:120]}
-        cred = load_account_cred(acct.id) or {}
-        device_id = str(cred.get("device_id") or "") or _derive_device_id(acct.id)
+        # 与聊天共用同一个设备身份：签到里含 devices_current_bind **写操作**，
+        # 发错码（历史残留的 58 字符 record_id）等于每天用一台陌生设备重绑一次，
+        # 是 200109 的直接来源之一。见 devices 模块头部的说明。
+        device_id = devices.client_id_for(acct.id)
+        if not device_id:
+            return {"checked_in": False, "claimable": False,
+                    "error": "当前设备码已被上游拒绝，等待换码冷却结束后再签到"}
         self._run_page_boot(token, device_id)
         # 给上游几秒入账时间：实测到账在页面加载后数秒内
         time.sleep(2.0)
@@ -1314,23 +1326,13 @@ def _daily_grant_dates(bills: list[dict[str, Any]]) -> list[str]:
     return sorted(out)
 
 
-def _derive_device_id(account_id: str) -> str:
-    """从账号 id 派生稳定 device_id（≤64 字符，上游对超长会回 500）。
+def _derive_device_id(account_id: str, generation: int = 0) -> str:
+    """兼容旧调用点：真正的实现在 :func:`devices.derive_client_id`。
 
-    上游对设备有长度限制（实测超 64 字符回 ``500 value too long for character
-    varying(64)``），所以哈希后截断，不用原始 id。
-
-    ⚠ **绝对不能把它算进输入**：本函数只接受 ``account_id``。历史 bug 是把
-    已经写回 cred 的 ``device_id`` 再喂进来算哈希，于是每绑一次就得到一个新值
-    （``dev<32hex>`` → sha256 之后再被 ``_remember_device_id`` 覆盖成
-    ``dev<id><旧值>`` → 58 字符的怪物）。上游绑定接口因此一直回
-    ``400 param device_session_mismatch invalid``，设备永远绑不上，账号长期
-    停在 ``trusted=false / needs_bind=true``——正是 200108/200109 要抓的
-    「未绑定设备的会话在调模型」形态。
+    这里保留一个薄封装是因为多条测试与诊断脚本按名字引用它；逻辑绝不能再有
+    第二份——两份实现迟早分叉，而分叉的表现就是「聊天与签到用两台设备」。
     """
-    import hashlib
-
-    return hashlib.sha256(f"raccoon-device:{account_id}".encode()).hexdigest()[:32]
+    return devices.derive_client_id(account_id, generation)
 
 
 def _device_id_for(account_id: str) -> str:
@@ -1474,8 +1476,20 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
                               "Accept": "application/json"},
                           json=bind_device_body(client_id))
             if resp.status_code >= 400:
-                devices.mark_client_id_rejected(account_id, client_id)
-                raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:120]}")
+                # 只有上游明确说 device_session_mismatch 才算「这个设备码被拒」。
+                # 401（会话过期）/429（频率或风控）都会让 bind 失败，但换码救不了，
+                # 反而多一次「陌生设备上线」的异常信号——所以下面两个动作必须一起判。
+                detail = resp.text[:500]
+                if devices.is_device_mismatch_response(resp.status_code, detail):
+                    devices.mark_client_id_rejected(account_id, client_id)
+                    if devices.should_rotate(account_id):
+                        gen = devices.rotate_generation(account_id)
+                        if gen is not None:
+                            log.warning(
+                                "raccoon 账号 %s 当前设备码已被上游拒绝，换到第 %d 代"
+                                "（%s…）", account_id, gen,
+                                devices.derive_client_id(account_id, gen)[:8])
+                raise RuntimeError(f"HTTP {resp.status_code}: {detail}")
             try:
                 payload = resp.json()
             except ValueError:
