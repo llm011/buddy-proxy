@@ -284,6 +284,19 @@ def _convert_system(messages: Any) -> list[str]:
     return out
 
 
+def _adapt_tool_schema(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _adapt_tool_schema(item)
+            for key, item in value.items()
+            # 端砚的适配器拒绝 required: []；省略它与 JSON Schema 的“无必填项”等价。
+            if key != "required" or item != []
+        }
+    if isinstance(value, list):
+        return [_adapt_tool_schema(item) for item in value]
+    return value
+
+
 def _convert_tools(tools: Any) -> list[dict[str, Any]]:
     """OpenAI ``tools`` → 端砚 ``tools``。
 
@@ -305,7 +318,7 @@ def _convert_tools(tools: Any) -> list[dict[str, Any]]:
             {
                 "name": name,
                 "description": str(fn.get("description") or ""),
-                "input_schema": schema if isinstance(schema, dict) else {"type": "object", "properties": {}},
+                "input_schema": _adapt_tool_schema(schema) if isinstance(schema, dict) else {"type": "object", "properties": {}},
             }
         )
     return out
