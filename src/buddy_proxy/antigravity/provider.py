@@ -225,6 +225,64 @@ _WEEKLY_WINDOW_MIN_GAP_S = 24 * 3600.0
 _ROLLING_5H_MAX_GAP_S = 6 * 3600.0
 
 
+def _summary_quota_items(summary: dict[str, Any], prefix: str) -> list[dict[str, Any]]:
+    """把 retrieveUserQuotaSummary 的 groups/buckets 转成面板条目。"""
+    groups = summary.get("groups")
+    if not isinstance(groups, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for grp in groups:
+        if not isinstance(grp, dict):
+            continue
+        display_name = str(grp.get("displayName") or "")
+        buckets = grp.get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        group_label = "Claude/GPT 组" if "Claude" in display_name or "GPT" in display_name else (display_name or "配额组")
+        desc = str(grp.get("description") or "").strip()
+        for bucket in buckets:
+            if not isinstance(bucket, dict):
+                continue
+            frac_raw = bucket.get("remainingFraction")
+            if frac_raw is None:
+                continue
+            try:
+                frac = max(0.0, min(1.0, float(frac_raw)))
+            except (TypeError, ValueError):
+                continue
+            win_raw = str(bucket.get("window") or "").lower()
+            if win_raw == "weekly":
+                win_kind = "weekly"
+                win_suffix = "周额度"
+                reset_note = "每周额度窗口"
+            elif win_raw == "5h":
+                win_kind = "rolling_5h"
+                win_suffix = "5h 额度"
+                reset_note = "5 小时滚动窗口"
+            else:
+                win_kind = "unknown"
+                win_suffix = str(bucket.get("displayName") or win_raw or "额度")
+                reset_note = ""
+            used_frac = max(0.0, min(1.0, 1.0 - frac))
+            used_pm = round(used_frac * 1000, 1)
+            rem_pm = round(1000 - used_pm, 1)
+            reset_ts = _iso_to_epoch(bucket.get("resetTime")) or None
+            items.append({
+                "label": f"{prefix}{group_label} · {win_suffix}",
+                "used": used_pm,
+                "total": 1000,
+                "remaining": rem_pm,
+                "unit": "permille",
+                "percent": round(used_frac * 100, 2),
+                "expire_ts": None,
+                "reset_ts": reset_ts,
+                "reset_note": reset_note,
+                "window": win_kind,
+                "note": desc or f"{group_label} {win_suffix}",
+            })
+    return items
+
+
 def _quota_window_kind(reset_epoch: float, *, now: float | None = None
                        ) -> tuple[str, str]:
     """按 resetTime 距今的跨度判断这个池是「周额度」还是「5 小时滚动窗口」。
@@ -1300,8 +1358,23 @@ class AntigravityProvider(BaseProvider):
             return [], False
         if not (isinstance(data, dict) and isinstance(data.get("models"), dict)):
             return [], False
+        try:
+            summary = _run_sync(lambda: self._fetch_quota_summary_safe(acct.id))
+        except Exception:  # noqa: BLE001 - 摘要接口失败时回退 fetchAvailableModels
+            summary = {}
         prefix = f"AG #{index} · " if multi else ""
-        return self._quota_items_from(data, prefix), bool(data["models"])
+        items = self._quota_items_from(data, prefix)
+        summary_items = _summary_quota_items(summary if isinstance(summary, dict) else {}, prefix)
+        if summary_items:
+            has_claude = any("Claude/GPT" in str(it.get("label") or "") for it in summary_items)
+            has_gemini = any("Gemini" in str(it.get("label") or "") for it in summary_items)
+            items = [
+                it for it in items
+                if not (has_claude and "Claude/GPT" in str(it.get("label") or ""))
+                and not (has_gemini and "Gemini" in str(it.get("label") or ""))
+            ]
+            items = summary_items + items
+        return items, bool(data["models"])
 
     # -- 消耗估算（池水位落差）--------------------------------------------
     #
@@ -1549,6 +1622,28 @@ class AntigravityProvider(BaseProvider):
                 "unit": "permille",
             })
         return items
+
+    async def _fetch_quota_summary_safe(self, account_id: str) -> dict[str, Any]:
+        """POST /v1internal:retrieveUserQuotaSummary（独立 5h/weekly 摘要，失败静默回退）。"""
+        from .fingerprint import auth_headers
+
+        try:
+            token, _cred = await asyncio.to_thread(ensure_account_token, account_id)
+            async with core_net.provider_async_client(_PROVIDER_ID, timeout=_TIMEOUT) as client:
+                resp = await self._send_with_fallback(
+                    client, "retrieveUserQuotaSummary", {}, auth_headers(token), stream=False
+                )
+                try:
+                    if resp.status_code >= 400:
+                        return {}
+                    data = resp.json()
+                    return data if isinstance(data, dict) else {}
+                finally:
+                    await resp.aclose()
+        except Exception as exc:  # noqa: BLE001 - 摘要接口失败时回退 fetchAvailableModels
+            log.debug("antigravity retrieveUserQuotaSummary 失败（回退主接口）: %s: %s",
+                      type(exc).__name__, exc)
+            return {}
 
     async def _fetch_available_models(self, account_id: str) -> dict[str, Any]:
         """POST /v1internal:fetchAvailableModels（带各模型配额剩余）。

@@ -992,3 +992,80 @@ def test_quota_window_kind_dead_zone_does_not_contradict_itself():
     assert _quota_window_kind(now + _ROLLING_5H_MAX_GAP_S, now=now)[0] == "rolling_5h"
     # 刚过余量 → 立刻变 unknown
     assert _quota_window_kind(now + _ROLLING_5H_MAX_GAP_S + 1, now=now)[0] == "unknown"
+
+
+def test_summary_quota_items_parses_weekly_and_5h():
+    from buddy_proxy.antigravity.provider import _summary_quota_items
+
+    summary = {
+        "groups": [
+            {
+                "displayName": "Claude and GPT models",
+                "description": "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS",
+                "buckets": [
+                    {
+                        "bucketId": "3p-weekly",
+                        "window": "weekly",
+                        "resetTime": "2026-12-07T18:43:41Z",
+                        "remainingFraction": 0.75,
+                    },
+                    {
+                        "bucketId": "3p-5h",
+                        "window": "5h",
+                        "resetTime": "2026-11-30T23:43:41Z",
+                        "remainingFraction": 1,
+                    },
+                ],
+            }
+        ]
+    }
+    items = _summary_quota_items(summary, "AG #1 · ")
+    assert len(items) == 2
+    assert items[0]["label"] == "AG #1 · Claude/GPT 组 · 周额度"
+    assert items[0]["window"] == "weekly"
+    assert items[0]["percent"] == 25.0
+    assert items[0]["remaining"] == 750.0
+    assert items[0]["reset_ts"] is not None
+
+    assert items[1]["label"] == "AG #1 · Claude/GPT 组 · 5h 额度"
+    assert items[1]["window"] == "rolling_5h"
+    assert items[1]["percent"] == 0.0
+    assert items[1]["remaining"] == 1000.0
+
+
+def test_quota_one_merges_summary_and_keeps_gemini(monkeypatch, provider):
+    class _Acct:
+        id = "acct-1"
+
+    async def _fake_models(_aid):
+        return {
+            "models": {
+                "gemini-4-hydrogen": {"quotaInfo": {"remainingFraction": 0.9, "resetTime": "2026-12-01T05:00:00Z"}},
+                "claude-opus-5-5": {"quotaInfo": {"remainingFraction": 1.0, "resetTime": "2026-12-01T05:00:00Z"}},
+            }
+        }
+
+    async def _fake_summary(_aid):
+        return {
+            "groups": [
+                {
+                    "displayName": "Claude and GPT models",
+                    "buckets": [
+                        {"window": "weekly", "remainingFraction": 0.8, "resetTime": "2026-12-07T18:43:41Z"},
+                        {"window": "5h", "remainingFraction": 1.0, "resetTime": "2026-12-01T05:00:00Z"},
+                    ],
+                }
+            ]
+        }
+
+    monkeypatch.setattr(provider, "_fetch_available_models", _fake_models)
+    monkeypatch.setattr(provider, "_fetch_quota_summary_safe", _fake_summary)
+
+    items, ok = provider._quota_one(_Acct(), 1, multi=True)
+    assert ok is True
+    labels = [it["label"] for it in items]
+    assert "AG #1 · Claude/GPT 组 · 周额度" in labels
+    assert "AG #1 · Claude/GPT 组 · 5h 额度" in labels
+    assert "AG #1 · Gemini 组" in labels
+    assert "AG #1 · Claude/GPT 组" not in labels
+
