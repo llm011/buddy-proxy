@@ -807,6 +807,20 @@
       "credits": "x0.06"
     },
     {
+      "id": "glm-5.4",
+      "credit_rate": 1.0,
+      "quota_pack": "Trae 账号余额",
+      "name": "glm-5.4",
+      "vendor": "trae",
+      "provider": "traepat",
+      "gateway": "public",
+      "upstream_model": "glm-5.4",
+      "config_name": "glm-5.4",
+      "reasoning": true,
+      "tool_call": true,
+      "credits": "x0.78"
+    },
+    {
       "id": "glm-5.3",
       "credit_rate": 1.0,
       "quota_pack": "Trae 账号余额",
