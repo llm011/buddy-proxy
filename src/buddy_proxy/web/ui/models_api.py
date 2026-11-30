@@ -54,21 +54,32 @@ def _provider_models(provider: Any) -> list[dict[str, Any]]:
         mid = str(m.get("id") or "")
         if mid.startswith(prefix):
             mid = mid[len(prefix):]
+        # ``credits`` 是模型页那个 tag 位：raccoon 用它显示积分倍率
+        # （x0 = 限免）。其它通道的 credits 语义也是「计价倍率」，
+        # 口径一致，不需要为它单开字段。
+        #
+        # 取值规则（不能写成 ``or`` 链——0.0 会被链吞掉，见下）：
+        # 1. 数字原样保留：qwenpc 的 ``price_factor: 0`` 是真实免费
+        #    （会员限免），``or`` 链会把 0.0 换成 multiplier 标签，
+        #    界面显示「倍率未知」，恰好丢掉最重要的「免费」（#396）。
+        #    bool 一律不当数字。
+        # 2. 非空字符串直通：trae 的 models() 给的就是 ``"x0.08"`` 这种
+        #    展示串（``MODEL_CREDITS`` / ``DISCOVERED_CREDITS`` 同口径）。
+        #    #396 把判断收紧成「仅数字」时把它们一起丢掉了——模型页
+        #    trae 全组倍率变 None，用户以为「重新拉取把倍率覆盖没了」，
+        #    其实是展示层回归（重新拉取本身没丢数据）。
+        # 3. 都不是才退 ``multiplier``（raccoon 的字段）。
+        _c = m.get("credits")
+        if isinstance(_c, bool):
+            _c = None
+        _credits = (_c if isinstance(_c, (int, float))
+                    else (_c if isinstance(_c, str) and _c.strip()
+                          else _multiplier_label(m)))
         models.append({
             "id": m.get("id"),
             "name": m.get("description") or m.get("name") or m.get("id"),
             "vendor": provider.id,
-            # ``credits`` 是模型页那个 tag 位：raccoon 用它显示积分倍率
-            # （x0 = 限免）。其它通道的 credits 语义也是「计价倍率」，
-            # 口径一致，不需要为它单开字段。
-            #
-            # **不能写 ``m.get("credits") or ...``**：qwenpc 的 chat-modes 目录里
-            # ``price_factor: 0`` 是真实免费（会员限免），0.0 是假值，会被 ``or``
-            # 吞掉换成 ``_multiplier_label`` 的 None，界面就显示成「倍率未知」——
-            # 恰好把最重要的「免费」信息弄丢。按「键存在且是数字」判断。
-            "credits": (m["credits"] if isinstance(m.get("credits"), (int, float))
-                        and not isinstance(m.get("credits"), bool)
-                        else _multiplier_label(m)),
+            "credits": _credits,
             "tier": m.get("tier"),
             "tags": m.get("tags", []),
             "context_window": m.get("context_window") or m.get("max_input"),

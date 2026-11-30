@@ -795,6 +795,39 @@ def test_zero_credits_survive_models_api_layer():
     assert rows["flash"]["credits"] is not None
 
 
+def test_string_credits_survive_models_api_layer():
+    """``credits="x0.08"`` 这类**字符串**倍率也要原样到模型页。
+
+    复现过的 bug（2026-11-30 用户报障）：#396 把取值规则从 ``or`` 链收紧成
+    「仅数字」时，把 trae 的字符串倍率一起丢掉了——模型页 trae 全组 credits
+    变 None。用户以为是「重新拉取把倍率覆盖没了」，实际是展示层回归：数据
+    一直在（/v1/models 里就有），只是 /ui/api/models 丢弃了。
+
+    锁三件事：字符串直通、空串不冒充倍率（退 multiplier）、0.0 仍原样保留
+    （与上条测试共同守住两个方向的边界）。
+    """
+    from buddy_proxy.web.ui.models_api import _provider_models
+
+    class _P:
+        id = "fake"
+        name = "fake"
+
+        def models(self):
+            return [
+                {"id": "trae-style", "credits": "x0.08", "description": "d"},
+                {"id": "empty-str", "credits": "", "multiplier": 2.0,
+                 "description": "d"},
+                {"id": "zero-num", "credits": 0.0, "description": "d"},
+                {"id": "no-credits", "multiplier": 0, "description": "d"},
+            ]
+
+    rows = {r["id"]: r for r in _provider_models(_P())}
+    assert rows["trae-style"]["credits"] == "x0.08", "字符串倍率被丢弃"
+    assert rows["empty-str"]["credits"] == "x2", "空串应退回 multiplier 标签"
+    assert rows["zero-num"]["credits"] == 0.0, "数字 0.0 不受字符串分支影响"
+    assert rows["no-credits"]["credits"] == "x0 限免"
+
+
 def test_catalog_drops_disabled_entries_in_any_falsy_form():
     """``enable`` 无论写成布尔/0/字符串都要判成停用。
 

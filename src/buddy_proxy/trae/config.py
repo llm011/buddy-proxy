@@ -346,7 +346,9 @@ MODEL_CREDITS: dict[str, str] = {
     "kimi-k3": "x1.83",
     # deepseek-v4-pro（非 -Official）已不在目录里（config_switch=False 或
     # is_invisible），保留旧值只为历史行/客户端点名时取倍率。
-    "deepseek-v4-pro": "x0.72",
+    # 2026-12-01 面板截图跟价：0.72→0.36（「闲时折扣」半价，与 -Official
+    # 那条同价同口径——见下方 deepseek-v4-pro-official 注释）。
+    "deepseek-v4-pro": "x0.36",
     # 2026-11-17 面板：MiniMax-M3 显示 0.26（与旧值一致，补一句免得下次再疑）；
     # minimax-m3.1-flash 0.09 同面板一致。
     "minimax-m3": "x0.26",
@@ -388,7 +390,9 @@ MODEL_CREDITS: dict[str, str] = {
     "kimi-k3.1-pro-highspeed": "x1.91",
     # 2026-11-24：用户「模型倍率」面板显示 GLM-5.4 为 0.69x（带「订阅优先」徽章），
     # 与 codebuddy 侧同值。CN 目录 consumption_rate 报 0.78，以面板为准。
-    "glm-5.4": "x0.69",
+    # 2026-12-01 面板截图跟价：0.69→0.78——「订阅优先」徽章没再出现，
+    # 面板与目录 consumption_rate 原值一致了，跟面板。
+    "glm-5.4": "x0.78",
     # glm-5.3 面板 0.39（带「会员5折」徽章，原 0.40 小差）；deepseek-v4-flash
     # 0.10（「闲时折扣」）不进表——内部目录只有 deepseek-v4.1-flash
 }
