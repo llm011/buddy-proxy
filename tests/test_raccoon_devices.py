@@ -54,8 +54,89 @@ def test_candidate_order_history_then_derived(state_dir):
     cands = devices.candidate_client_ids(account)
     assert cands[0] == "second-id", "最近成功的优先"
     assert "first-id" in cands, "更早成功的也要能回退"
-    assert cands[-1] == devices.derive_client_id(account), "派生值永远兜底"
+    assert devices.derive_client_id(account) in cands, "当前代派生值必须兜底"
     assert len(cands) == len(set(cands)), "不能有重复"
+
+
+def test_candidates_are_not_a_single_value(state_dir):
+    """候选必须真的有多条可选。
+
+    2026-12-01 线上发现：``history`` 有七八条，去重后全是同一个稳定值，
+    ``candidate_client_ids`` 退化成单元素列表——「回退到上一个候选」等于
+    什么也没做，换码逻辑形同虚设。
+    """
+    account = "acct-x"
+    old = devices.derive_client_id(account)
+    devices.record_bind(account, client_id=old)
+    devices.mark_client_id_rejected(account, old)
+    assert devices.rotate_generation(account, now=1000.0) == 1
+    cands = devices.candidate_client_ids(account)
+    assert cands[0] == devices.derive_client_id(account, 1), "换码后新码必须优先"
+    assert len(cands) == 2, "只有旧码和新码，不偷偷把未来代际也试一遍"
+    assert len(cands) == len(set(cands))
+
+
+def test_generation_zero_keeps_historical_value(state_dir):
+    """升级不能让已有账号被动换码——0 代必须与历史实现逐字节相同。"""
+    import hashlib
+
+    account = "acct-x"
+    legacy = hashlib.sha256(f"raccoon-device:{account}".encode()).hexdigest()[:32]
+    assert devices.derive_client_id(account) == legacy
+    assert devices.derive_client_id(account, 0) == legacy
+    assert devices.derive_client_id(account, 1) != legacy
+
+
+def test_rotate_generation_moves_to_new_code(state_dir):
+    account = "acct-x"
+    gen = devices.rotate_generation(account, now=1000.0)
+    assert gen == 1
+    assert devices.generation_for(account) == 1
+    assert devices.derive_client_id(
+        account, 1) in devices.candidate_client_ids(account)
+
+
+def test_rotate_generation_respects_cooldown(state_dir):
+    """换码有冷却：短时间内连续换码与「反复绑定」同样是异常信号。"""
+    account = "acct-x"
+    assert devices.rotate_generation(account, now=1000.0) == 1
+    assert devices.rotate_generation(account, now=1000.0 + 60) is None
+    later = 1000.0 + devices.ROTATE_MIN_INTERVAL_S + 1
+    assert devices.rotate_generation(account, now=later) == 2
+
+
+def test_rotate_generation_stops_at_cap(state_dir):
+    account = "acct-x"
+    now = 1000.0
+    for expected in range(1, devices.MAX_GENERATION + 1):
+        assert devices.rotate_generation(account, now=now) == expected
+        now += devices.ROTATE_MIN_INTERVAL_S + 1
+    assert devices.rotate_generation(account, now=now) is None, "到上限不能再换"
+
+
+def test_rejected_bound_code_is_not_sent_back(state_dir):
+    """拒绝码必须退出聊天/签到出站值，不能只在候选列表里沉底。"""
+    account = "acct-x"
+    old = devices.derive_client_id(account)
+    devices.record_bind(account, client_id=old)
+    assert devices.client_id_for(account) == old
+    devices.mark_client_id_rejected(account, old)
+    assert devices.client_id_for(account) == "", "唯一码被拒时不能明知故犯再发"
+    assert devices.rotate_generation(account, now=1000.0) == 1
+    assert devices.client_id_for(account) == devices.derive_client_id(account, 1)
+
+
+def test_only_explicit_device_mismatch_triggers_rotation(state_dir):
+    account = "acct-x"
+    old = devices.derive_client_id(account)
+    devices.record_bind(account, client_id=old)
+    devices.mark_client_id_rejected(account, old)
+    assert devices.should_rotate(account) is True
+    for status, detail in ((401, "session expired"), (429, "200109"),
+                           (400, "param client_device_id empty")):
+        assert devices.is_device_mismatch_response(status, detail) is False
+    assert devices.is_device_mismatch_response(
+        400, "param device_session_mismatch invalid") is True
 
 
 def test_is_suspicious_matches_upstream_signals(state_dir):

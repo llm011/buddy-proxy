@@ -505,6 +505,7 @@ async def ui_raccoon_usage_logs(request: Request):
 
     try:
         from ...raccoon import credentials as creds
+        from ...raccoon import devices as rdevices
         from ...raccoon import login as rlogin
         from ...raccoon.upstream import BILLS_PATH, build_headers, parse_usage_logs
         from buddy_proxy.core import net as core_net
@@ -512,8 +513,10 @@ async def ui_raccoon_usage_logs(request: Request):
         raise HTTPException(status_code=503, detail={"error": {"message": "raccoon 通道不可用"}})
 
     def _fetch() -> dict[str, Any]:
-        token, cred = creds.ensure_account_token(aid)
-        device_id = str(cred.get("device_id") or "")
+        token, _cred = creds.ensure_account_token(aid)
+        # 设备身份只有 devices 一个来源：cred 里的 device_id 是历史混合字段，
+        # 可能是 58 字符的上游记录 id，发出去会让这次只读查询被当成陌生设备。
+        device_id = rdevices.client_id_for(aid)
         params: dict[str, Any] = {"paging.limit": page_size, "type": "expense"}
         if cursor:
             params["cursor"] = cursor
