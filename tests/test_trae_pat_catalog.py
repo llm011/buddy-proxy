@@ -31,6 +31,9 @@ def test_new_public_ids_are_lowercase_and_map_to_exact_upstream_names():
         "deepseek-v4.1-flash": ("deepseek-v4.1-flash", "deepseek-v4.1-flash"),
         "glm-5.3-flashx": ("glm-5.3-flashx", "glm-5.3-flashx"),
         "kimi-k2.8-preview": ("kimi-k2.8-preview", "kimi-k2.8-preview"),
+        # traepat（服务账号）上游**仍只认 step-5-preview**：2026-12-01 实测
+        # ``traepat/step-5`` 直接被目录校验拒掉（"不在 traepat 目录"）。所以
+        # 这里不能跟着 qoder/codebuddy 改成 step-5——那会让 PAT 通道整档 400。
         "step-5-preview": ("step-5-preview", "step-5-preview"),
         "qwen3.8-flash": ("qwen3.8-flash", "qwen3.8-flash"),
         "doubao-seed-evolving": ("Doubao-Seed-Evolving", "Doubao-Seed-Evolving"),

@@ -32,9 +32,9 @@ log = logging.getLogger(__name__)
 #: 目录缓存时长（秒）——目录变化很慢，避免每次 /v1/models 都签名请求。
 CACHE_TTL_S = 600
 
-#: App 与 CLI 看到的目录并不相同：ct=0 才下发 HungerG/Fast，ct=5 在国际版
+#: App 与 CLI 看到的目录并不相同：ct=0 才下发 Fast/Step-5，ct=5 在国际版
 #: 仍保留 Cantus/Sonus。两路并集避免为了新活动模型把旧模型从网关抹掉；聊天
-#: 签名不受此常量影响，hmodel 已实测在现有 ct=5 聊天链路返回 200。
+#: 签名不受此常量影响，jmodel 已实测在现有 ct=5 聊天链路返回 200。
 CATALOG_CLIENT_TYPES = ("0", "5")
 
 #: 场景优先级：上游同一模型在多个场景重复出现，按此顺序取第一个。
@@ -92,13 +92,17 @@ FALLBACK_MODELS: tuple[dict[str, Any], ...] = (
      "is_vl": True, "price_factor": 1.0, "is_free": False, "max_input_tokens": 180000},
     {"key": "kmodel", "display_name": "Kimi-K2.8-Preview", "is_reasoning": True,
      "is_vl": True, "price_factor": 0.8},
-    # 2026-11-27 新增：实时目录 key=jmodel，面板倍率 0.3×，1M 上下文。
-    {"key": "jmodel", "display_name": "Step-5-Preview", "is_reasoning": True,
-     "is_vl": True, "price_factor": 0.3, "is_free": False, "max_input_tokens": 1000000},
-    # 2026-11-27 五个真实账号的 ct=0 目录均返回 hmodel；最小请求实测 200，
-    # usage.billable=false，额度 600→600。它不是 CLI 不可调用，只是 ct=5 不展示。
-    {"key": "hmodel", "display_name": "HungerG", "is_reasoning": True,
-     "is_vl": True, "price_factor": 0.0, "is_free": True, "max_input_tokens": 1000000},
+    # 2026-12-01 实测上游目录：``jmodel`` 原地改名为 **Step-5**（去掉 -Preview，
+    # 倍率从 0.3× 降到 0.18×，1M 上下文）。**key 没变**，所以只能改这里，不能
+    # 新造 key——新 key 永远解析不中（同 kmodel_latest 那批的道理）。
+    #
+    # 同日实测：``hmodel``（HungerG，0× 活动模型）已从上游目录彻底消失
+    # （cn 与 global 两区都查过，18 条里没有它）。**原地删掉**而不是隐藏：
+    # 隐藏仍会出现在 /v1/models 的别名解析里，客户端点名就撞到一条上游不认的
+    # 记录。hungerg 这个名字现在由 :data:`LEGACY_MODEL_ALIASES` 指向 jmodel，
+    # 老配置写 hungerg 仍能调通，但对外只报 step-5。
+    {"key": "jmodel", "display_name": "Step-5", "is_reasoning": True,
+     "is_vl": True, "price_factor": 0.18, "is_free": False, "max_input_tokens": 1000000},
     {"key": "mmodel", "display_name": "MiniMax-M3.1-Flash", "is_reasoning": True,
      "is_vl": True, "price_factor": 0.1, "max_input_tokens": 180000},
 )
@@ -197,8 +201,10 @@ MODEL_IDS: dict[str, str] = {
     "gm51model": "glm-5.2",
     "kmodel_latest": "kimi-k3.1-pro",
     "kmodel": "kimi-k2.8-preview",
-    "jmodel": "step-5-preview",
-    "hmodel": "hungerg",
+    # 2026-12-01 上游把 jmodel 的 display_name 从 Step-5-Preview 改成 Step-5
+    # （倍率 0.3→0.18）。对外 id 跟着改成 step-5，与 CodeBuddy 静态表的
+    # ``step-5`` 同名——裸名请求由路由层 failover，写 ``qoder/step-5`` 强制本通道。
+    "jmodel": "step-5",
     "mmodel": "minimax-m3.1-flash",
     "cmodel": "cantus",
     "smodel": "sonus",
@@ -226,6 +232,11 @@ LOCAL_EXTRA_MODELS: tuple[dict[str, Any], ...] = ()
 LEGACY_MODEL_ALIASES: dict[str, str] = {
     "kimi-k3": "kmodel_latest",         # 现为 Kimi-K3.1-Pro
     "minimax-m2.7": "mmodel",           # 现为 MiniMax-M3.1-Flash
+    # 2026-12-01 上游把 hmodel（HungerG）从目录彻底撤掉，它的权重现在以
+    # jmodel / Step-5 的名义提供（用户确认：「step-5 其实就是之前的 hungerg」）。
+    # 老配置与 dsh-tui profile 里还写着 hungerg，这里指到 jmodel，免得住 400。
+    "hungerg": "jmodel",
+    "step-5-preview": "jmodel",         # 旧对外名，同样是这份权重
 }
 
 
@@ -565,9 +576,10 @@ def to_openai_model(entry: dict[str, Any], provider_id: str) -> dict[str, Any]:
         "context_window": entry.get("max_input_tokens"),
         "reasoning": bool(entry.get("is_reasoning")),
         "images": bool(entry.get("is_vl")),
-        # 上游目录没有工具能力字段；hmodel 已实测能返回标准 tool_calls，
-        # 必须显式透出，否则 DSH 等客户端会在本地禁用工具。
-        "tool_call": bool(entry.get("tool_call")) or key == "hmodel",
+        # 上游目录没有工具能力字段；jmodel（Step-5，原 hmodel/HungerG 的同一
+        # 份权重）已实测能返回标准 tool_calls，必须显式透出，否则 DSH 等客户端
+        # 会在本地禁用工具——那比模型答得差更致命（agent 直接不干活）。
+        "tool_call": bool(entry.get("tool_call")) or key == "jmodel",
         "tags": tags,
     }
     if isinstance(price, (int, float)):

@@ -438,18 +438,18 @@
       "vendor": "f"
     },
     {
-      "id": "step-5-preview",
+      "id": "step-5",
       "credit_rate": 1.16,
       "quota_pack": "Trae 账号余额",
-      "name": "Step-5-Preview",
+      "name": "Step-5",
       "vendor": "stepfun",
       "max_input": 128000,
       "max_output": 32000,
       "tool_call": true,
       "images": false,
       "reasoning": true,
-      "credits": "x0.33 credits",
-      "desc": "阶跃 StepFun 面向真实任务的新一代旗舰基模（2026-10-12 实测上游接受 step-5-preview，真实出 usage；2026-11-01 面板由限免 x0.00 改为 x0.33）"
+      "credits": "x0.18 credits",
+      "desc": "阶跃 StepFun 旗舰基模。2026-12-01 上游把对外名从 step-5-preview 改成 step-5（面板倍率 0.33→0.18，1M 上下文）；旧名仍可调用，但不再展示"
     },
     {
       "credits": "x0.17 credits",

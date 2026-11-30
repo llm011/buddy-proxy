@@ -54,10 +54,13 @@ def test_new_models_have_stable_public_ids_and_measured_rates():
     )
 
     by_key = {str(m.get("key")): m for m in Catalog.fallback()}
+    # 2026-12-01 上游原地改名：``jmodel`` 的 display_name 从 Step-5-Preview 变
+    # Step-5，倍率 0.3→0.18；``hmodel``（HungerG）已从两区目录彻底消失，同一份
+    # 权重现在以 jmodel 提供。所以这里只断言 jmodel，并显式锁住「hmodel 不再
+    # 出现在兜底表」——它要是被谁加回来，客户端点名就会撞上一条上游不认的记录。
     expected = {
         "gmodel_latest": ("glm-5.4", "GLM-5.4", 0.8),
-        "jmodel": ("step-5-preview", "Step-5-Preview", 0.3),
-        "hmodel": ("hungerg", "HungerG", 0.0),
+        "jmodel": ("step-5", "Step-5", 0.18),
     }
     for key, (public_id, display_name, rate) in expected.items():
         assert MODEL_IDS[key] == public_id
@@ -68,20 +71,24 @@ def test_new_models_have_stable_public_ids_and_measured_rates():
         assert model["name"] == display_name
         assert model["credits"] == rate
 
-    hunger = by_key["hmodel"]
-    assert hunger["is_free"] is True
-    assert hunger["is_reasoning"] is True
-    assert hunger["is_vl"] is True
-    assert hunger["max_input_tokens"] == 1000000
-    hunger_model = to_openai_model(hunger, "qoder")
-    assert hunger_model["images"] is True
-    assert hunger_model["tool_call"] is True
-    assert hunger_model["context_window"] == 1000000
+    assert "hmodel" not in by_key, "HungerG 已被上游撤掉，兜底表不该再留"
+    assert "hmodel" not in MODEL_IDS
+
+    step = by_key["jmodel"]
+    assert step["is_reasoning"] is True
+    assert step["is_vl"] is True
+    assert step["max_input_tokens"] == 1000000
+    step_model = to_openai_model(step, "qoder")
+    assert step_model["images"] is True
+    assert step_model["tool_call"] is True, "Step-5 实测支持 tool_calls，丢了 agent 会罢工"
+    assert step_model["context_window"] == 1000000
     from buddy_proxy.qoder.config import REGIONS
 
     catalog = Catalog(REGIONS["cn"])
-    assert catalog.resolve_key("qoder/HungerG") == "hmodel"
-    assert catalog.resolve_key("hungerg") == "hmodel"
+    assert catalog.resolve_key("qoder/Step-5") == "jmodel"
+    assert catalog.resolve_key("step-5") == "jmodel"
+    # 老配置里写 hungerg 的老客户端必须还能调通（别名指到 jmodel）
+    assert catalog.resolve_key("hungerg") == "jmodel"
 
 
 def test_catalog_merges_app_and_cli_client_views(monkeypatch):
@@ -142,6 +149,9 @@ def test_catalog_merges_app_and_cli_client_views(monkeypatch):
     by_key = {entry["key"]: entry for entry in entries}
 
     assert calls == ["0", "5"]
+    # ``hunger`` 现在是**上游已经下线的**模型，用它只为验证两路视图取并集；
+    # 兜底表里没有它，但远端一旦返回就必须原样合并进来（不能因为「我们表里
+    # 没有」就丢掉——那会让账号可见的模型凭空消失）。
     assert by_key["hmodel"] == hunger
     assert by_key["fast"]["price_factor"] == 0.6
     assert by_key["cmodel"]["display_name"] == "Cantus"
