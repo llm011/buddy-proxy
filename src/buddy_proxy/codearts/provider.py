@@ -349,12 +349,21 @@ class CodeArtsProvider(BaseProvider):
             "message": "CodeArts 所有账号均不可用：" + detail,
             "type": "rate_limit_error" if status == 429 else "bad_gateway"}})
 
+    async def _with_temporary_client(self, account: AccountRef, operation):
+        # asyncio.run 会关闭临时 loop；聊天复用的客户端不能在这里创建或关闭。
+        cred = await asyncio.to_thread(ensure_account_cred, account.id)
+        client = CodeArtsClient(cred)
+        try:
+            return await operation(client)
+        finally:
+            await client.aclose()
+
     def _quota_for(self, account: AccountRef, index: int) -> list[dict[str, Any]]:
         prefix = f"CodeArts #{index} · {account.alias or account.name or account.id} · "
 
         async def fetch():
-            client, _ = await self._client_for(account)
-            return await client.get_json("/snap-manager/v1/statistics/plugin")
+            return await self._with_temporary_client(
+                account, lambda client: client.get_json("/snap-manager/v1/statistics/plugin"))
 
         try:
             payload = asyncio.run(fetch())
@@ -377,8 +386,8 @@ class CodeArtsProvider(BaseProvider):
 
     def _campaigns_for(self, account: AccountRef) -> list[dict[str, Any]]:
         async def fetch():
-            client, _ = await self._client_for(account)
-            return await client.get_json("/v1/ops/delivery?channel=IDE")
+            return await self._with_temporary_client(
+                account, lambda client: client.get_json("/v1/ops/delivery?channel=IDE"))
         data = asyncio.run(fetch()).get("data") or {}
         return [x for x in data.get("items") or [] if isinstance(x, dict) and _is_checkin(x)]
 
@@ -394,8 +403,7 @@ class CodeArtsProvider(BaseProvider):
                     "checked_in": False, "claimable": False, "error": str(exc)[:180]}
 
     def _claim_campaigns(self, account: AccountRef, campaigns: list[dict[str, Any]]) -> None:
-        async def run():
-            client, _ = await self._client_for(account)
+        async def claim(client):
             for campaign in campaigns:
                 if not _is_checkin(campaign):
                     continue
@@ -408,7 +416,7 @@ class CodeArtsProvider(BaseProvider):
                         "campaignId": cid, "idempotentKey": secrets.token_hex(16), "channel": "IDE"})
                     # confirm 只认 campaignId，多带 channel 会 HDN.1000。
                     await client.post_json("/v1/ops/confirm", {"campaignId": cid})
-        asyncio.run(run())
+        asyncio.run(self._with_temporary_client(account, claim))
 
     def checkin_status(self) -> dict[str, Any] | None:
         accounts = [self._checkin_one(a, i) for i, a in enumerate(list_accounts(), 1)]
