@@ -131,6 +131,18 @@ def test_mark_rejected_does_not_change_client_id(state_dir):
     assert devices.get(account)["client_id"] == "kept"
 
 
+def test_chat_device_header_never_uses_upstream_record_id(state_dir, monkeypatch):
+    """绑定修好还不够：实际聊天头也必须绕开 cred 里的 record_id。"""
+    import buddy_proxy.raccoon.provider as P
+
+    account = "acct-x"
+    record_id = "dev660e" + "x" * 53
+    devices.record_bind(account, client_id="bound-client", record_id=record_id)
+    monkeypatch.setattr(P, "load_account_cred", lambda _aid: {"device_id": record_id})
+
+    assert P._device_id_for(account) == "bound-client"
+
+
 def test_read_and_write_throttles_are_independent():
     """复查（读）与绑定（写）必须分开限频，不能互相吞掉。
 
