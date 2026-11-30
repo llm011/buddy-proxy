@@ -372,7 +372,8 @@ def test_fallback_models_restored_with_measured_prices():
     assert by_key["dfmodel"]["price_factor"] == 0.1
     assert by_key["dfmodel"]["is_free"] is False
     assert by_key["gmodel_latest"]["price_factor"] == 0.8
-    assert by_key["jmodel"]["price_factor"] == 0.3
+    # 2026-12-01 上游把 Step-5-Preview 改名 Step-5，倍率 0.3→0.18
+    assert by_key["jmodel"]["price_factor"] == 0.18
     assert by_key["kmodel_latest"]["price_factor"] == 1.0
     assert by_key["mmodel"]["price_factor"] == 0.1
     m = to_openai_model(by_key["qfmodel"], "qoder")
