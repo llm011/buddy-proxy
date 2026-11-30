@@ -28,6 +28,7 @@ async function toggleProvider(provider, enabled) {
     // 单项失败不能让成功的状态也不重画；切页时 loadData 的序号还可能吞掉写后
     // 重绘，所以独立等各 loader 落定，再按当前页渲染（仍复用在飞/世代守卫）。
     invalidateRecent();
+    invalidateOrderProviderOptions();
     const keys = [...new Set(['overview', 'stats', ...dataForTab(currentTab()), 'models', 'benefits'])];
     const results = await Promise.allSettled(keys.map(k => ensureData(k, true)));
     render();

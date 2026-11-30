@@ -313,10 +313,16 @@ def _resolve_auto(state: Any, requested_model: str) -> Any:
     别名轮则整轮跳过静态表 id，见上。
     """
     providers = getattr(state, "providers", {}) or {}
+    disabled = getattr(state, "disabled_providers", None) or set()
     for allow_aliases in (False, True):
         if allow_aliases and _is_codebuddy_model(requested_model):
             break  # 归 CodeBuddy 静态表，别名不得认领
         for p in providers.values():
+            # 停用是路由属性，不只是转发前的拒绝闸门：否则裸名会先认领一个
+            # 已停用通道，再在 _dispatch_once 里回 403，既不换档也不说明
+            # 「这个模型没有可用通道」。2026-12-01 hungerg 事故即此路径。
+            if p.id in disabled:
+                continue
             try:
                 if p.accepts_model(requested_model, aliases=allow_aliases):
                     # 裸名与 CodeBuddy 静态表撞车时，真身是 CodeBuddy 的
@@ -883,9 +889,33 @@ async def forward_chat(
             return _raccoon_keepalive_response(forwarding, protocol)
         return await forwarding
 
-    # 4) 兜底通道：未命中任何 provider 模型列表时，按配置的默认通道转发
+    # 4) 模型只存在于已停用通道：明确拒绝，不能把它当「未知模型」漏给默认
+    # CodeBuddy。否则用户看到的是 CodeBuddy 的 11102/超时，而不是真实的
+    # 「唯一提供者已被你停用」。有任一启用通道认识它时仍走下面的正常兜底。
+    disabled = getattr(state, "disabled_providers", None) or set()
+    disabled_owners: list[str] = []
+    for pid, candidate in providers.items():
+        if pid not in disabled:
+            continue
+        try:
+            if candidate.accepts_model(requested_model, aliases=True):
+                disabled_owners.append(pid)
+        except Exception:  # noqa: BLE001 - 诊断路径不能把原本可走的兜底弄挂
+            continue
+    if disabled_owners:
+        names = "、".join(disabled_owners)
+        raise HTTPException(
+            status_code=403,
+            detail={"error": {
+                "message": (f"模型 {requested_model} 仅由已停用通道提供"
+                            f"（{names}）；请在管理页重新启用后再调用"),
+                "type": "provider_disabled",
+            }},
+        )
+
+    # 5) 兜底通道：未命中任何 provider 模型列表时，按配置的默认通道转发
     default_provider_id = getattr(state, "default_provider", "codebuddy")
-    if default_provider_id in providers:
+    if default_provider_id in providers and default_provider_id not in disabled:
         diagnostic("provider_route", provider=default_provider_id,
                    model=requested_model, protocol=protocol, via="default")
         forwarding = _dispatch_once(

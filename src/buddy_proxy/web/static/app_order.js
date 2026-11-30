@@ -169,12 +169,13 @@ function orderIsDirty(key) {
 // 顺序页的行渲染依赖通道下拉（ORDER_PROVIDER_LIST）与模型候选（ORDER_OPTIONS），
 // 这两样原本只在打开弹窗时加载。这里幂等补齐：拉不到就退化成纯手输，不阻断页面。
 async function ensureOrderOptions() {
-  if (ORDER_PROVIDER_LIST.length) return;
-  await loadOrderOptions().catch(() => { ORDER_OPTIONS = {}; });
-  // 通道列表以选项接口为准（MODELS 只在模型页加载过才有值）
+  // 通道停用状态会在任意页面切换，不能只按「列表非空」永久缓存——那样关掉
+  // 一个通道后，顺序页仍会把旧通道列进下拉。重新拉一次轻量 options 即可。
+  await loadOrderOptions(true).catch(() => { ORDER_OPTIONS = {}; });
+  // 通道列表以选项接口为准（后端已过滤停用通道；MODELS 只在模型页加载过才有值）
   ORDER_PROVIDER_LIST = Object.keys(ORDER_OPTIONS || {}).length
     ? Object.keys(ORDER_OPTIONS)
-    : ((MODELS && MODELS.groups) || []).map(g => g.id);
+    : ((MODELS && MODELS.groups) || []).filter(g => !g.disabled).map(g => g.id);
 }
 
 function renderOrderPage() {

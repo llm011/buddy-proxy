@@ -454,6 +454,61 @@ def test_route_priority_above_codebuddy_still_claims():
         SimpleNamespace(providers={"collide": plain}), _COLLIDING_NAME) is plain
 
 
+def test_auto_resolve_skips_disabled_provider():
+    """裸名不得先认领停用通道再回 403；应继续找下一个可用通道。"""
+    from buddy_proxy.codebuddy_provider.forward import _resolve_auto
+
+    class P:
+        def __init__(self, pid):
+            self.id = pid
+
+        def accepts_model(self, model, aliases=False):
+            return model == "only-disabled-model"
+
+    disabled = P("disabled-one")
+    enabled = P("enabled-two")
+    # 两个通道都「认识」这个名字：停用那个即使排第一也必须让位
+    enabled.accepts_model = lambda model, aliases=False: True
+    state = SimpleNamespace(providers={"disabled-one": disabled, "enabled-two": enabled},
+                            disabled_providers={"disabled-one"})
+    assert _resolve_auto(state, "only-disabled-model") is enabled
+
+    state.providers = {"disabled-one": disabled}
+    assert _resolve_auto(state, "only-disabled-model") is None
+
+
+def test_model_owned_only_by_disabled_provider_gets_clear_error(monkeypatch):
+    """唯一提供者停用时不能再漏到 CodeBuddy，报一个驴唇不对马嘴的错。"""
+    from buddy_proxy.codebuddy_provider import forward as fwd
+
+    class P:
+        id = "disabled-one"
+        name = "Disabled"
+
+        def accepts_model(self, model, aliases=False):
+            return model == "only-disabled-model"
+
+    state = SimpleNamespace(providers={"disabled-one": P()},
+                            disabled_providers={"disabled-one"},
+                            disabled_models=set(), hidden_models=set(),
+                            model_order={}, model_schedules={},
+                            default_provider="codebuddy", default_model=None,
+                            enable_desensitize=False, enable_optimize_context=False,
+                            verbose_llm=False, mock_dir=None)
+    import asyncio
+    import pytest
+    from fastapi import HTTPException
+    from buddy_proxy.codebuddy_provider import forward as fwd
+
+    monkeypatch.setattr(fwd, "get_state", lambda: state)
+    with pytest.raises(HTTPException) as caught:
+        asyncio.run(fwd.forward_chat({"model": "only-disabled-model",
+                                      "messages": [{"role": "user", "content": "hi"}]},
+                                     "openai"))
+    assert caught.value.status_code == 403
+    assert "仅由已停用通道提供" in caught.value.detail["error"]["message"]
+
+
 def test_route_priority_only_shields_static_table_names():
     """不撞静态表的裸名照常由低优先级通道认领（让位只针对撞车）。"""
 

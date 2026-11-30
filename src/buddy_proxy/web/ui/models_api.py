@@ -744,6 +744,7 @@ async def ui_model_order(request: Request):
     key = _canonical_order_target("", model, state).split("/", 1)[-1]
     raw_targets = body.get("targets")
     targets: list[str] = []
+    disabled = getattr(state, "disabled_providers", None) or set()
     if isinstance(raw_targets, list):
         for item in raw_targets:
             if not isinstance(item, dict):
@@ -751,9 +752,15 @@ async def ui_model_order(request: Request):
             t_model = (item.get("model") or "").strip()
             if not t_model:
                 continue
+            t_provider = (item.get("provider") or "").strip()
+            if t_provider in disabled:
+                raise HTTPException(
+                    status_code=400,
+                    detail={"error": {
+                        "message": f"通道 {t_provider} 已停用，不能加入候选顺序；"
+                                   "请先在模型页重新启用该通道"}})
             # 按对外发布名校验（不走过 resolve_model 的上游 key 映射，见 helper 注释）
-            targets.append(_canonical_order_target(
-                (item.get("provider") or "").strip(), t_model, state))
+            targets.append(_canonical_order_target(t_provider, t_model, state))
     targets = settings_mod.normalize_order(list(dict.fromkeys(targets)))
 
     current = getattr(state, "model_order", None) or {}
@@ -804,15 +811,17 @@ async def ui_model_order_options(request: Request):
       通道内前缀，因为转发侧按裸名路由）。
     - ``label``：给人看的名（display_name / 别名），与 ``id`` 不同才显示。
 
-    刻意**不过滤**停用/不在时段的目标：候选里放一个今天不想用的通道是合法配置
-    （运行期会跳过并继续下一个），把它从选择器里藏掉只会让人以为不支持。
+    **过滤整通道停用**：候选选择器是「添加新目标」用的，不是既有配置的展示。
+    停用通道仍允许保留在旧顺序里（转发侧会跳过，重新打开即可恢复），但不能
+    再通过选择器加进去。限时窗口不过滤——时段外仍是合法配置。
     """
     _ensure_local(request)
     state = get_state()
     groups: list[dict[str, Any]] = []
+    disabled = getattr(state, "disabled_providers", None) or set()
     for group in _model_groups(state):
         gid = group.get("id") or ""
-        if not gid:
+        if not gid or gid in disabled:
             continue
         models: list[dict[str, str]] = []
         seen: set[str] = set()
