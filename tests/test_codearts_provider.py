@@ -316,24 +316,33 @@ def test_failover_before_first_content_but_not_after_output(monkeypatch, tmp_pat
     assert failover.available_accounts()[0].id == second.id
 
 
-def test_quota_keeps_shared_chat_client_open(monkeypatch, tmp_path):
+def test_management_queries_never_touch_shared_chat_client(monkeypatch, tmp_path):
     monkeypatch.setenv("CODEARTS_STATE_DIR", str(tmp_path))
     account = credentials.save_account_cred(_cred("u1", "one", "r1"))
     provider = CodeArtsProvider()
+    shared = object()
+    temporary = []
 
     class Client:
-        closed = False
-        async def get_json(self, _path):
-            return {"metrics": []}
+        def __init__(self, _cred):
+            self.closed = False
+            temporary.append(self)
+        async def get_json(self, path):
+            return {"data": {}} if path.startswith("/v1/ops/") else {"metrics": []}
         async def aclose(self):
             self.closed = True
 
-    client = Client()
     async def client_for(_account):
-        return client, {}
+        return shared, {}
     monkeypatch.setattr(provider, "_client_for", client_for)
+    monkeypatch.setattr("buddy_proxy.codearts.provider.CodeArtsClient", Client)
+
     provider._quota_for(account, 1)
-    assert not client.closed
+    provider._campaigns_for(account)
+
+    assert len(temporary) == 2
+    assert all(client.closed for client in temporary)
+    assert shared not in temporary
     assert account.id not in provider._clients
 
 
@@ -371,15 +380,14 @@ def test_checkin_claim_whitelist_and_confirm_shape(monkeypatch, tmp_path):
     calls = []
 
     class Client:
+        def __init__(self, _cred):
+            pass
         async def post_json(self, path, body):
             calls.append((path, body))
         async def aclose(self):
             pass
 
-    async def client_for(_account):
-        return Client(), {}
-
-    monkeypatch.setattr(provider, "_client_for", client_for)
+    monkeypatch.setattr("buddy_proxy.codearts.provider.CodeArtsClient", Client)
     campaigns = [
         {"campaignId": 34, "status": "CLAIMED", "type": "USER_LOGIN"},
         {"campaignId": 35, "status": "ELIGIBLE", "claimable": True, "type": "USER_LOGIN"},
