@@ -85,6 +85,12 @@ class CodeArtsClient:
             "plugin-version": version, "ide-name": "CodeArts Agent", "ide-version": version,
         }
 
+    def _chat_identity(self) -> dict[str, str]:
+        # 消费记录按 AgentCore 的 x-ot-client-type 归因，缺省会显示 unknown。
+        return {**self._identity(), "Agent-Type": "ChatAgent",
+                "x-ot-client-type": "IDE",
+                "x-ot-client-version": os.getenv("CODEARTS_CLIENT_VERSION", "26.11.300")}
+
     async def _json(self, method: str, path: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         raw = json.dumps(payload, separators=(",", ":"), ensure_ascii=False).encode() if payload is not None else b""
         content_type = "application/json" if payload is not None else None
@@ -146,7 +152,7 @@ class CodeArtsClient:
         headers = {
             **self._signed("POST", CHAT_PATH, body=encrypted,
                            content_type="application/octet-stream"),
-            **enc_headers, **self._identity(), "Accept": "text/event-stream",
+            **enc_headers, **self._chat_identity(), "Accept": "text/event-stream",
             "X-Encrypt-Capable": "sm4-gcm", "user-session-id": self.session_id,
             "user-msg-id": str(uuid.uuid4()), "model-id": model["id"],
             "model-name": model["name"], "x-auth-token": str(self.cred.get("security_token") or ""),

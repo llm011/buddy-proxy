@@ -16,7 +16,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from buddy_proxy.codearts import catalog, credentials, crypto, failover
-from buddy_proxy.codearts.client import UpstreamError
+from buddy_proxy.codearts.client import CodeArtsClient, UpstreamError
 from buddy_proxy.codearts.provider import (
     CodeArtsProvider,
     _anthropic_stream,
@@ -138,6 +138,19 @@ def test_recent_refresh_with_bad_upstream_expiry_does_not_rotate_every_call(tmp_
     monkeypatch.setattr("buddy_proxy.codearts.login.refresh_account",
                         lambda _cred: (_ for _ in ()).throw(AssertionError("不应再次刷新")))
     assert credentials.ensure_account_cred(account.id)["security_token"] == "token-u1"
+
+
+def test_chat_is_attributed_to_ide_without_changing_management_identity(monkeypatch):
+    monkeypatch.setenv("CODEARTS_CLIENT_VERSION", "26.11.300")
+    client = CodeArtsClient(_cred("u1", "one", "r1"))
+    try:
+        chat = client._chat_identity()
+        assert chat["Agent-Type"] == "ChatAgent"
+        assert chat["x-ot-client-type"] == "IDE"
+        assert chat["x-ot-client-version"] == "26.11.300"
+        assert client._identity()["Agent-Type"] == "PromptCenter"
+    finally:
+        asyncio.run(client.aclose())
 
 
 def test_build_chat_body_preserves_history_tools_and_normalizes_messages():
