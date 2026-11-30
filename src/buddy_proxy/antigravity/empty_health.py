@@ -30,12 +30,23 @@ def available_accounts(accounts: list[Any], model: str) -> list[Any]:
 
 def record_empty(account_id: str, model: str) -> int:
     key = (account_id, model)
+    now = time.monotonic()
     with _lock:
         state = _states.setdefault(key, _State())
+        if state.until and state.until <= now:
+            # 降权到期代表一轮隔离结束，重新计算之后的连续失败。
+            state.consecutive = 0
+            state.until = 0.0
         state.consecutive += 1
         if state.consecutive >= _EMPTY_THRESHOLD:
-            state.until = time.monotonic() + _EMPTY_COOLDOWN_S
+            state.until = now + _EMPTY_COOLDOWN_S
         return state.consecutive
+
+
+def clear_account(account_id: str) -> None:
+    with _lock:
+        for key in [key for key in _states if key[0] == account_id]:
+            _states.pop(key, None)
 
 
 def record_success(account_id: str, model: str) -> None:

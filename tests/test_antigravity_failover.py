@@ -533,6 +533,30 @@ def test_empty_health_success_resets_consecutive_count():
     assert empty_health.cooldown_report("m") == ""
 
 
+def test_empty_health_cooldown_expiry_starts_new_consecutive_window(monkeypatch):
+    from buddy_proxy.antigravity import empty_health
+
+    now = [100.0]
+    monkeypatch.setattr(empty_health.time, "monotonic", lambda: now[0])
+    empty_health.record_empty("a", "m")
+    empty_health.record_empty("a", "m")
+    now[0] += empty_health._EMPTY_COOLDOWN_S + 1
+    assert empty_health.record_empty("a", "m") == 1
+    assert empty_health.cooldown_report("m") == "", "到期后的首次偶发失败不能再次降权"
+
+
+def test_delete_endpoint_clears_empty_health(two_accounts):
+    import asyncio
+
+    from buddy_proxy.antigravity import empty_health
+    from buddy_proxy.web.ui import channels as web_ui
+
+    empty_health.record_empty("v@y.com", "m")
+    out = asyncio.run(web_ui.ui_antigravity_accounts_delete(_delete_request("v@y.com")))
+    assert [a["id"] for a in out["accounts"]] == ["u@x.com"]
+    assert not any(key[0] == "v@y.com" for key in empty_health._states)
+
+
 
 def test_stream_gate_one_shot_body_not_double_consumed(two_accounts, monkeypatch):
     """闸门读过首事件后，剩余流必须还能继续读（#67 预存 bug）。

@@ -142,6 +142,9 @@ def clear_cooldown(account_id: str) -> None:
     with _tracker._lock:  # noqa: SLF001 - 同模块内的状态清理
         for key in [k for k in _tracker._cooldowns if k.startswith(prefix)]:
             _tracker._cooldowns.pop(key, None)
+    from . import empty_health  # 延迟导入，避免模块初始化互相依赖
+
+    empty_health.clear_account(account_id)
 
 
 def cooldown_left(account_id: str) -> tuple[float, str]:
