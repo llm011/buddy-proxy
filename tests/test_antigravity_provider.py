@@ -1023,8 +1023,10 @@ def test_summary_quota_items_parses_weekly_and_5h():
     assert len(items) == 2
     assert items[0]["label"] == "AG #1 · Claude/GPT 组 · 周额度"
     assert items[0]["window"] == "weekly"
+    assert items[0]["unit"] == "percent"
     assert items[0]["percent"] == 25.0
-    assert items[0]["remaining"] == 750.0
+    assert items[0]["remaining"] is None
+    assert items[0]["used"] is None
     assert items[0]["reset_ts"] is not None
 
     assert items[1]["label"] == "AG #1 · Claude/GPT 组 · 5h 额度"

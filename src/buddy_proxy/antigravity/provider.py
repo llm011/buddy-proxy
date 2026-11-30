@@ -264,16 +264,31 @@ def _summary_quota_items(summary: dict[str, Any], prefix: str) -> list[dict[str,
                 win_suffix = str(bucket.get("displayName") or win_raw or "额度")
                 reset_note = ""
             used_frac = max(0.0, min(1.0, 1.0 - frac))
-            used_pm = round(used_frac * 1000, 1)
-            rem_pm = round(1000 - used_pm, 1)
+            pct = round(used_frac * 100, 2)
             reset_ts = _iso_to_epoch(bucket.get("resetTime")) or None
+            if win_kind == "weekly":
+                # 周额度上游只给比例、不给绝对总量，用 percent 口径只展示百分比，
+                # 避免和 5h 池一样显示「千分比总/剩余」造成误解。
+                item_numbers: dict[str, Any] = {
+                    "used": None,
+                    "total": 100,
+                    "remaining": None,
+                    "unit": "percent",
+                    "percent": pct,
+                }
+            else:
+                used_pm = round(used_frac * 1000, 1)
+                rem_pm = round(1000 - used_pm, 1)
+                item_numbers = {
+                    "used": used_pm,
+                    "total": 1000,
+                    "remaining": rem_pm,
+                    "unit": "permille",
+                    "percent": pct,
+                }
             items.append({
                 "label": f"{prefix}{group_label} · {win_suffix}",
-                "used": used_pm,
-                "total": 1000,
-                "remaining": rem_pm,
-                "unit": "permille",
-                "percent": round(used_frac * 100, 2),
+                **item_numbers,
                 "expire_ts": None,
                 "reset_ts": reset_ts,
                 "reset_note": reset_note,
