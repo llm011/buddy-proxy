@@ -1334,16 +1334,13 @@ def _derive_device_id(account_id: str) -> str:
 
 
 def _device_id_for(account_id: str) -> str:
-    """取该账号的 device_id：优先用绑定成功后上游回的 ``dev...``。
+    """聊天头只发与登录会话绑定的 client_id，绝不发上游 record_id。
 
-    上游绑定接口会分配自己的设备 id（``dev660e...``），之后的请求应该带**它**
-    而不是我们本地派生那个哈希值——带错的 id 与「没绑定」没区别，风控照样
-    会盯上。绑定成功后由 :func:`_ensure_device_bound` 写回 cred。
-
-    读不到 cred（如账号已被删除）时退回派生值，至少不比不带设备头更差。
+    2026-12-01 线上回归确认：绑定链路已改用 ``devices.client_id_for``，这里
+    却仍优先读 cred 里的 ``dev...`` 记录回执。前两个 200109 账号的聊天头
+    因此与绑定码不一致；设备台账修好了，实际聊天请求仍在发错码。
     """
-    cred = load_account_cred(account_id) or {}
-    return str(cred.get("device_id") or "") or _derive_device_id(account_id)
+    return devices.client_id_for(account_id)
 
 
 #: 上次确认「设备已受信」的时刻（monotonic）。用来**限频**复查，不是用来跳过。
