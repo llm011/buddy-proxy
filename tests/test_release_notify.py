@@ -207,6 +207,7 @@ def test_refresh_after_interval_rechecks(monkeypatch):
                             "has_update": True, "behind": 1, "notes": ["x"],
                             "checked_at": int(rel.time.time()),
                             "error": None, "fetch_ok": True}))
+    monkeypatch.setattr(rel, "installed_version", lambda: "2.0.4")
     monkeypatch.setattr(rel, "_store", lambda r: None)
     monkeypatch.setattr(rel, "_cache", {"current": "2.0.4", "latest": "2.0.4",
                                         "has_update": False, "behind": 0,
@@ -217,6 +218,40 @@ def test_refresh_after_interval_rechecks(monkeypatch):
     out = rel.refresh(force=False)
     assert len(calls) == 1
     assert out["has_update"] is True
+
+
+def test_cached_result_recomputes_against_current_source(monkeypatch):
+    """pull 后、重启前，缓存里的 current 必须按当前源码重算。
+
+    否则升级完成刷新页面，后端还会拿旧缓存说「有新版本」，用户会再点一次。
+    """
+    monkeypatch.setattr(rel, "installed_version", lambda: "2.0.79")
+    monkeypatch.setattr(rel, "_cache", {
+        "current": "2.0.78", "latest": "2.0.79", "has_update": True,
+        "behind": 2, "notes": ["feat: x"], "checked_at": 1,
+        "error": None, "fetch_ok": True,
+    })
+    out = rel.cached()
+    assert out["current"] == "2.0.79"
+    assert out["has_update"] is False
+    assert out["behind"] == 0 and out["notes"] == []
+
+
+def test_cached_result_preserves_real_newer_release(monkeypatch):
+    monkeypatch.setattr(rel, "installed_version", lambda: "2.0.79")
+    monkeypatch.setattr(rel, "_cache", {
+        "current": "2.0.78", "latest": "2.0.80", "has_update": True,
+        "behind": 1, "notes": ["feat: y"], "checked_at": 1,
+        "error": None, "fetch_ok": True,
+    })
+    out = rel.cached()
+    assert out["has_update"] is True
+    assert out["latest"] == "2.0.80" and out["behind"] == 1
+
+
+def test_frontend_defers_stale_disk_cache():
+    """启动时的 stale 缓存不能直接展示，等后台检测结果。"""
+    assert "if (data && !data.stale) releaseRender(data);" in JS
 
 
 # ---------------------------------------------------------------------------

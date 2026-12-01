@@ -87,10 +87,9 @@ async function releaseCheck(force) {
   try {
     const data = await api('/ui/api/release' + (force ? '?refresh=1' : ''));
     RELEASE_LAST_AT = Date.now();
-    if (data && data.current) {
-      try { localStorage.setItem(RELEASE_SEEN_KEY, data.current); } catch (e) { /* ignore */ }
-    }
-    releaseRender(data);
+    // 重启后的第一份响应可能是磁盘缓存：stale 时先不展示，等后台检测追上
+    // 当前源码版本，否则会出现「更新完刷新、又弹一次旧缓存的新版本」。
+    if (data && !data.stale) releaseRender(data);
     return data;
   } catch (e) {
     return null;
