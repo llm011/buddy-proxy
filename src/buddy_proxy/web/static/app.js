@@ -27,14 +27,53 @@ function markStale(key) {
 }
 const PROVIDER_BENEFITS_CTRL = {};
 const PROVIDER_BENEFITS_TIMEOUT_MS = 38000;
+// 首屏会对十几个 loading 通道各发一个子请求。同源 HTTP/1.1 一般只给 6 条连接，
+// 排在后面的请求虽然还没真正发出，但它们自己的 38s 超时已经在跑，容易被提前
+// abort 成「加载失败」且不再补拉——这就是「前几个出来、后面再也不出来」的
+// 来源。这里前端限流 4 个（给页面其它轮询留连接），超时只在真正发车时计时。
+const PROVIDER_BENEFITS_ACTIVE_MAX = 4;
+const PROVIDER_BENEFITS_QUEUE = [];
+let PROVIDER_BENEFITS_ACTIVE = 0;
+const PROVIDER_BENEFITS_SEQ = {};
 
 function fetchProviderBenefits(pid) {
-  if (PROVIDER_BENEFITS_CTRL[pid]) {
-    try { PROVIDER_BENEFITS_CTRL[pid].abort(); } catch (e) {}
+  // 新请求取代同通道旧请求：旧的可能还在飞/还在排队，都要作废。
+  PROVIDER_BENEFITS_SEQ[pid] = (PROVIDER_BENEFITS_SEQ[pid] || 0) + 1;
+  const seq = PROVIDER_BENEFITS_SEQ[pid];
+  const old = PROVIDER_BENEFITS_CTRL[pid];
+  if (old) {
+    try { old.abort(); } catch (e) {}
   }
+  const qi = PROVIDER_BENEFITS_QUEUE.findIndex(job => job.pid === pid);
+  if (qi >= 0) PROVIDER_BENEFITS_QUEUE.splice(qi, 1);
+  PROVIDER_BENEFITS_QUEUE.push({pid, seq});
+  _pumpProviderBenefits();
+}
+
+function _pumpProviderBenefits() {
+  while (PROVIDER_BENEFITS_ACTIVE < PROVIDER_BENEFITS_ACTIVE_MAX
+      && PROVIDER_BENEFITS_QUEUE.length) {
+    const job = PROVIDER_BENEFITS_QUEUE.shift();
+    if (PROVIDER_BENEFITS_SEQ[job.pid] !== job.seq) continue;
+    _runProviderBenefits(job);
+  }
+}
+
+function _runProviderBenefits(job) {
+  const pid = job.pid;
+  PROVIDER_BENEFITS_ACTIVE++;
   const ctrl = new AbortController();
   PROVIDER_BENEFITS_CTRL[pid] = ctrl;
   let timedOut = false;
+  let settled = false;
+  const finish = () => {
+    if (settled) return;
+    settled = true;
+    clearTimeout(timer);
+    if (PROVIDER_BENEFITS_CTRL[pid] === ctrl) delete PROVIDER_BENEFITS_CTRL[pid];
+    PROVIDER_BENEFITS_ACTIVE--;
+    _pumpProviderBenefits();
+  };
   const timer = setTimeout(() => {
     timedOut = true;
     try { ctrl.abort(); } catch (e) {}
@@ -47,16 +86,16 @@ function fetchProviderBenefits(pid) {
       return data;
     })
     .then(entry => {
-      clearTimeout(timer);
-      if (PROVIDER_BENEFITS_CTRL[pid] === ctrl) delete PROVIDER_BENEFITS_CTRL[pid];
+      finish();
+      if (PROVIDER_BENEFITS_SEQ[pid] !== job.seq) return;
       if (!entry || !BENEFITS || !Array.isArray(BENEFITS.providers)) return;
       const idx = BENEFITS.providers.findIndex(x => x.id === pid);
       if (idx >= 0) BENEFITS.providers[idx] = entry;
       if (typeof renderBenefits === 'function') renderBenefits();
     })
     .catch(err => {
-      clearTimeout(timer);
-      if (PROVIDER_BENEFITS_CTRL[pid] === ctrl) delete PROVIDER_BENEFITS_CTRL[pid];
+      finish();
+      if (PROVIDER_BENEFITS_SEQ[pid] !== job.seq) return;
       // 被新请求主动取消时不覆盖状态
       if (err && err.name === 'AbortError' && !timedOut) return;
       if (!BENEFITS || !Array.isArray(BENEFITS.providers)) return;
