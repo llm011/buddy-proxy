@@ -77,6 +77,12 @@ copy 迁移为账号 #1（旧文件保留作备份，迁移失败只告警不影
   拉黑」，管理页 ✕ 删除）。只放内存不落盘——重启清零，代价只是每账号重探
   一次。全账号冷却时转发直接 429（通道级快速失败），全部试败时报错带
   `cooldown_report()` 逐账号画像（谁在冷却剩多久/疑似拉黑）。
+- **429 原因落在冷却 reason 里**：上游的 `error.message` 永远是同一句
+  `Resource has been exhausted`，真正的区分在 `error.details`（`quotaMetric`
+  / `quotaId` / `reason`）。这些字段按白名单截断 + sha256 拼进冷却 reason；
+  既无 `Retry-After` 又无 details 的**裸 429** 会额外标
+  `[裸429: 无Retry-After/无details]`——这种多半不是配额窗口（配额窗口通常带
+  `Resets in …`），更像风控/地区资格拒绝，排查时先往那边想。
 - **超时分级**（2026-10-03 实测驱动）：流式 read 90s（相邻两次读上限——
   首事件前卡死在闸门抛 TimeoutException、`_Gate.timed_out` 短冷却换号；流中
   （首事件前的连续空流走独立降权，见下面「流式防重复计费」）

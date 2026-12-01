@@ -1667,8 +1667,9 @@ class AntigravityProvider(BaseProvider):
                 finally:
                     await resp.aclose()
         except Exception as exc:  # noqa: BLE001 - 摘要接口失败时回退 fetchAvailableModels
-            log.debug("antigravity retrieveUserQuotaSummary 失败（回退主接口）: %s: %s",
-                      type(exc).__name__, exc)
+            # 网络层失败（超时/连接重置）也要可见：接口被上游「掐掉」未必是
+            # 4xx，异常路径静默的话，面板照常回退、日志却什么都没有。
+            _warn_quota_summary_failure(account_id, None, exc=exc)
             return {}
 
     async def _fetch_available_models(self, account_id: str) -> dict[str, Any]:
@@ -1985,11 +1986,14 @@ async def _error_detail_with_extras(
             if key in item:
                 picked[key] = item[key]
         parts.append(json.dumps(picked, ensure_ascii=False))
-    joined = "; ".join(parts)[:400]
+    joined = "; ".join(parts)
     if not joined:
         return message, ""
     digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
-    return message, f"{joined} (sha256={digest})"
+    # 截断要看得出来是截断：切在 JSON 中间会留下半截 `{"@type"…`，既难读也
+    # 容易被当成上游原始格式去对账。sha256 仍按**完整**串算，方便与上游对账。
+    shown = joined if len(joined) <= 400 else joined[:400] + "…"
+    return message, f"{shown} (sha256={digest})"
 
 
 #: retrieveUserQuotaSummary 失败的告警节流（账号 → 上次告警时刻）。
@@ -2003,16 +2007,20 @@ _QUOTA_SUMMARY_WARN_INTERVAL_S = 3600.0
 _quota_summary_warned: dict[str, float] = {}
 
 
-def _warn_quota_summary_failure(account_id: str, status: int) -> None:
+def _warn_quota_summary_failure(
+    account_id: str, status: int | None, *, exc: BaseException | None = None,
+) -> None:
     now = time.time()
     last = _quota_summary_warned.get(account_id, 0.0)
     if now - last < _QUOTA_SUMMARY_WARN_INTERVAL_S:
         return
     _quota_summary_warned[account_id] = now
+    detail = f"HTTP {status}" if status is not None else (
+        f"{type(exc).__name__}: {exc}" if exc is not None else "未知原因")
     log.warning(
-        "antigravity 账号 %s retrieveUserQuotaSummary 失败 HTTP %d（面板回退到 "
+        "antigravity 账号 %s retrieveUserQuotaSummary 失败 %s（面板回退到 "
         "fetchAvailableModels；该账号每小时只告警一次）",
-        account_id, status,
+        account_id, detail,
     )
 
 

@@ -1131,6 +1131,8 @@ def test_quota_summary_failure_warns_once_per_hour_per_account(monkeypatch):
     ag._warn_quota_summary_failure("a@x", 403)
     ag._warn_quota_summary_failure("a@x", 403)   # 一小时内重复：吞掉
     ag._warn_quota_summary_failure("b@x", 429)
+    # 网络层失败也要告警（被"掐掉"未必是 4xx）
+    ag._warn_quota_summary_failure("c@x", None, exc=TimeoutError("timed out"))
 
-    assert [c[1] for c in calls] == ["a@x", "b@x"]
-    assert [c[2] for c in calls] == [403, 429]
+    assert [c[1] for c in calls] == ["a@x", "b@x", "c@x"]
+    assert [c[2] for c in calls] == ["HTTP 403", "HTTP 429", "TimeoutError: timed out"]
