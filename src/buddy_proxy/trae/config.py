@@ -218,7 +218,10 @@ MODEL_MAP: dict[str, str] = {
     # deepseek-v4-flash 的裸名撞车（后者不在目录里，但客户端可能照写）。
     "deepseek-v4-flash-official": "DeepSeek-V4-Flash-Official",
     "deepseek-v4-pro-official": "DeepSeek-V4-Pro-Official",
-    # 注意 step-5-preview **不在此表**（原样透传）：上游只认全小写，见目录注释。
+    # 2026-12-01 客户端已把 Step-5-Preview 展示为 Step-5，但个人账号的
+    # get_detail_param 与直连实测仍只认小写 step-5-preview（新名 4001）。
+    # 因此对外提供 step-5 别名，转发时落回已核实的旧 config_name；旧名保留兼容。
+    "step-5": "step-5-preview",
 }
 
 # 国内 Trae Work 模型目录，按原目录展示顺序平铺。

@@ -1,4 +1,4 @@
-"""trae 通道 step-5-preview 接入回归测试（离线，不访问上游）。
+"""trae 个人渠道 Step-5 命名与上游映射回归测试（离线，不访问上游）。
 
 背景（2026-10-07 实测）：step-5-preview 是 2026-10-06 从客户端「模型倍率」
 面板同批收录的（x0.48），当时只进了倍率表、**聊天未实测**——首次转发即
@@ -10,8 +10,9 @@
 - 小写原样透传：metadata + 真实 output 流 + token_usage，self-report 为
   阶跃星辰（Step）系，模型身份吻合。
 
-故 MODEL_MAP **不得**加映射：旧映射把能用的名字静默换成上游不认的大写变体，
-用户拿不到任何提示。倍率面板显示的 "Step-5-Preview" 只是展示名。
+故不能把旧名映射成大写变体。2026-12-01 客户端展示名改为 Step-5，但个人
+账号目录与直连仍只认 step-5-preview；对外别名 step-5 必须映射回该上游名，
+否则会 4001。此别名只属于 trae，不属于 traepat。
 """
 from __future__ import annotations
 
@@ -33,15 +34,25 @@ def test_step5_listed_by_trae_catalog():
     assert MODEL_IDS.index("step-5-preview") < MODEL_IDS.index("doubao-seed-code")
 
 
-def test_step5_is_passed_through_verbatim():
-    """**关键断言**：模型名原样透传，不做任何大小写转换。
-
-    旧映射 ``"step-5-preview": "Step-5-Preview"`` 是 4001 的直接原因——上游
-    精确匹配小写字面量，任何映射都会把请求静默换成上游不认的名字。宁可红。
-    """
+def test_step5_preview_is_passed_through_verbatim():
+    """旧入口仍原样透传，不能映射成上游不认的大写变体。"""
     assert "step-5-preview" not in MODEL_MAP
     assert map_model_for("cn", "step-5-preview") == "step-5-preview"
     assert _map_model("step-5-preview") == "step-5-preview"
+
+
+def test_step5_new_alias_routes_only_to_trae_preview():
+    """新展示名落到个人账号已核实的 config_name，且不影响 PAT 通道。"""
+    assert MODEL_MAP["step-5"] == "step-5-preview"
+    assert map_model_for("cn", "step-5") == "step-5-preview"
+    assert _map_model("step-5") == "step-5-preview"
+    from buddy_proxy.trae.pat import PAT_MODELS
+    assert "step-5" not in PAT_MODELS
+    assert PAT_MODELS["step-5-preview"] == ("step-5-preview", "step-5-preview")
+
+    entries = {m["id"]: m for m in TraeProvider().models()}
+    assert entries["step-5"]["maps_to"] == "step-5-preview"
+    assert entries["step-5"]["credits"] == "x0.48"
 
 
 def test_step5_credit_multiplier():
