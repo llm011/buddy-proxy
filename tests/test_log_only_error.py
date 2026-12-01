@@ -93,13 +93,13 @@ def test_log_matches_shares_the_criterion():
 def test_endpoint_exposes_only_error(tmp_path):
     """``/ui/api/logs`` 要能接住 only_error 参数（前端传的是 true）。
 
-    注意 ``query_logs`` 在本接口里是作为**可调用对象**传给 ``asyncio.to_thread``
+    注意 ``query_logs`` 在本接口里是作为**可调用对象**传给 ``_run_ui_query``
     的（不是直接调用），所以不能匹配 ``query_logs(...)`` 那种括号形式。
     """
     src = (ROOT / "src/buddy_proxy/web/ui/queries.py").read_text(encoding="utf-8")
     assert "only_error: bool = False" in src
     # 必须真的透传下去，而不是收下参数就丢掉
-    call = src[src.index("result = await asyncio.to_thread("):]
+    call = src[src.index("result = await _run_ui_query("):]
     call = call[:call.index(")\n")]
     assert "only_error" in call, "接口收下 only_error 却没传给 query_logs"
 

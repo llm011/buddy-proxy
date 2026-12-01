@@ -121,7 +121,14 @@ def test_ui_logs_enriches_rows(monkeypatch):
 
     monkeypatch.setattr(st, "proxy_state", SimpleNamespace(metrics=FakeMetrics()))
     monkeypatch.setenv("BUDDY_PROXY_ADMIN_OPEN", "1")
-    r = TestClient(m.app).get("/ui/api/logs")
+    client = TestClient(m.app)
+    r = client.get("/ui/api/logs")
+    assert r.status_code == 200
+    if "account_name" not in r.json()["rows"][0]:
+        # 后台解析碰巧尚未完成时，本轮先给稳定 id；下一轮必须自动补上别名。
+        import time
+        time.sleep(0.05)
+        r = client.get("/ui/api/logs")
     assert r.status_code == 200
     assert r.json()["rows"][0]["account_name"] == "工作号"
 
