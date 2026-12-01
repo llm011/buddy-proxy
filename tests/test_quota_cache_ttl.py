@@ -121,6 +121,26 @@ def test_load_balance_warm_respects_quota_ttl():
     assert "SNAPSHOT_TTL_S" not in src
 
 
+def test_quota_ttl_stays_within_load_balance_freshness():
+    """额度 TTL 不得超过负载均衡的读数新鲜度上限。
+
+    这两个常量现在都是 900s，相等是巧合而非设计：预热循环在「缓存仍新鲜」时
+    复用旧值、不刷新权重表，所以权重读数年龄上限 ≈ 额度 TTL。TTL 一旦超过
+    ``MAX_QUOTA_AGE_S``，每轮之间的权重读数就会被判未知，整片回落成
+    ``MIN_WEIGHT``——按剩余积分均衡消耗静默失效，界面上看不出来。
+
+    这条断言是给「以后想把 TTL 调大省调用」的人留的护栏：真要调，必须同时
+    放大 ``MAX_QUOTA_AGE_S``，不能只改一边。
+    """
+    from buddy_proxy.benefits import QUOTA_TTL_S
+    from buddy_proxy.core.load_balance import MAX_QUOTA_AGE_S
+
+    assert QUOTA_TTL_S <= MAX_QUOTA_AGE_S, (
+        f"QUOTA_TTL_S({QUOTA_TTL_S}) 超过 MAX_QUOTA_AGE_S({MAX_QUOTA_AGE_S})，"
+        "负载均衡权重会周期性整片退化成 MIN_WEIGHT"
+    )
+
+
 def test_quota_snapshot_invalidated_when_window_resets():
     """窗口回满（``reset_ts`` 已过）时旧额度快照要立刻作废，不等长 TTL。
 
