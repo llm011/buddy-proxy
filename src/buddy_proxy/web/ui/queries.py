@@ -42,7 +42,8 @@ async def _run_ui_query(fn, *args, **kwargs):
     try:
         return await asyncio.wait_for(
             loop.run_in_executor(_UI_QUERY_EXECUTOR, call), timeout=_UI_QUERY_TIMEOUT_S)
-    except TimeoutError:
+    # Python 3.10 的 asyncio.TimeoutError 还不是内置 TimeoutError 的别名。
+    except asyncio.TimeoutError:
         raise HTTPException(status_code=504, detail={
             "error": {"message": "查询超时，请稍后重试", "type": "timeout"},
         }) from None
