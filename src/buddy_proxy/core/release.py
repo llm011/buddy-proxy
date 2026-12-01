@@ -247,11 +247,30 @@ _last_at: float = 0.0
 _checking = False
 
 
+def _reconcile_current(result: dict[str, Any]) -> dict[str, Any]:
+    """用当前源码版本修正缓存里的 current / has_update。
+
+    更新前检测的缓存可能来自旧进程。``git pull`` 已把源码和 pyproject 换成新版，
+    但旧进程尚未重启（或磁盘缓存刚被新进程加载），此时 current 仍是旧版本。
+    版本号必须按当前文件重算，否则更新后刷新页面会再弹一次「有新版本」。
+    """
+    result = dict(result)
+    current = installed_version()
+    result["current"] = current
+    latest = str(result.get("latest") or "")
+    result["has_update"] = bool(
+        latest and not result.get("error") and is_newer(latest, current))
+    if not result["has_update"]:
+        result["behind"] = 0
+        result["notes"] = []
+    return result
+
+
 def cached() -> dict[str, Any]:
     """最近一次检测结果（不触发检测）。从未检测过时返回占位结果。"""
     with _lock:
         if _cache is not None:
-            return dict(_cache)
+            return _reconcile_current(_cache)
     return {
         "current": installed_version(), "latest": "", "has_update": False,
         "behind": 0, "notes": [], "checked_at": 0, "error": None,
@@ -295,6 +314,7 @@ def refresh(*, force: bool = False) -> dict[str, Any]:
         _checking = True
     try:
         result = check()
+        result = _reconcile_current(result)
         _store(result)
         return result
     finally:
@@ -329,7 +349,7 @@ def _load_disk_cache() -> None:
         return
     if isinstance(data, dict):
         with _lock:
-            _cache = data
+            _cache = _reconcile_current(data)
             _last_at = 0.0  # 视为过期，首次请求会重新检测
 
 
