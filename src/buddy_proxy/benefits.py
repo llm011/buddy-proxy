@@ -145,6 +145,18 @@ def _state_flipped(data: Any, now: float) -> bool:
     ``next_ts`` 缺失或不是数字（额度结果、失败结构、上游给了怪值）时一律
     判否——拿不准就照旧走 TTL，别因为一个坏字段把缓存整个废掉。
 
+    **额度结果看 ``reset_ts``**（2026-12-02 补）：额度条目没有 ``next_ts``，
+    但它们带 ``reset_ts``——按 ``providers/base.py`` 的契约是「周期性回满」的
+    时刻（5 小时 / 7 天窗口）。到点之后上游的剩余量必然变了（回满），再拿旧
+    快照渲染就是在说谎。原来额度 TTL 只有 5 分钟，这个窗口很窄；本 PR 把额度
+    TTL 放宽到 15 分钟之后，若不在这里认 ``reset_ts``，「5 小时窗口刚回满」
+    的最坏情况会让界面多显示 10 分钟的「已用光」——正是长 TTL 会放大的那类
+    陈旧问题，所以一并处理。
+
+    判据与 ``next_ts`` 同构：取 items 里**任意一条**的 ``reset_ts`` 已过
+    （且在宽限窗口内）就算翻篇——一个通道的多个窗口通常同一批刷新，只要有一
+    个过了点，整份快照就不再可信。
+
     只认「刚过点」的 ``next_ts``：正常路径下越过翻转点后重查一次，上游就会
     给下一个（未来的）时刻，缓存自然恢复。若重查回来的**仍是**很久以前的值
     （活动已停但上游没更新字段之类），那说明这个字段已经不可信，再拿它当
@@ -155,8 +167,21 @@ def _state_flipped(data: Any, now: float) -> bool:
         return False
     nxt = data.get("next_ts")
     if isinstance(nxt, bool) or not isinstance(nxt, (int, float)):
+        nxt = None
+    if nxt is not None and nxt <= now and now - nxt <= FLIP_GRACE_S:
+        return True
+    items = data.get("items")
+    if not isinstance(items, list):
         return False
-    return nxt <= now and now - nxt <= FLIP_GRACE_S
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        reset = item.get("reset_ts")
+        if isinstance(reset, bool) or not isinstance(reset, (int, float)):
+            continue
+        if reset <= now and now - reset <= FLIP_GRACE_S:
+            return True
+    return False
 
 
 def _as_num(v: Any) -> float | None:

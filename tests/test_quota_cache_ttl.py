@@ -119,3 +119,38 @@ def test_load_balance_warm_respects_quota_ttl():
     src = inspect.getsource(BenefitsManager._warm_load_balance_once)
     assert "_ttl_for(key)" in src
     assert "SNAPSHOT_TTL_S" not in src
+
+
+def test_quota_snapshot_invalidated_when_window_resets():
+    """窗口回满（``reset_ts`` 已过）时旧额度快照要立刻作废，不等长 TTL。
+
+    这是长 TTL 最容易放大的陈旧问题：5 小时窗口刚回满，缓存里还是「已用光」的
+    旧数，15 分钟 TTL 会让界面多显示最多 10 分钟的错数据。``_state_flipped``
+    原来只认签到状态的 ``next_ts``，额度条目的 ``reset_ts`` 没人管。
+    """
+    import time
+
+    from buddy_proxy.benefits import _state_flipped
+
+    now = time.time()
+    # 刚回满 2 分钟 → 必须判为翻篇（随后会同步重查拿新值）
+    assert _state_flipped({"items": [{"label": "5h", "reset_ts": now - 120}]}, now) is True
+    # 还没到点 → 不能误作废
+    assert _state_flipped({"items": [{"reset_ts": now + 1800}]}, now) is False
+    # 回满时刻是很久以前（上游没更新字段）→ 退回 TTL，否则缓存永久失效
+    assert _state_flipped({"items": [{"reset_ts": now - 7200}]}, now) is False
+    # 没有 reset_ts / 怪值 → 照旧走 TTL
+    assert _state_flipped({"items": [{"remaining": 1}]}, now) is False
+    assert _state_flipped({"items": [{"reset_ts": "abc"}]}, now) is False
+    assert _state_flipped({"items": []}, now) is False
+
+
+def test_checkin_next_ts_flip_still_works():
+    """加了额度分支之后，签到原来的 ``next_ts`` 判据不能丢。"""
+    import time
+
+    from buddy_proxy.benefits import _state_flipped
+
+    now = time.time()
+    assert _state_flipped({"next_ts": now - 60}, now) is True
+    assert _state_flipped({"next_ts": now + 600}, now) is False
