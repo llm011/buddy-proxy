@@ -489,3 +489,13 @@ upstream base（有单测 `test_refresh_blocks_stale_families_and_pins_verified_
 - token 只落本机 `~/.buddy-proxy/`（0700 目录 + 0600 文件），别进备份/仓库。
 - agy 升级可能换 OAuth client 或端点——`strings ~/.local/bin/agy | grep
   GOCSPX` 可快速复核 secret 是否还匹配。
+- **别用裸请求直打上游做排查**（2026-12-01 事故）：拿真 token、只带
+  `Authorization` 打 `daily-cloudcode-pa.googleapis.com`，UA 是 `python-httpx`
+  ——指纹全裸；为对比代理/直连还让同一 token 从两个出口各发一次。这比频次更容易
+  被判异常。要验就走网关 `POST /v1/chat/completions`，一轮只发一次；要对比
+  连通性用无凭据的 `curl -x <proxy> -o /dev/null`。完整规则见仓库根
+  `AGENTS.md` 的「排查上游问题：禁止绕过网关裸打」。
+- **本地闸门默认值偏紧是故意的**（10s=8 / 60s=15，见 `rate_limit.py` 的标定
+  注释）。旧值 12/30 是按「高于正常 p99」定的，结果 48 秒 11 发的异常流量本地
+  一次没拦、上游先给 429——**429 是账号级污点，比本地排队贵**。调宽前先读那段
+  注释和 `test_default_rate_limit_is_tight_enough_to_stop_incidents`。
