@@ -1345,15 +1345,19 @@ def test_default_gate_queues_the_incident_burst():
 
     这是对上面那条的**行为级**补强：光看数字大小可能改错语义，这里直接模拟
     「同一账号 1 秒内连来 11 次」，断言至少有一次被拦下等待。
+
+    **必须用生产实际构造方式**（``AccountRateLimiter()`` 无参 → 走 ``from_env``），
+    不能用 ``from_env_defaults()``：那样环境变量把闸门放开到 50 时本测试仍然绿，
+    而线上早就不设防了——2026-12-01 事故的直接教训就是「本地没拦住」。
     """
-    from buddy_proxy.antigravity.rate_limit import AccountRateLimiter, RateLimitConfig
+    from buddy_proxy.antigravity.rate_limit import AccountRateLimiter
 
     fake_now = [100.0]
-    limiter = AccountRateLimiter(
-        RateLimitConfig.from_env_defaults(),
-        clock=lambda: fake_now[0],
-    )
+    limiter = AccountRateLimiter(clock=lambda: fake_now[0])
     cfg = limiter.config
+    assert cfg.burst_10s > 0 and cfg.rpm > 0, (
+        "闸门被环境变量关掉了（burst_10s=%s rpm=%s）——这种配置等于不设防"
+        % (cfg.burst_10s, cfg.rpm))
 
     waits = 0
     for _ in range(11):
