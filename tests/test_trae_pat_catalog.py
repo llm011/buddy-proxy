@@ -31,10 +31,9 @@ def test_new_public_ids_are_lowercase_and_map_to_exact_upstream_names():
         "deepseek-v4.1-flash": ("deepseek-v4.1-flash", "deepseek-v4.1-flash"),
         "glm-5.3-flashx": ("glm-5.3-flashx", "glm-5.3-flashx"),
         "kimi-k2.8-preview": ("kimi-k2.8-preview", "kimi-k2.8-preview"),
-        # traepat（服务账号）上游**仍只认 step-5-preview**：2026-12-01 实测
-        # ``traepat/step-5`` 直接被目录校验拒掉（"不在 traepat 目录"）。所以
-        # 这里不能跟着 qoder/codebuddy 改成 step-5——那会让 PAT 通道整档 400。
-        "step-5-preview": ("step-5-preview", "step-5-preview"),
+        # 2026-12-01 用户确认 Trae 已下线 preview、新入口为 step-5；PAT 的
+        # 公开 ID 与上游 config_name 都只登记新名，避免继续把旧名当可用模型。
+        "step-5": ("step-5", "step-5"),
         "qwen3.8-flash": ("qwen3.8-flash", "qwen3.8-flash"),
         "doubao-seed-evolving": ("Doubao-Seed-Evolving", "Doubao-Seed-Evolving"),
     }
@@ -48,6 +47,20 @@ def test_new_public_ids_are_lowercase_and_map_to_exact_upstream_names():
 
     pat._reload_pat_models()
     assert {model_id: pat.PAT_PUBLIC_MODELS[model_id] for model_id in expected} == expected
+
+
+def test_step5_retired_preview_is_absent_and_new_name_builds_upstream_body():
+    rows = _traepat_rows()
+    pat._reload_pat_models()
+    assert "step-5-preview" not in rows
+    assert "step-5-preview" not in pat.PAT_PUBLIC_MODELS
+    assert "step-5-preview" not in pat.PAT_MODELS
+
+    body = pat._build_pat_body(
+        [{"role": "user", "content": "只回复两个字：收到"}],
+        *pat.PAT_MODELS["step-5"], False, None, model_id="step-5",
+    )
+    assert body["model"] == body["config_name"] == "step-5"
 
 
 def test_retired_kimi_k26_is_absent_from_static_and_runtime_catalogs():
