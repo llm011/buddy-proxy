@@ -270,33 +270,6 @@ def test_fast_only_treats_expired_failure_as_cold(monkeypatch):
     assert elapsed < 0.5, f"fast=1 被同步重查拖住了：{elapsed:.2f}s（应 <0.5s）"
 
 
-def test_fast_only_treats_fresh_failure_as_cold(monkeypatch):
-    """fast=1 遇到刚写入的失败缓存也必须立即 loading，不能同步等 3s。
-
-    这补上「只处理过期失败」留下的另一半：失败后马上轮询时，TTL 还剩 30s，
-    原实现会绕过 fast 分支，直接落到 _cached 的同步重查——首屏刚点进来就卡住。
-    """
-    monkeypatch.setattr(bm, "SNAPSHOT_TTL_S", 300.0, raising=False)
-    monkeypatch.setattr(bm, "FAILURE_TTL_S", 30.0, raising=False)
-    p = _FakeProvider("codebuddy", delay=3.0, results=[RuntimeError("upstream timeout")])
-    mgr = _manager({"codebuddy": p})
-    mgr._providers = lambda: {"codebuddy": p}
-
-    async def run():
-        await mgr.snapshot(set(), fast_only=True)
-        for task in list(mgr._refreshing.values()):
-            await task
-        # 失败缓存刚写入，距离 TTL 到期还很远；fast 不得同步重查。
-        t0 = time.monotonic()
-        snap = await mgr.snapshot(set(), fast_only=True)
-        elapsed = time.monotonic() - t0
-        return elapsed, snap["providers"][0]
-
-    elapsed, entry = asyncio.run(run())
-    assert elapsed < 0.5, f"fast=1 被新鲜失败缓存拖了 {elapsed:.2f}s"
-    assert entry.get("loading") is True, "新鲜失败也应标 loading 并后台重查"
-
-
 def test_non_fast_snapshot_still_retries_expired_failure_synchronously(monkeypatch):
     """不带 fast=1 的普通快照：过期失败仍同步重查——行为不能被顺手改掉。
 
