@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import deque
 
 import httpx
 import pytest
@@ -1306,3 +1307,70 @@ def test_default_rate_limiter_does_not_throttle_normal_agent_burst(monkeypatch):
     asyncio.run(_go())
 
 
+
+
+# ---------------------------------------------------------------------------
+# 本地闸门默认值（2026-12-01 收紧）
+# ---------------------------------------------------------------------------
+
+def test_default_rate_limit_is_tight_enough_to_stop_incidents():
+    """默认闸门必须拦得住 2026-12-01 那种突发，而不是让 Google 先回 429。
+
+    当天形态：一个客户端 48 秒打了 11 发，本地 10s 闸门（当时是 12）一次都没
+    触发，结果上游直接回 ``429 RESOURCE_EXHAUSTED``——429 是账号级污点，比本地
+    排队贵得多。
+
+    这条锁两件事：
+    1. 默认 burst_10s 必须 < 12（旧值），否则同样的突发仍然直通上游；
+    2. 默认值不能比实测峰值（10s 峰值 5、60s 峰值 11）还宽太多，否则又变摆设。
+
+    改默认值的人应当看到这条红：要么是深思熟虑的重标定，要么是手滑。
+    """
+    from buddy_proxy.antigravity.rate_limit import RateLimitConfig
+
+    cfg = RateLimitConfig.from_env_defaults()
+    assert cfg.burst_10s <= 8, (
+        "10s 闸门太宽（%d）：48 秒 11 发这类突发会直通上游换 429" % cfg.burst_10s)
+    assert cfg.rpm <= 15, (
+        "60s 闸门太宽（%d）：实测峰值才 11，给两倍裕量等于不设防" % cfg.rpm)
+    # 下限也要有：比实测峰值还小会误伤正常 agent 调用链
+    assert cfg.burst_10s >= 6, "10s 闸门太紧，会误伤正常 p99（实测 p99=5）"
+    assert cfg.rpm >= 12, "60s 闸门太紧，会误伤正常 p99（实测 p99=9，留余量）"
+    # 并发上限保持 6：在途口径，收紧会误伤长会话
+    assert cfg.max_concurrent == 6
+
+
+def test_default_gate_queues_the_incident_burst():
+    """把当天那 11 发按默认闸门跑一遍，必须产生排队（而不是全部放行）。
+
+    这是对上面那条的**行为级**补强：光看数字大小可能改错语义，这里直接模拟
+    「同一账号 1 秒内连来 11 次」，断言至少有一次被拦下等待。
+
+    **必须用生产实际构造方式**（``AccountRateLimiter()`` 无参 → 走 ``from_env``），
+    不能用 ``from_env_defaults()``：那样环境变量把闸门放开到 50 时本测试仍然绿，
+    而线上早就不设防了——2026-12-01 事故的直接教训就是「本地没拦住」。
+    """
+    from buddy_proxy.antigravity.rate_limit import AccountRateLimiter
+
+    fake_now = [100.0]
+    limiter = AccountRateLimiter(clock=lambda: fake_now[0])
+    cfg = limiter.config
+    assert cfg.burst_10s > 0 and cfg.rpm > 0, (
+        "闸门被环境变量关掉了（burst_10s=%s rpm=%s）——这种配置等于不设防"
+        % (cfg.burst_10s, cfg.rpm))
+
+    waits = 0
+    for _ in range(11):
+        wait = limiter.estimate_wait("acct@x.com")
+        if wait > 0:
+            waits += 1
+            fake_now[0] += wait          # 模拟排队等够
+        # 直接占用一个名额（不跑真实请求）
+        with limiter._lock:
+            limiter._in_flight["acct@x.com"] = limiter._in_flight.get("acct@x.com", 0) + 1
+            limiter._timestamps.setdefault("acct@x.com", deque()).append(fake_now[0])
+            limiter._in_flight["acct@x.com"] -= 1
+
+    assert waits > 0, (
+        "默认闸门（burst_10s=%d）放过了 11 发连续请求——正是当天的事故形态"
+        % cfg.burst_10s)

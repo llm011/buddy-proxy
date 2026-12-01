@@ -156,6 +156,38 @@ git status --short          # 确认暂存区里只有自己的文件
 
 ---
 
+## 排查上游问题：禁止绕过网关裸打
+
+**验证 upstream 是否可用，一律走本地网关（`http://127.0.0.1:8787`）。禁止用裸请求
+直接打上游域名。**
+
+2026-12-01 踩过：为了确认 antigravity 的 429 是不是代理造成的，我写了个脚本，拿
+**真实账号的 access_token**、只带 `Authorization` + `Content-Type` 两个头，直接
+POST 到 `daily-cloudcode-pa.googleapis.com`，还为了对比打了两次（直连一次、代理
+一次）。后果：
+
+- **指纹全裸**。正常路径必须带 `User-Agent: antigravity/hub/<ver> (...)`、
+  `X-Client-Name`、`X-Client-Version`、`x-goog-api-client`（见
+  `antigravity/fingerprint.py`）。裸请求的 UA 是 `python-httpx/0.x`，上游一眼就
+  看出「这不是 Antigravity 客户端在调用」——**拿着有效凭据却不像客户端，是比
+  频次更硬的风控信号**。
+- **IP 抖了**。为了对比代理/直连，我把同一批 token 在十几分钟里从两个不同出口
+  （Akari / Singtel）各发了一次。同一 token 短时间跨出口出现 = 多地登录特征。
+- **429 之后还继续试**。每次 429 都续上 5 分钟冷却，自己把窗口越拖越长。
+
+**正确做法**：
+
+1. 想验上游，就走网关发一次 `POST /v1/chat/completions`——指纹、限流、账号顺位
+   都由代码保证，你测的就是用户实际走的路径。
+2. 一轮排查**只发一次**。要看日志就去 `logs/buddy-proxy.jsonl` 里翻，不要靠反复
+   请求去「确认」。
+3. 要对比「直连 vs 代理」，改用**不带凭据**的连通性探测（`curl -x <proxy> -o
+   /dev/null https://<host>/`），或临时改 `provider_proxy` 后走网关打一次。
+   **绝不要**用真 token 手工拼请求。
+4. 看到 429 / 冷却就**停手**。冷却机制已经在跑，继续试只会续期。
+
+---
+
 ## UI 改动
 
 静态资源（`web/static/*`）改完**必须重启**才生效，而且浏览器可能还缓存着旧
