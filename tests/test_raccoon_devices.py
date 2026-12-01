@@ -238,3 +238,26 @@ def test_read_and_write_throttles_are_independent():
     assert P._BOUND_RECHECK_S >= 900, "复查太勤会多打上游"
     assert P._BIND_MIN_INTERVAL_S >= 1800, (
         "绑定太勤会被判 200109（实测连续几次 bind 就把号打封）")
+
+
+def test_bind_write_time_is_persisted_across_restart(state_dir):
+    """「已下发 bind」的时刻必须落盘。
+
+    2026-12-02 复盘：写节流只在 ``provider._bind_last_write`` 内存里，重启即
+    清零，重启后的第一条请求就会再绑一次设备；而上游把短时间内反复绑定当
+    非官方客户端行为（2026-11-30 实测几次 bind 就打成 200109）。台账里没有
+    这个字段时，测试会在下面第一次断言就红。
+    """
+    account = "acct-bind"
+    assert devices.last_bind_write_at(account) == 0.0
+
+    devices.mark_bind_write(account, at=1234.0)
+    assert devices.last_bind_write_at(account) == 1234.0
+
+    # 读的是台账文件而不是内存：进程重启后 provider 走的就是这条路径
+    ledger = json.loads((state_dir / "devices.json").read_text())
+    assert ledger["accounts"][account]["last_bind_write_at"] == 1234.0
+
+    # 删号/重置要把这个字段一起清掉，否则新号会继承旧号的节流窗口
+    devices.reset_generation(account)
+    assert devices.last_bind_write_at(account) == 0.0

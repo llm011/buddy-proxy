@@ -193,6 +193,7 @@ def reset_generation(account_id: str) -> None:
             return
         entry.pop("gen", None)
         entry.pop("rotated_at", None)
+        entry.pop("last_bind_write_at", None)
         data["accounts"][account_id] = entry
         try:
             _save(data)
@@ -301,6 +302,37 @@ def record_bind(account_id: str, *, client_id: str,
             _save(data)
         except OSError as exc:  # noqa: BLE001 - 记账失败不该影响转发
             log.warning("raccoon 账号 %s 设备台账写盘失败: %s", account_id, exc)
+
+
+def last_bind_write_at(account_id: str) -> float:
+    """最近一次**下发 bind 写请求**的时刻（跨进程持久化，0 表示没有记录）。
+
+    为什么要落盘：写节流原来只在 ``provider._bind_last_write`` 内存里，进程
+    重启即清零，重启后的第一条请求就会再发一次 bind。而 2026-11-30 实测：
+    短时间内连续几次 bind 就把账号打成 200109（上游把「反复绑定」直接当
+    非官方客户端行为）。重启是常态（``./buddy restart``），不落盘等于每次
+    重启都主动送一次异常信号。
+    """
+    raw = _entry(account_id).get("last_bind_write_at")
+    try:
+        return float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def mark_bind_write(account_id: str, *, at: float | None = None) -> None:
+    """记一次「已下发 bind 写请求」——**失败也要记**，上游已经看见了这次写。"""
+    now = time.time() if at is None else at
+    with _lock:
+        data = _load()
+        entry = data["accounts"].get(account_id)
+        entry = dict(entry) if isinstance(entry, dict) else {}
+        entry["last_bind_write_at"] = now
+        data["accounts"][account_id] = entry
+        try:
+            _save(data)
+        except OSError as exc:  # noqa: BLE001 - 记账失败不该影响转发
+            log.warning("raccoon 账号 %s 绑定时间落盘失败: %s", account_id, exc)
 
 
 def get(account_id: str) -> dict[str, Any]:

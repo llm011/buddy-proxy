@@ -1071,3 +1071,68 @@ def test_quota_one_merges_summary_and_keeps_gemini(monkeypatch, provider):
     assert "AG #1 · Gemini 组" in labels
     assert "AG #1 · Claude/GPT 组" not in labels
 
+
+
+def test_error_detail_with_extras_keeps_quota_fields_and_hashes():
+    """429 的 ``error.details`` 要能落到日志里（这是唯一能区分 429 原因的地方）。
+
+    2026-12-02 排查「额度读数满额却全线 429」时，日志里只有一句
+    "Resource has been exhausted"；上游其实把 quotaMetric/quotaId 放在
+    details 里。同时必须遵守日志纪律：只留白名单字段，不能整段落 body。
+    """
+    import httpx
+
+    from buddy_proxy.antigravity.provider import _error_detail_with_extras
+
+    payload = {"error": {
+        "code": 429,
+        "message": "Resource has been exhausted (e.g. check quota).",
+        "details": [{
+            "@type": "type.googleapis.com/google.rpc.QuotaFailure",
+            "quotaMetric": "generativelanguage.googleapis.com/requests",
+            "quotaId": "GenerateRequestsPerDayPerProjectPerModel",
+            "quotaValue": "100",
+            "reason": "RATE_LIMIT_EXCEEDED",
+            "internal_secret_marker": "must-not-leak",
+        }],
+    }}
+    message, diag = asyncio.run(
+        _error_detail_with_extras(httpx.Response(429, json=payload), False))
+
+    assert "Resource has been exhausted" in message
+    assert "quotaMetric" in diag and "GenerateRequestsPerDay" in diag
+    assert "internal_secret_marker" not in diag
+    assert "sha256=" in diag
+
+
+def test_error_detail_with_extras_empty_without_details():
+    """裸 429（没有 details）要如实返回空串，由调用方标记「裸429」。"""
+    import httpx
+
+    from buddy_proxy.antigravity.provider import _error_detail_with_extras
+
+    payload = {"error": {"code": 429,
+                         "message": "Resource has been exhausted (e.g. check quota)."}}
+    message, diag = asyncio.run(
+        _error_detail_with_extras(httpx.Response(429, json=payload), False))
+
+    assert "Resource has been exhausted" in message
+    assert diag == ""
+
+
+def test_quota_summary_failure_warns_once_per_hour_per_account(monkeypatch):
+    """额度摘要接口失败不能继续静默（原来只打 debug）。"""
+    from buddy_proxy.antigravity import provider as ag
+
+    calls: list[tuple] = []
+    monkeypatch.setattr(ag.log, "warning", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(ag, "_quota_summary_warned", {})
+
+    ag._warn_quota_summary_failure("a@x", 403)
+    ag._warn_quota_summary_failure("a@x", 403)   # 一小时内重复：吞掉
+    ag._warn_quota_summary_failure("b@x", 429)
+    # 网络层失败也要告警（被"掐掉"未必是 4xx）
+    ag._warn_quota_summary_failure("c@x", None, exc=TimeoutError("timed out"))
+
+    assert [c[1] for c in calls] == ["a@x", "b@x", "c@x"]
+    assert [c[2] for c in calls] == ["HTTP 403", "HTTP 429", "TimeoutError: timed out"]

@@ -1448,7 +1448,8 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
                 # 到期 → 又撞上 60 分钟写限频 → 实际 60 分钟才复查一次，等于
                 # 复查间隔被写间隔吞掉。读 user_info 是廉价的、不触发风控的，
                 # 只有 bind 是写操作，必须分开节流。
-                wrote_at = _bind_last_write.get(account_id, 0.0)
+                wrote_at = max(_bind_last_write.get(account_id, 0.0),
+                               devices.last_bind_write_at(account_id))
                 if wrote_at and now - wrote_at < _BIND_MIN_INTERVAL_S:
                     log.info(
                         "raccoon 账号 %s 设备信任失效，但距上次绑定仅 %.0fs"
@@ -1475,6 +1476,11 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
                           headers=build_headers(access_token, client_id) | {
                               "Accept": "application/json"},
                           json=bind_device_body(client_id))
+            # 落盘「已下发 bind」：节流状态只在内存的话，重启就清零，下一条
+            # 请求会再绑一次；而上游把短时间内反复绑定直接当非官方客户端
+            # 行为（2026-11-30 实测：几次 bind 就打成 200109）。
+            _bind_last_write[account_id] = now
+            devices.mark_bind_write(account_id, at=now)
             if resp.status_code >= 400:
                 # 只有上游明确说 device_session_mismatch 才算「这个设备码被拒」。
                 # 401（会话过期）/429（频率或风控）都会让 bind 失败，但换码救不了，
@@ -1499,7 +1505,6 @@ def _ensure_device_bound(account_id: str, access_token: str) -> None:
                 account_id, client_id=client_id,
                 record_id=str(data.get("device_id") or ""),
                 session_id=str(data.get("session_id") or ""))
-            _bind_last_write[account_id] = now
             _bound_ok[account_id] = now
             _bind_retry_after.pop(account_id, None)
             log.info("raccoon 账号 %s 设备已绑定（trusted），风控风险降低",

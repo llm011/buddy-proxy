@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import hashlib
 import json
 import logging
 import threading
@@ -762,10 +763,19 @@ class AntigravityProvider(BaseProvider):
             if resp.status_code in (403, 429):
                 lease.release()
                 last_status = resp.status_code
-                last_detail = await _error_detail(resp, stream)
+                last_detail, diag = await _error_detail_with_extras(resp, stream)
+                retry_after = resp.headers.get("Retry-After")
                 reason = (f"HTTP {resp.status_code}"
                           f"{(': ' + last_detail) if last_detail else ''}")
-                retry_after = resp.headers.get("Retry-After")
+                if diag:
+                    reason += f" [{diag}]"
+                elif resp.status_code == 429 and not retry_after:
+                    # 裸 429：既没有 Retry-After、也没有 error.details。标准配额
+                    # 窗口的 429 通常带 "Resets in …"，裸 429 更像上游的风控/
+                    # 地区资格拒绝（2026-12-02 实测：额度读数满额、三个号同时
+                    # 429、连一条消息的请求也挂）。标出来，下次不用从"额度满却
+                    # 429"开始猜。
+                    reason += " [裸429: 无Retry-After/无details]"
                 if resp.status_code == 429:
                     failover.mark_model_cooldown(
                         acct.id, upstream_model,
@@ -1650,14 +1660,16 @@ class AntigravityProvider(BaseProvider):
                 )
                 try:
                     if resp.status_code >= 400:
+                        _warn_quota_summary_failure(account_id, resp.status_code)
                         return {}
                     data = resp.json()
                     return data if isinstance(data, dict) else {}
                 finally:
                     await resp.aclose()
         except Exception as exc:  # noqa: BLE001 - 摘要接口失败时回退 fetchAvailableModels
-            log.debug("antigravity retrieveUserQuotaSummary 失败（回退主接口）: %s: %s",
-                      type(exc).__name__, exc)
+            # 网络层失败（超时/连接重置）也要可见：接口被上游「掐掉」未必是
+            # 4xx，异常路径静默的话，面板照常回退、日志却什么都没有。
+            _warn_quota_summary_failure(account_id, None, exc=exc)
             return {}
 
     async def _fetch_available_models(self, account_id: str) -> dict[str, Any]:
@@ -1928,6 +1940,88 @@ async def _error_detail(resp: httpx.Response, stream: bool) -> str:
         return ""
     err = payload.get("error") if isinstance(payload, dict) else None
     return str(err.get("message") or "") if isinstance(err, dict) else ""
+
+
+#: 429/403 的 ``error.details`` 里值得留的字段。上游把真正原因放这儿
+#: （quotaMetric 是哪一档配额、reason 是 RATE_LIMIT/QUOTA_EXHAUSTED…），
+#: 而 ``error.message`` 永远是同一句 "Resource has been exhausted"。
+_ERROR_DETAIL_KEYS = ("reason", "domain", "quotaMetric", "quotaId", "quotaValue")
+
+
+async def _error_detail_with_extras(
+    resp: httpx.Response, stream: bool,
+) -> tuple[str, str]:
+    """取 ``error.message`` 与 ``error.details`` 的紧凑摘要（429 诊断用）。
+
+    **为什么需要它**：2026-12-02 antigravity 全线 429（三个号同时、连 1 条消息
+    的请求也挂）时，日志里只有 "Resource has been exhausted (e.g. check
+    quota)."，分不清是额度真耗尽、模型下架，还是地区/资格限制——排查只能靠猜。
+    上游其实在 ``error.details`` 里给了结构化原因。
+
+    **为什么只留摘要**：日志纪律不允许整段落 body。这里每个 detail 只取
+    ``@type`` 与几个已知字段，整体截断 400 字符再附 sha256 前缀，既能对账
+    又不会把上游原文（可能含内部字段）整段写进日志。
+    """
+    try:
+        if stream:
+            await resp.aread()
+        payload = resp.json()
+    except Exception:  # noqa: BLE001 - 诊断而已，拿不到就空着
+        return "", ""
+    err = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(err, dict):
+        return "", ""
+    message = str(err.get("message") or "")
+    details = err.get("details")
+    if not isinstance(details, list) or not details:
+        return message, ""
+    parts: list[str] = []
+    for item in details[:5]:
+        if not isinstance(item, dict):
+            continue
+        picked: dict[str, Any] = {
+            "@type": str(item.get("@type") or "")[-60:],
+        }
+        for key in _ERROR_DETAIL_KEYS:
+            if key in item:
+                picked[key] = item[key]
+        parts.append(json.dumps(picked, ensure_ascii=False))
+    joined = "; ".join(parts)
+    if not joined:
+        return message, ""
+    digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+    # 截断要看得出来是截断：切在 JSON 中间会留下半截 `{"@type"…`，既难读也
+    # 容易被当成上游原始格式去对账。sha256 仍按**完整**串算，方便与上游对账。
+    shown = joined if len(joined) <= 400 else joined[:400] + "…"
+    return message, f"{shown} (sha256={digest})"
+
+
+#: retrieveUserQuotaSummary 失败的告警节流（账号 → 上次告警时刻）。
+#:
+#: 面板每 5 分钟刷一次、3 个号就是每小时 36 次调用，失败时不能每次都刷屏；
+#: 但也不能像原来那样只打 debug——2026-12-02 排查「额度读数满额却全线 429」
+#: 时，完全看不出这个接口到底有没有被上游拒（被拒时面板会静默回退，看起来
+#: 一切正常）。社区还报过 Google 对第三方调用该内部接口会标记账号
+#: （T3 Code 已删除相关调用），所以这条链路是否被拒必须可见。
+_QUOTA_SUMMARY_WARN_INTERVAL_S = 3600.0
+_quota_summary_warned: dict[str, float] = {}
+
+
+def _warn_quota_summary_failure(
+    account_id: str, status: int | None, *, exc: BaseException | None = None,
+) -> None:
+    now = time.time()
+    last = _quota_summary_warned.get(account_id, 0.0)
+    if now - last < _QUOTA_SUMMARY_WARN_INTERVAL_S:
+        return
+    _quota_summary_warned[account_id] = now
+    detail = f"HTTP {status}" if status is not None else (
+        f"{type(exc).__name__}: {exc}" if exc is not None else "未知原因")
+    log.warning(
+        "antigravity 账号 %s retrieveUserQuotaSummary 失败 %s（面板回退到 "
+        "fetchAvailableModels；该账号每小时只告警一次）",
+        account_id, detail,
+    )
 
 
 # ---------------------------------------------------------------------------
