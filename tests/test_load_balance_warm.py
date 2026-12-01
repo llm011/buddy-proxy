@@ -80,11 +80,13 @@ def test_warm_round_requeries_when_cache_expired(tmp_path):
     async def run():
         await mgr._warm_load_balance_once()
         assert lb.board("kimi").weight_of("a") == 100.0
-        # 上游额度翻转,且缓存已过期(模拟 10 分钟后的下一轮)
+        # 上游额度翻转,且缓存已过期(模拟过了额度 TTL 之后的下一轮)。
+        # 基准用 QUOTA_TTL_S 而不是 SNAPSHOT_TTL_S:额度缓存自 2026-12 起有独立的
+        # 长 TTL(见 benefits.QUOTA_TTL_S),用短 TTL 挪时间戳已挪不到过期区。
         prov.rem = {"1": 900.0, "2": 100.0}
         key = mgr._quota_key("kimi", prov)
         ts, data = mgr._cache[key]
-        mgr._cache[key] = (ts - benefits.SNAPSHOT_TTL_S - 1, data)
+        mgr._cache[key] = (ts - benefits.QUOTA_TTL_S - 1, data)
         await mgr._warm_load_balance_once()
 
     asyncio.run(run())
