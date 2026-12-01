@@ -795,6 +795,40 @@ def test_settle_frame_books_whole_interval_on_probing_request(provider, monkeypa
     assert per_frame[9] == round(0.004 * unit, 2) == 4.0
 
 
+def test_probe_interval_env_tolerates_garbage(monkeypatch):
+    """``ANTIGRAVITY_CREDIT_PROBE_EVERY`` 拼错时回落默认值，不能让通道 import 崩。
+
+    裸 ``int(os.getenv(...))`` 在模块级遇到 ``abc`` 会 ValueError，整个
+    antigravity provider import 失败——一个手滑的环境变量把通道彻底打死。
+    """
+    import importlib
+
+    import buddy_proxy.antigravity.provider as prov
+
+    monkeypatch.setenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", "abc")
+    reloaded = importlib.reload(prov)
+    try:
+        assert reloaded._CREDIT_PROBE_EVERY == 5
+    finally:
+        monkeypatch.delenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", raising=False)
+        importlib.reload(prov)  # 还原模块级常量，别污染后续用例
+
+
+def test_probe_interval_env_is_honoured(monkeypatch):
+    """合法的环境变量要真的生效（否则「临时调成 1 排查」是句空话）。"""
+    import importlib
+
+    import buddy_proxy.antigravity.provider as prov
+
+    monkeypatch.setenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", "1")
+    reloaded = importlib.reload(prov)
+    try:
+        assert reloaded._CREDIT_PROBE_EVERY == 1
+    finally:
+        monkeypatch.delenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", raising=False)
+        importlib.reload(prov)
+
+
 def test_record_quota_mark_rebases_on_rise(provider):
     """水位回升（换了连接快照 / 上游重算）：本次记 —，且基线跟到新读数。
 

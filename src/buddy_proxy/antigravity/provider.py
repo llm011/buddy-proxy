@@ -21,7 +21,6 @@ import asyncio
 import concurrent.futures
 import json
 import logging
-import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -40,7 +39,7 @@ from ..core.metrics import ACCOUNT_META
 from ..gemini.convert import gemini_response_to_chat
 from . import empty_health, failover
 from .convert import apply_effort_suffix, chat_to_antigravity_request
-from .rate_limit import AccountLease, AccountRateLimiter
+from .rate_limit import AccountLease, AccountRateLimiter, _env_int
 from .credentials import (
     AuthError,
     ensure_account_token,
@@ -109,7 +108,12 @@ _CREDIT_PROBE_TIMEOUT_S = 8.0
 #: 仅是单条粒度变粗。完整理由见 :meth:`AntigravityProvider._settle_frame`。
 #:
 #: 设成 1 = 回到「每条都探」的旧行为（排查时可以临时这么调，改完要重启）。
-_CREDIT_PROBE_EVERY = int(os.getenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", "5") or "5")
+#:
+#: 解析用 ``rate_limit._env_int`` 而不是裸 ``int()``：后者在模块级遇到
+#: ``ANTIGRAVITY_CREDIT_PROBE_EVERY=abc`` 会直接 ValueError，**整个 provider
+#: import 失败**——一个拼错的环境变量把通道彻底打死，而用户的意图多半只是
+#: 「调一下频率」。那个解析器失败时回落到默认值，同模块的限流参数一直这么用。
+_CREDIT_PROBE_EVERY = _env_int("ANTIGRAVITY_CREDIT_PROBE_EVERY", 5)
 
 #: failover 循环的**尝试期**总预算（从进循环到每次尝试开始前检查）：超时
 #: 换号后最坏 90s/账号，预算防 3 个账号串成 4 分半。只挡「还没开始试」的
