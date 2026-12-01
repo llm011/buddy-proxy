@@ -607,9 +607,14 @@ def test_settle_frame_books_single_request(provider, monkeypatch):
 
     实测依据见 ``antigravity.provider._fetch_watermark``：同一连接上连发 4 条，
     收尾读数逐条单调下降（0.7562798 → 0.75617707 → …），落差与该条体量对得上。
+
+    这里显式把采样间隔调回 1（逐条探测），覆盖的是**结算算法**本身；采样闸门
+    的行为由 ``test_settle_frame_samples_instead_of_probing_every_request`` 锁。
     """
+    import buddy_proxy.antigravity.provider as prov
     from buddy_proxy.core import credit_estimate
 
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 1, raising=True)
     credit_estimate._QUOTA_MARKS.clear()
     reset = "2026-10-02T20:28:46Z"
     # 第一条铺基线，第二条跌 0.004，第三条再跌 0.001。
@@ -644,8 +649,10 @@ def test_settle_frame_books_single_request(provider, monkeypatch):
 
 def test_settle_frame_skips_placeholder_frame(provider, monkeypatch):
     """没埋点（frame 不是 dict）时照常推进水位，但不往任何地方写。"""
+    import buddy_proxy.antigravity.provider as prov
     from buddy_proxy.core import credit_estimate
 
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 1, raising=True)
     credit_estimate._QUOTA_MARKS.clear()
     reset = "2026-10-02T20:28:46Z"
     fracs = iter([0.9990, 0.9950])
@@ -662,6 +669,130 @@ def test_settle_frame_skips_placeholder_frame(provider, monkeypatch):
     # 第二条照样能结算出数值（给调用方返回），只是没有帧可写。
     assert asyncio.run(_run()) == round(
         0.004 * credit_estimate._ANTIGRAVITY_CREDITS_PER_WATERMARK, 2)
+
+
+def test_settle_frame_samples_instead_of_probing_every_request(provider, monkeypatch):
+    """每 N 条才探一次水位——这是「AC 不能用了」的核心修复。
+
+    原来的实现是**每条**成功请求收尾都打一次 fetchAvailableModels，上游调用量
+    因此翻倍，而且「聊一句查一次额度」的固定节奏本身就是 bot 特征。这里锁住
+    「5 条只探 1 次」，实现退化回逐条探测时立刻红。
+    """
+    import buddy_proxy.antigravity.provider as prov
+    from buddy_proxy.core import credit_estimate
+
+    credit_estimate._QUOTA_MARKS.clear()
+    reset = "2026-10-02T20:28:46Z"
+    calls: list[str] = []
+
+    async def _fake_fetch(account_id):
+        calls.append(account_id)
+        return {"models": {"gemini-3.8-flash-tiered": _ag_quota(0.9990, reset)}}
+
+    monkeypatch.setattr(provider, "_fetch_watermark", _fake_fetch)
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 5, raising=True)
+
+    async def _run():
+        return [
+            await provider._settle_frame(
+                "u@x.com", "gemini-3.8-flash-tiered", {"account": "u@x.com"}, 100, 20)
+            for _ in range(10)
+        ]
+
+    results = asyncio.run(_run())
+    assert len(calls) == 2, f"10 条请求应只探 2 次（每 5 条一次），实际 {len(calls)} 次"
+    # 水位恒定 → 两次探测都只铺基线/无落差，整条链路上没有任何 ag_credit。
+    assert results == [None] * 10
+
+
+def test_settle_frame_probe_counter_is_per_account(provider, monkeypatch):
+    """采样计数按账号隔离：A 号攒的进度不能把 B 号提前推到探测点。
+
+    不分账号的话，多账号轮转时每个号都攒不满 N 条，水位永远读不出来——积分列
+    会整片变成 —。
+    """
+    import buddy_proxy.antigravity.provider as prov
+    from buddy_proxy.core import credit_estimate
+
+    credit_estimate._QUOTA_MARKS.clear()
+    reset = "2026-10-02T20:28:46Z"
+    calls: list[str] = []
+
+    async def _fake_fetch(account_id):
+        calls.append(account_id)
+        return {"models": {"gemini-3.8-flash-tiered": _ag_quota(0.9990, reset)}}
+
+    monkeypatch.setattr(provider, "_fetch_watermark", _fake_fetch)
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 3, raising=True)
+
+    async def _run():
+        for _ in range(4):  # a 攒 4 次（应探 1 次）、b 攒 4 次（应探 1 次）
+            await provider._settle_frame("a@x.com", "gemini-3.8-flash-tiered", None, 10, 1)
+            await provider._settle_frame("b@x.com", "gemini-3.8-flash-tiered", None, 10, 1)
+
+    asyncio.run(_run())
+    assert calls.count("a@x.com") == 1
+    assert calls.count("b@x.com") == 1
+
+
+def test_credit_probe_every_one_restores_per_request_probing(provider, monkeypatch):
+    """``_CREDIT_PROBE_EVERY=1`` 必须回到逐条探测（排查时的临时开关）。"""
+    import buddy_proxy.antigravity.provider as prov
+    from buddy_proxy.core import credit_estimate
+
+    credit_estimate._QUOTA_MARKS.clear()
+    reset = "2026-10-02T20:28:46Z"
+    calls: list[str] = []
+
+    async def _fake_fetch(account_id):
+        calls.append(account_id)
+        return {"models": {"gemini-3.8-flash-tiered": _ag_quota(0.9990, reset)}}
+
+    monkeypatch.setattr(provider, "_fetch_watermark", _fake_fetch)
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 1, raising=True)
+
+    async def _run():
+        for _ in range(3):
+            await provider._settle_frame("u@x.com", "gemini-3.8-flash-tiered", None, 10, 1)
+
+    asyncio.run(_run())
+    assert len(calls) == 3
+
+
+def test_settle_frame_books_whole_interval_on_probing_request(provider, monkeypatch):
+    """区间落差记在触发探测的那一条上，**不按条数均摊**。
+
+    分摊会让日总量少报 1/N（其余 N-1 条都是 None），积分图会系统性偏低。
+    这里锁住「一次探测的完整落差 = 这一条的 ag_credit」。
+    """
+    import buddy_proxy.antigravity.provider as prov
+    from buddy_proxy.core import credit_estimate
+
+    credit_estimate._QUOTA_MARKS.clear()
+    reset = "2026-10-02T20:28:46Z"
+    # 第 5 条那次探测铺基线 0.9990；第 10 条读到 0.9950 → 区间落差 0.004。
+    fracs = iter([0.9990, 0.9950])
+
+    async def _fake_fetch(account_id):
+        return {"models": {"gemini-3.8-flash-tiered": _ag_quota(next(fracs), reset)}}
+
+    monkeypatch.setattr(provider, "_fetch_watermark", _fake_fetch)
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 5, raising=True)
+
+    async def _run():
+        frames = [{"account": "u@x.com"} for _ in range(10)]
+        out = []
+        for f in frames:
+            await provider._settle_frame(
+                "u@x.com", "gemini-3.8-flash-tiered", f, 100, 20)
+            out.append(f.get("ag_credit"))
+        return out
+
+    per_frame = asyncio.run(_run())
+    unit = credit_estimate._ANTIGRAVITY_CREDITS_PER_WATERMARK
+    # 只有第 10 条（第二次探测）拿到整段落差，前 9 条都是 —，且落差**不被 5 除**。
+    assert per_frame[:9] == [None] * 9
+    assert per_frame[9] == round(0.004 * unit, 2) == 4.0
 
 
 def test_record_quota_mark_rebases_on_rise(provider):

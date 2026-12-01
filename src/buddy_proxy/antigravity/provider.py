@@ -21,6 +21,7 @@ import asyncio
 import concurrent.futures
 import json
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -92,6 +93,23 @@ _TIMEOUT = _TIMEOUT_NONSTREAM
 #: 跑，排在 metrics 落库之前但不挡客户端（流已吐完/JSON 已在内存），给 8s
 #: 足够一次 GET 级别的小请求；超时就当「读不到水位」，记 —。
 _CREDIT_PROBE_TIMEOUT_S = 8.0
+
+#: 积分探测的采样间隔：**每 N 条成功请求才探一次**（默认 5）。
+#:
+#: 为什么必须采样（2026-12-01 用户实报「加完周额度接口后 antigravity 不能用了」）：
+#: 原来的实现是**每条**成功请求都在收尾处再打一次 ``fetchAvailableModels``，于是
+#: 上游看到的调用量是真实用量的**两倍**，而且这个「聊一句、马上查一次额度」的
+#: 固定节奏本身就是一个 bot 特征（真人的额度查询不会跟每条消息贴身绑定）。用户
+#: 明确要求保留积分可见性、只降低探测频率，所以这里采样而不是关掉。
+#:
+#: 采样后水位落差覆盖的是**这 N 条**请求，不是当前这一条。归给谁有两种做法，
+#: 这里选了「全记在触发探测的那一条」而不是按条均摊：积分图是按 ``credit_sum``
+#: 累加日总量的（见 ``web/static/chart_credits.js``），分摊时其余 N-1 条都是
+#: None，日总量只有真实值的 1/N，会系统性少报；记在一条上总量仍然准确，代价
+#: 仅是单条粒度变粗。完整理由见 :meth:`AntigravityProvider._settle_frame`。
+#:
+#: 设成 1 = 回到「每条都探」的旧行为（排查时可以临时这么调，改完要重启）。
+_CREDIT_PROBE_EVERY = int(os.getenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", "5") or "5")
 
 #: failover 循环的**尝试期**总预算（从进循环到每次尝试开始前检查）：超时
 #: 换号后最坏 90s/账号，预算防 3 个账号串成 4 分半。只挡「还没开始试」的
@@ -410,6 +428,9 @@ class AntigravityProvider(BaseProvider):
         self._client: httpx.AsyncClient | None = None
         #: 积分探测专用的长连接 client（见 _fetch_watermark）。
         self._probe_client: httpx.AsyncClient | None = None
+        #: 采样探测的按账号计数器：攒够 ``_CREDIT_PROBE_EVERY`` 条才真查一次。
+        #: 见 :meth:`_should_probe`——每条都探会让上游看到两倍调用量。
+        self._probe_since: dict[str, int] = {}
         #: 空流重发专用 client（见 _fresh_client）。与 _client 分开是刻意的：
         #: 空流最可疑的成因是复用了已被对端关掉的 keep-alive 连接，重发必须
         #: 换一条全新连接才能排除它。测试可注入 MockTransport 覆盖。
@@ -1397,12 +1418,17 @@ class AntigravityProvider(BaseProvider):
     # ``quotaInfo.remainingFraction``（池级水位，4 位精度），见
     # ``core.credit_estimate`` 模块文档。流程：
     #
-    # 每条请求收尾时用**固定长连接**查一次 fetchAvailableModels（``_fetch_watermark``，
-    # 必须固定连接的原因见那里的实测），取该模型所属池的水位，与上次读数相减
-    # 结算本条请求（``core.credit_estimate.record_quota_mark``）：
+    # **采样**探测：每 ``_CREDIT_PROBE_EVERY`` 条请求才在收尾时用**固定长连接**
+    # 查一次 fetchAvailableModels（``_fetch_watermark``，必须固定连接的原因见
+    # 那里的实测），取该模型所属池的水位，与上次读数相减结算（``core.credit_estimate
+    # .record_quota_mark``）：
     #
-    #   固定连接上水位逐条单调下降，落差就是这一条请求的消耗；没跌（首次观测 /
+    #   固定连接上水位逐条单调下降，落差就是区间内的消耗；没跌（首次观测 /
     #   刚换过连接）或读不到都记 None（面板显示 —），不拿 0 冒充「免费」。
+    #
+    # 为什么要采样：每条都探等于把上游调用量翻倍，且「聊一句查一次额度」的固定
+    # 节奏本身就是 bot 特征（2026-12-01 用户实报「加完周额度接口后不能用了」，
+    # 根因排查见该常量处的注释）。采样后落差记在触发探测的那一条上，日总量仍准。
 
     def _pool_key(self, data: dict[str, Any], upstream_model: str) -> str:
         """上游模型名 → 它所在的额度池键（同一 resetTime 聚类的池共用）。
@@ -1449,13 +1475,21 @@ class AntigravityProvider(BaseProvider):
     ) -> float | None:
         """响应收尾的积分结算入口（流式/非流式共用）。
 
-        查一次池水位（固定连接），与上次读数相减，把这条请求的水位落差换成积分
-        写进本帧的 ``ag_credit``，再由 observability 落库。
+        **采样**探一条：每 ``_CREDIT_PROBE_EVERY`` 条成功请求才查一次池水位
+        （固定连接），把「上次探测至今」的水位落差换成积分写进本帧的
+        ``ag_credit``，再由 observability 落库。没轮到的请求返回 None（面板记 —）。
 
-        固定连接上水位逐条单调下降，所以归属口径是**本条**：差值就是这条请求的
-        消耗。首次观测 / 连接刚重建 / 水位没动时返回 None（面板记 —），不拿 0
-        冒充「免费」。
+        为什么落差记在**最后一条**上、而不是按条数均摊：积分图按 ``credit_sum``
+        累加每天的总量（见 ``web/static/chart_credits.js``）。若把落差除以 N，
+        剩下 N-1 条都是 None，日总量就只有真实值的 1/N，图表会系统性少报——
+        比单条数字偶尔偏大严重得多。记在触发探测的那一条上，日/月合计仍然准确，
+        代价只有「单条粒度变粗」：每 N 条里第 N 条是区间均值级的数，其余是 —。
+
+        首次观测 / 连接刚重建 / 水位没动时返回 None（面板记 —），不拿 0 冒充
+        「免费」。
         """
+        if not self._should_probe(account_id):
+            return None
         total = int(prompt_tokens or 0) + int(completion_tokens or 0)
         credit, _ = await self._credit_probe(
             account_id, upstream_model, tokens=total)
@@ -1463,11 +1497,31 @@ class AntigravityProvider(BaseProvider):
             frame["ag_credit"] = credit
         return credit
 
+    def _should_probe(self, account_id: str) -> bool:
+        """本次收尾是否该真查水位（按账号计数的采样闸门）。
+
+        计数放实例而不是模块级：provider 与主事件循环同生命周期，和
+        ``_probe_client`` 同一套前提（测试里也要能一个实例一份状态）。
+        读+写之间没有 await，协程切换不会插进来，不需要额外加锁。
+
+        ``_CREDIT_PROBE_EVERY=1`` 时恒真——排查「积分怎么不动了」时可以临时
+        调回逐条探测，不用改代码。
+        """
+        every = max(1, _CREDIT_PROBE_EVERY)
+        if every == 1:
+            return True
+        seen = self._probe_since.get(account_id, 0) + 1
+        if seen >= every:
+            self._probe_since[account_id] = 0
+            return True
+        self._probe_since[account_id] = seen
+        return False
+
     async def _credit_probe(
         self, account_id: str, upstream_model: str,
         tokens: int = 0,
     ) -> tuple[float | None, float | None]:
-        """响应收尾时查一次池水位，把本条请求的消耗结出来。
+        """查一次池水位，把「上次探测至今」的消耗结出来（由采样闸门调用）。
 
         返回 ``(credit, observed_ts)``：
 
@@ -1476,7 +1530,11 @@ class AntigravityProvider(BaseProvider):
           不拿 0 冒充「免费」）。
         * ``observed_ts``：本次观测时刻（epoch 秒），仅供诊断。
 
-        ``tokens`` 是本条请求的总 token（prompt + completion），不参与换算。
+        ``tokens`` 是触发本次探测那条请求的总 token（prompt + completion），
+        不参与换算。
+
+        注意这里的落差是**上次探测至今若干条请求**的合计（默认 5 条），不是
+        单独这一条的——按条均摊会让日总量少报，理由见 :meth:`_settle_frame`。
 
         任何异常都吞掉：估算只是旁路，不能把已经成功的请求变成失败。
         """

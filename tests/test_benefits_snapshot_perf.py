@@ -78,9 +78,11 @@ def test_snapshot_returns_stale_and_refreshes_in_background():
         got1 = next(e for e in snap1["providers"] if e["id"] == "fake")
         assert got1["quota"]["items"] == ["v1"]  # 冷缓存同步查 → v1
 
-        # 人为把缓存推过期（比等 300s 快）
+        # 人为把缓存推过期（比等 QUOTA_TTL_S 快）。额度缓存的 TTL 自 2026-12 起
+        # 独立于 SNAPSHOT_TTL_S（见 benefits.QUOTA_TTL_S），用短 TTL 挪时间戳
+        # 已挪不进「过期」区，会让后面的后台刷新断言永远不成立。
         ts, data = mgr._cache["quota:fake"]
-        mgr._cache["quota:fake"] = (ts - bm.SNAPSHOT_TTL_S - 1, data)
+        mgr._cache["quota:fake"] = (ts - bm.QUOTA_TTL_S - 1, data)
 
         t0 = time.monotonic()
         snap2 = await mgr.snapshot()

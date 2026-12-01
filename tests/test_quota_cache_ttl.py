@@ -1,0 +1,121 @@
+"""额度缓存放宽到 15 分钟，但「↻ 刷新」必须绕过它真打上游。
+
+2026-12-01 用户实报「加完周额度接口后 antigravity 不能用了」，排查发现额度查询
+会按账号逐条打上游（antigravity 每号还要额外打 retrieveUserQuotaSummary），而
+30 秒一次的自动刷新对「今天还剩多少」这种小时级变化的数字毫无意义。处理方式：
+
+1. 额度用独立的长 TTL（``QUOTA_TTL_S``），签到等仍用 ``SNAPSHOT_TTL_S``；
+2. **手动刷新不受 TTL 约束**——``invalidate_quota`` 删键后 ``_cached`` 走「冷缓存
+   同步查」分支，直接真打上游。
+
+第 2 条是这次放宽的前提：没有它，长 TTL 会让用户点「↻」也看不到新数据。
+下面的测试逐个钉住这两件事，任何一条退化都会红。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+
+
+def test_quota_ttl_is_much_longer_than_snapshot():
+    """额度 TTL 必须明显长于通用快照 TTL（否则这次改动等于没做）。"""
+    from buddy_proxy import benefits
+
+    assert benefits.QUOTA_TTL_S > benefits.SNAPSHOT_TTL_S
+    # 下限也要锁：调到 6 分钟这种「聊胜于无」的值同样挡不住上游调用量。取 ≥15 分钟。
+    assert benefits.QUOTA_TTL_S >= 900
+
+
+def test_ttl_for_routes_quota_and_checkin_separately():
+    """按缓存键前缀分流：``quota:`` 用长 TTL，``checkin:`` 保持原 TTL。"""
+    from buddy_proxy import benefits
+
+    assert benefits._ttl_for("quota:antigravity") == benefits.QUOTA_TTL_S
+    # 带缓存代的通道（antigravity/inkstone 的 quota_epoch）键名有后缀，同样要走长 TTL
+    assert benefits._ttl_for("quota:antigravity:1a2b3c") == benefits.QUOTA_TTL_S
+    assert benefits._ttl_for("checkin:trae") == benefits.SNAPSHOT_TTL_S
+    # 未知前缀一律按短的来：新加的缓存项默认不该被「额度专属放宽」意外延长
+    assert benefits._ttl_for("something:else") == benefits.SNAPSHOT_TTL_S
+
+
+def test_fresh_quota_cache_skips_upstream_within_long_ttl():
+    """10 分钟前的额度缓存仍在有效期内 → 不再打上游（这正是省下来的调用）。"""
+    from buddy_proxy.benefits import BenefitsManager
+
+    calls: list[str] = []
+
+    async def quota():
+        calls.append("hit")
+        return {"items": []}
+
+    m = BenefitsManager.__new__(BenefitsManager)
+    m._cache = {"quota:antigravity": (time.time() - 600, {"items": [{"label": "旧"}]})}
+    m._refreshing = {}
+
+    out = asyncio.run(m._cached("quota:antigravity", quota))
+    assert out["items"][0]["label"] == "旧"
+    assert calls == [], "15 分钟 TTL 内不该再打上游"
+
+
+def test_manual_refresh_bypasses_long_quota_ttl():
+    """点「↻」= invalidate_quota 删键 + 重查 → 必须真打上游拿到新值。
+
+    这是长 TTL 的**前提条件**：用户显式要新数据时不能被缓存挡住。
+    """
+    from buddy_proxy.benefits import BenefitsManager
+
+    calls: list[str] = []
+
+    async def quota():
+        calls.append("hit")
+        return {"items": [{"label": "新"}]}
+
+    m = BenefitsManager.__new__(BenefitsManager)
+    # 刚查过 5 秒（远在 15 分钟 TTL 内）——自动路径会命中缓存
+    m._cache = {"quota:antigravity:epoch1": (time.time() - 5, {"items": [{"label": "旧"}]})}
+    m._refreshing = {}
+
+    assert m.invalidate_quota("antigravity") == 1
+    out = asyncio.run(m._cached("quota:antigravity:epoch1", quota))
+    assert out["items"][0]["label"] == "新"
+    assert calls == ["hit"], "删键后必须真打上游"
+
+
+def test_checkin_cache_still_expires_at_short_ttl():
+    """签到不能被额度的长 TTL 带跑：过了 SNAPSHOT_TTL_S 就该后台重查。"""
+    from buddy_proxy.benefits import BenefitsManager
+
+    kicked: list[str] = []
+
+    async def checkin():
+        return {"checked_in": True}
+
+    m = BenefitsManager.__new__(BenefitsManager)
+    m._cache = {"checkin:trae": (time.time() - 400, {"checked_in": False})}
+    m._refreshing = {}
+
+    def _fake_kick(key, fn, *args):
+        kicked.append(key)
+
+    m._kick_refresh = _fake_kick  # type: ignore[method-assign]
+
+    out = asyncio.run(m._cached("checkin:trae", checkin))
+    # stale-while-revalidate：先回旧值，同时触发后台刷新
+    assert out == {"checked_in": False}
+    assert kicked == ["checkin:trae"]
+
+
+def test_load_balance_warm_respects_quota_ttl():
+    """预热循环的新鲜度判定要与 ``_ttl_for`` 同口径。
+
+    写死 ``SNAPSHOT_TTL_S`` 的话，预热会把「额度 TTL 内仍然有效」的缓存当成过期、
+    每 10 分钟真查一次——省调用量的目的就落空了。
+    """
+    import inspect
+
+    from buddy_proxy.benefits import BenefitsManager
+
+    src = inspect.getsource(BenefitsManager._warm_load_balance_once)
+    assert "_ttl_for(key)" in src
+    assert "SNAPSHOT_TTL_S" not in src

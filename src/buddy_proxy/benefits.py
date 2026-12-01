@@ -56,11 +56,29 @@ CLAIM_RETRY_BACKOFF_MAX_S = 4 * 3600
 CLAIM_GIVE_UP_STREAK = 3
 # 状态/额度缓存 TTL：管理页 30s 自动刷新，不能每次都打上游
 SNAPSHOT_TTL_S = 300
+# 额度（quota）专用 TTL，比 SNAPSHOT_TTL_S 长得多。
+#
+# 为什么额度单独放宽（2026-12-01）：额度查询是**唯一**会按账号逐条打上游的
+# 成本项——多账号通道（antigravity / inkstone / codebuddy…）每个账号要发 1~2
+# 个请求，且 antigravity 的 ``_quota_one`` 除了 ``fetchAvailableModels`` 还要
+# 打一次 ``retrieveUserQuotaSummary``。而额度的语义是「今天还剩多少」：5h/7d
+# 窗口按小时级变化，30 秒的刷新频率对它毫无意义，纯粹是拿上游调用量换一个
+# 不会变的小数第二位。放宽到 15 分钟后，同一个页面反复开关/切标签页几乎全走
+# 缓存，只有手动点「↻」才真打上游（那条路径显式绕过缓存，见 invalidate_quota）。
+#
+# 不适用于：签到状态（``checkin:`` 键仍用 SNAPSHOT_TTL_S —— 它有自己的「翻转
+# 时刻」判定，且每日只有一次真实变化，但用户会盯着它看当天有没有打上）。
+QUOTA_TTL_S = 900
 # 失败结果缓存 TTL：短得多，让网络抖动几秒恢复后下一轮就能自愈
 FAILURE_TTL_S = 30
 # 负载均衡的额度预热周期。取 10 分钟：额度是「积分」量纲、按请求消耗，
-# 几分钟的偏差只会让权重略有倾斜，不影响均衡效果；比 SNAPSHOT_TTL_S（5 分钟）
-# 长一倍，保证绝大多数轮次都是缓存命中，不额外打上游计费接口。
+# 几分钟的偏差只会让权重略有倾斜，不影响均衡效果。
+#
+# 注意与 QUOTA_TTL_S（15 分钟）的关系：**预热周期现在比额度 TTL 短**，所以每轮
+# 预热基本都会撞上「缓存仍新鲜」而直接复用，只有跨过 15 分钟才会真查一次。这是
+# 刻意的——首轮预热在启动 60s 后跑，那一刻额度刚被管理页查过（若用户开着页面）
+# 或本来就是冷缓存；之后每 10 分钟一次的复用不会白打上游。想更省钱就把这里调到
+# > QUOTA_TTL_S，代价是「不开页面时权重最多落后 15 分钟」。
 LOAD_BALANCE_WARM_INTERVAL_S = 600
 # 启动后首次预热的延迟：等凭据/网络就绪，也避开「刚启动就打开管理页」那一轮。
 LOAD_BALANCE_WARM_DELAY_S = 60
@@ -407,6 +425,21 @@ def _is_failure(data: Any) -> bool:
     if isinstance(items, list):
         return any(isinstance(i, dict) and i.get("query_failed") for i in items)
     return False
+
+
+def _ttl_for(key: str) -> float:
+    """成功结果的缓存 TTL：额度用长 TTL，其余（签到等）用 ``SNAPSHOT_TTL_S``。
+
+    额度键形如 ``quota:<pid>`` 或 ``quota:<pid>:<epoch>``（带缓存代的通道），
+    签到键是 ``checkin:<pid>``。按前缀判而不是给 ``_cache`` 存元信息：缓存条目
+    的形状 ``(ts, data)`` 被测试和多处代码直接读写，加字段的改动面远大于收益。
+
+    额度能单独放宽的理由见 :data:`QUOTA_TTL_S`；关键前提是**手动刷新不走这里**
+    ——管理页的「↻」会先 ``invalidate_quota`` 删键再查，删掉之后 ``_cached``
+    走的是「冷缓存同步查」分支，直接真打上游。所以 TTL 放宽只影响自动刷新，
+    不影响用户显式要新数据的那次点击。
+    """
+    return QUOTA_TTL_S if key.startswith("quota:") else SNAPSHOT_TTL_S
 
 
 def _today() -> str:
@@ -817,7 +850,8 @@ class BenefitsManager:
         失败结果只短缓存（``FAILURE_TTL_S``）：额度/打卡这类查询失败往往是网络
         抖动（切 WiFi、VPN 重连），若按正常的 5 分钟缓存，用户会盯着一条不准确
         的「网关不可达 / 查询失败」警告好几分钟——哪怕几秒后网就恢复了。成功
-        结果照常缓存 ``SNAPSHOT_TTL_S``。
+        结果的 TTL 按键区分：额度用 ``QUOTA_TTL_S``，其余用 ``SNAPSHOT_TTL_S``
+        （见 :func:`_ttl_for`）。
 
         还有一条比 TTL 更早的失效条件：快照自己说的「翻转时刻」已过
         （见 :func:`_state_flipped`），此时状态必然已经变了，再拿它渲染就是
@@ -848,7 +882,7 @@ class BenefitsManager:
         now = time.time()
         cached = self._cache.get(key)
         if cached:
-            ttl = FAILURE_TTL_S if _is_failure(cached[1]) else SNAPSHOT_TTL_S
+            ttl = FAILURE_TTL_S if _is_failure(cached[1]) else _ttl_for(key)
             flipped = _state_flipped(cached[1], now)
             if not flipped and now - cached[0] < ttl:
                 return cached[1]
@@ -1086,7 +1120,7 @@ class BenefitsManager:
             key = self._quota_key(pid, p)
             cached = self._cache.get(key)
             fresh = (cached is not None and not _is_failure(cached[1])
-                     and time.time() - cached[0] < SNAPSHOT_TTL_S)
+                     and time.time() - cached[0] < _ttl_for(key))
             quota = cached[1] if fresh else await self._query(key, p.quota)
             # 面板打开时才由 _provider_entry 喂权重;这条后台路径必须自己喂一次,
             # 否则「不开页面就永远没有权重」。
