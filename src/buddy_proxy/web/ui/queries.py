@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import asyncio
 import bisect
+from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 import time
 from typing import Any
 
@@ -20,6 +22,31 @@ from buddy_proxy.web.model_list import load_models_from_local_config
 from buddy_proxy.benefits import BenefitsManager
 
 from .common import _ensure_local
+
+
+# 上游 token 刷新和额度查询也使用 asyncio 默认线程池；其中等待账号锁的任务可能把
+# 线程全部占住。管理页的本地日志查询必须有独立执行器，否则页面只剩骨架、连内存
+# 饼图也一起无响应。线程数保持小而固定，避免筛选/翻页时无限创建磁盘读取任务。
+_UI_QUERY_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="buddy-ui-query")
+_UI_QUERY_TIMEOUT_S = 20.0
+_ACCOUNT_NAME_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="buddy-ui-names")
+_ACCOUNT_NAME_WAIT_S = 0.25
+_account_name_snapshot: dict[str, str] = {}
+_account_name_inflight = None
+
+
+async def _run_ui_query(fn, *args, **kwargs):
+    """在线程池里执行管理页本地 IO，超时时返回明确错误而非永久转圈。"""
+    loop = asyncio.get_running_loop()
+    call = partial(fn, *args, **kwargs)
+    try:
+        return await asyncio.wait_for(
+            loop.run_in_executor(_UI_QUERY_EXECUTOR, call), timeout=_UI_QUERY_TIMEOUT_S)
+    # Python 3.10 的 asyncio.TimeoutError 还不是内置 TimeoutError 的别名。
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail={
+            "error": {"message": "查询超时，请稍后重试", "type": "timeout"},
+        }) from None
 
 
 @app.get("/ui/api/overview")
@@ -109,7 +136,7 @@ async def ui_model_mix(request: Request, start: str = "", end: str = "",
     if metrics is None:
         return {"start": start, "end": end, "total": 0, "errors": 0,
                 "models": [], "other": None, "models_total": 0, "partial": False}
-    return await asyncio.to_thread(
+    return await _run_ui_query(
         metrics.model_distribution, start or None, end or None, limit, provs, mds)
 
 
@@ -135,14 +162,14 @@ async def ui_logs(request: Request, start: str = "", end: str = "",
     mds = [m.strip() for m in model.split(",") if m.strip()] or None
     cls = [c.strip() for c in client.split(",") if c.strip()] or None
     accts = [a.strip() for a in account.split(",") if a.strip()] or None
-    result = await asyncio.to_thread(
+    result = await _run_ui_query(
         metrics.query_logs, start or None, end or None, page, page_size,
         provs, mds, cls, accts, only_error)
-    await _attach_account_names(result.get("rows") or [])
+    name_map = await _account_names_for_ui()
+    await _attach_account_names(result.get("rows") or [], name_map)
     await _attach_dumate_credits(result.get("rows") or [])
     raw_accts = result.get("accounts") or []
     if raw_accts:
-        name_map = await asyncio.to_thread(_account_name_map)
         result["accounts"] = [
             {"id": aid, "name": name_map.get(aid, aid)} for aid in raw_accts
         ]
@@ -193,18 +220,59 @@ def _account_name_map() -> dict[str, str]:
     )
 
 
-def _reset_account_name_cache() -> None:
-    """清掉解析表缓存（测试用，也供改名后立即刷新）。"""
-    account_labels.reset_cache()
+def _refresh_account_name_snapshot() -> None:
+    """单线程刷新展示名；失败时保留上一份可用快照。"""
+    try:
+        names = _account_name_map()
+    except Exception:
+        return
+    _account_name_snapshot.clear()
+    _account_name_snapshot.update(names)
 
 
-async def _attach_account_names(rows: list[dict[str, Any]]) -> None:
+async def _account_names_for_ui() -> dict[str, str]:
+    """返回最近一次账号名快照，同时在后台刷新，永不跟随账号文件锁无限等待。
+
+    各通道 ``accounts_status()`` 会读取带 flock 的账号索引。首次没有快照时只短暂
+    等待，以便正常情况首屏仍有别名；若索引被其它进程卡住，本轮先显示稳定账号 id，
+    后续 5 秒轮询会自动补名。单线程 single-flight 防止每次翻页都新增一个卡死线程。
+    """
+    global _account_name_inflight
+    if _account_name_inflight is not None and _account_name_inflight.done():
+        # Future 可能在 submit() 返回前就执行完，不能让工作线程反向清这个引用：
+        # 否则「清 None → submit 赋值」的竞态会把已完成 Future 永久留在原位。
+        _account_name_inflight.result()  # 已隔离的解析异常直接忽略，下轮重试
+        _account_name_inflight = None
+    if _account_name_inflight is None:
+        _account_name_inflight = _ACCOUNT_NAME_EXECUTOR.submit(_refresh_account_name_snapshot)
+    if not _account_name_snapshot:
+        try:
+            await asyncio.wait_for(asyncio.shield(asyncio.wrap_future(
+                _account_name_inflight)), timeout=_ACCOUNT_NAME_WAIT_S)
+        except Exception:
+            # 名字只是展示增强，不能因此丢弃已经查到的日志。
+            pass
+    return dict(_account_name_snapshot)
+
+
+async def _attach_account_names(
+    rows: list[dict[str, Any]], nmap: dict[str, str] | None = None
+) -> None:
     """给日志行补 ``account_name``（当前显示名）；解析不到就不加该字段。"""
-    nmap = await asyncio.to_thread(_account_name_map)
+    names = await _account_names_for_ui() if nmap is None else nmap
     for r in rows:
-        name = nmap.get(str(r.get("account") or ""))
+        name = names.get(str(r.get("account") or ""))
         if name:
             r["account_name"] = name
+
+
+def _reset_account_name_cache() -> None:
+    """清掉解析表缓存（测试用，也供改名后立即刷新）。"""
+    global _account_name_inflight
+    account_labels.reset_cache()
+    _account_name_snapshot.clear()
+    if _account_name_inflight is not None and _account_name_inflight.done():
+        _account_name_inflight = None
 
 
 def _claim_dumate_credits(
@@ -263,7 +331,7 @@ async def _attach_dumate_credits(rows: list[dict[str, Any]]) -> None:
     try:
         from buddy_proxy.dumate import checkin
 
-        records = await asyncio.to_thread(
+        records = await _run_ui_query(
             checkin.fetch_usage_records_cached, int(min(ts)) - 10, int(max(ts)) + 10)
     except Exception:
         return
