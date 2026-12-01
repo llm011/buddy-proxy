@@ -14,6 +14,24 @@ def provider():
     return AntigravityProvider()
 
 
+@pytest.fixture(autouse=True)
+def _quota_rpc_on_for_parsing_tests(monkeypatch):
+    """先锁「默认关」，再打开开关跑额度解析测试。
+
+    ``monkeypatch`` 会改掉模块里的常量，所以默认值只能在**打补丁之前**断言；
+    放在 autouse 里能保证本文件每条用例都先过这一关（默认值被改成「开」时，
+    这里立刻红，而不是安静地继续用 monkeypatch 掩盖掉）。
+    """
+    import os
+
+    from buddy_proxy.antigravity import provider as ag
+
+    if os.environ.get("ANTIGRAVITY_QUOTA_RPC", "").strip() != "1":
+        assert ag._QUOTA_RPC_ENABLED is False, (
+            "内部额度 RPC 默认必须是关：Google 会把第三方调用标记成非官方客户端")
+    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", True)
+
+
 def test_models_table(provider):
     models = provider.models()
     assert models, "models 表为空"
@@ -1136,3 +1154,53 @@ def test_quota_summary_failure_warns_once_per_hour_per_account(monkeypatch):
 
     assert [c[1] for c in calls] == ["a@x", "b@x", "c@x"]
     assert [c[2] for c in calls] == ["HTTP 403", "HTTP 429", "TimeoutError: timed out"]
+
+
+def test_quota_does_not_hit_internal_rpc_by_default(monkeypatch, provider):
+    """默认**一个上游请求都不发**。
+
+    2026-12-02 Google 对 T3 Code 明确表态：第三方调 ``cloudcode-pa`` 的
+    ``retrieveUserQuotaSummary`` / ``fetchAvailableModels`` 会被标记账号。
+    这条测试锁住「默认不查」——谁把开关改回默认开、或让 quota() 绕过开关，
+    这里立刻红。
+    """
+    from types import SimpleNamespace
+
+    from buddy_proxy.antigravity import provider as ag
+
+    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", False)
+    monkeypatch.setattr(ag, "list_accounts",
+                        lambda: [SimpleNamespace(id="a@x", email="a@x")])
+    monkeypatch.setattr(ag, "load_account_cred", lambda _aid: {})
+
+    def boom(*a, **k):
+        raise AssertionError("默认配置下不该打上游额度接口")
+
+    monkeypatch.setattr(provider, "_quota_one", boom)
+    monkeypatch.setattr(provider, "_fetch_available_models", boom)
+    monkeypatch.setattr(provider, "_fetch_quota_summary_safe", boom)
+
+    data = provider.quota()
+    assert data is not None
+    assert len(data["items"]) == 1
+    item = data["items"][0]
+    assert "已停用" in item["label"]
+    # 停用条必须是纯文案：不能退化成 0% 进度条，否则又会被当成"有额度"
+    assert item["percent"] is None and item["used"] is None
+
+
+def test_credit_probe_skips_internal_rpc_by_default(monkeypatch, provider):
+    """积分探测（每条请求收尾都会跑）默认不打 ``fetchAvailableModels``。"""
+    from buddy_proxy.antigravity import provider as ag
+
+    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", False)
+
+    def boom(*a, **k):
+        raise AssertionError("默认配置下不该打上游水位接口")
+
+    monkeypatch.setattr(provider, "_fetch_watermark", boom)
+
+    async def call():
+        return await provider._credit_probe("a@x", "gemini-4-hydrogen-high", tokens=10)
+
+    assert asyncio.run(call()) == (None, None)
