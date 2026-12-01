@@ -903,15 +903,15 @@
       "credits": "x0.08"
     },
     {
-      "id": "step-5",
+      "id": "step-5-preview",
       "credit_rate": 1.16,
       "quota_pack": "Trae 账号余额",
-      "name": "Step-5",
+      "name": "Step-5-Preview",
       "vendor": "trae",
       "provider": "traepat",
       "gateway": "public",
-      "upstream_model": "step-5",
-      "config_name": "step-5",
+      "upstream_model": "step-5-preview",
+      "config_name": "step-5-preview",
       "reasoning": true,
       "tool_call": true
     },
