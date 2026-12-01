@@ -711,7 +711,7 @@ class BenefitsManager:
             return entry
         if supports_checkin:
             ckey = f"checkin:{pid}"
-            # 「冷缓存」要连「过期的失败缓存」一起算，理由见 _stale_failure。
+            # 「冷缓存」要连任意年龄的失败缓存一起算，理由见 _stale_failure。
             if fast_only and self._stale_failure(ckey):
                 self._kick_refresh(ckey, p.checkin_status)
                 entry["loading"] = True
@@ -746,7 +746,9 @@ class BenefitsManager:
         # 缓存键可带 provider 的「缓存代」：账号列表会变的通道（antigravity）
         # 声明 quota_epoch()，账号一变键就变，旧快照不再顶满 TTL
         qkey = self._quota_key(pid, p)
-        # 同上：过期的失败缓存也算冷缓存，否则 fast=1 会被同步重查拖到超时。
+        # 同上：失败缓存本身就是冷缓存——不管 TTL 还剩多久。否则 fast=1 会在
+        # 失败缓存「新鲜」的那 30 秒里退回 _cached 的同步重查，页面又等满 35s。
+        # fast 路径不消费失败旧值，交给后台重查；普通快照仍按下方短 TTL 自愈。
         if fast_only and self._stale_failure(qkey):
             self._kick_refresh(qkey, p.quota)
             entry["loading"] = True
@@ -797,19 +799,17 @@ class BenefitsManager:
         return f"quota:{pid}" + (f":{epoch_fn()}" if callable(epoch_fn) else "")
 
     def _stale_failure(self, key: str) -> bool:
-        """该键是否是「已过期的失败缓存」——``fast=1`` 必须把它当冷缓存处理。
+        """fast 模式是否需要后台刷新：缓存缺失，或缓存内容是任意年龄的错误。
 
-        为什么单列一个判定：``fast_only`` 原来只看 ``key not in self._cache``，
-        而失败结果**是**在缓存里的（只是 TTL 只有 30s）。于是 ``fast=1`` 遇到
-        过期失败会绕过异步分支、落到 ``_cached`` 里的同步重查，整页被拖到
-        ``QUERY_TIMEOUT_S``（2026-11-24 实测 ``?fast=1`` 稳定 35.0s，正好等于
-        超时值；codebuddy / codebuddyintl 两家 ``loading: True`` 却还是等满）。
+        为什么失败不能等 TTL 到期再异步：``fast=1`` 遇到失败缓存后，如果只在
+        TTL 到期才标 loading，剩下的 30 秒会落到 ``_cached`` 的同步重查，稳定
+        等满 35s（2026-11-24 实测）。这里不需要再看时间戳——错误旧值没有展示
+        价值，后台重查由 _refreshing 去重；普通（非 fast）快照的 TTL 逻辑不变。
         """
         cached = self._cache.get(key)
         if not cached:
             return True
-        ts, data = cached
-        return _is_failure(data) and time.time() - ts >= FAILURE_TTL_S
+        return _is_failure(cached[1])
 
     async def _cached(self, key: str, fn: Callable, *args):
         """TTL 缓存的 to_thread 调用；上游抛错时返回错误结构而不是 500。
