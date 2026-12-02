@@ -232,12 +232,12 @@ def save_settings(update: dict[str, Any]) -> dict[str, Any]:
 #: 分支下注册。
 KNOWN_PROVIDER_IDS = frozenset(
     {"codebuddy", "codebuddyintl", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
-     "doubao", "dumate", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
+     "doubao", "dumate", "comate", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
      "yuntoken", "copilot", "zcode-start", "gemini", "antigravity", "raccoon", "qwenpc",
      "kiro", "runninghub", "loomy", "inkstone", "codearts"}
 )
 
-DEFAULT_ENABLED_PROVIDERS = frozenset({"codebuddy", "trae"})
+DEFAULT_ENABLED_PROVIDERS = frozenset({"codebuddy", "trae", "comate"})
 
 
 def configured_disabled_providers(saved: dict[str, Any], registered: Any) -> set[str]:
@@ -266,6 +266,7 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
     "qoder": "加 --qoder（或设 QODER_ENABLED=1）",
     "doubao": "加 --doubao（或设 DOUBAO_ENABLED=1）",
     "dumate": "加 --dumate（或设 DUMATE_ENABLED=1），并确保百度搭子 App 在运行",
+    "comate": "加 --comate（或设 COMATE_ENABLED=1），打开 Comate 完成登录或执行 zulu login",
     "trae": "加 --trae（或设 TRAE_ENABLED=1）",
     # traepat 没独立开关：先配 TRAE_PAT_BEARER(_PROFILES)，再开 --trae
     "traepat": "配置 TRAE_PAT_BEARER（或 TRAE_PAT_BEARER_PROFILES）后加 --trae",

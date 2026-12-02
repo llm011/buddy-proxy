@@ -284,6 +284,17 @@ buddy start
   anthropic 形态（与 kimi/qoder 同一套适配器），Claude Code 可直接调用
 - **依赖**：纯 Python 标准库（含零依赖 AES-256-GCM 实现解密 bceConsole cookie）
 
+### 文心快码 Comate Provider（可选）
+
+内置 Comate / Zulu provider，把你自己的 Comate 订阅经本地网关开放为 OpenAI、Anthropic 与 Responses 三种协议。`buddy start` 默认带 `--comate`；首次使用可运行 `buddy login comate` 做只读自检。
+
+- **认证**：依次读取 `COMATE_LICENSE`、已保存的本机凭据、`~/.comate/cli-login.json`，以及正在运行的官方 `zulu serve` 进程。首次从官方 CLI / IDE 发现 License 后以 0600 保存到 `~/.buddy-proxy/comate/`，之后重启、关闭或卸载 IDE 无需重复导入。没有安装客户端时，可在额度页的 Comate 卡片粘贴**已经从官方客户端合法取得的** License；这只是导入，不是独立的网页 OAuth，首次签发仍需官方 Comate / Zulu CLI 登录。凭据不会进入日志或错误正文。License 失效时没有伪造的自动刷新流程，请重新在 Comate 登录或执行官方 `zulu login`。
+- **模型**：按账号动态读取目录，保留上游带哈希的完整 `modelId`，对外用 `comate/<modelId>` 显式寻址；上下文、思考与 effort 能力均取自目录，不按模型名猜。首版不上传图片，公开 `attachment=false`，请求中的图片会明确标为 omitted。
+- **对话与工具**：上游不是无状态裸模型，而是保存会话历史的 Zulu Agent。代理用历史哈希续用 `conversationId/taskId`，只发送新增消息；改写历史或更换 system/tools/model 时自动新建会话。客户端 tools 通过受约束的 XML 协议投影为 OpenAI `tool_calls`，工具结果下一轮回传；Comate 自带 IDE 工具不会被代理在你的机器上偷偷执行。
+- **协议**：OpenAI 流式/非流式、Anthropic `/v1/messages`、Responses `/v1/responses`；上游 `TOKEN_USAGE` 归一为 token usage，认证/额度错误不会包成假成功 SSE。
+- **额度**：读取官方 `daily_cost` 接口。部分 SaaS 账号只返回 `data:null`，此时面板如实显示不可查询，不伪造余额。
+- **边界**：这是 Comate 客户端使用的内部 Agent 接口，不是百度承诺稳定的公开 OpenAI API；上游升级可能要求同步协议。仅供自己的本机账号使用，不共享或转售 License。实现纯 Python，不依赖 Node 或常驻 `zulu serve`。
+
 ### Trae Provider（可选）
 
 除 CodeBuddy 和豆包外，内置 Trae provider（解密 Trae IDE 登录态，直连底层模型）：
@@ -1120,6 +1131,8 @@ providers:
                           那条，显式走网关用 yuntoken/<模型>
 --doubao                  启用豆包 provider（经 CDP 驱动桌面 App）
 --dumate                  启用百度搭子 provider（DuMate 本地代理，需 App 在运行）
+--comate                  启用文心快码 provider（自动发现 Comate/CLI License；
+                          支持 openai / anthropic / responses、动态目录与工具调用）
 --mimo                    启用 MiMo provider（API key 或复用 MiMo 桌面登录态）
 --qoder                   启用 Qoder provider（COSY 签名，千问3.8 / GLM / Kimi）
 --antigravity             启用 Antigravity provider（Google Antigravity 免费额度，一个

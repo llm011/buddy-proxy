@@ -277,6 +277,26 @@ def _install_copilot_model_warmup(provider) -> None:
     app.router.on_startup.append(_start)
 
 
+async def _comate_model_warmup_once(provider) -> None:
+    """Comate 目录没有静态兜底，启动后异步预热，不能拖住端口监听。"""
+    from buddy_proxy.core.state import get_state
+
+    if provider.id in getattr(get_state(), "disabled_providers", set()):
+        return
+    try:
+        models = await provider.refresh_models()
+        _log.info("comate 模型目录已预热（%d 个模型）", len(models))
+    except Exception as exc:  # noqa: BLE001 - 预热失败不影响后续请求重试
+        _log.warning("comate 模型目录预热失败: %s", type(exc).__name__)
+
+
+def _install_comate_model_warmup(provider) -> None:
+    async def _start() -> None:
+        _spawn_bg(_comate_model_warmup_once(provider))
+
+    app.router.on_startup.append(_start)
+
+
 def _print_inkstone_login_guide() -> None:
     """没有端砚登录态时提示主动打开官方浏览器登录。"""
     from buddy_proxy.inkstone import credentials as ink_creds
@@ -417,6 +437,9 @@ def main():
                              "凭据跑 `buddy login codex` 或在管理面板导入 ~/.codex/auth.json）")
     parser.add_argument("--dumate", action="store_true", default=os.getenv("DUMATE_ENABLED", "") == "1",
                         help="启用 DuMate provider（百度搭子/千帆桌面端本地代理；需本机已安装并登录 DuMate.app 且在运行）")
+    parser.add_argument("--comate", action="store_true", default=os.getenv("COMATE_ENABLED", "") == "1",
+                        help="启用 Comate provider（百度文心快码/Zulu；优先自动复用 Comate.app 登录态，"
+                             "也可 COMATE_LICENSE 或 zulu login；模型目录来自账号）")
     parser.add_argument("--zcode-start", action="store_true", default=os.getenv("ZCODE_START_ENABLED", "") == "1",
                         help="启用 ZCode Start Plan (Trust Build) provider（glm-5.3-flash，凭据自动从 ~/.zcode/cli/config.json 读取）")
     parser.add_argument("--deepseek", action="store_true", default=os.getenv("DEEPSEEK_ENABLED", "") == "1",
@@ -737,6 +760,33 @@ def main():
         print("[DuMate] Enabled (local proxy)")
     else:
         print("[DuMate] Disabled (pass --dumate or DUMATE_ENABLED=1 to enable)")
+
+    # Comate 与 DuMate 同为百度桌面端订阅，但目录/计费/Agent 协议完全不同：
+    # DuMate 走本地 OpenAI 兼容代理，Comate 走官方客户端同款 Zulu Agent 服务。
+    # 单账号 License 是本机代理的第一步落地：先从 COMATE_LICENSE / 安全保存值 /
+    # Comate CLI / 运行中的 Comate.app 做只读发现，发现成功后持久化，后续重启
+    # 不必开着 IDE。`ensure_auth()` 缺失只告警，首个请求再报可操作的 401。
+    if args.comate:
+        from buddy_proxy.comate.provider import ComateProvider
+
+        comate = ComateProvider()
+        try:
+            if not provider_disabled(comate.id):
+                comate.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("comate provider 认证未就绪: %s", exc.detail)
+        providers[comate.id] = comate
+        _ch = comate.health()
+        logger.info("Comate provider enabled (已缓存 %s 个模型 / 账号 %s)",
+                    _ch.get("models_cached"), _ch.get("account_id") or "未登录")
+        if _ch.get("ready"):
+            print(f"[Comate] Enabled (账号 {_ch.get('account_id')}; 模型目录启动后预热)")
+        else:
+            print("[Comate] Enabled 但**没有登录态**，通道暂时不可用。"
+                  "打开 Comate 完成登录后重启，或执行 zulu login。")
+        _install_comate_model_warmup(comate)
+    else:
+        print("[Comate] Disabled (pass --comate or COMATE_ENABLED=1 to enable)")
 
     if args.zcode_start:
         from buddy_proxy.providers.zcode_start import ZCodeStartPlanProvider
