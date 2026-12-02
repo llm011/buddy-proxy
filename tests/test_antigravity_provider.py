@@ -1321,13 +1321,13 @@ def test_quota_summary_failure_warns_once_per_hour_per_account(monkeypatch):
     assert [c[2] for c in calls] == ["HTTP 403", "HTTP 429", "TimeoutError: timed out"]
 
 
-def test_quota_does_not_hit_internal_rpc_by_default(monkeypatch, provider):
-    """默认**一个上游请求都不发**。
+def test_quota_panel_works_by_default_but_skips_summary_rpc(monkeypatch, provider):
+    """默认配置下：面板照常用 ``fetchAvailableModels`` 画进度条，但**不打**
+    ``retrieveUserQuotaSummary``。
 
-    2026-12-02 Google 对 T3 Code 明确表态：第三方调 ``cloudcode-pa`` 的
-    ``retrieveUserQuotaSummary`` / ``fetchAvailableModels`` 会被标记账号。
-    这条测试锁住「默认不查」——谁把开关改回默认开、或让 quota() 绕过开关，
-    这里立刻红。
+    #451 曾把两个接口一起停掉，额度页整页没有账号卡。``fetchAvailableModels`` 是
+    10-02 起的老数据源，真正新增/高频的只有摘要接口和每请求积分探测，只有这两处
+    受开关管。这条锁住两头：面板必须有数据（不能退回说明条），摘要接口必须没发。
     """
     from types import SimpleNamespace
 
@@ -1337,21 +1337,27 @@ def test_quota_does_not_hit_internal_rpc_by_default(monkeypatch, provider):
     monkeypatch.setattr(ag, "list_accounts",
                         lambda: [SimpleNamespace(id="a@x", email="a@x")])
     monkeypatch.setattr(ag, "load_account_cred", lambda _aid: {})
+    monkeypatch.setattr(ag, "_run_sync", lambda factory: ag.asyncio.run(factory()))
+
+    async def fake_models(account_id=None):
+        return {"models": {
+            "gemini-4-hydrogen-high": {"quotaInfo": {
+                "remainingFraction": 0.5, "resetTime": "2026-12-02T20:00:00Z"}},
+        }}
 
     def boom(*a, **k):
-        raise AssertionError("默认配置下不该打上游额度接口")
+        raise AssertionError("摘要接口默认关闭时不该取 token / 打上游")
 
-    monkeypatch.setattr(provider, "_quota_one", boom)
-    monkeypatch.setattr(provider, "_fetch_available_models", boom)
-    monkeypatch.setattr(provider, "_fetch_quota_summary_safe", boom)
+    monkeypatch.setattr(provider, "_fetch_available_models", fake_models)
+    # 摘要接口的早退发生在取 token 之前；谁删了早退，这里立刻红。
+    monkeypatch.setattr(ag, "ensure_account_token", boom)
 
     data = provider.quota()
     assert data is not None
-    assert len(data["items"]) == 1
-    item = data["items"][0]
-    assert "已停用" in item["label"]
-    # 停用条必须是纯文案：不能退化成 0% 进度条，否则又会被当成"有额度"
-    assert item["percent"] is None and item["used"] is None
+    labels = [i["label"] for i in data["items"]]
+    assert not any("已停用" in label for label in labels), labels
+    gemini = next(i for i in data["items"] if "Gemini" in i["label"])
+    assert gemini["percent"] is not None, "面板必须有真进度条，不能退回纯文案条"
 
 
 def test_credit_probe_skips_internal_rpc_by_default(monkeypatch, provider):
@@ -1371,12 +1377,11 @@ def test_credit_probe_skips_internal_rpc_by_default(monkeypatch, provider):
     assert asyncio.run(call()) == (None, None)
 
 
-def test_refresh_models_does_not_hit_internal_rpc_when_disabled(monkeypatch, provider):
-    """目录发现也是 ``fetchAvailableModels``：开关关着就不能偷偷绕过去打。
+def test_refresh_models_still_works_when_rpc_switch_is_off(monkeypatch, provider):
+    """模型目录刷新用的是老接口 ``fetchAvailableModels``，不受开关管。
 
-    模型页「重新拉取」和 context_guard 找不到窗口时都会触发 refresh_models，
-    漏掉它等于开关只管了一半。要求：抛错（让页面看到原因）、不发任何上游请求、
-    静态目录原样保留。
+    #451 曾让它在开关关着时直接抛「已停用」，模型页「重新拉取」和 context_guard
+    找不到窗口时的刷新都废了。这里锁住：开关关着时它必须真去取目录，且不抛错。
     """
     from types import SimpleNamespace
 
@@ -1385,14 +1390,14 @@ def test_refresh_models_does_not_hit_internal_rpc_when_disabled(monkeypatch, pro
     monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", False)
     monkeypatch.setattr(ag, "list_accounts",
                         lambda: [SimpleNamespace(id="a@x", email="a@x")])
+    calls: list[str] = []
 
-    def boom(*a, **k):
-        raise AssertionError("开关关闭时不该打 fetchAvailableModels")
+    async def fake_models(account_id=None):
+        calls.append(str(account_id))
+        return {"models": {"gemini-4-argon-low": {}, "gemini-4-argon-high": {}}}
 
-    monkeypatch.setattr(provider, "_fetch_available_models", boom)
-    before = [m["id"] for m in provider.models()]
+    monkeypatch.setattr(provider, "_fetch_available_models", fake_models)
 
-    with pytest.raises(RuntimeError, match="已停用"):
-        asyncio.run(provider.refresh_models())
+    asyncio.run(provider.refresh_models())
 
-    assert [m["id"] for m in provider.models()] == before
+    assert calls == ["a@x"], "目录刷新必须真的去取了 fetchAvailableModels"

@@ -23,8 +23,9 @@ def _ids(provider: prov.AntigravityProvider) -> set[str]:
 def _quota_rpc_on(monkeypatch):
     """本文件验证的是目录合并/容错逻辑，上游调用全被 fake 掉了，统一放开开关。
 
-    「开关关着不发请求」由 test_antigravity_provider.py 里的
-    ``test_refresh_models_does_not_hit_internal_rpc_when_disabled`` 单独锁住。
+    目录刷新本身不受开关管（见 test_antigravity_provider.py 里的
+    ``test_refresh_models_still_works_when_rpc_switch_is_off``）；这里放开只是
+    为了不依赖默认值。
     """
     monkeypatch.setattr(prov, "_QUOTA_RPC_ENABLED", True)
 
