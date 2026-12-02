@@ -15,7 +15,12 @@ function renderComatePanel() {
   const st = COMATE_STATE.status;
   const ready = !!(st && st.ready);
   const items = ready ? (cm.quota.items || []) : [];
-  const fold = quotaProviderFold(ready ? items : null, 'comate');
+  // 额度查不到 ≠ 没额度。传 [] 会被 quotaProviderExhausted 判成「全部耗尽」，
+  // 于是正在正常转发的中转站顶着「无剩余额度」红标并自动收起面板（用户
+  // 2026-12-03 报障）。只有**确实拿到条目**时才让折叠逻辑判定余额；查不到
+  // （daily_cost 回 data:null、没配网页 Cookie）按未知处理：不折叠、不挂角标。
+  const fold = quotaProviderFold(items.length ? items : null, 'comate');
+  const quotaMsg = items.length ? '' : (cm.quota.message || '额度暂不可查询，不影响转发。');
   const stateText = st ? (ready ? `已配置 ${st.accounts.length} 个账号 · 自动换号` : '未配置') : '检测中…';
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
@@ -32,7 +37,7 @@ function renderComatePanel() {
         ${ready ? (st.accounts || []).map(a => `<div class="pat-pkg" data-comate-account="${esc(a.id)}">
           <span class="pat-pkg-name">#${a.index} ${esc(a.name)}</span>
           <div class="muted" style="font-size:11px;margin:4px 0 8px">${esc(a.id)} · ${esc(_comateSource(a.source))}${a.cooling ? ` · ${esc(a.kind)} 冷却 ${a.minutes_left}min` : ''}</div>
-          ${quotaItemsHtml(items.filter(q => q.account_id === a.id || (!q.account_id && (st.accounts.length === 1 || q.label.startsWith(`Comate #${a.index} `)))), 'comate') || '<div class="muted" style="font-size:11px;padding:4px 0">日用量暂不可查询，不影响转发。</div>'}
+          ${quotaItemsHtml(items.filter(q => q.account_id === a.id || (!q.account_id && (st.accounts.length === 1 || q.label.startsWith(`Comate #${a.index} `)))), 'comate') || `<div class="muted" style="font-size:11px;padding:4px 0">${esc(quotaMsg)}</div>`}
           <button type="button" onclick="renameComateAccount('${esc(a.id)}')">别名</button>
           ${a.persistent ? `<button type="button" onclick="deleteComateLicense('${esc(a.id)}')">删除</button>` : '<span class="tag">环境变量</span>'}
         </div>`).join('') : `<div class="pat-pkg"><div class="muted">${esc(st && st.hint || '正在检查本机 Comate 登录态…')}</div></div>`}
@@ -46,9 +51,52 @@ function renderComatePanel() {
           这里不是网页登录；保存后客户端可关闭或卸载，凭据仅本机 0600 保存，不回显。
           ${st && st.source === 'env' ? '<br>COMATE_LICENSE 是最高优先级临时账号，不会删除本机保存池。' : ''}
         </div>
+        <div class="muted" style="font-size:11px;line-height:1.5;margin-top:9px;border-top:1px dashed var(--line,#2a2f3a);padding-top:9px">
+          <b>积分明细</b>：官方余额与逐笔消耗走 comate.baidu.com 的网页登录态，不是 License——
+          License 只能查到常为空的日用量。当前${st && st.web_cookie && st.web_cookie.present
+            ? `<span style="color:var(--ok)">已保存网页 Cookie（来源 ${esc(_comateSource(st.web_cookie.source || 'state'))}）</span>`
+            : '<span style="color:var(--warn)">未保存网页 Cookie，额度显示「不可查询」而不是 0</span>'}。
+        </div>
+        <form onsubmit="return saveComateCookie(event)" style="margin-top:7px;display:flex;gap:7px;flex-wrap:wrap">
+          <input id="comate-cookie" type="password" autocomplete="off" spellcheck="false"
+                 placeholder="粘贴 comate.baidu.com 的 Cookie（用于积分余额与消耗明细）" style="flex:1;min-width:220px" />
+          <button type="submit">保存 Cookie</button>
+          ${st && st.web_cookie && st.web_cookie.present
+            ? '<button type="button" class="ghost" onclick="clearComateCookie()">清除</button>' : ''}
+        </form>
       </div></div>${fold.bodyEnd}
     </div>`;
   loadComateStatus();
+}
+
+async function saveComateCookie(event) {
+  event.preventDefault();
+  const input = document.getElementById('comate-cookie');
+  const cookie = (input.value || '').trim();
+  if (!cookie) { toast('请先粘贴 comate.baidu.com 的 Cookie', true); return false; }
+  try {
+    COMATE_STATE.status = await api('/ui/api/comate/web-cookie', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cookie}),
+    });
+    input.value = '';
+    toast('网页 Cookie 已保存；积分余额与消耗明细将按官方接口查询');
+    await loadBenefits();
+  } catch (e) { toast('保存失败：' + e.message, true); }
+  finally { renderComatePanel(); syncQuotaFold(); }
+  return false;
+}
+
+async function clearComateCookie() {
+  if (!confirm('清除保存的 Comate 网页 Cookie？删除后积分余额与消耗明细将不可查询（转发不受影响）。')) return;
+  try {
+    COMATE_STATE.status = await api('/ui/api/comate/web-cookie', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({cookie: ''}),
+    });
+    toast('已清除网页 Cookie');
+    await loadBenefits();
+  } catch (e) { toast('清除失败：' + e.message, true); }
+  finally { renderComatePanel(); syncQuotaFold(); }
+  return false;
 }
 
 async function loadComateStatus() {

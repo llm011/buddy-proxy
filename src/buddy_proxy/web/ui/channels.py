@@ -748,12 +748,50 @@ async def ui_codearts_accounts_delete(request: Request):
 
 
 def _comate_status() -> dict[str, Any]:
-    from ...comate import credentials
+    from ...comate import billing, credentials
 
     from ...comate import failover
 
     # describe_state 只返回 hash、来源与显示名；这个接口永远不下发 License。
-    return {**credentials.describe_state(), "accounts": failover.accounts_status(), "ok": True}
+    # billing.cookie_status 同理，只回「有没有」网页登录态。
+    return {**credentials.describe_state(), "accounts": failover.accounts_status(),
+            "web_cookie": billing.cookie_status(),
+            "web_cookie_hint": billing.MISSING_COOKIE_HINT, "ok": True}
+
+
+@app.post("/ui/api/comate/web-cookie")
+async def ui_comate_web_cookie(request: Request):
+    """保存 comate.baidu.com 的网页登录 Cookie，用于官方余额/消耗明细。
+
+    为什么单独一条而不是塞进 License：这两件事鉴权体系不同——License 走
+    ``login-name`` 头打 Agent 接口，余额与逐笔流水走百度网页登录态（实测用
+    License 打会回 UNAUTHORIZED）。混在一个字段里会让用户以为存了 License
+    就能看明细。接口只回状态，不回显 Cookie。
+    """
+    _ensure_local(request)
+    from ...comate import billing
+
+    try:
+        body = await request.json()
+    except Exception as exc:  # noqa: BLE001 - 非法 JSON 统一成客户端错误
+        raise HTTPException(status_code=400, detail={"error": {"message": "请求必须是 JSON"}}) from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail={"error": {"message": "请求必须是 JSON 对象"}})
+    cookie = body.get("cookie")
+    if cookie is not None and not isinstance(cookie, str):
+        raise HTTPException(status_code=400, detail={"error": {"message": "cookie 必须是字符串"}})
+    try:
+        present = await asyncio.to_thread(billing.save_web_cookie, cookie or "")
+    except OSError as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
+    provider = getattr(get_state(), "providers", {}).get("comate")
+    if provider is not None:
+        # 余额查询跟着 Cookie 变，旧快照立刻作废。
+        provider.clear_quota_cache()
+    manager = getattr(get_state(), "benefits", None)
+    if manager is not None:
+        manager.invalidate_quota("comate")
+    return {**await asyncio.to_thread(_comate_status), "present": present}
 
 
 @app.get("/ui/api/comate/account")

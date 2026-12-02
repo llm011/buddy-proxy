@@ -18,7 +18,7 @@ from ..protocols.anthropic_adapter import (
 )
 from ..protocols.responses_adapter import ResponsesStreamConverter
 from ..providers.base import BaseProvider
-from . import credentials, failover
+from . import billing, credentials, failover
 from .client import (
     BASE_URL,
     ComateClient,
@@ -190,6 +190,10 @@ class ComateProvider(BaseProvider):
 
     def quota_epoch(self) -> str:
         return ",".join(f"{a.id}:{a.priority}" for a in credentials.list_accounts())
+
+    def clear_quota_cache(self) -> None:
+        """网页 Cookie 变更后作废 billing 缓存（余额/流水都跟着它变）。"""
+        billing.reset_cache()
 
     def clear_account(self, account_id: str = "") -> None:
         if account_id:
@@ -573,6 +577,24 @@ class ComateProvider(BaseProvider):
             return {"query_failed": True, "message": credentials.MISSING_CREDENTIAL_HINT}
         items = []
         messages = []
+        # 网页登录态能拿到**真实余额与逐笔明细**（见 billing 模块顶部实测记录）；
+        # License 只能查 daily_cost，SaaS 账号多数回 data:null。有 cookie 就先走
+        # 前者，拿不到再退回后者，任何一步失败都保持「不可查询」而不是 0。
+        balance = billing.fetch_balance()
+        if isinstance(balance, dict):
+            names = {"seatPoints": "席位积分", "addonPoints": "加油包",
+                     "giftPoints": "赠送积分", "standalonePackPoints": "独立购买包"}
+            for key, pools in (balance.get("pools") or {}).items():
+                items.append({
+                    "label": names.get(key, key),
+                    "account_id": candidates[0].account_id,
+                    "used": pools.get("usedPoints"), "total": pools.get("totalPoints"),
+                    "remaining": pools.get("availablePoints"), "percent": None,
+                    "unit": "credit",
+                })
+            if items:
+                return {"items": items, "level": "Comate",
+                        "message": "余额来自 comate.baidu.com 个人中心（网页登录态）"}
         for index, credential in enumerate(candidates, 1):
             label = f"Comate #{index} · 今日消耗" if len(candidates) > 1 else "今日消耗"
             try:

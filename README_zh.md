@@ -292,7 +292,7 @@ buddy start
 - **模型**：按账号动态读取目录，保留上游带哈希的完整 `modelId`，对外用 `comate/<modelId>` 显式寻址；上下文、思考与 effort 能力均取自目录，不按模型名猜。首版不上传图片，公开 `attachment=false`，请求中的图片会明确标为 omitted。
 - **对话与工具**：上游不是无状态裸模型，而是保存会话历史的 Zulu Agent。代理用历史哈希续用 `conversationId/taskId`，只发送新增消息；改写历史或更换 system/tools/model 时自动新建会话。客户端 tools 通过受约束的 XML 协议投影为 OpenAI `tool_calls`，工具结果下一轮回传；Comate 自带 IDE 工具不会被代理在你的机器上偷偷执行。
 - **协议**：OpenAI 流式/非流式、Anthropic `/v1/messages`、Responses `/v1/responses`；上游 `TOKEN_USAGE` 归一为 token usage，认证/额度错误不会包成假成功 SSE。
-- **额度**：读取官方 `daily_cost` 接口。部分 SaaS 账号只返回 `data:null`，此时面板如实显示不可查询，不伪造余额。
+- **额度与积分明细**：官方确实有消耗明细接口，但走的是**网页登录态**而不是 License。`comate.baidu.com` 个人中心的「积分使用情况 / Agent 使用情况」由 `GET /api/user/agent/balance`（各积分池 total/used/available）和 `GET /api/user/agent/usage?start=&end=&pageNum=&pageSize=`（逐笔 `usedCount` 实扣积分 + 四项 token）提供。用 License 打这两条会回 `{"status":"UNAUTHORIZED"}`（实测 2026-12-03），官方 CLI 自己也只封装了 `daily_cost`。因此在管理页粘贴一次网页 Cookie（0600 保存，不回显；也可用 `COMATE_WEB_COOKIE`）即可看到真实余额，请求日志的积分列会按时间戳把 `usedCount` 认领到对应行（唯一最近且 ≤3s，并列宁可不写，来源标 `comate_usage_records`）。没有 Cookie 时余额与明细显示**不可查询**，绝不写成 0；`daily_cost` 对多数 SaaS 账号回 `data:null`，同样如实显示不可查询——把「查不到」画成「无额度」曾导致正常转发的中转站被误标为额度耗尽，这条已由面板契约测试钉住。
 - **边界**：这是 Comate 客户端使用的内部 Agent 接口，不是百度承诺稳定的公开 OpenAI API；上游升级可能要求同步协议。仅供自己的本机账号使用，不共享或转售 License。实现纯 Python，不依赖 Node 或常驻 `zulu serve`。
 
 ### Trae Provider（可选）
