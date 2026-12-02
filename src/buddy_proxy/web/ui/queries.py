@@ -168,6 +168,7 @@ async def ui_logs(request: Request, start: str = "", end: str = "",
     name_map = await _account_names_for_ui()
     await _attach_account_names(result.get("rows") or [], name_map)
     await _attach_dumate_credits(result.get("rows") or [])
+    await _attach_comate_credits(result.get("rows") or [])
     raw_accts = result.get("accounts") or []
     if raw_accts:
         result["accounts"] = [
@@ -313,6 +314,77 @@ def _claim_dumate_credits(
             taken[best_j] = True
             r["credit"] = abs(records[best_j][1])   # 实扣：上游原始逐笔值
             r["credit_source"] = "dumate_usage_records"
+
+
+def _claim_comate_credits(
+    comate_rows: list[dict[str, Any]],
+    records: list[dict[str, Any]],
+) -> None:
+    """把 Comate 官方逐笔流水认领给日志行（就地写 ``credit``）。
+
+    Comate 的 ``TOKEN_USAGE`` 事件只给 token、没有单次积分（CLI bundle 里
+    ``accumulateTokenUsage`` 只累加 input/cached/output），真实扣减在网页接口
+    ``/api/user/agent/usage`` 的 ``usedCount`` 上。两边按时间戳最近邻 1:1
+    认领，容差内才写——官方流水只到秒，实测同一分钟内多条请求会并列，认错
+    一笔就是把别人的钱记到这一行上，所以只在「唯一最近且够近」时认领。
+
+    ``start_ts`` 为 None 的行（只有日期没有时分秒）不参与认领。
+    """
+    timed = [r for r in records if isinstance(r.get("ts"), (int, float))]
+    if not timed:
+        return
+    timed.sort(key=lambda r: r["ts"])
+    stamps = [r["ts"] for r in timed]
+    taken = [False] * len(timed)
+    # 官方流水按秒记账，±3s 足够覆盖「客户端记的收尾时间 vs 服务端记账时间」；
+    # 再放宽就会开始跨条误认。
+    tol = 3.0
+    for row in sorted(comate_rows, key=lambda r: r.get("ts") or 0):
+        if row.get("credit") is not None:
+            continue
+        ts = row.get("ts")
+        if not isinstance(ts, (int, float)):
+            continue
+        i = bisect.bisect_left(stamps, ts)
+        best_j, best_d = -1, tol + 1
+        tie = False
+        for j in range(max(0, i - 6), min(len(timed), i + 6)):
+            if taken[j]:
+                continue
+            d = abs(stamps[j] - ts)
+            if d < best_d - 1e-9:
+                best_d, best_j, tie = d, j, False
+            elif abs(d - best_d) <= 1e-9 and best_j >= 0:
+                tie = True
+        # 并列最近 = 分辨不出是哪一笔，宁可不写。
+        if 0 <= best_j and best_d <= tol and not tie:
+            taken[best_j] = True
+            row["credit"] = timed[best_j]["used"]
+            row["credit_source"] = "comate_usage_records"
+
+
+async def _attach_comate_credits(rows: list[dict[str, Any]]) -> None:
+    """给 Comate 日志行补真实积分——只问这一页时间跨度内的官方流水。
+
+    未保存网页 Cookie / 上游拒绝时静默跳过，行照常显示「—」——把查不到画成
+    0 会让用户以为这些请求不花钱。任何异常都不该拖垮日志页。
+    """
+    comate_rows = [r for r in rows if r.get("provider") == "comate"]
+    if not comate_rows:
+        return
+    ts = [r.get("ts") for r in comate_rows if isinstance(r.get("ts"), (int, float))]
+    if not ts:
+        return
+    try:
+        from buddy_proxy.comate import billing
+
+        records = await _run_ui_query(
+            billing.usage_records_cached, float(min(ts)) - 10, float(max(ts)) + 10)
+    except Exception:
+        return
+    if not records:
+        return
+    _claim_comate_credits(comate_rows, records)
 
 
 async def _attach_dumate_credits(rows: list[dict[str, Any]]) -> None:
