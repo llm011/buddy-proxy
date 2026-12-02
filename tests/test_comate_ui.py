@@ -24,7 +24,7 @@ def _isolated(monkeypatch, tmp_path):
     return TestClient(channels.app)
 
 
-def test_account_import_replace_delete_never_echoes_license(monkeypatch, tmp_path):
+def test_account_import_append_delete_never_echoes_license(monkeypatch, tmp_path):
     client = _isolated(monkeypatch, tmp_path)
     first = "license-first-secret"
     second = "license-second-secret"
@@ -44,14 +44,39 @@ def test_account_import_replace_delete_never_echoes_license(monkeypatch, tmp_pat
     replaced = client.post("/ui/api/comate/account", json={"license": second})
     assert replaced.status_code == 200, replaced.text
     assert second not in replaced.text
-    assert len(credentials.list_accounts()) == 1, "单账号导入必须支持换号而不是撞 max_accounts"
-    assert credentials.discover().license == second
+    assert len(credentials.list_accounts()) == 2, "新账号必须追加而不是删除旧账号"
+    assert credentials.discover().license == first
+    assert {a["id"] for a in replaced.json()["accounts"]} == {saved.json()["account_id"], replaced.json()["account_id"]}
 
     deleted = client.request("DELETE", "/ui/api/comate/account",
                              json={"id": replaced.json()["account_id"]})
     assert deleted.status_code == 200, deleted.text
-    assert deleted.json()["ready"] is False
+    assert deleted.json()["ready"] is True
+    assert len(deleted.json()["accounts"]) == 1
+    assert credentials.discover().license == first
     assert second not in deleted.text
+
+
+def test_order_rename_and_targeted_cache_delete(monkeypatch, tmp_path):
+    client = _isolated(monkeypatch, tmp_path)
+    first = client.post("/ui/api/comate/account", json={"license": "first"}).json()
+    second = client.post("/ui/api/comate/account", json={"license": "second"}).json()
+    ids = [second["account_id"], first["account_id"]]
+    ordered = client.post("/ui/api/comate/accounts/order", json={"ids": ids})
+    assert ordered.status_code == 200 and [a["id"] for a in ordered.json()["accounts"]] == ids
+    renamed = client.post("/ui/api/comate/accounts/rename", json={"id": ids[0], "alias": "备用账号"})
+    assert renamed.status_code == 200 and renamed.json()["accounts"][0]["name"] == "备用账号"
+
+    provider = ComateProvider()
+    provider._catalogs = {ids[0]: ({"comate/second": {}}, {"second": {}}, 1.0),
+                          ids[1]: ({"comate/first": {}}, {"first": {}}, 1.0)}
+    provider._session_scopes = {ids[0]: {"scope-b"}, ids[1]: {"scope-a"}}
+    provider.sessions.set("scope-a", object())
+    provider.sessions.set("scope-b", object())
+    monkeypatch.setattr(channels, "get_state", lambda: SimpleNamespace(providers={"comate": provider}))
+    removed = client.request("DELETE", "/ui/api/comate/account", json={"id": ids[0]})
+    assert removed.status_code == 200 and list(provider._catalogs) == [ids[1]]
+    assert provider.sessions.has("scope-a") and not provider.sessions.has("scope-b")
 
 
 def test_account_import_rejects_empty_and_bad_delete(monkeypatch, tmp_path):
@@ -77,3 +102,4 @@ def test_panel_is_explicit_import_not_fake_oauth():
     assert "input.value = '';" in js
     assert "console.log" not in js
     assert "'/ui/api/comate/account'" in js
+    assert "q.account_id === a.id" in js and "st.accounts.length === 1" in js

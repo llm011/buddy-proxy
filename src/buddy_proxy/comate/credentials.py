@@ -1,4 +1,4 @@
-"""单账号 Comate license 发现与安全保存。
+"""多账号 Comate license 发现、追加与安全保存。
 
 License 只出现在内存、0600 凭据文件和官方请求头/请求体里；账号清单、日志和
 健康状态只用 SHA-256 前缀。发现顺序固定为环境变量、已保存账号、官方 CLI 登录
@@ -49,7 +49,7 @@ def comate_state_dir() -> Path:
     return Path(override).expanduser() if override else state_dir() / "comate"
 
 
-_STORE = AccountStore(label="comate", state_dir_fn=comate_state_dir, max_accounts=1)
+_STORE = AccountStore(label="comate", state_dir_fn=comate_state_dir, max_accounts=16)
 
 
 def account_id_for(license_value: str) -> str:
@@ -75,11 +75,12 @@ def _saved() -> ComateCredential | None:
     return _credential(_STORE.load_cred(str(entries[0]["id"]), required_field="license") or {})
 
 
-def _entry_fields(cred: dict[str, Any], _previous: dict[str, Any] | None) -> dict[str, Any]:
-    # 索引绝不能复制 license，即便 account_store 的条目结构允许扩展字段。
+def _entry_fields(cred: dict[str, Any], previous: dict[str, Any] | None) -> dict[str, Any]:
+    # 索引绝不能复制 license；Zulu 重发现不带 display_name 时不能抹掉 UI/CLI 名称。
+    previous = previous or {}
     return {
-        "display_name": str(cred.get("display_name") or ""),
-        "source": str(cred.get("source") or "state"),
+        "display_name": str(cred.get("display_name") or previous.get("display_name") or ""),
+        "source": str(cred.get("source") or previous.get("source") or "state"),
     }
 
 
@@ -94,11 +95,7 @@ def save_license(license: str, display_name: str = "") -> ComateAccountRef:
         "source": "ui",
         "account_id": account_id_for(value),
     }
-    # 单账号通道的「导入」同时承担换号；AccountStore 的 max_accounts=1 是为了
-    # 不积累多个 License，不应把新 License 的合法替换也拒掉。
-    for existing in _STORE.list_entries(required_field="license"):
-        if str(existing.get("id") or "") != cred["account_id"]:
-            _STORE.delete(str(existing["id"]))
+    # 同一 License 重导入幂等更新；新账号追加且不打乱已有主备优先级。
     entry = _STORE.upsert(
         cred,
         required_field="license",
@@ -126,6 +123,25 @@ def list_accounts() -> list[ComateAccountRef]:
 def delete_license(account_id: str) -> bool:
     """删除本机保存值；不打印、不返回被删除的秘密。"""
     return _STORE.delete(str(account_id or "").strip())
+
+
+def load_account(account_id: str) -> ComateCredential | None:
+    return _credential(_STORE.load_cred(str(account_id or ""), required_field="license") or {})
+
+
+def reorder_accounts(ordered_ids: list[str]) -> list[ComateAccountRef]:
+    _STORE.reorder(ordered_ids)
+    return list_accounts()
+
+
+def rename_account(account_id: str, alias: str) -> list[ComateAccountRef]:
+    _STORE.rename(account_id, alias)
+    return list_accounts()
+
+
+def env_credential() -> ComateCredential | None:
+    env = os.environ.get("COMATE_LICENSE", "").strip()
+    return ComateCredential(license=env, source="env", account_id=account_id_for(env)) if env else None
 
 
 def _cli_login() -> ComateCredential | None:
@@ -224,12 +240,29 @@ def _persist_discovered(cred: ComateCredential) -> None:
     )
 
 
+def available_accounts() -> list[ComateAccountRef]:
+    """枚举保存账号；发现到官方新账号时追加，而不是替换现有池。"""
+    found = _cli_login() or _zulu_process()
+    if found:
+        try:
+            _persist_discovered(found)
+        except OSError:
+            # 官方登录态仅作一次性发现源；落盘失败不应阻断本次账号枚举。
+            pass
+    return list_accounts()
+
+
+def candidates() -> list[ComateCredential]:
+    """env 是不落盘的最高优先级虚拟账号，同 License 与保存账号去重。"""
+    accounts = [cred for ref in available_accounts() if (cred := load_account(ref.id))]
+    env = env_credential()
+    return ([env] if env else []) + [a for a in accounts if not env or a.account_id != env.account_id]
+
+
 def discover() -> ComateCredential | None:
-    env = os.environ.get("COMATE_LICENSE", "").strip()
+    env = env_credential()
     if env:
-        return ComateCredential(
-            license=env, source="env", account_id=account_id_for(env),
-        )
+        return env
     saved = _saved()
     if saved:
         return saved
@@ -238,7 +271,6 @@ def discover() -> ComateCredential | None:
         try:
             _persist_discovered(found)
         except OSError:
-            # 只读 HOME 不应阻断本次请求；下次启动仍可再次发现。
             pass
         return found
     return None
@@ -246,11 +278,17 @@ def discover() -> ComateCredential | None:
 
 def describe_state() -> dict[str, Any]:
     cred = discover()
+    accounts = [a for a in candidates()]
+    refs = {a.id: a for a in list_accounts()}
     return {
         "ready": cred is not None,
         "account_id": cred.account_id if cred else "",
-        "display_name": cred.display_name if cred else "",
+        "display_name": (refs[cred.account_id].alias or cred.display_name) if cred and cred.account_id in refs else cred.display_name if cred else "",
         "source": cred.source if cred else "",
+        "accounts": [{"id": a.account_id, "name": refs.get(a.account_id).alias if refs.get(a.account_id) and refs[a.account_id].alias else a.display_name or a.account_id,
+                      "alias": refs[a.account_id].alias if a.account_id in refs else "",
+                      "source": a.source, "index": i, "persistent": a.source != "env"}
+                     for i, a in enumerate(accounts, 1)],
         "hint": "" if cred else MISSING_CREDENTIAL_HINT,
     }
 

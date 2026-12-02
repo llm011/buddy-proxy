@@ -14,7 +14,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from buddy_proxy.comate import credentials
-from buddy_proxy.comate.client import user_headers
+from buddy_proxy.comate.client import ComateError, user_headers
 from buddy_proxy.comate.models import resolve_thinking
 from buddy_proxy.comate.provider import ComateProvider
 from buddy_proxy.comate.translate import normalize_usage
@@ -80,7 +80,8 @@ class FakeResponse:
 
 class FakeHttp:
     def __init__(self, event_batches: list[list[dict[str, Any]]] | None = None):
-        self.event_batches = list(event_batches or [[_text("你好"), _usage()]])
+        # [] 表示确实没有任何 execute 响应，不能用 ``or`` 悄悄变成一条成功流。
+        self.event_batches = list(event_batches) if event_batches is not None else [[_text("你好"), _usage()]]
         self.models = [{"modelId": "glm-5.3_abc#Hash", "displayName": "GLM",
                         "supportThinking": True, "maxContextWindow": 200,
                         "thinkingConfig": {"switchable": True},
@@ -140,8 +141,26 @@ def _body(messages=None, *, stream=False, tools=True) -> dict[str, Any]:
     return out
 
 
+@pytest.fixture(autouse=True)
+def isolate_comate_state(monkeypatch, tmp_path):
+    """CI 全仓执行时不能吸收其他测试保存的账号，也不能碰本机官方凭据。"""
+    from buddy_proxy.comate import failover
+
+    monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("COMATE_LICENSE", raising=False)
+    monkeypatch.setattr(credentials, "_cli_login", lambda: None)
+    monkeypatch.setattr(credentials, "_zulu_process", lambda: None)
+    failover._tracker._cooldowns.clear()
+    yield
+    failover._tracker._cooldowns.clear()
+
+
 def _provider(monkeypatch, fake: FakeHttp) -> ComateProvider:
+    from buddy_proxy.comate import failover
+
+    failover._tracker._cooldowns.clear()
     monkeypatch.setenv("COMATE_LICENSE", "test-license-secret")
+    monkeypatch.setattr(failover, "available_accounts", lambda: [credentials.env_credential()])
     provider = ComateProvider()
     provider._client = fake
     return provider
@@ -380,6 +399,218 @@ def test_stream_usage_before_auth_error_is_still_http_error(monkeypatch):
     assert "test-license-secret" not in raised.value.detail["error"]["message"]
 
 
+@pytest.mark.parametrize("stream", [False, True])
+def test_precommit_auth_switches_to_second_saved_account(monkeypatch, tmp_path, stream):
+    from buddy_proxy.comate import failover
+
+    failover._tracker._cooldowns.clear()
+    monkeypatch.delenv("COMATE_LICENSE", raising=False)
+    monkeypatch.setattr(credentials, "_cli_login", lambda: None)
+    monkeypatch.setattr(credentials, "_zulu_process", lambda: None)
+    monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
+    credentials.save_license("bad-account-license")
+    credentials.save_license("good-account-license")
+    calls = []
+
+    class AccountClient:
+        def __init__(self, license_value, http):
+            self.license = license_value
+            self.account_id = credentials.account_id_for(license_value)
+            self.http = http
+
+        async def list_models(self):
+            return [{"modelId": "glm-5.3_abc#Hash", "displayName": "GLM"}]
+
+        async def create_session(self):
+            calls.append(self.license)
+            return "conversation-good", "task-good"
+
+        def build_execute_body(self, **kwargs):
+            return kwargs
+
+        async def start_execute(self, body):
+            if "bad" in self.license:
+                raise ComateError("bad license", status=401, kind="auth")
+            return FakeResponse(events=[_text("second-account-ok")])
+
+    fake = FakeHttp([[]])
+    monkeypatch.setattr("buddy_proxy.comate.provider.ComateClient", AccountClient)
+    provider = ComateProvider()
+    provider._client = fake
+    response = asyncio.run(provider.forward(_body(stream=stream), "openai"))
+    if stream:
+        assert "second-account-ok" in asyncio.run(_stream_text(response))
+    else:
+        assert _json(response)["choices"][0]["message"]["content"] == "second-account-ok"
+    assert calls == ["bad-account-license", "good-account-license"]
+
+
+def test_thinking_config_is_isolated_by_account(monkeypatch, tmp_path):
+    from buddy_proxy.comate import failover
+
+    failover._tracker._cooldowns.clear()
+    monkeypatch.delenv("COMATE_LICENSE", raising=False)
+    monkeypatch.setattr(credentials, "_cli_login", lambda: None)
+    monkeypatch.setattr(credentials, "_zulu_process", lambda: None)
+    monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
+    for license_value in ("account-a", "account-b"):
+        credentials.save_license(license_value)
+    seen = []
+
+    class AccountClient:
+        def __init__(self, license_value, http):
+            self.license = license_value
+            self.account_id = credentials.account_id_for(license_value)
+
+        async def list_models(self):
+            # 同一 modelId 在不同账号上的 effort 配置不同，不能互相覆盖。
+            levels = ["low"] if self.license == "account-a" else ["max"]
+            return [{"modelId": "glm-5.3_abc#Hash", "supportThinking": True,
+                     "thinkingConfig": {"switchable": True},
+                     "effortConfig": {"levels": levels, "defaultLevel": levels[0]}}]
+
+        async def create_session(self):
+            return "conversation", "task"
+
+        def build_execute_body(self, **kwargs):
+            seen.append((self.license, kwargs["thinking"]))
+            return kwargs
+
+        async def start_execute(self, body):
+            return FakeResponse(events=[_text("ok")])
+
+    monkeypatch.setattr("buddy_proxy.comate.provider.ComateClient", AccountClient)
+    provider = ComateProvider()
+    provider._client = FakeHttp([])
+    asyncio.run(provider.forward(_body(), "openai"))
+    failover.mark_cooldown(credentials.account_id_for("account-a"))
+    asyncio.run(provider.forward(_body(), "openai"))
+    assert seen[0][1]["effort"] == "low" and seen[1][1]["effort"] == "max"
+    assert len(provider.models()) == 1
+
+
+def test_concurrent_account_catalog_and_thinking_do_not_cross(monkeypatch, tmp_path):
+    from buddy_proxy.comate import failover
+
+    failover._tracker._cooldowns.clear()
+    monkeypatch.delenv("COMATE_LICENSE", raising=False)
+    monkeypatch.setattr(credentials, "_cli_login", lambda: None)
+    monkeypatch.setattr(credentials, "_zulu_process", lambda: None)
+    monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
+    for license_value in ("account-a", "account-b"):
+        credentials.save_license(license_value)
+    seen = []
+
+    class ConcurrentClient:
+        def __init__(self, license_value, http):
+            self.license = license_value
+            self.account_id = credentials.account_id_for(license_value)
+
+        async def list_models(self):
+            # 强制交错：A 在这里挂起时，B 完成 list/create，旧共享 current 指针会串号。
+            if self.license == "account-a":
+                await asyncio.sleep(0.03)
+            level = "low" if self.license == "account-a" else "max"
+            return [{"modelId": "glm-5.3_abc#Hash", "supportThinking": True,
+                     "thinkingConfig": {"switchable": True},
+                     "effortConfig": {"levels": [level], "defaultLevel": level}}]
+
+        async def create_session(self):
+            await asyncio.sleep(0)
+            return "conversation", "task"
+
+        def build_execute_body(self, **kwargs):
+            seen.append((self.license, kwargs["thinking"]))
+            return kwargs
+
+        async def start_execute(self, body):
+            return FakeResponse(events=[_text("ok")])
+
+    monkeypatch.setattr("buddy_proxy.comate.provider.ComateClient", ConcurrentClient)
+    provider = ComateProvider()
+    provider._client = FakeHttp([])
+
+    async def run():
+        await provider.forward(_body(), "openai")
+        failover.mark_cooldown(credentials.account_id_for("account-a"))
+        await provider.forward(_body(), "openai")
+
+    asyncio.run(run())
+    assert dict(seen)["account-a"]["effort"] == "low"
+    assert dict(seen)["account-b"]["effort"] == "max"
+    assert len({key for values in provider._session_scopes.values() for key in values}) == 2
+
+
+def test_concurrent_interleaved_prepare_uses_request_local_account(monkeypatch, tmp_path):
+    from buddy_proxy.comate import failover
+
+    failover._tracker._cooldowns.clear()
+    monkeypatch.delenv("COMATE_LICENSE", raising=False)
+    monkeypatch.setattr(credentials, "_cli_login", lambda: None)
+    monkeypatch.setattr(credentials, "_zulu_process", lambda: None)
+    monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
+    credentials.save_license("account-a")
+    credentials.save_license("account-b")
+    seen = []
+
+    class InterleavedClient:
+        def __init__(self, license_value, http):
+            self.license = license_value
+            self.account_id = credentials.account_id_for(license_value)
+
+        async def list_models(self):
+            if self.license == "account-a":
+                await asyncio.sleep(0.02)
+            level = "low" if self.license == "account-a" else "max"
+            return [{"modelId": "glm-5.3_abc#Hash", "supportThinking": True,
+                     "thinkingConfig": {"switchable": True},
+                     "effortConfig": {"levels": [level], "defaultLevel": level}}]
+
+        async def create_session(self):
+            await asyncio.sleep(0)
+            return "conversation", "task"
+
+        def build_execute_body(self, **kwargs):
+            seen.append((self.license, kwargs["thinking"]))
+            return kwargs
+
+        async def start_execute(self, body):
+            return FakeResponse(events=[_text("ok")])
+
+    monkeypatch.setattr("buddy_proxy.comate.provider.ComateClient", InterleavedClient)
+    provider = ComateProvider()
+    provider._client = FakeHttp([])
+    accounts = credentials.candidates()
+    assert len(accounts) == 2
+    calls = iter((accounts, accounts[1:]))
+    monkeypatch.setattr(failover, "available_accounts", lambda: next(calls))
+
+    async def run():
+        await asyncio.gather(provider.forward(_body(), "openai"), provider.forward(_body(), "openai"))
+
+    asyncio.run(run())
+    assert dict(seen)["account-a"]["effort"] == "low"
+    assert dict(seen)["account-b"]["effort"] == "max"
+
+
+def test_deleted_inflight_account_cannot_repopulate_session_cache(monkeypatch):
+    provider = _provider(monkeypatch, FakeHttp([]))
+    account_id = credentials.account_id_for("test-license-secret")
+    scope = "scope-a"
+    provider._session_scopes[account_id] = {scope}
+    provider.clear_account(account_id)
+
+    async def stream():
+        yield {"type": "text", "text": "late"}
+
+    async def consume():
+        async for _ in provider._openai_stream(stream(), "id", 1, "model", {}, None, [scope], [], account_id):
+            pass
+
+    asyncio.run(consume())
+    assert not provider.sessions.has(scope)
+
+
 def test_stream_first_event_auth_and_quota_are_http_errors_not_fake_200(monkeypatch):
     for kind, status in (("EXCEPTION", 401), ("QUOTA_EXCEED", 429)):
         detail = {"code": 401} if status == 401 else {}
@@ -435,6 +666,7 @@ def test_refresh_failure_keeps_old_snapshot(monkeypatch):
 
 def test_quota_null_data_is_honest_and_does_not_log_query(monkeypatch):
     monkeypatch.setenv("COMATE_LICENSE", "quota-secret")
+    monkeypatch.setattr(credentials, "available_accounts", lambda: [])
     provider = ComateProvider()
     fake_response = mock.Mock(status_code=200)
     fake_response.json.return_value = {"code": 200, "data": None}
@@ -442,7 +674,7 @@ def test_quota_null_data_is_honest_and_does_not_log_query(monkeypatch):
     fake_client.__enter__.return_value.get.return_value = fake_response
     with mock.patch("buddy_proxy.comate.provider.httpx.Client", return_value=fake_client) as ctor:
         result = provider.quota()
-    assert result["query_failed"] is True and "data=null" in result["message"]
+    assert result["query_failed"] is True and "未返回日用量数据" in result["message"]
     args, kwargs = fake_client.__enter__.return_value.get.call_args
     assert args[0] == "/api/openapi/v3/agent/daily_cost"
     assert kwargs["params"] == {"username": "quota-secret"}

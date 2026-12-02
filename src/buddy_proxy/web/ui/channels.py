@@ -750,8 +750,10 @@ async def ui_codearts_accounts_delete(request: Request):
 def _comate_status() -> dict[str, Any]:
     from ...comate import credentials
 
+    from ...comate import failover
+
     # describe_state 只返回 hash、来源与显示名；这个接口永远不下发 License。
-    return {**credentials.describe_state(), "ok": True}
+    return {**credentials.describe_state(), "accounts": failover.accounts_status(), "ok": True}
 
 
 @app.get("/ui/api/comate/account")
@@ -780,11 +782,10 @@ async def ui_comate_account_import(request: Request):
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
     provider = getattr(get_state(), "providers", {}).get("comate")
     if provider is not None:
-        provider.sessions.clear()
-        # 模型目录是按账号授权的；换号后绝不能在上次 TTL 内继续展示旧账号模型。
-        provider._catalog, provider._catalog_raw = {}, {}
-        provider._catalog_loaded_at = 0.0
+        # 新账号加入不应打断旧账号的会话；旧目录继续保留并作为可用模型。
+        provider.clear_account(ref.id)
     return {**await asyncio.to_thread(_comate_status),
+            "account_id": ref.id, "display_name": ref.display_name,
             "account": {"id": ref.id, "name": ref.display_name}}
 
 
@@ -801,9 +802,38 @@ async def ui_comate_account_delete(request: Request):
         raise HTTPException(status_code=404, detail={"error": {"message": "账号不存在"}})
     provider = getattr(get_state(), "providers", {}).get("comate")
     if provider is not None:
-        provider.sessions.clear()
-        provider._catalog, provider._catalog_raw = {}, {}
-        provider._catalog_loaded_at = 0.0
+        provider.clear_account(account_id.strip())
+    return await asyncio.to_thread(_comate_status)
+
+
+@app.post("/ui/api/comate/accounts/order")
+async def ui_comate_accounts_order(request: Request):
+    _ensure_local(request)
+    from ...comate import credentials
+
+    body = await request.json()
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not all(isinstance(v, str) for v in ids):
+        raise HTTPException(status_code=400, detail={"error": {"message": "ids 必须是账号 id 列表"}})
+    try:
+        await asyncio.to_thread(credentials.reorder_accounts, ids)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
+    return await asyncio.to_thread(_comate_status)
+
+
+@app.post("/ui/api/comate/accounts/rename")
+async def ui_comate_accounts_rename(request: Request):
+    _ensure_local(request)
+    from ...comate import credentials
+
+    body = await request.json()
+    if not isinstance(body, dict) or not isinstance(body.get("id"), str):
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少账号 id"}})
+    try:
+        await asyncio.to_thread(credentials.rename_account, body["id"], str(body.get("alias") or ""))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
     return await asyncio.to_thread(_comate_status)
 
 

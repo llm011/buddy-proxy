@@ -1,4 +1,4 @@
-"""Comate（文心快码）单账号 SaaS 直连 provider。"""
+"""Comate（文心快码）多账号 SaaS 直连 provider。"""
 
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from ..protocols.anthropic_adapter import (
 )
 from ..protocols.responses_adapter import ResponsesStreamConverter
 from ..providers.base import BaseProvider
-from . import credentials
+from . import credentials, failover
 from .client import (
     BASE_URL,
     ComateClient,
@@ -99,10 +99,12 @@ def _chat_completion_to_response(chat: dict[str, Any]) -> dict[str, Any]:
 class _TurnEvents:
     """带会话坐标的异步事件流；坐标仅含服务端 id，不含 license。"""
 
-    def __init__(self, source: AsyncIterator[dict[str, Any]], conversation_id: str, task_id: str):
+    def __init__(self, source: AsyncIterator[dict[str, Any]], conversation_id: str, task_id: str,
+                 account_id: str = ""):
         self.source = source
         self.conversation_id = conversation_id
         self.task_id = task_id
+        self.account_id = account_id
 
     def __aiter__(self) -> "_TurnEvents":
         return self
@@ -139,11 +141,16 @@ class ComateProvider(BaseProvider):
 
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
+        # 目录授权和 thinking 配置都属于账号；只在选号成功后操作当前账号的快照。
+        self._catalogs: dict[str, tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], float]] = {}
+        # 兼容诊断/旧测试的“主账号快照”，绝不在请求间作为当前账号传递。
         self._catalog: dict[str, dict[str, Any]] = {}
         self._catalog_raw: dict[str, dict[str, Any]] = {}
         self._catalog_loaded_at = 0.0
         self._catalog_ttl = 300.0
+        self._deleted_accounts: set[str] = set()
         self.sessions = SessionStore()
+        self._session_scopes: dict[str, set[str]] = {}
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None:
@@ -152,7 +159,11 @@ class ComateProvider(BaseProvider):
 
     def models(self) -> Sequence[dict[str, Any]]:
         # BaseProvider.models 是同步接口，这里绝不联网；forward 前才异步刷新。
-        return [dict(value) for value in self._catalog.values()]
+        # 展示时合并所有账号快照，thinking 参数仍从当前选中账号的 raw 目录读取。
+        merged = {key: value for _models, _raw, _at in self._catalogs.values() for key, value in _models.items()}
+        if not merged:
+            merged = self._catalog
+        return [dict(value) for value in merged.values()]
 
     def accepts_model(self, model: str, aliases: bool = True) -> bool:
         # 显式不接受裸名，避免抢走其它 provider 的同名模型。
@@ -170,45 +181,70 @@ class ComateProvider(BaseProvider):
         state = credentials.describe_state()
         return {"id": self.id, "name": self.name, **state,
                 "account": state.get("account_id") or "",
-                "models": len(self._catalog),
-                "models_cached": len(self._catalog)}
+                "models": len(self.models()),
+                "models_cached": len(self.models()),
+                "account_status": failover.accounts_status()}
+
+    def _select_catalog(self, account_id: str) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]], float]:
+        return self._catalogs.get(account_id, ({}, {}, 0.0))
+
+    def quota_epoch(self) -> str:
+        return ",".join(f"{a.id}:{a.priority}" for a in credentials.list_accounts())
+
+    def clear_account(self, account_id: str = "") -> None:
+        if account_id:
+            self._deleted_accounts.add(account_id)
+            self._catalogs.pop(account_id, None)
+            for scope in self._session_scopes.pop(account_id, set()):
+                self.sessions.clear(scope)
+        else:
+            self._catalogs.clear()
+            self._session_scopes.clear()
+        self._catalog, self._catalog_raw, self._catalog_loaded_at = {}, {}, 0.0
+        if not account_id:
+            self._deleted_accounts.clear()
+        if account_id:
+            failover.clear_cooldown(account_id)
 
     async def refresh_models(self, client: ComateClient | None = None, *, force: bool = False) -> list[dict[str, Any]]:
-        if not force and self._catalog and time.monotonic() - self._catalog_loaded_at < self._catalog_ttl:
-            return list(self.models())
         if client is None:
             credential = credentials.discover()
             if credential is None:
                 raise _http_error(ComateError(credentials.MISSING_CREDENTIAL_HINT, status=401, kind="auth"))
             client = ComateClient(credential.license, await self._get_client())
+        account_id = client.account_id
+        catalog, raw_by_id, loaded_at = self._select_catalog(account_id)
+        if not force and catalog and time.monotonic() - loaded_at < self._catalog_ttl:
+            return list(catalog.values())
         try:
             raw = await client.list_models()
         except ComateError:
-            # 目录刷新失败保留旧快照；冷启动才诚实为空，不能用错误清空模型页。
-            if self._catalog:
-                return list(self.models())
+            if catalog:
+                return list(catalog.values())
             raise
-        catalog: dict[str, dict[str, Any]] = {}
-        raw_by_id: dict[str, dict[str, Any]] = {}
+        catalog, raw_by_id = {}, {}
         for item in raw:
             public = to_public_model(item)
             model_id = item.get("modelId") or item.get("id")
             if public and isinstance(model_id, str):
                 catalog[public["id"]] = public
                 raw_by_id[model_id] = item
-        self._catalog, self._catalog_raw = catalog, raw_by_id
-        self._catalog_loaded_at = time.monotonic()
-        return list(self.models())
+        # 删除账号时在途 refresh 的 late write 不能把已删除目录重新放回缓存。
+        if account_id not in self._deleted_accounts:
+            self._catalogs[account_id] = (catalog, raw_by_id, time.monotonic())
+            self._catalog, self._catalog_raw, self._catalog_loaded_at = self._catalogs[account_id]
+        return list(catalog.values())
 
     async def forward(self, body: dict[str, Any], protocol: str,
                       original: dict[str, Any] | None = None) -> StreamingResponse | JSONResponse:
         if protocol not in ("openai", "anthropic", "responses"):
             raise HTTPException(status_code=501, detail={"error": {
                 "message": f"Comate 不支持协议 {protocol}", "type": "not_supported_error"}})
-        credential = credentials.discover()
-        if credential is None:
+        candidates = failover.available_accounts()
+        if not candidates:
             self.ensure_auth()
-            raise AssertionError("unreachable")
+            raise HTTPException(status_code=429, detail={"error": {
+                "message": "Comate 所有账号都在认证/额度冷却中，请稍后重试。", "type": "rate_limit_error"}})
         model = str(body.get("model") or "").strip()
         # 网关会剥掉显式 ``comate/`` 前缀再派发（见 codebuddy_provider.forward），
         # 因此这里要接受两类形态；自动路由仍由 accepts_model() 坚持完整前缀，
@@ -219,51 +255,62 @@ class ComateProvider(BaseProvider):
                 "message": "Comate 模型为空，或必须使用完整 comate/<modelId> ID。",
                 "type": "invalid_request_error"}})
         http = await self._get_client()
-        client = ComateClient(credential.license, http)
-        try:
-            await self.refresh_models(client)
-            events, continuation, hashes, convo, tools = await self._prepare_turn(
-                client, body, credential.license, model_key,
-            )
-        except ComateError as exc:
-            raise _http_error(exc) from exc
-        # /v1/responses 公共层统一先把 body 转成 stream:true 的 chat（为了上游聚合），
-        # 非流式答案必须看原始 Responses 请求的 stream；否则这里永远返回 SSE，
-        # 非流式 response 对象分支形同虚设。
+        events = None
+        last_error: ComateError | None = None
+        chat: dict[str, Any] | None = None
+        entry = None
+        # /v1/responses 公共层先转成 stream:true chat；出口以原始请求为准。
         stream = bool(original.get("stream")) if protocol == "responses" and isinstance(original, dict) else bool(body.get("stream"))
         response_id = f"chatcmpl-comate-{uuid.uuid4().hex}"
         created = int(time.time())
-        if not stream:
+        buffered: list[dict[str, Any]] = []
+        first_event: dict[str, Any] | None = None
+        stream_started = False
+        for credential in candidates:
+            self._deleted_accounts.discard(credential.account_id)
+            client = ComateClient(credential.license, http)
             try:
-                chat, entry = await self._collect_chat(
-                    events, response_id, created, model, continuation, hashes, convo,
+                await self.refresh_models(client)
+                events, continuation, hashes, convo, tools = await self._prepare_turn(
+                    client, body, credential.license, model_key, credential.account_id,
                 )
+                if stream:
+                    # usage 只是元数据；首真实输出前 auth/quota 错误可安全换下一账号。
+                    # 已经产出 text/tool_call 后绝不重放，避免重复输出和重复计费。
+                    buffered, first_event = [], None
+                    while True:
+                        event = await events.__anext__()
+                        if event.get("type") == "usage":
+                            buffered.append(event)
+                            continue
+                        first_event = event
+                        break
+                else:
+                    chat, entry = await self._collect_chat(
+                        events, response_id, created, model, continuation, hashes, convo, credential.account_id,
+                    )
+                stream_started = first_event is not None
+                if not stream or stream_started:
+                    break
+            except StopAsyncIteration:
+                # 无事件的空流可安全换下一账号；非流式由 _collect_chat 正常收空。
+                if not stream:
+                    break
+                events = None
             except ComateError as exc:
-                raise _http_error(exc) from exc
+                last_error = exc
+                if exc.kind not in ("auth", "quota"):
+                    raise _http_error(exc) from exc
+                failover.mark_cooldown(credential.account_id, quota=exc.kind == "quota")
+                continue
+        if events is None or (stream and not stream_started) or (not stream and chat is None):
+            raise _http_error(last_error or ComateError("Comate 请求失败。"))
+        if not stream:
             if protocol == "anthropic":
                 return JSONResponse(chat_completion_to_anthropic_message(chat, original))
             if protocol == "responses":
                 return JSONResponse(_chat_completion_to_response(chat))
             return JSONResponse(chat)
-        # 先把上游事件生成器拉到首个真实输出：auth/quota/连接错误必须在此刻
-        # 转成 HTTPException；若直接交 StreamingResponse，客户端会先收到 200 再看到
-        # SSE 内错误，面板上像一次假成功。
-        # usage 帧是元数据，不是提交给客户端的真实输出；若它排在 auth/quota 错误前，
-        # 拿它当“首事件”会让后面错误被压进 HTTP 200 SSE（假成功）并失去换档机会。
-        buffered: list[dict[str, Any]] = []
-        first_event: dict[str, Any] | None = None
-        try:
-            while True:
-                event = await events.__anext__()
-                if event.get("type") == "usage":
-                    buffered.append(event)
-                    continue
-                first_event = event
-                break
-        except StopAsyncIteration:
-            pass
-        except ComateError as exc:
-            raise _http_error(exc) from exc
 
         async def primed() -> AsyncIterator[dict[str, Any]]:
             for event in buffered:
@@ -273,9 +320,9 @@ class ComateProvider(BaseProvider):
             async for event in events:
                 yield event
 
-        primed_events = _TurnEvents(primed(), events.conversation_id, events.task_id)
+        primed_events = _TurnEvents(primed(), events.conversation_id, events.task_id, events.account_id)
         source = self._openai_stream(primed_events, response_id, created, model, body,
-                                     continuation, hashes, convo)
+                                     continuation, hashes, convo, events.account_id)
         if protocol == "anthropic":
             wrapped = _OpenAIStreamResponse(source)
             return StreamingResponse(sse_to_anthropic_stream(wrapped, model),
@@ -286,12 +333,13 @@ class ComateProvider(BaseProvider):
         return StreamingResponse(source, media_type="text/event-stream", headers=_SSE_HEADERS)
 
     async def _prepare_turn(self, client: ComateClient, body: dict[str, Any], license_value: str,
-                            model_key: str) -> tuple[AsyncIterator[dict[str, Any]], Continuation | None,
+                            model_key: str, account_id: str) -> tuple[AsyncIterator[dict[str, Any]], Continuation | None,
                                                    list[str], list[dict[str, Any]], list[dict[str, Any]]]:
         messages = [m for m in body.get("messages") or [] if isinstance(m, dict)]
         convo = [m for m in messages if m.get("role") not in ("system", "developer")]
         tools = [] if body.get("tool_choice") == "none" else normalize_tools(body.get("tools"))
         scope = session_scope(license_value, system_text(messages), tools, model_key)
+        self._session_scopes.setdefault(account_id, set()).add(scope)
         hashes = chain_hashes(scope, convo)
         continuation = find_continuation(self.sessions, hashes, convo)
         if continuation:
@@ -304,9 +352,10 @@ class ComateProvider(BaseProvider):
             first = {"query": build_query(messages), "toolUseResults": [],
                      "isUserQuery": True, "isFirstQuery": True,
                      "systemReminder": build_system_reminder(messages, tools, body.get("tool_choice"))}
-        thinking = resolve_thinking(self._catalog_raw.get(model_key), body)
+        raw_catalog = self._catalogs.get(account_id, ({}, {}, 0.0))[1]
+        thinking = resolve_thinking(raw_catalog.get(model_key), body)
         events = _TurnEvents(self._run_rounds(client, conversation_id, task_id, first, model_key, tools, thinking),
-                             conversation_id, task_id)
+                             conversation_id, task_id, account_id)
         return events, continuation, hashes, convo, tools
 
     async def _run_rounds(self, client: ComateClient, conversation_id: str, task_id: str,
@@ -324,6 +373,7 @@ class ComateProvider(BaseProvider):
                 is_first_query=execution.get("isFirstQuery", False), thinking=thinking,
             )
             response = await client.start_execute(body)
+            # 在首事件闸门内自动重建会话，避免旧服务端任务过期时换号卡死。
             splitter = XmlToolCallSplitter(tools)
             native = NativeCollector()
             async for event in iter_sse(response):
@@ -389,7 +439,8 @@ class ComateProvider(BaseProvider):
 
     async def _collect_chat(self, events: AsyncIterator[dict[str, Any]], response_id: str,
                             created: int, model: str, continuation: Continuation | None,
-                            hashes: list[str], convo: list[dict[str, Any]]) -> tuple[dict[str, Any], SessionEntry]:
+                            hashes: list[str], convo: list[dict[str, Any]],
+                            account_id: str = "") -> tuple[dict[str, Any], SessionEntry]:
         # conversation/task 由 _run_rounds 的执行体闭包持有；在 prepare 时记录到临时属性，
         # 只保存 id，不把 license 放进会话缓存。
         conversation_id, task_id = self._active_session_ids(events)
@@ -409,7 +460,8 @@ class ComateProvider(BaseProvider):
             elif event["type"] == "carry":
                 carry.extend(event["results"])
         entry = self._session_entry(conversation_id, task_id, text, calls, carry)
-        self.sessions.set(extend_hash(hashes[len(convo)], reply_message(text, calls)), entry)
+        if account_id not in self._deleted_accounts:
+            self.sessions.set(extend_hash(hashes[len(convo)], reply_message(text, calls)), entry)
         message: dict[str, Any] = {"role": "assistant", "content": text or (None if calls else "")}
         if reasoning:
             message["reasoning_content"] = reasoning
@@ -428,7 +480,7 @@ class ComateProvider(BaseProvider):
     async def _openai_stream(self, events: AsyncIterator[dict[str, Any]], response_id: str,
                              created: int, model: str, body: dict[str, Any],
                              continuation: Continuation | None, hashes: list[str],
-                             convo: list[dict[str, Any]]) -> AsyncIterator[str]:
+                             convo: list[dict[str, Any]], account_id: str = "") -> AsyncIterator[str]:
         def encode(payload: dict[str, Any]) -> str:
             return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
@@ -468,7 +520,8 @@ class ComateProvider(BaseProvider):
                 yield encode({"id": response_id, "object": "chat.completion.chunk", "created": created,
                               "model": model, "choices": [], "usage": normalize_usage(usage)})
             entry = self._session_entry(conversation_id, task_id, text, calls, carry)
-            self.sessions.set(extend_hash(hashes[len(convo)], reply_message(text, calls)), entry)
+            if account_id not in self._deleted_accounts:
+                self.sessions.set(extend_hash(hashes[len(convo)], reply_message(text, calls)), entry)
             yield "data: [DONE]\n\n"
         except ComateError as exc:
             yield encode({"error": {"message": str(exc), "code": exc.status,
@@ -515,27 +568,35 @@ class ComateProvider(BaseProvider):
                 await close()
 
     def quota(self) -> dict[str, Any] | None:
-        credential = credentials.discover()
-        if credential is None:
+        candidates = credentials.candidates()
+        if not candidates:
             return {"query_failed": True, "message": credentials.MISSING_CREDENTIAL_HINT}
-        try:
-            # params 让 httpx 正确编码 license；日志只记状态码，不记录 URL query。
-            with httpx.Client(base_url=BASE_URL, timeout=15.0) as http:
-                response = http.get("/api/openapi/v3/agent/daily_cost",
-                                    params={"username": credential.license},
-                                    headers=user_headers(credential.license))
-            if response.status_code >= 400:
-                return {"query_failed": True, "http_status": response.status_code,
-                        "message": "Comate 日用量查询失败。"}
-            payload = response.json()
-            data = payload.get("data") if isinstance(payload, dict) else None
-        except (httpx.HTTPError, ValueError, OSError):
-            return {"query_failed": True, "message": "Comate 日用量查询失败，请稍后重试。"}
-        if not isinstance(data, dict):
-            return {"query_failed": True, "message": "Comate 未返回日用量数据（data=null）。"}
-        value = next((data[k] for k in ("cost", "dailyCost", "totalCost", "used", "usedPoints")
-                      if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool)), None)
-        if value is None:
-            return {"query_failed": True, "message": "Comate 日用量响应没有可识别的数值字段。"}
-        return {"items": [{"label": "今日消耗", "used": value, "total": None,
-                           "remaining": None, "percent": None, "unit": "credit"}], "level": "Comate"}
+        items = []
+        messages = []
+        for index, credential in enumerate(candidates, 1):
+            label = f"Comate #{index} · 今日消耗" if len(candidates) > 1 else "今日消耗"
+            try:
+                # params 让 httpx 正确编码 license；日志只记状态码，不记录 URL query。
+                with httpx.Client(base_url=BASE_URL, timeout=15.0) as http:
+                    response = http.get("/api/openapi/v3/agent/daily_cost",
+                                        params={"username": credential.license},
+                                        headers=user_headers(credential.license))
+                if response.status_code >= 400:
+                    messages.append(f"Comate #{index} 日用量 HTTP {response.status_code}")
+                    continue
+                payload = response.json()
+                data = payload.get("data") if isinstance(payload, dict) else None
+            except (httpx.HTTPError, ValueError, OSError):
+                messages.append(f"Comate #{index} 日用量查询失败")
+                continue
+            if not isinstance(data, dict):
+                messages.append(f"Comate #{index} 未返回日用量数据")
+                continue
+            value = next((data[k] for k in ("cost", "dailyCost", "totalCost", "used", "usedPoints")
+                          if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool)), None)
+            if value is not None:
+                items.append({"label": label, "account_id": credential.account_id, "used": value, "total": None,
+                              "remaining": None, "percent": None, "unit": "credit"})
+        if not items:
+            return {"query_failed": True, "message": "；".join(messages) or "Comate 暂无可查询的日用量。"}
+        return {"items": items, "level": "Comate", **({"message": "；".join(messages)} if messages else {})}
