@@ -482,6 +482,13 @@ class AntigravityProvider(BaseProvider):
         metadata 优先保留，新发现条目才按上游 effort 后缀推导配置。
         """
         del force
+        if not _QUOTA_RPC_ENABLED:
+            # 目录发现也是 fetchAvailableModels：开关关着就不能偷偷绕过去打。
+            # 抛错而不是返回旧目录——模型页「重新拉取」要让用户看到为什么没动，
+            # 静态 models.json 目录原样保留，聊天转发不受影响。
+            raise RuntimeError(
+                "Antigravity 模型目录刷新已停用（会调用 Google 内部 fetchAvailableModels）；"
+                "设 ANTIGRAVITY_QUOTA_RPC=1 并重启可恢复")
         # 冷却只影响聊天选号，不影响目录发现；否则冷却账号独有模型会被静默下架。
         accounts = list_accounts()
         if not accounts:

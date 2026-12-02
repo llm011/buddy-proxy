@@ -1204,3 +1204,30 @@ def test_credit_probe_skips_internal_rpc_by_default(monkeypatch, provider):
         return await provider._credit_probe("a@x", "gemini-4-hydrogen-high", tokens=10)
 
     assert asyncio.run(call()) == (None, None)
+
+
+def test_refresh_models_does_not_hit_internal_rpc_when_disabled(monkeypatch, provider):
+    """目录发现也是 ``fetchAvailableModels``：开关关着就不能偷偷绕过去打。
+
+    模型页「重新拉取」和 context_guard 找不到窗口时都会触发 refresh_models，
+    漏掉它等于开关只管了一半。要求：抛错（让页面看到原因）、不发任何上游请求、
+    静态目录原样保留。
+    """
+    from types import SimpleNamespace
+
+    from buddy_proxy.antigravity import provider as ag
+
+    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", False)
+    monkeypatch.setattr(ag, "list_accounts",
+                        lambda: [SimpleNamespace(id="a@x", email="a@x")])
+
+    def boom(*a, **k):
+        raise AssertionError("开关关闭时不该打 fetchAvailableModels")
+
+    monkeypatch.setattr(provider, "_fetch_available_models", boom)
+    before = [m["id"] for m in provider.models()]
+
+    with pytest.raises(RuntimeError, match="已停用"):
+        asyncio.run(provider.refresh_models())
+
+    assert [m["id"] for m in provider.models()] == before
