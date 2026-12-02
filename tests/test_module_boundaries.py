@@ -37,7 +37,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src" / "buddy_proxy"
 
 #: 通道子包：彼此平行、上游互不相关，除登记豁免外不得互相 import。
 _CHANNELS = frozenset({
-    "antigravity", "codebuddy_provider", "codex", "doubao", "dumate",
+    "antigravity", "codebuddy_provider", "codex", "comate", "doubao", "dumate",
     "gemini", "kimi", "mimo", "providers", "qoder", "trae",
 })
 
@@ -74,6 +74,9 @@ _SHARED_CONTRACT_MODULES = frozenset({"buddy_proxy.providers.base"})
 #: 删掉也要删登记，别让理由表腐烂成一份"以前发生过什么"的旧地图。
 _DECLARED_COUPLING: dict[tuple[str, str, str], str] = {
     # -- 通道 ↔ 通道 --------------------------------------------------------
+    ("comate/translate.py", "buddy_proxy.trae.text_toolcall", "module"):
+        "Comate 的外部工具同样经 XML 文本协议投影，复用 Trae 已 fuzz 过的跨 chunk "
+        "扣留/转义解析器；只复用纯解析层，不引入 Trae 认证、路由或上游策略。",
     ("antigravity/convert.py", "buddy_proxy.gemini.convert", "module"):
         "Antigravity 上游走的就是 Gemini 线缆，请求/响应转换直接复用 gemini.convert；"
         "同族协议复用而非平行实现，改 Gemini 线缆必须同时想一遍 Antigravity。",

@@ -334,6 +334,17 @@ A built-in provider for Baidu's DuMate (千帆桌面端) desktop app. It connect
 - **Protocol**: OpenAI chat completions; Anthropic `/v1/messages` is converted back from the OpenAI-shaped response (same adapter as kimi/qoder), so Claude Code works directly.
 - **Dependencies**: pure Python stdlib (includes a zero-dependency AES-256-GCM to decrypt the bceConsole cookie).
 
+### Comate provider (optional)
+
+Use your own Baidu Comate / Zulu subscription through the local OpenAI, Anthropic and Responses endpoints. `buddy start` includes `--comate`; `buddy login comate` performs a read-only credential check.
+
+- **Auth**: reads `COMATE_LICENSE`, the saved local credential, `~/.comate/cli-login.json`, then the running official `zulu serve` process. A License discovered through the official CLI/IDE is persisted under `~/.buddy-proxy/comate/` with mode 0600, so later restarts do not require the IDE to stay installed or open. Without a local client, paste a License **already obtained through an official client** into the Comate quota card; this import is not a separate browser OAuth flow, and initial issuance still requires an official Comate / Zulu CLI login. It is never logged or included in upstream error text. There is no invented refresh-token flow: if the License is rejected, sign in to Comate again or run the official `zulu login`.
+- **Catalog**: model entries come from the account and keep the full hashed upstream `modelId`, addressed as `comate/<modelId>`. Context, thinking and effort capabilities come from the catalog rather than model-name guesses. This first version does not upload images: it publishes `attachment=false` and explicitly marks image parts as omitted.
+- **Conversations and tools**: Comate is a stateful Zulu Agent, not a stateless LLM endpoint. History hashes let the proxy reuse `conversationId/taskId` and send only new messages; edited history or changed system/tools/model starts a fresh session. Client tools are projected through a constrained XML convention into OpenAI `tool_calls`, with results returned on the next turn. Comate's built-in IDE tools are never executed by this proxy on your machine.
+- **Protocols**: streaming and non-streaming OpenAI, Anthropic `/v1/messages`, and Responses `/v1/responses`; `TOKEN_USAGE` becomes standard token usage. Auth/quota failures are not hidden inside a false-success SSE response.
+- **Quota**: uses the official `daily_cost` endpoint. Some SaaS accounts return `data:null`; the panel then reports that no balance is available instead of inventing one.
+- **Boundary**: this is the internal Agent interface used by Comate clients, not a stable public OpenAI API promised by Baidu. Upstream upgrades may require protocol updates. Use it only with your own local account; do not share or resell the License. The implementation is pure Python and needs neither Node nor a persistent `zulu serve` process.
+
 ### Trae provider (optional)
 
 Decrypts the Trae IDE's locally stored login state and talks straight to the underlying models.

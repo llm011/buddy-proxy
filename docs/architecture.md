@@ -35,6 +35,8 @@ src/buddy_proxy/
   dumate/                # DuMate domain (discovery = local-proxy discovery + inapp-key,
                          #   cookies = pure-stdlib AES-256-GCM bceConsole cookie decrypt,
                          #   checkin = daily sign-in + points quota/usage-records, provider)
+  comate/                # Baidu Comate / Zulu Agent domain (license discovery via
+                         #   official CLI/IDE, agent conversations, XML client tools)
 ```
 
 `core.state` imports `providers.base` at runtime (the contract only depends on the

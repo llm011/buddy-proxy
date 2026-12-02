@@ -53,7 +53,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "codebuddyintl": "codebuddy",
 }
 
-KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "yuntoken", "kiro", "loomy", "inkstone", "codearts", "copilot", "raccoon")
+KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "comate", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "yuntoken", "kiro", "loomy", "inkstone", "codearts", "copilot", "raccoon")
 
 #: ``--region`` 的取值归一：国内/海外的各种常见写法都认。
 _REGION_ALIASES = {
@@ -582,6 +582,25 @@ def _login_dumate(**_kwargs) -> int:
         return 0
     print(f"[未就绪] {state.get('hint')}")
     print("     需要先打开并登录百度搭子桌面端，再启用 --dumate。")
+    return 1
+
+
+def _login_comate(**_kwargs) -> int:
+    """Comate 优先只读复用官方登录态，不另造一套账号密码流程。"""
+    from buddy_proxy.comate import credentials
+
+    try:
+        cred = credentials.discover()
+    except Exception as exc:  # noqa: BLE001 - CLI 要把各来源的 AuthError 都变成指引
+        print(f"[!] Comate 登录态未就绪: {exc}", file=sys.stderr)
+        cred = None
+    if cred is not None:
+        print(f"[OK] Comate 凭据已就绪：{cred.display_name or '本机账号'}"
+              f"（来源 {cred.source}，未打印 License）")
+        print("     启动参数里加 --comate 后 buddy restart 即可使用。")
+        return 0
+    print("[未就绪] 请先打开并登录 Comate.app，或执行官方 `zulu login`。")
+    print("     也可临时使用 COMATE_LICENSE=<你的 License>；不要在聊天或日志里粘贴它。")
     return 1
 
 
@@ -1353,6 +1372,7 @@ _DISPATCH = {
     "ark": _login_ark,
     "doubao": _login_doubao,
     "dumate": _login_dumate,
+    "comate": _login_comate,
     "qwenpc": _login_qwenpc,
     "mimo": _login_mimo,
     "qoder": _login_qoder,

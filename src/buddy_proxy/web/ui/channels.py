@@ -747,6 +747,66 @@ async def ui_codearts_accounts_delete(request: Request):
     return {**_codearts_accounts(), "ok": True}
 
 
+def _comate_status() -> dict[str, Any]:
+    from ...comate import credentials
+
+    # describe_state 只返回 hash、来源与显示名；这个接口永远不下发 License。
+    return {**credentials.describe_state(), "ok": True}
+
+
+@app.get("/ui/api/comate/account")
+async def ui_comate_account(request: Request):
+    """Comate 单账号状态：纯本地读取，不触网、不返回 License。"""
+    _ensure_local(request)
+    return await asyncio.to_thread(_comate_status)
+
+
+@app.post("/ui/api/comate/account")
+async def ui_comate_account_import(request: Request):
+    """导入从官方客户端合法取得的 License；本接口本身不冒充 OAuth 登录。"""
+    _ensure_local(request)
+    from ...comate import credentials
+
+    try:
+        body = await request.json()
+    except Exception as exc:  # noqa: BLE001 - 非法 JSON 统一成客户端错误
+        raise HTTPException(status_code=400, detail={"error": {"message": "请求必须是 JSON"}}) from exc
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400, detail={"error": {"message": "请求必须是 JSON 对象"}})
+    try:
+        ref = await asyncio.to_thread(
+            credentials.save_license, body.get("license"), body.get("display_name", ""))
+    except (ValueError, OSError) as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
+    provider = getattr(get_state(), "providers", {}).get("comate")
+    if provider is not None:
+        provider.sessions.clear()
+        # 模型目录是按账号授权的；换号后绝不能在上次 TTL 内继续展示旧账号模型。
+        provider._catalog, provider._catalog_raw = {}, {}
+        provider._catalog_loaded_at = 0.0
+    return {**await asyncio.to_thread(_comate_status),
+            "account": {"id": ref.id, "name": ref.display_name}}
+
+
+@app.delete("/ui/api/comate/account")
+async def ui_comate_account_delete(request: Request):
+    _ensure_local(request)
+    from ...comate import credentials
+
+    body = await request.json()
+    account_id = body.get("id") if isinstance(body, dict) else None
+    if not isinstance(account_id, str) or not account_id.strip():
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少账号 id"}})
+    if not await asyncio.to_thread(credentials.delete_license, account_id.strip()):
+        raise HTTPException(status_code=404, detail={"error": {"message": "账号不存在"}})
+    provider = getattr(get_state(), "providers", {}).get("comate")
+    if provider is not None:
+        provider.sessions.clear()
+        provider._catalog, provider._catalog_raw = {}, {}
+        provider._catalog_loaded_at = 0.0
+    return await asyncio.to_thread(_comate_status)
+
+
 def _inkstone_reload_accounts() -> dict[str, Any]:
     from ...inkstone import credentials as creds
     provider = getattr(get_state(), "providers", {}).get("inkstone")
