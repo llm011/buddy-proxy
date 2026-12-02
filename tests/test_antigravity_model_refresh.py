@@ -19,6 +19,16 @@ def _ids(provider: prov.AntigravityProvider) -> set[str]:
     return {str(model["id"]) for model in provider.models()}
 
 
+@pytest.fixture(autouse=True)
+def _quota_rpc_on(monkeypatch):
+    """本文件验证的是目录合并/容错逻辑，上游调用全被 fake 掉了，统一放开开关。
+
+    「开关关着不发请求」由 test_antigravity_provider.py 里的
+    ``test_refresh_models_does_not_hit_internal_rpc_when_disabled`` 单独锁住。
+    """
+    monkeypatch.setattr(prov, "_QUOTA_RPC_ENABLED", True)
+
+
 def test_refresh_unions_accounts_preserves_verified_and_derives_new_models(monkeypatch):
     provider = prov.AntigravityProvider()
     static_snapshot = [dict(model) for model in prov.MODELS]

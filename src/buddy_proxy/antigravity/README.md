@@ -83,6 +83,12 @@ copy 迁移为账号 #1（旧文件保留作备份，迁移失败只告警不影
   既无 `Retry-After` 又无 details 的**裸 429** 会额外标
   `[裸429: 无Retry-After/无details]`——这种多半不是配额窗口（配额窗口通常带
   `Resets in …`），更像风控/地区资格拒绝，排查时先往那边想。
+- **额度查询默认关闭（`ANTIGRAVITY_QUOTA_RPC=1` 才开）**：`quota()` 与
+  `_credit_probe()` 都会打 Google 内部 RPC（`fetchAvailableModels` /
+  `retrieveUserQuotaSummary`）。2026-12-02 Google 对 T3 Code 明确表态：第三方
+  调用这两个接口会被标记账号，对方随后删除了相关调用。这里默认不发：面板只显示
+  一句说明，`ag_credit` 积分列显示 `—`。宁可少两列，也别把号打废。
+  **注意 `_credit_probe` 是每条请求收尾都跑**，频率与请求数同阶，比面板危险得多。
 - **超时分级**（2026-10-03 实测驱动）：流式 read 90s（相邻两次读上限——
   首事件前卡死在闸门抛 TimeoutException、`_Gate.timed_out` 短冷却换号；流中
   （首事件前的连续空流走独立降权，见下面「流式防重复计费」）

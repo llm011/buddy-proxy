@@ -22,6 +22,7 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -139,6 +140,24 @@ def _load_models() -> list[dict[str, Any]]:
 _QUOTA_NOTE = ("两组模型各自共享 5 小时 + 每周两个额度池（Gemini 组 / Claude+GPT 组），"
                "按 token 成本比例消耗。上游只在用量逼近池上限时才下调读数——"
                "显示 100% 代表两组池都接近满额，不是「没有额度」")
+
+#: 是否允许本通道调用 Google 内部额度 RPC（``fetchAvailableModels`` /
+#: ``retrieveUserQuotaSummary``）。**默认关**。
+#:
+#: 2026-12-02 Google 对 T3 Code 明确表态：第三方调用 ``cloudcode-pa`` 上这两个
+#: 内部 RPC 会被标记账号（对方随后删除了相关调用）。而本通道此前：
+#:
+#: * **每条请求收尾**都打一次 ``fetchAvailableModels`` 估积分（``_credit_probe``）；
+#: * 面板每次刷新对每个账号各打一次上面两个 RPC（``quota()``）。
+#:
+#: 前者频率与请求数同阶——真被判定成刷接口，赔的是整条通道。少一个「积分」列
+#: 和额度面板，比把号打废划算，所以默认关。确认无风险后再用环境变量打开。
+_QUOTA_RPC_ENABLED = os.environ.get("ANTIGRAVITY_QUOTA_RPC", "").strip() == "1"
+
+#: 额度查询停用时的面板说明（前端按纯文案条渲染，不画进度条、不显示 0%）。
+_QUOTA_DISABLED_NOTE = (
+    "额度查询已停用：这两个接口是 Google 内部 RPC，第三方调用会被判定为非官方"
+    "客户端（2026-12-02 起默认不查）。临时恢复：设 ANTIGRAVITY_QUOTA_RPC=1 后重启。")
 
 #: 多账号额度并发查询：整轮 deadline + 常驻线程池。
 #: 常驻（不是每轮新建）的理由见 trae/pat/quota.py：每轮新建 + shutdown(wait=False)
@@ -488,6 +507,13 @@ class AntigravityProvider(BaseProvider):
         metadata 优先保留，新发现条目才按上游 effort 后缀推导配置。
         """
         del force
+        if not _QUOTA_RPC_ENABLED:
+            # 目录发现也是 fetchAvailableModels：开关关着就不能偷偷绕过去打。
+            # 抛错而不是返回旧目录——模型页「重新拉取」要让用户看到为什么没动，
+            # 静态 models.json 目录原样保留，聊天转发不受影响。
+            raise RuntimeError(
+                "Antigravity 模型目录刷新已停用（会调用 Google 内部 fetchAvailableModels）；"
+                "设 ANTIGRAVITY_QUOTA_RPC=1 并重启可恢复")
         # 冷却只影响聊天选号，不影响目录发现；否则冷却账号独有模型会被静默下架。
         accounts = list_accounts()
         if not accounts:
@@ -1329,6 +1355,22 @@ class AntigravityProvider(BaseProvider):
         accounts = list_accounts()
         if not accounts:
             return None
+        if not _QUOTA_RPC_ENABLED:
+            # 直接返回说明条：不打 ``fetchAvailableModels`` / ``retrieveUserQuotaSummary``。
+            cred = load_account_cred(accounts[0].id) or {}
+            return {
+                "items": [{
+                    "label": _QUOTA_DISABLED_NOTE,
+                    "used": None,
+                    "total": None,
+                    "remaining": None,
+                    "percent": None,
+                    "reset_ts": None,
+                    "expire_ts": None,
+                    "unit": None,
+                }],
+                "level": str(cred.get("tier_name") or cred.get("tier") or "free-tier"),
+            }
         multi = len(accounts) > 1
 
         if multi:
@@ -1554,6 +1596,10 @@ class AntigravityProvider(BaseProvider):
         """
         from ..core.credit_estimate import record_quota_mark
 
+        if not _QUOTA_RPC_ENABLED:
+            # 内部 RPC 默认关：估算依赖 fetchAvailableModels，宁可这一列显示「—」。
+            return None, None
+
         try:
             data = await asyncio.wait_for(
                 self._fetch_watermark(account_id),
@@ -1714,6 +1760,9 @@ class AntigravityProvider(BaseProvider):
         """POST /v1internal:retrieveUserQuotaSummary（独立 5h/weekly 摘要，失败静默回退）。"""
         from .fingerprint import auth_headers
 
+        if not _QUOTA_RPC_ENABLED:
+            return {}
+
         try:
             token, _cred = await asyncio.to_thread(ensure_account_token, account_id)
             async with core_net.provider_async_client(_PROVIDER_ID, timeout=_TIMEOUT) as client:
@@ -1782,6 +1831,9 @@ class AntigravityProvider(BaseProvider):
         （``is_closed``）就换一条新的——新连接会重新铺基线，下一次读数不结算。
         """
         from .fingerprint import auth_headers
+
+        if not _QUOTA_RPC_ENABLED:
+            return {}
 
         token, _cred = await asyncio.to_thread(ensure_account_token, account_id)
         client = self._probe_client
