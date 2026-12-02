@@ -80,7 +80,8 @@ class FakeResponse:
 
 class FakeHttp:
     def __init__(self, event_batches: list[list[dict[str, Any]]] | None = None):
-        self.event_batches = list(event_batches or [[_text("你好"), _usage()]])
+        # [] 表示确实没有任何 execute 响应，不能用 ``or`` 悄悄变成一条成功流。
+        self.event_batches = list(event_batches) if event_batches is not None else [[_text("你好"), _usage()]]
         self.models = [{"modelId": "glm-5.3_abc#Hash", "displayName": "GLM",
                         "supportThinking": True, "maxContextWindow": 200,
                         "thinkingConfig": {"switchable": True},
@@ -140,11 +141,26 @@ def _body(messages=None, *, stream=False, tools=True) -> dict[str, Any]:
     return out
 
 
+@pytest.fixture(autouse=True)
+def isolate_comate_state(monkeypatch, tmp_path):
+    """CI 全仓执行时不能吸收其他测试保存的账号，也不能碰本机官方凭据。"""
+    from buddy_proxy.comate import failover
+
+    monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.delenv("COMATE_LICENSE", raising=False)
+    monkeypatch.setattr(credentials, "_cli_login", lambda: None)
+    monkeypatch.setattr(credentials, "_zulu_process", lambda: None)
+    failover._tracker._cooldowns.clear()
+    yield
+    failover._tracker._cooldowns.clear()
+
+
 def _provider(monkeypatch, fake: FakeHttp) -> ComateProvider:
     from buddy_proxy.comate import failover
 
     failover._tracker._cooldowns.clear()
     monkeypatch.setenv("COMATE_LICENSE", "test-license-secret")
+    monkeypatch.setattr(failover, "available_accounts", lambda: [credentials.env_credential()])
     provider = ComateProvider()
     provider._client = fake
     return provider

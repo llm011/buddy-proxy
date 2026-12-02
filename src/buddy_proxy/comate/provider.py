@@ -265,6 +265,7 @@ class ComateProvider(BaseProvider):
         created = int(time.time())
         buffered: list[dict[str, Any]] = []
         first_event: dict[str, Any] | None = None
+        stream_started = False
         for credential in candidates:
             self._deleted_accounts.discard(credential.account_id)
             client = ComateClient(credential.license, http)
@@ -288,7 +289,8 @@ class ComateProvider(BaseProvider):
                     chat, entry = await self._collect_chat(
                         events, response_id, created, model, continuation, hashes, convo, credential.account_id,
                     )
-                if not stream or first_event is not None:
+                stream_started = first_event is not None
+                if not stream or stream_started:
                     break
             except StopAsyncIteration:
                 # 无事件的空流可安全换下一账号；非流式由 _collect_chat 正常收空。
@@ -301,7 +303,7 @@ class ComateProvider(BaseProvider):
                     raise _http_error(exc) from exc
                 failover.mark_cooldown(credential.account_id, quota=exc.kind == "quota")
                 continue
-        if events is None or (not stream and chat is None):
+        if events is None or (stream and not stream_started) or (not stream and chat is None):
             raise _http_error(last_error or ComateError("Comate 请求失败。"))
         if not stream:
             if protocol == "anthropic":
