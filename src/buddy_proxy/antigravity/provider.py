@@ -141,23 +141,23 @@ _QUOTA_NOTE = ("两组模型各自共享 5 小时 + 每周两个额度池（Gemi
                "按 token 成本比例消耗。上游只在用量逼近池上限时才下调读数——"
                "显示 100% 代表两组池都接近满额，不是「没有额度」")
 
-#: 是否允许本通道调用 Google 内部额度 RPC（``fetchAvailableModels`` /
-#: ``retrieveUserQuotaSummary``）。**默认关**。
+#: 是否允许本通道调用**新增 / 高频**的 Google 内部 RPC。**默认关**。
 #:
-#: 2026-12-02 Google 对 T3 Code 明确表态：第三方调用 ``cloudcode-pa`` 上这两个
-#: 内部 RPC 会被标记账号（对方随后删除了相关调用）。而本通道此前：
+#: 只管两件事：
 #:
-#: * **每条请求收尾**都打一次 ``fetchAvailableModels`` 估积分（``_credit_probe``）；
-#: * 面板每次刷新对每个账号各打一次上面两个 RPC（``quota()``）。
+#: * ``retrieveUserQuotaSummary``：2026-12-01 才加的 5h/周摘要接口，面板每次刷新
+#:   对每个账号多打一次；
+#: * ``_credit_probe`` / ``_fetch_watermark``：每条（或每 N 条）请求收尾打一次
+#:   ``fetchAvailableModels`` 估积分，频率与请求数同阶。
 #:
-#: 前者频率与请求数同阶——真被判定成刷接口，赔的是整条通道。少一个「积分」列
-#: 和额度面板，比把号打废划算，所以默认关。确认无风险后再用环境变量打开。
+#: 2026-12-02 Google 对 T3 Code 表态：第三方调用 ``cloudcode-pa`` 的内部 RPC 会被
+#: 标记账号。是否与本通道的 429 有因果尚未证实，所以这两处先停掉观察。
+#:
+#: **不管** ``fetchAvailableModels`` 本身：它从 #66（10-02）起就是额度面板与模型
+#: 目录发现的数据源，官方 agy 客户端启动时也会调一次（agy 日志可见）。#451 曾把它
+#: 一并停掉，结果额度面板整页没有账号卡、目录无法手动刷新——停多了。面板走
+#: benefits 层 15 分钟缓存，每账号约每 15 分钟一次，量级与官方客户端相当。
 _QUOTA_RPC_ENABLED = os.environ.get("ANTIGRAVITY_QUOTA_RPC", "").strip() == "1"
-
-#: 额度查询停用时的面板说明（前端按纯文案条渲染，不画进度条、不显示 0%）。
-_QUOTA_DISABLED_NOTE = (
-    "额度查询已停用：这两个接口是 Google 内部 RPC，第三方调用会被判定为非官方"
-    "客户端（2026-12-02 起默认不查）。临时恢复：设 ANTIGRAVITY_QUOTA_RPC=1 后重启。")
 
 #: 多账号额度并发查询：整轮 deadline + 常驻线程池。
 #: 常驻（不是每轮新建）的理由见 trae/pat/quota.py：每轮新建 + shutdown(wait=False)
@@ -507,13 +507,6 @@ class AntigravityProvider(BaseProvider):
         metadata 优先保留，新发现条目才按上游 effort 后缀推导配置。
         """
         del force
-        if not _QUOTA_RPC_ENABLED:
-            # 目录发现也是 fetchAvailableModels：开关关着就不能偷偷绕过去打。
-            # 抛错而不是返回旧目录——模型页「重新拉取」要让用户看到为什么没动，
-            # 静态 models.json 目录原样保留，聊天转发不受影响。
-            raise RuntimeError(
-                "Antigravity 模型目录刷新已停用（会调用 Google 内部 fetchAvailableModels）；"
-                "设 ANTIGRAVITY_QUOTA_RPC=1 并重启可恢复")
         # 冷却只影响聊天选号，不影响目录发现；否则冷却账号独有模型会被静默下架。
         accounts = list_accounts()
         if not accounts:
@@ -1355,22 +1348,6 @@ class AntigravityProvider(BaseProvider):
         accounts = list_accounts()
         if not accounts:
             return None
-        if not _QUOTA_RPC_ENABLED:
-            # 直接返回说明条：不打 ``fetchAvailableModels`` / ``retrieveUserQuotaSummary``。
-            cred = load_account_cred(accounts[0].id) or {}
-            return {
-                "items": [{
-                    "label": _QUOTA_DISABLED_NOTE,
-                    "used": None,
-                    "total": None,
-                    "remaining": None,
-                    "percent": None,
-                    "reset_ts": None,
-                    "expire_ts": None,
-                    "unit": None,
-                }],
-                "level": str(cred.get("tier_name") or cred.get("tier") or "free-tier"),
-            }
         multi = len(accounts) > 1
 
         if multi:
