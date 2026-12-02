@@ -578,23 +578,27 @@ class ComateProvider(BaseProvider):
         items = []
         messages = []
         # 网页登录态能拿到**真实余额与逐笔明细**（见 billing 模块顶部实测记录）；
-        # License 只能查 daily_cost，SaaS 账号多数回 data:null。有 cookie 就先走
-        # 前者，拿不到再退回后者，任何一步失败都保持「不可查询」而不是 0。
+        # License 只能查 daily_cost，SaaS 账号多数回 data:null。两者并存时都要报。
+        #
+        # 关键约束：一份网页 Cookie 只对应**它自己登录的那个百度账号**，而我们
+        # 没有可靠办法把它绑定到某个 License（两边鉴权体系不同，账号标识也不
+        # 通用）。所以这里**不能**把余额贴到 candidates[0].account_id 上——多账号
+        # 时那等于把 A 的钱记到 B 头上，并且会让下面逐账号的 daily_cost 被短路
+        # 掉、其余账号的额度整体消失。带空 account_id 的通道级条目才是诚实的：
+        # 前端对 `!q.account_id` 有兜底，且不会再被当成某个具体账号的余额。
+        balance_items = []
         balance = billing.fetch_balance()
         if isinstance(balance, dict):
             names = {"seatPoints": "席位积分", "addonPoints": "加油包",
                      "giftPoints": "赠送积分", "standalonePackPoints": "独立购买包"}
             for key, pools in (balance.get("pools") or {}).items():
-                items.append({
-                    "label": names.get(key, key),
-                    "account_id": candidates[0].account_id,
+                balance_items.append({
+                    "label": f"{names.get(key, key)}（网页账号）",
+                    "account_id": "",
                     "used": pools.get("usedPoints"), "total": pools.get("totalPoints"),
                     "remaining": pools.get("availablePoints"), "percent": None,
                     "unit": "credit",
                 })
-            if items:
-                return {"items": items, "level": "Comate",
-                        "message": "余额来自 comate.baidu.com 个人中心（网页登录态）"}
         for index, credential in enumerate(candidates, 1):
             label = f"Comate #{index} · 今日消耗" if len(candidates) > 1 else "今日消耗"
             try:
@@ -619,6 +623,11 @@ class ComateProvider(BaseProvider):
             if value is not None:
                 items.append({"label": label, "account_id": credential.account_id, "used": value, "total": None,
                               "remaining": None, "percent": None, "unit": "credit"})
+        items = balance_items + items
         if not items:
             return {"query_failed": True, "message": "；".join(messages) or "Comate 暂无可查询的日用量。"}
+        if balance_items:
+            # 说清这份余额的归属：它来自网页登录的那个百度账号，不是上面各
+            # License 的额度。混在一起不说，用户会以为所有账号都是这个数。
+            messages.insert(0, "余额来自 comate.baidu.com 网页登录账号")
         return {"items": items, "level": "Comate", **({"message": "；".join(messages)} if messages else {})}

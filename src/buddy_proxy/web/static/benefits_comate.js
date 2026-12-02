@@ -54,7 +54,9 @@ function renderComatePanel() {
         <div class="muted" style="font-size:11px;line-height:1.5;margin-top:9px;border-top:1px dashed var(--line,#2a2f3a);padding-top:9px">
           <b>积分明细</b>：官方余额与逐笔消耗走 comate.baidu.com 的网页登录态，不是 License——
           License 只能查到常为空的日用量。当前${st && st.web_cookie && st.web_cookie.present
-            ? `<span style="color:var(--ok)">已保存网页 Cookie（来源 ${esc(_comateSource(st.web_cookie.source || 'state'))}）</span>`
+            ? (st.web_cookie.expired
+              ? '<span style="color:var(--err)">网页 Cookie 已失效（官方接口拒绝），请重新粘贴</span>'
+              : `<span style="color:var(--ok)">已保存网页 Cookie（来源 ${esc(_comateSource(st.web_cookie.source || 'state'))}）</span>`)
             : '<span style="color:var(--warn)">未保存网页 Cookie，额度显示「不可查询」而不是 0</span>'}。
         </div>
         <form onsubmit="return saveComateCookie(event)" style="margin-top:7px;display:flex;gap:7px;flex-wrap:wrap">

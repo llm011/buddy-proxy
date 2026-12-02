@@ -37,7 +37,7 @@ import json
 import logging
 import os
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import httpx
@@ -64,7 +64,9 @@ MISSING_COOKIE_HINT = (
 )
 
 _cache: dict[str, tuple[float, Any]] = {}
-_fail_until: dict[str, float] = {}
+#: path -> (退避截止时刻, 失败原因)。带原因是为了让面板说得出「Cookie 被拒了」
+#: 还是「这次网络抖了」——只回「不可查询」用户不知道该去重取 Cookie 还是等一等。
+_fail_until: dict[str, tuple[float, str]] = {}
 
 
 def _cookie_path():
@@ -118,10 +120,26 @@ def reset_cache() -> None:
     _fail_until.clear()
 
 
+def _fail_reason(path: str) -> str:
+    """当前生效的失败原因（已过退避窗口就不报）。"""
+    hit = _fail_until.get(path)
+    if not hit or hit[0] <= time.monotonic():
+        return ""
+    return hit[1]
+
+
 def cookie_status() -> dict[str, Any]:
-    """面板用：只说有没有，不回显 cookie 本身。"""
+    """面板用：只说有没有、有没有被拒，不回显 cookie 本身。"""
     present = bool(load_web_cookie())
-    return {"present": present, "source": "env" if os.environ.get("COMATE_WEB_COOKIE", "").strip() else ("state" if present else "")}
+    reason = _fail_reason(BALANCE_PATH) or _fail_reason(USAGE_PATH)
+    return {
+        "present": present,
+        "source": "env" if os.environ.get("COMATE_WEB_COOKIE", "").strip() else ("state" if present else ""),
+        # 过期与被拒要能区分出来：前者用户去重取 Cookie 就能修好，后者可能只是
+        # 那一刻网络抖动，退避过去会自愈。
+        "expired": reason == "unauthorized",
+        "reason": reason,
+    }
 
 
 def _headers(cookie: str) -> dict[str, str]:
@@ -141,34 +159,37 @@ def _get(path: str, params: dict[str, Any] | None = None) -> Any | None:
     if not cookie:
         return None
     now = time.monotonic()
-    if _fail_until.get(path, 0.0) > now:
+    hit = _fail_until.get(path)
+    if hit and hit[0] > now:
         return None
     try:
         with httpx.Client(base_url=BASE_URL, timeout=_TIMEOUT_S) as http:
             response = http.get(path, params=params or {}, headers=_headers(cookie))
     except (httpx.HTTPError, OSError):
-        _fail_until[path] = now + _FAIL_BACKOFF_S
+        _fail_until[path] = (now + _FAIL_BACKOFF_S, "network")
         log.warning("comate web billing request failed: %s", path)
         return None
     if response.status_code in (401, 403):
         # cookie 过期：退避一阵，别每个面板周期都打一次。
-        _fail_until[path] = now + _FAIL_BACKOFF_S
+        _fail_until[path] = (now + _FAIL_BACKOFF_S, "unauthorized")
         log.warning("comate web cookie rejected: %s", path)
         return None
     if response.status_code >= 400:
-        _fail_until[path] = now + _FAIL_BACKOFF_S
+        _fail_until[path] = (now + _FAIL_BACKOFF_S, "http")
         return None
     try:
         payload = response.json()
     except ValueError:
-        _fail_until[path] = now + _FAIL_BACKOFF_S
+        _fail_until[path] = (now + _FAIL_BACKOFF_S, "bad_json")
         return None
     if not isinstance(payload, dict):
         return None
     # 未登录时上游仍回 HTTP 200，靠 status 字段区分——只看 200 会把
     # UNAUTHORIZED 当成「余额为 0」，正是要避免的谎报。
     if str(payload.get("status") or "").upper() != "OK":
-        _fail_until[path] = now + _FAIL_BACKOFF_S
+        status = str(payload.get("status") or "").upper()
+        _fail_until[path] = (now + _FAIL_BACKOFF_S,
+                             "unauthorized" if status == "UNAUTHORIZED" else "status")
         return None
     _fail_until.pop(path, None)
     data = payload.get("data")
@@ -218,18 +239,23 @@ def _normalize_balance(data: Any) -> dict[str, Any] | None:
 
 
 def _parse_ts(value: Any) -> float | None:
-    """``createTime`` → 本地时间戳；只有日期没有时分秒时返回 None。
+    """``createTime`` → 时间戳；只有日期没有时分秒时返回 None。
 
-    为什么不当时分秒缺失就按当天 0 点算：那样一批流水会全挤在同一个时间点上，
-    时间戳认领会把它们任意指派给当天的头几条请求——错得看不出来，比留空更糟。
-    认领需要「这一笔大概是什么时候打的」，日期粒度给不了这个信息。
+    为什么按 **+08:00 固定解析**而不是本地时区：上游回的是北京时间业务时间。
+    用 ``datetime.strptime(...).timestamp()`` 会按本机时区解释，在非 +08:00 的
+    机器上整体偏移几小时，于是日志认领**全部落空**——表现成「有 Cookie 但积分
+    列恒为 —」，不报错、极难查。固定偏移与机器无关，这才是可复现的口径。
+
+    为什么日期粒度返回 None：那样一批流水会全挤在当天 0 点，时间戳认领会把它
+    们任意指派给当天头几条请求——错得看不出来，比留空更糟。
     """
     text = str(value or "").strip()
     if not text or ":" not in text:
         return None
     for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M"):
         try:
-            return datetime.strptime(text[:19], fmt).timestamp()
+            return datetime.strptime(text[:19], fmt).replace(
+                tzinfo=timezone(timedelta(hours=8))).timestamp()
         except ValueError:
             continue
     return None
@@ -267,24 +293,31 @@ def _fetch_usage_page(start: str, end: str, page_num: int, page_size: int) -> di
 
 
 def fetch_usage_records(start_ts: float, end_ts: float, *, page_size: int = 100,
-                        max_pages: int = 20) -> list[dict[str, Any]] | None:
+                        max_pages: int = 3) -> list[dict[str, Any]] | None:
     """逐笔消耗流水（时间窗内，自动翻页）。
 
-    返回 ``None`` 表示查不到（未登录 / 上游异常），与「这窗口内没有消耗」的
-    空列表严格区分——前者调用方要保持「未知」，后者才是真的没用过。
+    ``max_pages`` 刻意压得很小（默认 3）：日志页只问「这一页时间跨度」，而每页
+    都是一次公网往返。翻到上限还没取全时**返回 None**，不是返回半份——半份结果
+    会让「官方还有几页没拉到」在界面上表现成「这些请求确实没花钱」，正是这个
+    模块反复要避免的谎报。调用方会把没认领到的行继续显示为「—」。
+
+    返回 ``None`` 同样表示查不到（未登录 / 上游异常 / 没翻完），与「这窗口内
+    没有消耗」的空列表严格区分。
     """
-    start = datetime.fromtimestamp(start_ts).strftime("%Y-%m-%d")
-    end = datetime.fromtimestamp(end_ts).strftime("%Y-%m-%d")
+    # 时间窗按 +08:00 切日：上游按北京时间记账，用本机时区切会跨错日。
+    tz = timezone(timedelta(hours=8))
+    start = datetime.fromtimestamp(start_ts, tz).strftime("%Y-%m-%d")
+    end = datetime.fromtimestamp(end_ts, tz).strftime("%Y-%m-%d")
     rows: list[dict[str, Any]] = []
     seen = 0
     total: int | None = None
     for page in range(max_pages):
         data = _fetch_usage_page(start, end, page, page_size)
         if data is None:
-            return None if page == 0 else rows
+            return None
         content = data.get("content")
         if not isinstance(content, list):
-            return None if page == 0 else rows
+            return None
         for item in content:
             row = _normalize_row(item)
             if row is not None:
@@ -294,13 +327,19 @@ def fetch_usage_records(start_ts: float, end_ts: float, *, page_size: int = 100,
             value = data.get("totalElements")
             total = int(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
         if not content or (total is not None and seen >= total):
-            break
-    return rows
+            return rows
+    # 翻到上限仍未取全：不完整，宁可说「查不到」。
+    return None
 
 
 def usage_records_cached(start_ts: float, end_ts: float) -> list[dict[str, Any]] | None:
-    """日志页用：窗口按天对齐后缓存，避免每翻一页都重打公网。"""
-    lo = datetime.fromtimestamp(start_ts).strftime("%Y-%m-%d")
-    hi = datetime.fromtimestamp(end_ts).strftime("%Y-%m-%d")
+    """日志页用：窗口按天对齐后缓存，避免每翻一页都重打公网。
+
+    缓存键也按 +08:00 切日，与请求参数同一口径——两边不一致会出现「同一个键
+    对应不同时间窗」的串味缓存。
+    """
+    tz = timezone(timedelta(hours=8))
+    lo = datetime.fromtimestamp(start_ts, tz).strftime("%Y-%m-%d")
+    hi = datetime.fromtimestamp(end_ts, tz).strftime("%Y-%m-%d")
     return _cached(f"usage:{lo}:{hi}",
                    lambda: fetch_usage_records(start_ts, end_ts))

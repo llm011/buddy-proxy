@@ -61,7 +61,7 @@ def test_unauthorized_payload_is_not_treated_as_zero_balance(monkeypatch, tmp_pa
         args, _kwargs = ctor.return_value.__enter__.return_value.get.call_args
         assert args[0] == "/api/user/agent/balance"
     # 被拒后要退避，避免每 30s 面板刷新都打一次公网。
-    assert billing._fail_until.get(billing.BALANCE_PATH, 0) > time.monotonic()
+    assert billing._fail_until[billing.BALANCE_PATH][0] > time.monotonic()
 
 
 def test_balance_parses_all_credit_pools(monkeypatch, tmp_path):
@@ -121,6 +121,48 @@ def test_usage_without_cookie_is_none_but_empty_window_is_a_list(monkeypatch, tm
         ctor.return_value.__enter__.return_value.get.return_value = _response(
             {"status": "OK", "data": {"totalElements": 0, "content": []}})
         assert billing.fetch_usage_records(0, 1) == []
+
+
+def test_usage_returns_none_when_pagination_is_incomplete(monkeypatch, tmp_path):
+    """翻到上限还没取全时必须返回 None，不能把半份数据当完整结果缓存。"""
+    _isolate(monkeypatch, tmp_path)
+    billing.save_web_cookie("BAIDUID=secret")
+    # totalElements 远大于单页，且每页都回满 —— 翻完 max_pages 也取不全
+    payload = {"status": "OK", "data": {"totalElements": 10_000, "content": [
+        {"createTime": "2026-12-03 01:20:30", "mode": "a", "usedCount": 1}] * 100}}
+    with mock.patch.object(billing.httpx, "Client") as ctor:
+        ctor.return_value.__enter__.return_value.get.return_value = _response(payload)
+        assert billing.fetch_usage_records(0, 1, page_size=100, max_pages=3) is None
+
+
+def test_usage_timestamp_is_parsed_as_beijing_time(monkeypatch, tmp_path):
+    """上游记的是北京时间；按本机时区解析会在非 +08:00 机器上整体偏移、认领全落空。"""
+    from datetime import datetime, timedelta, timezone
+
+    _isolate(monkeypatch, tmp_path)
+    billing.save_web_cookie("BAIDUID=secret")
+    payload = {"status": "OK", "data": {"totalElements": 1, "content": [
+        {"createTime": "2026-12-03 01:20:30", "mode": "a", "usedCount": 2}]}}
+    with mock.patch.object(billing.httpx, "Client") as ctor:
+        ctor.return_value.__enter__.return_value.get.return_value = _response(payload)
+        rows = billing.fetch_usage_records(0, 1)
+    expected = datetime(2026, 12, 3, 1, 20, 30,
+                        tzinfo=timezone(timedelta(hours=8))).timestamp()
+    assert rows[0]["ts"] == expected
+
+
+def test_cookie_status_reports_expired_when_rejected(monkeypatch, tmp_path):
+    """Cookie 被拒要让面板说得出来（否则用户不知道是过期还是网络抖）。"""
+    _isolate(monkeypatch, tmp_path)
+    billing.save_web_cookie("BAIDUID=secret")
+    with mock.patch.object(billing.httpx, "Client") as ctor:
+        ctor.return_value.__enter__.return_value.get.return_value = _response(
+            {"status": "UNAUTHORIZED", "data": None})
+        assert billing.fetch_balance() is None
+    status = billing.cookie_status()
+    assert status["present"] is True
+    assert status["expired"] is True
+    assert status["reason"] == "unauthorized"
 
 
 def test_usage_row_without_used_count_is_skipped(monkeypatch, tmp_path):
@@ -183,16 +225,50 @@ def test_claim_credits_ignores_rows_without_second_precision_ts():
 
 # --- 额度接口 --------------------------------------------------------------
 
+def _fake_daily_cost(value=5.0):
+    """让 daily_cost 正常回一个日用量（否则真实 httpx 会去打公网）。"""
+    response = mock.Mock(status_code=200)
+    response.json.return_value = {"status": "OK", "data": {"cost": value}}
+    client = mock.MagicMock()
+    client.__enter__.return_value.get.return_value = response
+    return mock.patch("buddy_proxy.comate.provider.httpx.Client", return_value=client)
+
+
 def test_quota_uses_web_balance_when_cookie_present(monkeypatch, tmp_path):
     _isolate(monkeypatch, tmp_path)
     monkeypatch.setenv("COMATE_LICENSE", "license-secret")
     monkeypatch.setattr(credentials, "available_accounts", lambda: [])
     monkeypatch.setattr(billing, "fetch_balance", lambda: {"pools": {
         "seatPoints": {"totalPoints": 25000.0, "usedPoints": 1000.0, "availablePoints": 24000.0}}})
-    result = ComateProvider().quota()
-    assert result["items"][0]["remaining"] == 24000.0
-    assert result["items"][0]["total"] == 25000.0
+    with _fake_daily_cost():
+        result = ComateProvider().quota()
+    balance = next(i for i in result["items"] if "席位积分" in i["label"])
+    assert balance["remaining"] == 24000.0
+    assert balance["total"] == 25000.0
     assert "license-secret" not in repr(result)
+
+
+def test_web_balance_is_not_attributed_to_first_account_and_keeps_other_accounts(monkeypatch, tmp_path):
+    """一份网页 Cookie 只对应它自己登录的百度账号，不能冒充 #1，更不能吃掉别人的额度。
+
+    回归：早先余额非空就 return，多账号下 #2..N 的 daily_cost 全被短路，
+    面板上其余账号一条额度都没有。
+    """
+    _isolate(monkeypatch, tmp_path)
+    creds = [credentials.ComateCredential(license=f"lic-{n}", account_id=f"id{n}")
+             for n in (1, 2)]
+    monkeypatch.setattr(credentials, "candidates", lambda: creds)
+    monkeypatch.setattr(credentials, "list_accounts", lambda: [])
+    monkeypatch.setattr(billing, "fetch_balance", lambda: {"pools": {
+        "seatPoints": {"totalPoints": 25000.0, "usedPoints": 1000.0, "availablePoints": 24000.0}}})
+    with _fake_daily_cost():
+        result = ComateProvider().quota()
+    balance = next(i for i in result["items"] if "席位积分" in i["label"])
+    assert balance["account_id"] == "", "网页余额不得绑定到某个 License"
+    # 两个账号各自的日用量都得在
+    per_account = [i for i in result["items"] if i.get("account_id")]
+    assert {i["account_id"] for i in per_account} == {"id1", "id2"}
+    assert "网页登录账号" in result["message"]
 
 
 def test_quota_falls_back_to_daily_cost_and_stays_unknown_on_null(monkeypatch, tmp_path):
