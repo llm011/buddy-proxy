@@ -8,6 +8,8 @@ import uuid
 from typing import Any, AsyncIterator
 from urllib.parse import quote
 
+from .credentials import account_id_for
+
 import httpx
 
 BASE_URL = "https://comate.baidu.com"
@@ -69,6 +71,7 @@ def _unwrap(payload: Any, what: str) -> Any:
 class ComateClient:
     def __init__(self, license_value: str, http: httpx.AsyncClient):
         self.license = license_value
+        self.account_id = account_id_for(license_value)
         self.http = http
 
     def headers(self, *, stream: bool = False) -> dict[str, str]:

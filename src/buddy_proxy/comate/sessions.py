@@ -103,8 +103,13 @@ class SessionStore:
         while len(self._items) > self.max_entries:
             self._items.popitem(last=False)
 
-    def clear(self) -> None:
-        self._items.clear()
+    def clear(self, scope: str = "") -> None:
+        # 当前 scope 对应的 chain hash 都以它开头；只清理目标账号的会话。
+        if not scope:
+            self._items.clear()
+            return
+        for key in [key for key in self._items if key.startswith(scope)]:
+            self._items.pop(key, None)
 
 
 def find_continuation(store: SessionStore, hashes: list[str], messages: list[dict[str, Any]]) -> Continuation | None:

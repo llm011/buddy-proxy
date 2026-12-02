@@ -288,7 +288,7 @@ buddy start
 
 内置 Comate / Zulu provider，把你自己的 Comate 订阅经本地网关开放为 OpenAI、Anthropic 与 Responses 三种协议。`buddy start` 默认带 `--comate`；首次使用可运行 `buddy login comate` 做只读自检。
 
-- **认证**：依次读取 `COMATE_LICENSE`、已保存的本机凭据、`~/.comate/cli-login.json`，以及正在运行的官方 `zulu serve` 进程。首次从官方 CLI / IDE 发现 License 后以 0600 保存到 `~/.buddy-proxy/comate/`，之后重启、关闭或卸载 IDE 无需重复导入。没有安装客户端时，可在额度页的 Comate 卡片粘贴**已经从官方客户端合法取得的** License；这只是导入，不是独立的网页 OAuth，首次签发仍需官方 Comate / Zulu CLI 登录。凭据不会进入日志或错误正文。License 失效时没有伪造的自动刷新流程，请重新在 Comate 登录或执行官方 `zulu login`。
+- **认证与多账号**：支持多个已保存 License，按添加顺序稳定主备；401/429 在尚未向客户端输出时自动切换下一账号（认证冷却 60 秒、额度冷却 5 分钟）。`COMATE_LICENSE` 是不落盘的最高优先级临时账号，和保存池按账号 hash 去重；保存凭据在 `~/.buddy-proxy/comate/`，0600。官方 CLI/IDE 的新登录态会追加，不删除旧账号。可用 `COMATE_AUTH_DIR=~/.comate-account-b zulu login` 在独立目录登录第二账号，不必退出第一账号。管理页支持追加、别名、排序、单账号删除，并按账号展示日用量。没有安装客户端时可粘贴**已从官方客户端合法取得的** License；这是导入，不是独立网页 OAuth，首次签发仍需官方 Comate / Zulu CLI 登录。凭据不会进入日志或错误正文；License 失效没有伪造的自动刷新流程。
 - **模型**：按账号动态读取目录，保留上游带哈希的完整 `modelId`，对外用 `comate/<modelId>` 显式寻址；上下文、思考与 effort 能力均取自目录，不按模型名猜。首版不上传图片，公开 `attachment=false`，请求中的图片会明确标为 omitted。
 - **对话与工具**：上游不是无状态裸模型，而是保存会话历史的 Zulu Agent。代理用历史哈希续用 `conversationId/taskId`，只发送新增消息；改写历史或更换 system/tools/model 时自动新建会话。客户端 tools 通过受约束的 XML 协议投影为 OpenAI `tool_calls`，工具结果下一轮回传；Comate 自带 IDE 工具不会被代理在你的机器上偷偷执行。
 - **协议**：OpenAI 流式/非流式、Anthropic `/v1/messages`、Responses `/v1/responses`；上游 `TOKEN_USAGE` 归一为 token usage，认证/额度错误不会包成假成功 SSE。

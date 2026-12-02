@@ -15,10 +15,8 @@ function renderComatePanel() {
   const st = COMATE_STATE.status;
   const ready = !!(st && st.ready);
   const items = ready ? (cm.quota.items || []) : [];
-  const headSum = quotaHeadSum({items});
   const fold = quotaProviderFold(ready ? items : null, 'comate');
-  const stateText = st ? (ready ? `已配置 · ${_comateSource(st.source)}` : '未配置') : '检测中…';
-  const account = ready ? (st.display_name || st.account_id) : '本机 Comate 账号';
+  const stateText = st ? (ready ? `已配置 ${st.accounts.length} 个账号 · 自动换号` : '未配置') : '检测中…';
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
       <div class="pat-head">
@@ -30,21 +28,23 @@ function renderComatePanel() {
         </span></span>
         <span class="pat-head-actions">${fold.toggle}${providerRefreshButton('comate')}</span>
       </div>
-      ${fold.bodyStart}<div class="pat-quota-grid"><div class="pat-pkg">
-        <span class="pat-pkg-name">${esc(account)}</span>
-        ${ready ? `<div class="muted" style="font-size:11px;margin:4px 0 8px">账号标识 ${esc(st.account_id)} · 来源 ${esc(_comateSource(st.source))}</div>` : ''}
-        ${ready
-          ? `${headSum ? `<div style="display:flex;align-items:center;margin:0 0 6px">${headSum}</div>` : ''}${quotaItemsHtml(items, 'comate') || '<div class="muted" style="font-size:11px;padding:4px 0">该账号暂无可查询的日用量；不影响对话转发。</div>'}`
-          : `<div class="muted" style="font-size:11px;line-height:1.6;padding:5px 0">${esc(st && st.hint || '正在检查本机 Comate 登录态…')}</div>`}
-        <form onsubmit="return importComateLicense(event)" style="margin-top:10px;display:flex;gap:7px;flex-wrap:wrap">
+      ${fold.bodyStart}<div class="pat-quota-grid">
+        ${ready ? (st.accounts || []).map(a => `<div class="pat-pkg" data-comate-account="${esc(a.id)}">
+          <span class="pat-pkg-name">#${a.index} ${esc(a.name)}</span>
+          <div class="muted" style="font-size:11px;margin:4px 0 8px">${esc(a.id)} · ${esc(_comateSource(a.source))}${a.cooling ? ` · ${esc(a.kind)} 冷却 ${a.minutes_left}min` : ''}</div>
+          ${quotaItemsHtml(items.filter(q => q.account_id === a.id || (!q.account_id && (st.accounts.length === 1 || q.label.startsWith(`Comate #${a.index} `)))), 'comate') || '<div class="muted" style="font-size:11px;padding:4px 0">日用量暂不可查询，不影响转发。</div>'}
+          <button type="button" onclick="renameComateAccount('${esc(a.id)}')">别名</button>
+          ${a.persistent ? `<button type="button" onclick="deleteComateLicense('${esc(a.id)}')">删除</button>` : '<span class="tag">环境变量</span>'}
+        </div>`).join('') : `<div class="pat-pkg"><div class="muted">${esc(st && st.hint || '正在检查本机 Comate 登录态…')}</div></div>`}
+        <div class="pat-pkg"><form onsubmit="return importComateLicense(event)" style="margin-top:10px;display:flex;gap:7px;flex-wrap:wrap">
           <input id="comate-license" name="license" type="password" autocomplete="off" spellcheck="false"
                  placeholder="粘贴已取得的 Comate License" style="flex:1;min-width:220px" />
-          <button type="submit" ${COMATE_STATE.saving ? 'disabled' : ''}>${COMATE_STATE.saving ? '保存中…' : (ready ? '更换 License' : '导入 License')}</button>
-          ${ready && st.source !== 'env' ? '<button type="button" onclick="deleteComateLicense()">删除本机保存值</button>' : ''}
+          <button type="submit" ${COMATE_STATE.saving ? 'disabled' : ''}>${COMATE_STATE.saving ? '保存中…' : '添加 License'}</button>
         </form>
         <div class="muted" style="font-size:11px;line-height:1.5;margin-top:7px">
-          这里不是网页登录：首次 License 仍需从官方 Comate / Zulu CLI 登录取得。保存后客户端可关闭或卸载；凭据仅本机 0600 保存，不回显。
-          ${st && st.source === 'env' ? '<br>当前 COMATE_LICENSE 环境变量优先，删除本机保存值不会改变正在使用的环境变量。' : ''}
+          新账号追加到池，不替换旧账号；401/429 在输出前自动换号。首次 License 仍需官方 Comate / Zulu CLI 登录取得。
+          这里不是网页登录；保存后客户端可关闭或卸载，凭据仅本机 0600 保存，不回显。
+          ${st && st.source === 'env' ? '<br>COMATE_LICENSE 是最高优先级临时账号，不会删除本机保存池。' : ''}
         </div>
       </div></div>${fold.bodyEnd}
     </div>`;
@@ -87,13 +87,24 @@ async function importComateLicense(event) {
   return false;
 }
 
-async function deleteComateLicense() {
-  const st = COMATE_STATE.status;
-  if (!st || !st.account_id) return;
-  if (!confirm('删除本机保存的 Comate License？官方客户端里的登录态不受影响。')) return;
+async function renameComateAccount(accountId) {
+  const account = (COMATE_STATE.status.accounts || []).find(a => a.id === accountId);
+  const alias = prompt('给这个 Comate 账号设置本地别名：', account ? account.alias || account.name : '');
+  if (alias === null) return;
+  try {
+    COMATE_STATE.status = await api('/ui/api/comate/accounts/rename', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: accountId, alias}),
+    });
+    renderComatePanel();
+  } catch (e) { toast('改名失败：' + e.message, true); }
+}
+
+async function deleteComateLicense(accountId) {
+  if (!accountId) return;
+  if (!confirm('删除这个本机保存的 Comate License？其它账号不受影响，官方客户端登录态也不会被修改。')) return;
   try {
     COMATE_STATE.status = await api('/ui/api/comate/account', {
-      method: 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: st.account_id}),
+      method: 'DELETE', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({id: accountId}),
     });
     toast('已删除本机保存值');
     await loadBenefits();

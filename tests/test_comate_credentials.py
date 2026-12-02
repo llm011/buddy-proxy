@@ -31,7 +31,7 @@ def test_saved_account_precedes_cli_and_contains_no_secret_in_index(monkeypatch,
     _clear_env(monkeypatch)
     monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
     ref = credentials.save_license(SECRET, "工作账号")
-    monkeypatch.setattr(credentials, "_cli_login", lambda: (_ for _ in ()).throw(AssertionError("不应读 CLI")))
+    monkeypatch.setattr(credentials, "_cli_login", lambda: None)
     cred = credentials.discover()
     assert cred is not None and cred.account_id == ref.id
     path = credentials.comate_state_dir() / f"{ref.id}.json"
@@ -40,6 +40,20 @@ def test_saved_account_precedes_cli_and_contains_no_secret_in_index(monkeypatch,
     listed = credentials.list_accounts()
     assert len(listed) == 1 and listed[0].display_name == "工作账号"
     assert SECRET not in repr(listed)
+
+
+def test_discovery_appends_new_account_and_env_is_deduplicated(monkeypatch, tmp_path):
+    _clear_env(monkeypatch)
+    monkeypatch.setenv("BUDDY_COMATE_STATE_DIR", str(tmp_path / "state"))
+    first = credentials.save_license(SECRET, "旧账号")
+    second = credentials.ComateCredential(license="second-license-secret", source="cli")
+    monkeypatch.setattr(credentials, "_cli_login", lambda: second)
+    accounts = credentials.available_accounts()
+    assert [a.id for a in accounts][:1] == [first.id] and len(accounts) == 2
+    assert credentials.available_accounts() == accounts, "同 License 重发现不能追加重复账号"
+    monkeypatch.setenv("COMATE_LICENSE", SECRET)
+    assert [a.account_id for a in credentials.candidates()] == [first.id, accounts[1].id]
+    assert not credentials.load_account(accounts[1].id).source == "env"
 
 
 def test_cli_discovery_is_migrated_to_private_account_store(monkeypatch, tmp_path):
