@@ -104,6 +104,7 @@
       "vendor": "f",
       "max_input": 1000000,
       "max_output": 128000,
+      "window_tier": 1000000,
       "tool_call": true,
       "images": true,
       "reasoning": true,

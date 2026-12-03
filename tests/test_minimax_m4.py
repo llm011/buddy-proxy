@@ -133,3 +133,32 @@ def test_qoder_m4_in_fallback_catalog_with_panel_rate():
     assert entry["max_input_tokens"] == 180000
     assert entry["is_vl"] is True
     assert entry["is_reasoning"] is True
+
+
+def test_minimax_m4_has_window_tier_to_survive_aggregation():
+    """裸名窗口必须保住 1M，不能被 Trae 那条 384k 压下去。
+
+    回归背景（本次实测）：聚合对 ``_CAPABILITY_NUMS`` 取**最小值**——对能力是
+    对的（存疑就别声明），对窗口是错的。CodeBuddy 实测 1M，Trae 侧受
+    ``MEASURED_MAX_WINDOW=384000`` 封顶，两者聚合后裸名只报 384000，客户端会
+    提前压缩。``deepseek-v4.1-flash`` 当年就因为同样的原因补了 ``window_tier``。
+
+    这条断言直接盯住聚合结果，而不是只检查配置字段——只查配置的话，将来
+    normalize 把 window_tier 丢掉（真发生过一次，见 model_list.py 注释），
+    配置对、行为错，测试还是绿的。
+    """
+    from buddy_proxy.web.model_aggregate import aggregate_models
+
+    rows = [
+        {"id": "minimax-m4", "provider": "codebuddy", "context_window": 1000000,
+         "max_input": 1000000, "max_output": 128000, "images": True,
+         "tool_call": True, "reasoning": True, "credits": "x0.35 credits",
+         "window_tier": 1000000},
+        {"id": "minimax-m4", "provider": "trae", "context_window": 384000,
+         "max_input": 384000, "max_output": 128000, "images": True,
+         "tool_call": True, "reasoning": True, "credits": "x0.26"},
+    ]
+    merged = [m for m in aggregate_models(rows, order={}) if m["id"] == "minimax-m4"][0]
+    assert merged["context_window"] == 1000000, (
+        f"裸名窗口被压到 {merged['context_window']}，window_tier 没生效")
+    assert merged["max_input"] == 1000000
