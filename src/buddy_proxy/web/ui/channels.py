@@ -301,6 +301,29 @@ async def ui_traepat_accounts_rename(request: Request):
     return {"accounts": accounts, "enabled": True}
 
 
+@app.post("/ui/api/traepat/accounts/internal")
+async def ui_traepat_accounts_internal(request: Request):
+    """切换账号的内网通道开关（copilot-cn.bytedance.net）。
+
+    字节员工号走内网不扣 standard 日额度，但需连办公网/VPN；关闭后回外网。
+    """
+    _ensure_local(request)
+    try:
+        from ...trae.pat.config import set_profile_internal, _PatConfigError
+    except Exception:
+        raise HTTPException(status_code=503, detail={"error": {"message": "traepat 通道不可用"}})
+    body = await request.json()
+    aid, internal = body.get("id"), body.get("internal")
+    if not isinstance(aid, str) or not aid.strip() or not isinstance(internal, bool):
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "缺少 id 或 internal（布尔值）"}})
+    try:
+        accounts = await asyncio.to_thread(set_profile_internal, aid.strip(), internal)
+    except _PatConfigError as exc:
+        raise HTTPException(status_code=404, detail={"error": {"message": str(exc)}})
+    return {"accounts": accounts, "enabled": True}
+
+
 @app.post("/ui/api/traepat/accounts/delete")
 async def ui_traepat_accounts_delete(request: Request):
     """删除一个 traepat 账号（从 profiles 摘掉 + 清状态缓存）。

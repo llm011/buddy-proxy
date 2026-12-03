@@ -49,8 +49,10 @@ function renderTraepatPanel() {
           <span class="pat-keeper" id="pat-keeper"></span>
         </span>
         <span class="pat-head-actions">${fold.toggle}<span id="traepat-routing">${providerSessionRotationToggle('traepat', groups.size > 1)}</span>${providerRefreshButton('traepat')}
-        <button class="secondary" onclick="importTraepatFromIde(this)">从 IDE 导入</button>
-        <button class="primary" onclick="refreshTraepatTokens(this)">补签 Token</button></span>
+        <!-- 低频操作（从 IDE 导入 / 补签 Token）收进「…」：标题行按钮从 4 个降到 3 个，
+             用户 2026-12-03 实报「开关太多」。用 modal，与账号卡「…」同一交互。 -->
+        <button class="ghost" title="更多操作（从 IDE 导入 / 补签 Token）"
+                onclick="traepatMoreMenu()">…</button></span>
       </div>
       ${fold.bodyStart}<div class="pat-quota-grid">${quotaHtml}</div>
       <div id="traepat-account-error"></div>
@@ -98,20 +100,31 @@ async function loadTraepatAccounts() {
         status.textContent = bits.join(' · ');
         status.classList.toggle('warn', a.token !== 'ok' || (a.cooling || []).length > 0);
       }
-      // 账号操作按钮（✎/▲▼/✕）：插在卡片标题行右侧，多账号才显示排序。
+      // 账号操作：只留顺位 ▲▼ 常驻，改名/内网开关/删除收进「…」。
+      // 原来 ✎▲▼✕ 四个按钮绝对定位在右上角，会压住「token 正常 · 剩 Xh」状态行
+      // （用户 2026-12-03 截图实报重叠）——收进菜单后既解决重叠也减少按钮。
       const head = card.querySelector('.pat-pkg-head');
       if (head) {
-        let btns = head.querySelector('.ag-move');
+        let btns = head.querySelector('.pat-ops');
         if (!btns) {
           btns = document.createElement('span');
-          btns.className = 'ag-move';
+          btns.className = 'pat-ops';
           head.appendChild(btns);
         }
         const n = (r.accounts || []).length;
-        const renameBtn = acctRenameButton('traepat', a);
-        const moveBtns = n > 1 ? acctMoveButtons('traepat', i + 1, n, a.id) : '';
-        const delBtn = acctDeleteButton('traepat', a, '不再使用/凭据失效时');
-        btns.innerHTML = renameBtn + moveBtns + delBtn;
+        // 只留 ▲▼（不用 acctMoveButtons：它还带「📌 置顶」文字按钮，PAT 卡里太宽）
+        const pos = i + 1;
+        const moveBtns = n > 1
+          ? `<button class="ghost" title="上移（更优先使用）" ${pos <= 1 ? 'disabled' : ''} ` +
+            `onclick="acctMove('traepat',${pos},-1,'${a.id}')">▲</button>` +
+            `<button class="ghost" title="下移" ${pos >= n ? 'disabled' : ''} ` +
+            `onclick="acctMove('traepat',${pos},1,'${a.id}')">▼</button>`
+          : '';
+        // 「…」用 modal 而不是浮层：.pat-pkg 是 overflow:hidden，details 浮层会被
+        // 裁掉（菜单只露出一半）。modal 走全站现成的 overlay 骨架，不受裁切影响。
+        const moreBtn = `<button class="ghost" title="更多操作（改名 / 内网通道 / 删除）" ` +
+          `onclick="traepatAcctMenu('${a.id}')">…</button>`;
+        btns.innerHTML = moveBtns + moreBtn;
       }
     }
     if (errorBox) errorBox.innerHTML = '';
@@ -191,6 +204,57 @@ async function traepatMoveAccount(idx, delta, id, pin) {
     refreshAll();
   } catch (e) { toast('调整失败: ' + e.message, true); }
   finally { TRAEPAT_MOVING = false; }
+}
+
+/** 面板标题行「…」：从 IDE 导入 / 补签 Token（低频操作收进来，减少标题行按钮）。 */
+function traepatMoreMenu() {
+  document.getElementById('modal-title').textContent = 'Trae PAT 操作';
+  document.getElementById('modal-body').innerHTML =
+    `<p class="muted" style="margin:0;font-size:12px">从本机 Trae IDE 导入登录态，` +
+    `或立即补签缺失/临期 Token。</p>`;
+  setModalFoot(
+    `<button onclick="closeModal()">取消</button>` +
+    `<button onclick="closeModal();importTraepatFromIde()">从 IDE 导入</button>` +
+    `<button onclick="closeModal();refreshTraepatTokens()">补签 Token</button>`);
+  document.getElementById('overlay').classList.add('show');
+}
+
+/** 账号「…」操作菜单（modal 版）：改名 / 内网通道开关 / 删除。
+ *  用 modal 而不是 details 浮层——.pat-pkg 是 overflow:hidden，浮层会被裁掉。 */
+async function traepatAcctMenu(id) {
+  let acct = null;
+  try {
+    const r = await api('/ui/api/traepat/accounts');
+    acct = (r.accounts || []).find(x => x.id === id) || null;
+  } catch (e) { /* 拿不到快照就按无别名/外网处理 */ }
+  const a = acct || {id, alias: '', internal: false};
+  const name = a.alias ? `${a.alias}（${a.id}）` : a.id;
+  document.getElementById('modal-title').textContent = '账号操作';
+  document.getElementById('modal-body').innerHTML =
+    `<p style="margin:0 0 10px">${esc(name)}</p>` +
+    `<p class="muted" style="margin:0;font-size:12px">内网通道：走 copilot-cn.bytedance.net，` +
+    `不扣 standard 日额度，需连字节办公网/VPN。</p>`;
+  setModalFoot(
+    `<button onclick="closeModal()">取消</button>` +
+    `<button onclick="closeModal();acctRenamePrompt('traepat','${id}')">改名</button>` +
+    `<button onclick="closeModal();setTraepatInternal('${id}',${a.internal ? 'false' : 'true'})">` +
+    `${a.internal ? '关闭内网通道' : '开启内网通道'}</button>` +
+    `<button class="danger" onclick="closeModal();acctDelete('traepat','${id}')">删除账号</button>`);
+  document.getElementById('overlay').classList.add('show');
+}
+
+/** 切换账号内网通道（copilot-cn.bytedance.net）。
+ *  字节员工号走内网不扣 standard 日额度，但需连办公网/VPN——断开时该号会失败，
+ *  不影响其他外网账号。 */
+async function setTraepatInternal(id, on) {
+  try {
+    await api('/ui/api/traepat/accounts/internal', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id, internal: !!on})});
+    toast(on ? `${id} 已切到内网通道（copilot-cn，需连办公网）`
+             : `${id} 已切回外网通道`);
+    refreshAll();
+  } catch (e) { toast('切换失败: ' + e.message, true); }
 }
 
 async function traepatDeleteAccount(id) {

@@ -199,6 +199,7 @@ def accounts_status(*, start_keeper: bool = True) -> dict[str, Any]:
         accounts.append({
             "id": profile.id,
             "alias": profile.alias,
+            "internal": profile.internal,
             "model_skips": model_skips,
             # 额度 label 由 quota.py 用原配置下标生成 PAT #N；账号状态虽按
             # priority 排序返回，也必须带同一稳定序号，前端才能回填到正确卡片。

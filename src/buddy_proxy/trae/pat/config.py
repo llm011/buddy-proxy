@@ -322,6 +322,28 @@ def rename_profile(account_id: str, alias: str) -> list[dict[str, Any]]:
     return accounts_status_snapshot()
 
 
+def set_profile_internal(account_id: str, internal: bool) -> list[dict[str, Any]]:
+    """切换账号的内网通道开关（管理页）。
+
+    内网号走 copilot-cn.bytedance.net（字节员工福利池，不扣 standard 日额度），
+    只有连办公网/VPN 时可达；关闭后回外网 trae-api-cn。凭据与顺位不动。
+    """
+    account_id = str(account_id or "").strip()
+    items = _read_profiles_items()
+    target = next((it for it in items
+                   if str(it.get("id") or "").strip() == account_id), None)
+    if target is None:
+        raise _PatConfigError(f"账号不存在: {account_id}")
+    if internal:
+        target["internal"] = True
+    else:
+        target.pop("internal", None)
+    with _profiles_write_lock:
+        _write_profiles_items(items)
+    log.info("PAT 账号 %s 内网通道已%s", account_id, "开启" if internal else "关闭")
+    return accounts_status_snapshot()
+
+
 def delete_profile(account_id: str) -> list[dict[str, Any]]:
     """删除一个账号（从 profiles 摘掉；状态文件里的 token 缓存/冷却一并清）。"""
     account_id = str(account_id or "").strip()
