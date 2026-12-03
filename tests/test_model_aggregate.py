@@ -8,7 +8,7 @@ from buddy_proxy.web.model_aggregate import (
     aggregate_models,
 )
 
-KNOWN = frozenset({"codebuddy", "qoder", "ark", "traepat"})
+KNOWN = frozenset({"codebuddy", "qoder", "ark", "traepat", "trae"})
 
 
 def _agg(entries, order=None):
@@ -202,6 +202,48 @@ def test_without_window_tier_min_still_applies():
         "id": "qoder/m", "provider": "qoder", "max_input": 180000,
     }])
     assert out[0]["max_input"] == 180000
+
+
+def test_window_tier_from_non_preferred_channel_still_wins():
+    """tier 配在**非 preferred** 通道上时也必须生效（2026-12-04 线上 bug）。
+
+    真实形状：``minimax-m4`` 的 ``window_tier`` 只写在 CodeBuddy 静态表那一条，
+    而 ``model_order`` 里第一候选是 ``trae/minimax-m4``（更便宜），于是
+    ``preferred`` 选中 trae 那条——它来自目录动态发现，**根本没有 window_tier
+    字段**。旧实现只读 ``preferred.get("window_tier")``，恒为 None，配置里写得
+    好好的 1M 直接失效，线上报 Trae 的封顶值 384000。
+
+    同一个 bug 也压着 ``deepseek-v4.1-flash``（配了 600000、线上报 384000），
+    说明这不是 M4 独有，而是「tier 配在静态表 + model_order 指向动态通道」这个
+    组合的通病。
+    """
+    out = _agg(
+        [{
+            # preferred 由 order 决定：trae 排第一，且它没有 tier
+            "id": "trae/minimax-m4", "provider": "trae",
+            "max_input": 384000,
+        }, {
+            # 真正配了 tier 的是 codebuddy 这条（静态表来的）
+            "id": "minimax-m4", "provider": "codebuddy",
+            "max_input": 1000000, "window_tier": 1000000,
+        }],
+        order={"minimax-m4": ["trae/minimax-m4", "codebuddy/minimax-m4"]},
+    )
+    assert out[0]["max_input"] == 1000000, (
+        f"tier 在非 preferred 通道上被忽略，实际 {out[0]['max_input']}")
+    assert out[0]["context_window"] == 1000000
+
+
+def test_window_tier_takes_max_when_channels_disagree():
+    """多个通道都配了 tier 且不一致时取最大值：tier 是人工核过的能力承诺。"""
+    out = _agg([{
+        "id": "m", "provider": "codebuddy", "max_input": 1000000,
+        "window_tier": 1000000,
+    }, {
+        "id": "qoder/m", "provider": "qoder", "max_input": 180000,
+        "window_tier": 500000,
+    }])
+    assert out[0]["max_input"] == 1000000
 
 
 def test_window_tier_ignored_when_invalid():
