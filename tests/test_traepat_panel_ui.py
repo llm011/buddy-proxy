@@ -95,3 +95,17 @@ def test_pat_provider_has_no_probe_refresh():
     from buddy_proxy.trae.pat_provider import TraePatProvider
 
     assert TraePatProvider.refresh_models is None
+
+
+def test_internal_account_shows_no_charge_hint():
+    """内网员工号必须标注「glm/deepseek 不扣额度」，否则日包 used=0 会被误读成
+    「没在用」，实际是「压根不计费」。
+
+    2026-12-03 逐模型对照实测：glm-5.4 / deepseek-v4.1-flash 调用前后 6 个包
+    全部无变化；gpt-6.1-sol 则 daily_gpt_6_1 从 3.76125 涨到 3.76132。
+    文案必须把「gpt 照常计费」也写上，不能笼统说「内网不扣额度」。
+    """
+    js = (_STATIC / "benefits_panels.js").read_text("utf-8")
+    assert "if (a.internal) bits.push(" in js
+    assert "glm/deepseek 不扣额度" in js
+    assert "gpt 照常计费" in js, "只说不扣额度会误导 gpt 系列"

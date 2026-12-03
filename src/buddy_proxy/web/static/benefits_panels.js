@@ -95,6 +95,14 @@ async function loadTraepatAccounts() {
       if (name) name.textContent = `PAT #${idx}（${displayName}）`;
       const bits = [tokenText(a.token)];
       if (a.hours_left != null) bits.push(`剩 ${a.hours_left}h`);
+      // 内网员工号：glm/deepseek 走内部 Copilot 通道**不扣额度**，但 gpt 系列
+      // 照常记日包。2026-12-03 逐模型对照实测（调一次前后各查一次额度）：
+      //   glm-5.4            6 个包全部无变化
+      //   deepseek-v4.1-flash 6 个包全部无变化
+      //   gpt-6.1-sol        daily_gpt_6_1 3.76125 → 3.76132 ✅ 计费
+      // 必须显式标出来——否则用户看到日包 used=0 会以为是「没在用」，实际是
+      // 「压根不计费」，两种语义完全不同。
+      if (a.internal) bits.push('内网通道 · glm/deepseek 不扣额度，gpt 照常计费');
       for (const c of a.cooling || []) bits.push(`${c.kind} 冷却 ${c.minutes_left}min`);
       // 1005/4026 跳过状态（账号×模型级）
       for (const s of a.model_skips || []) bits.push(`${s.model} 跳过 ${s.minutes_left}min`);
