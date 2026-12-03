@@ -145,7 +145,14 @@ function acctRenamePrompt(pid, id, current) {
     `<button onclick="acctRenameSubmit('${pid}','${id}')">保存</button>`);
   document.getElementById('overlay').classList.add('show');
   const input = document.getElementById('acct-rename-input');
-  if (input) { input.focus(); input.select(); }
+  if (input) {
+    input.focus(); input.select();
+    // 输入框里回车 = 点「保存」。用户敲完名字本能按 Enter，没这个监听
+    // 就毫无反应（2026-12-04 实报）。Escape 走全局 closeModal，不重复处理。
+    input.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter') { ev.preventDefault(); acctRenameSubmit(pid, id); }
+    });
+  }
 }
 
 async function acctRenameSubmit(pid, id) {
