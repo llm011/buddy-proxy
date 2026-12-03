@@ -52,45 +52,43 @@ class JoyCodeEndpoint:
         return f"{self.base_url}/responses"
 
 
-def _find_sidecar() -> tuple[int, str] | None:
+def _find_sidecars() -> list[tuple[int, str]]:
     try:
         result = subprocess.run(
             ["pgrep", "-lf", "codex-app-server"],
             capture_output=True, text=True, timeout=5, check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        return []
+    found = []
     for line in result.stdout.splitlines():
         pid_text, _, command = line.strip().partition(" ")
         executable = command.split(" ", 1)[0]
         if not executable.endswith("/codex-app-server"):
             continue
         try:
-            return int(pid_text), command
+            found.append((int(pid_text), command))
         except ValueError:
             continue
-    return None
+    return found
 
 
 def discover() -> JoyCodeEndpoint | None:
-    found = _find_sidecar()
-    if found is None:
-        return None
-    pid, command = found
-    match = re.search(r"(?:^|\s)--port(?:=|\s+)(\d+)(?:\s|$)", command)
-    if match is None:
-        # 0.7.0 不再传 --port，端口写在 model_providers 的本地 base_url 里。
+    for pid, command in _find_sidecars():
+        # 本机可能同时有 Codex 等其它 codex-app-server。JoyCode 自己的本地
+        # base_url 才是身份依据；不能因另一个 sidecar 排在前面就误选或提前返回。
         match = re.search(r'base_url="http://127\.0\.0\.1:(\d+)/api/saas/openai/v1"', command)
-    if match is None:
-        return None
-    token = re.search(r'experimental_bearer_token="([^"]+)"', command)
-    try:
-        return JoyCodeEndpoint(
-            pid=pid, port=int(match.group(1)),
-            bearer_token=token.group(1) if token else "",
-        )
-    except ValueError:
-        return None
+        if match is None:
+            continue
+        token = re.search(r'experimental_bearer_token="([^"]+)"', command)
+        try:
+            return JoyCodeEndpoint(
+                pid=pid, port=int(match.group(1)),
+                bearer_token=token.group(1) if token else "",
+            )
+        except ValueError:
+            continue
+    return None
 
 
 def identity() -> dict[str, str]:

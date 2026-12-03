@@ -76,6 +76,35 @@ async def _stream_body(response: StreamingResponse) -> str:
 
 
 @_async_test
+async def test_native_responses_multiturn_reaches_joycode_upstream(monkeypatch):
+    from buddy_proxy.protocols.responses_adapter import responses_request_to_chat
+
+    seen = {}
+    provider = _provider(monkeypatch, _success_sse(), seen)
+    chat = responses_request_to_chat({
+        "model": "joycode/GLM-5.3-agent",
+        "instructions": "harness",
+        "input": [
+            {"type": "message", "role": "user",
+             "content": [{"type": "input_text", "text": "first"}]},
+            {"type": "message", "role": "assistant",
+             "content": [{"type": "output_text", "text": "previous answer"}]},
+            {"type": "message", "role": "user",
+             "content": [{"type": "output_text", "text": "not user input"},
+                         {"type": "input_text", "text": "continue"}]},
+        ],
+    })
+    await provider.forward(chat, "responses")
+    items = seen["body"]["input"]
+    assert items[0]["content"] == "first"
+    assert items[1]["role"] == "assistant"
+    assert items[1]["content"] == "previous answer"
+    assert items[2]["role"] == "user"
+    assert items[2]["content"] == "continue"
+    assert "not user input" not in json.dumps(seen["body"])
+
+
+@_async_test
 async def test_multiturn_system_tools_and_results_reach_upstream(monkeypatch):
     seen = {}
     provider = _provider(monkeypatch, _success_sse(), seen)
@@ -229,9 +258,29 @@ async def test_catalog_refresh_ignores_base_instructions(monkeypatch):
     assert "base_instructions" not in json.dumps(models)
 
 
+def test_discovery_skips_other_codex_sidecars(monkeypatch):
+    other = '/Codex.app/sidecar/codex-app-server --port 41001'
+    joycode = (
+        '/JoyCode.app/sidecar/codex-app-server -c model_providers={'
+        'base_url="http://127.0.0.1:52281/api/saas/openai/v1",'
+        'experimental_bearer_token="joycode-secret"}'
+    )
+    monkeypatch.setattr(discovery, "_find_sidecars", lambda: [(100, other), (123, joycode)])
+    assert discovery.discover() == discovery.JoyCodeEndpoint(123, 52281, "joycode-secret")
+
+
+def test_discovery_rejects_non_joycode_base_url(monkeypatch):
+    command = (
+        '/Codex.app/sidecar/codex-app-server -c model_providers={'
+        'base_url="http://127.0.0.1:41001/v1"}'
+    )
+    monkeypatch.setattr(discovery, "_find_sidecars", lambda: [(100, command)])
+    assert discovery.discover() is None
+
+
 def test_discovery_supports_070_base_url(monkeypatch):
     command = '/JoyCode.app/sidecar/codex-app-server -c model_providers={base_url="http://127.0.0.1:52281/api/saas/openai/v1"}'
-    monkeypatch.setattr(discovery, "_find_sidecar", lambda: (123, command))
+    monkeypatch.setattr(discovery, "_find_sidecars", lambda: [(123, command)])
     assert discovery.discover() == discovery.JoyCodeEndpoint(123, 52281)
 
 
@@ -241,7 +290,7 @@ def test_discovery_extracts_sidecar_bearer_without_exposing_it(monkeypatch):
         'base_url="http://127.0.0.1:52281/api/saas/openai/v1",'
         'experimental_bearer_token="sidecar-secret"}'
     )
-    monkeypatch.setattr(discovery, "_find_sidecar", lambda: (123, command))
+    monkeypatch.setattr(discovery, "_find_sidecars", lambda: [(123, command)])
     endpoint = discovery.discover()
     assert endpoint.bearer_token == "sidecar-secret"
     assert "sidecar-secret" not in repr(endpoint)
