@@ -115,6 +115,25 @@ def test_tick_claims_unclaimed_and_skips_already_claimed(iso: Path, monkeypatch:
     assert store.get_account(a["account_id"])["account_info"]["activityPoints"] == 30.0
 
 
+def test_automatic_claim_refreshes_and_recovers_depleted_without_reordering(
+    iso: Path, monkeypatch: pytest.MonkeyPatch,
+):
+    """次日自动领取后的刷新也要清 414 标记，但不能改回用户/调度顺序。"""
+    a, b = _acct("a@x.com", "1"), _acct("b@x.com", "2")
+    store.move_account_to_end(
+        a["account_id"], reason="414: NOT_ENOUGH_POWER_VALUE", code="414",
+        info={"activityPoints": 0},
+    )
+    assert [x["label"] for x in store.list_accounts()] == ["b@x.com", "a@x.com"]
+    _install_routes(monkeypatch, {"1": True, "2": False})
+    manager = dailygift.DailyGiftManager()
+    assert asyncio.run(manager._claim_one(a)) is True
+    info = store.get_account(a["account_id"])["account_info"]
+    assert info["activityPoints"] == 30.0
+    assert "depletedAt" not in info and "depletedCode" not in info
+    assert [x["label"] for x in store.list_accounts()] == ["b@x.com", "a@x.com"]
+
+
 def test_tick_failure_isolated_and_backed_off(iso: Path, monkeypatch: pytest.MonkeyPatch):
     a, bad, c = _acct("a@x.com", "1"), _acct("bad@x.com", "2"), _acct("c@x.com", "3")
     boom = Exception("boom")
