@@ -568,8 +568,13 @@ function orderAnchorFromHash(hash) {
 // 在已配置的顺序键里找「名字最匹配」的那个。
 //   1. 忽略大小写后完全相同
 //   2. 去掉 - _ . 空格等分隔后相同（glm-5.3 / GLM_5.3）
-//   3. 一方是另一方的子串：取长度比最大的，且至少 0.6，避免 `gpt-5` 吞掉 `gpt-5-codex-max`
+//   3. 一方是另一方的前缀，且多出来的部分只是日期快照（-0929 / -20250929）或
+//      -latest / -preview。其余一律不算同一个模型。
+// 为什么不用「子串 + 长度比」：kimi-k3 对 kimi-k3.1-pro（0.67）、glm-5 对 glm-5.3
+// （0.8）长度比都很高，但它们是不同版本；顺序卡的键就是转发时的路由键，并错了
+// 请求 k3.1-pro 会被转到 k3 上。宁可多建一张卡，也不把别的模型并进别人的顺序。
 // 没有任何一档命中返回 null，调用方就新建一张卡。
+const ORDER_SNAPSHOT_SUFFIX = /^(?:\d{4}|\d{6}|\d{8}|latest|preview)$/;
 function orderBestKey(bare, keys) {
   const low = s => String(s).toLowerCase();
   const norm = s => low(s).replace(/[^a-z0-9]/g, '');
@@ -578,15 +583,18 @@ function orderBestKey(bare, keys) {
   if (exact) return exact;
   const loose = keys.find(k => norm(k) === nb && nb);
   if (loose) return loose;
-  let best = null, bestRatio = 0;
+  let best = null, bestExtra = Infinity;
   keys.forEach(k => {
     const nk = norm(k);
     if (!nk || !nb) return;
-    if (!(nk.includes(nb) || nb.includes(nk))) return;
-    const ratio = Math.min(nk.length, nb.length) / Math.max(nk.length, nb.length);
-    if (ratio > bestRatio) { best = k; bestRatio = ratio; }
+    const [short, long] = nk.length <= nb.length ? [nk, nb] : [nb, nk];
+    if (!long.startsWith(short)) return;
+    if (!ORDER_SNAPSHOT_SUFFIX.test(long.slice(short.length))) return;
+    // 多个候选都像快照时取多出部分最短的，结果稳定、与 keys 顺序无关
+    const extra = long.length - short.length;
+    if (extra < bestExtra) { best = k; bestExtra = extra; }
   });
-  return bestRatio >= 0.6 ? best : null;
+  return best;
 }
 
 // 模型页行内「加入顺序」：把 provider/模型 追加到最匹配那张卡的**末位**。

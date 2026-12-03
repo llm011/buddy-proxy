@@ -116,23 +116,41 @@ function toast(message, error = false, action = null) {
 
 
 @needs_node
-def test_best_key_prefers_exact_then_loose_then_close_substring():
+def test_best_key_prefers_exact_then_loose_then_snapshot_suffix():
     out = _run_js(r"""
 const keys = ['glm-5.3', 'gpt-5-codex-max', 'deepseek-v4-pro', 'kimi-k3'];
 console.log(JSON.stringify({
   exact: orderBestKey('GLM-5.3', keys),
   loose: orderBestKey('glm_5_3', keys),
   close: orderBestKey('deepseek-v4-pro-0929', keys),
-  // gpt-5 只是 gpt-5-codex-max 的前缀：长度比 < 0.6，不能把它吞进去
+  // gpt-5 是 gpt-5-codex-max 的前缀，但多出来的 codexmax 不是快照后缀，不能吞进去
   tooFar: orderBestKey('gpt-5', keys),
   none: orderBestKey('hy4', keys),
   empty: orderBestKey('hy4', []),
+  dated: orderBestKey('deepseek-v4-pro-20250929', keys),
+  latest: orderBestKey('kimi-k3-latest', ['kimi-k3']),
 }));
 """)
     assert out == {
         "exact": "glm-5.3", "loose": "glm-5.3", "close": "deepseek-v4-pro",
         "tooFar": None, "none": None, "empty": None,
+        "dated": "deepseek-v4-pro", "latest": "kimi-k3",
     }
+
+
+@needs_node
+def test_best_key_never_merges_different_versions_of_a_model():
+    """PR #457 review：kimi-k3 / kimi-k3.1-pro、glm-5 / glm-5.3 长度比都很高，
+    但是不同版本。顺序卡的键就是路由键，并错了请求会被转到另一个版本上。"""
+    out = _run_js(r"""
+console.log(JSON.stringify({
+  k3: orderBestKey('kimi-k3', ['kimi-k3.1-pro']),
+  k31: orderBestKey('kimi-k3.1-pro', ['kimi-k3']),
+  glm5: orderBestKey('glm-5', ['glm-5.3']),
+  glm53: orderBestKey('glm-5.3', ['glm-5']),
+}));
+""")
+    assert out == {"k3": None, "k31": None, "glm5": None, "glm53": None}
 
 
 @needs_node
