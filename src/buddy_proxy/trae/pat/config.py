@@ -56,6 +56,12 @@ _CONTEXT_OVERFLOW_SKIP_TTL_S = 60.0
 # 额度耗尽。首个语义事件前撞到即换号（见 pacing），全部账号都限频时报 429
 # 让 model_order 换备选通道，而不是当 502 透传成带内错误。
 _RATE_LIMIT_SSE_CODES = frozenset({3004, 4050, 4051})
+# 字节内网 Copilot 通道：员工号（如 lingyibin.jason@bytedance.com）的 IDE 走这里，
+# 不消耗 standard 日额度（内部福利池）。2026-12-03 实测：同一 token 打外网
+# trae-api-cn.mchost.guru 对 glm-5.4 返回 1005/4031，打内网 copilot-cn 直接出流。
+# 内网 IP 10.8.x.x，只有连字节办公网/VPN 时可达——不可达时该账号按普通失败处理，
+# 不阻塞其余外网账号。
+_INTERNAL_CHAT_BASE = "https://copilot-cn.bytedance.net"
 
 
 @dataclass(frozen=True, slots=True)
@@ -68,6 +74,8 @@ class PatProfile:
     uid: str = ""
     expires_at: float = 0.0
     alias: str = ""
+    # 字节内网员工号：请求走 copilot-cn.bytedance.net 而不是外网 trae-api-cn。
+    internal: bool = False
 
     @property
     def cache_key(self) -> str:
@@ -116,7 +124,9 @@ def _load_profiles() -> tuple[PatProfile, ...]:
         ids: set[str] = set()
         secrets: set[str] = set()
         # alias 是管理页 ✎ 写的显示名（见 rename_profile），不参与凭据/排序。
-        allowed = {"bearer", "cloud_ide_token", "uid", "expires_at", "id", "priority", "alias"}
+        # internal 标记字节内网员工号（走 copilot-cn.bytedance.net），见 _INTERNAL_CHAT_BASE。
+        allowed = {"bearer", "cloud_ide_token", "uid", "expires_at", "id", "priority",
+                   "alias", "internal"}
         for index, item in enumerate(parsed):
             if not isinstance(item, dict) or not set(item) <= allowed:
                 raise _PatConfigError("TRAE_PAT_BEARER_PROFILES 项字段无效")
@@ -148,6 +158,9 @@ def _load_profiles() -> tuple[PatProfile, ...]:
             if not isinstance(alias, str) or len(alias) > 64 or any(
                     ord(char) < 32 or ord(char) == 127 for char in alias):
                 raise _PatConfigError("TRAE_PAT_BEARER_PROFILES alias 无效")
+            internal = item.get("internal", False)
+            if not isinstance(internal, bool):
+                raise _PatConfigError("TRAE_PAT_BEARER_PROFILES internal 必须是布尔值")
             secret_key = f"b:{bearer}" if has_bearer else f"d:{direct_token}"
             if account_id in ids or secret_key in secrets:
                 raise _PatConfigError("TRAE_PAT_BEARER_PROFILES 含重复账号")
@@ -156,7 +169,7 @@ def _load_profiles() -> tuple[PatProfile, ...]:
             profiles.append(PatProfile(
                 account_id, bearer, priority, index,
                 cloud_ide_token=direct_token, uid=uid, expires_at=expires_at,
-                alias=alias,
+                alias=alias, internal=internal,
             ))
         return tuple(sorted(profiles, key=lambda profile: (profile.priority, profile.index)))
 

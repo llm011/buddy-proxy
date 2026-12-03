@@ -2553,3 +2553,64 @@ def test_import_from_ide_preserves_priority_and_alias(monkeypatch, tmp_path):
     # desktop-cn 是新追加的，priority 应该 > 现有最大值
     others = [p for p in profiles if p.id != "desktop-cn"]
     assert desktop.priority > max(p.priority for p in others)
+
+
+# ---------------------------------------------------------------------------
+# 内网员工号路由（copilot-cn.bytedance.net）
+# ---------------------------------------------------------------------------
+
+def test_internal_profile_routes_to_internal_base(monkeypatch):
+    """internal=true 的账号必须打 copilot-cn，其余打外网 trae-api-cn。
+
+    2026-12-03 实测：同一 token 打外网对 glm-5.4 返回 1005/4031，打内网直接出流
+    ——员工号走内部 Copilot 通道，不消耗 standard 日额度。
+    """
+    monkeypatch.setenv(
+        "TRAE_PAT_BEARER_PROFILES",
+        _profiles(
+            {"id": "staff", "bearer": "b-staff", "priority": 0, "internal": True},
+            {"id": "normal", "bearer": "b-normal", "priority": 1},
+        ),
+    )
+    profiles = pat.ensure_pat_config()
+    staff = next(p for p in profiles if p.id == "staff")
+    normal = next(p for p in profiles if p.id == "normal")
+    assert staff.internal is True
+    assert normal.internal is False
+
+    from buddy_proxy.trae.pat.chat import _chat_base
+    assert _chat_base("standard-model", staff) == "https://copilot-cn.bytedance.net"
+    assert _chat_base("standard-model", normal) == "https://trae-api-cn.mchost.guru"
+    # 不传 profile 时保持原行为（外网）
+    assert _chat_base("standard-model") == "https://trae-api-cn.mchost.guru"
+
+
+def test_internal_flag_must_be_bool(monkeypatch):
+    """internal 只接受布尔值，防配置写错时静默走错通道。"""
+    monkeypatch.setenv(
+        "TRAE_PAT_BEARER_PROFILES",
+        _profiles({"id": "x", "bearer": "b", "internal": "yes"}),
+    )
+    from buddy_proxy.trae.pat.config import _PatConfigError, _load_profiles
+    with pytest.raises(_PatConfigError, match="internal"):
+        _load_profiles()
+
+
+def test_internal_account_used_when_listed_first(monkeypatch):
+    """内网号在顺位靠前时，请求打内网 base 且成功。"""
+    monkeypatch.setenv(
+        "TRAE_PAT_BEARER_PROFILES",
+        _profiles(
+            {"id": "staff", "bearer": "b-staff", "priority": 0, "internal": True},
+        ),
+    )
+    _install_credentials(monkeypatch)
+    seen: list[str] = []
+
+    def post(url, _payload, credentials, _stream):
+        seen.append(url)
+        return _OK
+
+    monkeypatch.setattr(pat, "_post_chat", post)
+    assert pat.send_pat_native([], "standard-model", False) == _OK
+    assert seen and seen[0].startswith("https://copilot-cn.bytedance.net")
