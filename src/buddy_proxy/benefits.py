@@ -782,7 +782,7 @@ class BenefitsManager:
                 self._kick_refresh(ckey, p.checkin_status)
                 entry["loading"] = True
             else:
-                status = await self._cached(ckey, p.checkin_status)
+                status = await self._cached(ckey, p.checkin_status, fast_only=fast_only)
                 done_today = not claimable_now(status) and (
                     today in done.get(pid, set())
                     or bool(status and status.get("checked_in"))
@@ -817,7 +817,7 @@ class BenefitsManager:
             self._kick_refresh(qkey, p.quota)
             entry["loading"] = True
             return entry
-        quota = await self._cached(qkey, p.quota)
+        quota = await self._cached(qkey, p.quota, fast_only=fast_only)
         if quota is not None:
             entry["quota"] = {"supported": True, **quota}
             _feed_load_balance(pid, p, quota)
@@ -877,7 +877,7 @@ class BenefitsManager:
         ts, data = cached
         return _is_failure(data) and time.time() - ts >= FAILURE_TTL_S
 
-    async def _cached(self, key: str, fn: Callable, *args):
+    async def _cached(self, key: str, fn: Callable, *args, fast_only: bool = False):
         """TTL 缓存的 to_thread 调用；上游抛错时返回错误结构而不是 500。
 
         失败结果只短缓存（``FAILURE_TTL_S``）：额度/打卡这类查询失败往往是网络
@@ -897,12 +897,11 @@ class BenefitsManager:
         只有真·冷缓存（键不存在）才同步等——所以首开仍受最慢通道约束
         （通道间已并发，见 snapshot）。
 
-        **已翻转**（``_state_flipped``，next_ts 已过）与**失败结果过期**是两个
-        不走 SWR 的例外：前者是界面倒计时正数到这个瞬间，用户等的就是状态
-        翻新的这一拍——同步重查拿新值再回（先回旧值会让「即将刷新」的承诺
-        落空：明明数到零了，按钮却还是灰的）；后者的旧值只是一条错误消息，
-        「先回旧值」毫无价值，同步重查才兑现「短 TTL、30s 后自愈」的语义
-        （``test_failure_result_uses_short_ttl`` 钉着这条）。
+        普通快照中，**已翻转**（``_state_flipped``，next_ts/reset_ts 已过）与
+        **失败结果过期**不走 SWR：前者同步拿新状态兑现倒计时承诺，后者同步
+        重查兑现「短 TTL、30s 后自愈」（测试钉着这两条）。只有 ``fast_only``
+        首屏例外：已翻转的成功缓存先回旧值、同键后台刷新，不能让一次慢查询
+        拖住整页。失败/冷缓存由调用方标 loading 并预热，不走同步查询。
 
         ⚠️ 说清楚「自愈」的真实含义：这里是**固定 30s 后再撞一次**，没有
         退避。上游持续不可达时（2026-11-24 本机代理故障就是这样），用户停在
@@ -918,6 +917,11 @@ class BenefitsManager:
             ttl = FAILURE_TTL_S if _is_failure(cached[1]) else _ttl_for(key)
             flipped = _state_flipped(cached[1], now)
             if not flipped and now - cached[0] < ttl:
+                return cached[1]
+            if flipped and fast_only:
+                # 首屏不能为倒计时翻转等上游：先展示旧快照，同键后台刷新。
+                # 普通轮询/强刷仍走下面的同步路径，兑现到点后拿新状态的契约。
+                self._kick_refresh(key, fn, *args)
                 return cached[1]
             if flipped or _is_failure(cached[1]):
                 return await self._query(key, fn, *args)
