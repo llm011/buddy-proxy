@@ -14,6 +14,8 @@ import asyncio
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from buddy_proxy import benefits as bm
 from buddy_proxy.benefits import BenefitsManager
 
@@ -299,6 +301,93 @@ def test_non_fast_snapshot_still_retries_expired_failure_synchronously(monkeypat
     e1, e2 = asyncio.run(run())
     assert e1.get("loading") is None, "普通快照不该标 loading"
     assert e2["quota"]["level"] == "ok", "普通快照在失败缓存过期后应同步拿到新结果"
+
+
+@pytest.mark.parametrize("scope", ["checkin", "quota"])
+def test_fast_snapshot_returns_flipped_cache_without_waiting_and_dedupes(scope):
+    """到点翻转的成功缓存不能阻塞 fast 首屏；重复首屏只刷新同键一次。"""
+    async def run():
+        now = time.time()
+        old_checkin = {"checked_in": True, "claimable": False, "next_ts": now - 1}
+        new_checkin = {"checked_in": False, "claimable": True, "next_ts": now + 3600}
+        old_quota = {"items": [{"used": 58, "total": 58, "reset_ts": now - 1}]}
+        new_quota = {"items": [{"used": 0, "total": 58, "reset_ts": now + 3600}]}
+        gate = asyncio.Event()
+        calls = 0
+
+        class Rotating(_FakeProvider):
+            supports_checkin = True
+
+            async def _updated(self, query_scope):
+                nonlocal calls
+                if query_scope == scope:
+                    calls += 1
+                    await gate.wait()
+                return new_checkin if query_scope == "checkin" else new_quota
+
+            async def checkin_status(self):
+                return await self._updated("checkin")
+
+            async def quota(self):
+                return await self._updated("quota")
+
+        p = Rotating()
+        mgr = _manager({"fake": p})
+        mgr._providers = lambda: {"fake": p}
+        # 两个缓存仍在各自 TTL 内，只有被测 scope 的状态到点翻转。
+        mgr._cache["checkin:fake"] = (now, old_checkin if scope == "checkin" else new_checkin)
+        mgr._cache["quota:fake"] = (now, old_quota if scope == "quota" else new_quota)
+        try:
+            t0 = time.monotonic()
+            snap = await asyncio.wait_for(mgr.snapshot(fast_only=True), timeout=0.5)
+            assert time.monotonic() - t0 < 0.5, "fast 首屏不该等翻转状态的上游查询"
+            entry = snap["providers"][0]
+            assert not entry.get("loading"), "有旧快照就展示它，不退成空 loading 卡"
+            if scope == "checkin":
+                assert entry[scope]["checked_in"] is True
+            else:
+                assert entry[scope]["items"][0]["used"] == 58
+            await asyncio.sleep(0)
+            inflight = mgr._refreshing[f"{scope}:fake"]
+            # 并发首屏复用同一在飞任务；子请求也应等它，而不是重新查。
+            snapshots = await asyncio.wait_for(asyncio.gather(
+                *(mgr.snapshot(fast_only=True) for _ in range(4))), timeout=0.5)
+            assert len(snapshots) == 4
+            assert mgr._refreshing[f"{scope}:fake"] is inflight
+            detail = asyncio.create_task(mgr.provider_entry("fake"))
+            await asyncio.sleep(0.01)
+            assert not detail.done()
+            assert calls == 1
+            gate.set()
+            updated = await detail
+            if scope == "checkin":
+                assert updated[scope]["claimable"] is True
+            else:
+                assert updated[scope]["items"][0]["used"] == 0
+            assert calls == 1, "首屏和拆分子请求不应重复打上游"
+        finally:
+            gate.set()
+            await asyncio.gather(*list(mgr._refreshing.values()))
+
+    asyncio.run(run())
+
+
+def test_fast_quota_snapshot_respects_its_longer_ttl():
+    """fast 分支不能把额度 900s TTL 偷换成签到的 300s TTL。"""
+    async def run():
+        now = time.time()
+        p = _FakeProvider("antigravity")
+        mgr = _manager({"antigravity": p})
+        mgr._providers = lambda: {"antigravity": p}
+        old = {"items": [{"used": 1, "total": 10, "reset_ts": now + 3600}]}
+        age = (bm.SNAPSHOT_TTL_S + bm.QUOTA_TTL_S) / 2
+        mgr._cache["quota:antigravity"] = (now - age, old)
+        snap = await mgr.snapshot(fast_only=True)
+        assert snap["providers"][0]["quota"]["items"] == old["items"]
+        assert not mgr._refreshing, "额度 TTL 未过，不应触发后台刷新"
+        assert p.calls == 0
+
+    asyncio.run(run())
 
 
 class _FakeCheckinProvider(_FakeProvider):

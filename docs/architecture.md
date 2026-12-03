@@ -694,7 +694,11 @@ either state. Three invariants matter because getting them wrong is silent:
   `next_ts` as an earlier expiry, which is free: the cached entry already
   carries the moment it stops being true. Bounded by `FLIP_GRACE_S` (1 h) so an
   upstream that keeps returning a long-past timestamp cannot render the cache
-  permanently useless and hammer the upstream on every poll.
+  permanently useless and hammer the upstream on every poll. Ordinary snapshots
+  synchronously refresh at this boundary. The `fast=1` first-paint path instead
+  returns the old snapshot and kicks a deduplicated background refresh, including
+  quota `reset_ts` boundaries; provider detail requests reuse that in-flight query.
+  Check-in and quota retain their distinct TTLs.
 - **Force refresh is per-scope, not a blanket invalidation.** The check-in
   card's 强刷 button (`benefits_checkin.js refreshCheckin`) posts
   `/ui/api/benefits/refresh` with `checkin: true`, which drops the provider's
