@@ -57,8 +57,9 @@ globalThis.acctFetch = async (pid, fn) => fn();
 globalThis.api = async () => ({enabled: true, accounts: []});
 globalThis.syncQuotaFold = () => {};
 globalThis.toast = () => {};
-globalThis.openModal = () => {};
+// 不 stub openModal：真实页面没有它，弹窗必须走骨架节点 + overlay.show。
 globalThis.closeModal = () => {};
+globalThis.setModalFoot = () => {};
 globalThis.acctMoveButtons = () => '';
 globalThis.acctRenameButton = () => '';
 globalThis.acctDisableButton = () => '';
@@ -368,3 +369,31 @@ def test_token_budget_stop_reason_is_shown_per_window():
     assert data["tpmCascade"], "级联减半要说明「池内有号被封」"
     assert data["tpm5Slow"], "慢启动要说明「解封慢启动」"
     assert data["allBlocked"], "三个号都停用时汇总要显示 0/3"
+
+
+def test_import_modal_opens_without_openModal():
+    """2026-12-04 实报：点「导入账号」console 报 openModal is not defined。
+
+    全局从来没有 openModal（只有 app_run_test.js 的 closeModal/setModalFoot），
+    这个按钮从接入第一天起就是坏的。修复后 openRaccoonImport 直接写
+    modal-title/modal-body 骨架并给 overlay 加 show。
+    """
+    out = _run_js("""
+ globalThis.RACCOON_DESKTOP_OK = false;
+ const overlay = document.getElementById('overlay');
+ const classes = new Set();
+ overlay.classList = { add: c => classes.add(c), remove: c => classes.delete(c) };
+ openRaccoonImport();
+ console.log(JSON.stringify({
+   title: document.getElementById('modal-title').textContent,
+   shown: classes.has('show'),
+   hasPhone: document.getElementById('modal-body').innerHTML.includes('raccoon-phone'),
+   hasSession: document.getElementById('modal-body').innerHTML.includes('raccoon-session'),
+   noDesktop: !document.getElementById('modal-body').innerHTML.includes('raccoonImportDesktop'),
+ }));
+ """)
+    data = json.loads(out)
+    assert data["title"] == "导入小浣熊账号"
+    assert data["shown"], "overlay 必须加 show，否则弹窗不可见"
+    assert data["hasPhone"] and data["hasSession"], "手机号密码与粘 token 两条路都要有"
+    assert data["noDesktop"], "桌面端不可用时不显示方式三"

@@ -268,7 +268,10 @@ function openRaccoonImport() {
            只读客户端保存的会话，不写入、不动它的 refresh token。</div>
          <button class="ghost" onclick="raccoonImportDesktop()">从桌面端导入</button>
        </div>` : '';
-  openModal('导入小浣熊账号', `
+  // 全局只有 closeModal/setModalFoot（app_run_test.js），没有 openModal ——
+  // 直接写骨架节点 + overlay.show，与 benefits_runninghub.js 同款做法。
+  document.getElementById('modal-title').textContent = '导入小浣熊账号';
+  document.getElementById('modal-body').innerHTML = `
     <div style="padding:4px 0">
       <div style="margin-bottom:12px;padding:10px;border:1px solid var(--line);border-radius:6px">
         <div style="font-weight:600;margin-bottom:6px">方式一：手机号 + 密码（推荐）</div>
@@ -293,7 +296,9 @@ function openRaccoonImport() {
         <button class="ghost" style="margin-top:6px" onclick="raccoonImportSession()">导入</button>
       </div>
       ${desktopBtn}
-    </div>`);
+    </div>`;
+  setModalFoot('');  // 弹窗内容自带按钮，底部只留「关闭」
+  document.getElementById('overlay').classList.add('show');
 }
 
 function _raccoonImportDone(r) {
