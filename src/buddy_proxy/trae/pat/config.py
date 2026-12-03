@@ -15,6 +15,7 @@ import logging
 import os
 import pathlib
 import re
+import threading
 from typing import Any
 
 from fastapi import HTTPException
@@ -39,6 +40,18 @@ _CONNECT_RETRY_ERRNOS = frozenset({errno.ECONNREFUSED, errno.ENETUNREACH, errno.
 # 账号级认证/限流的短冷却；429 可由 Retry-After 覆盖。
 _ACCOUNT_COOLDOWN_S = 60
 _FAILOVER_SSE_CODES = frozenset({4008, 4009, 4031, 4220, 4221, 4222, 4223, 4224, 4227})
+# 账号+模型级的「该账号对这次请求不可用」码：换号有意义，但**不能**进
+# _FAILOVER_SSE_CODES 走 _mark_cooldown 的整账号冷却——会误伤该账号对其他模型的
+# 服务（免费号没 glm-5.4，glm-5.3 照常能用）。单独记 (账号, 模型) 级跳过，见
+# cooldown._mark_model_skip。与 trae 通道 sse.py 的 _ACCOUNT_ENTITLEMENT_SSE_CODES /
+# _ACCOUNT_CONTEXT_SSE_CODES 同一套语义（2026-12-03 实测：PAT 漏了这整块，glm-5.4
+# 每次都打在同一个没权益的号上直接 403，后面 10 个号一个没试）。
+#   1005 = 套餐权益不足（该账号套餐不含此模型）
+#   4026 = 上下文超限（真实上限按账号浮动，换号可能过）
+_ACCOUNT_MODEL_SSE_CODES = frozenset({1005, 4026})
+# 4026 只说明这次请求太长，客户端压缩上下文后很快重试短请求，跳过窗口要短。
+_ACCOUNT_MODEL_SKIP_TTL_S = 600.0
+_CONTEXT_OVERFLOW_SKIP_TTL_S = 60.0
 # 上游频控码（请求队列满 / 访问量过大）：按账号×模型计数、几十秒自愈，不是
 # 额度耗尽。首个语义事件前撞到即换号（见 pacing），全部账号都限频时报 429
 # 让 model_order 换备选通道，而不是当 502 透传成带内错误。
@@ -54,6 +67,7 @@ class PatProfile:
     cloud_ide_token: str = ""
     uid: str = ""
     expires_at: float = 0.0
+    alias: str = ""
 
     @property
     def cache_key(self) -> str:
@@ -101,7 +115,8 @@ def _load_profiles() -> tuple[PatProfile, ...]:
         profiles: list[PatProfile] = []
         ids: set[str] = set()
         secrets: set[str] = set()
-        allowed = {"bearer", "cloud_ide_token", "uid", "expires_at", "id", "priority"}
+        # alias 是管理页 ✎ 写的显示名（见 rename_profile），不参与凭据/排序。
+        allowed = {"bearer", "cloud_ide_token", "uid", "expires_at", "id", "priority", "alias"}
         for index, item in enumerate(parsed):
             if not isinstance(item, dict) or not set(item) <= allowed:
                 raise _PatConfigError("TRAE_PAT_BEARER_PROFILES 项字段无效")
@@ -129,6 +144,10 @@ def _load_profiles() -> tuple[PatProfile, ...]:
                 raise _PatConfigError("TRAE_PAT_BEARER_PROFILES 含非法 cloud_ide_token")
             if isinstance(priority, bool) or not isinstance(priority, int) or not 0 <= priority <= 1000:
                 raise _PatConfigError("TRAE_PAT_BEARER_PROFILES priority 必须是 0..1000 的整数")
+            alias = item.get("alias", "")
+            if not isinstance(alias, str) or len(alias) > 64 or any(
+                    ord(char) < 32 or ord(char) == 127 for char in alias):
+                raise _PatConfigError("TRAE_PAT_BEARER_PROFILES alias 无效")
             secret_key = f"b:{bearer}" if has_bearer else f"d:{direct_token}"
             if account_id in ids or secret_key in secrets:
                 raise _PatConfigError("TRAE_PAT_BEARER_PROFILES 含重复账号")
@@ -137,6 +156,7 @@ def _load_profiles() -> tuple[PatProfile, ...]:
             profiles.append(PatProfile(
                 account_id, bearer, priority, index,
                 cloud_ide_token=direct_token, uid=uid, expires_at=expires_at,
+                alias=alias,
             ))
         return tuple(sorted(profiles, key=lambda profile: (profile.priority, profile.index)))
 
@@ -213,6 +233,108 @@ def _update_env_file(env_path: pathlib.Path, serialized: str) -> None:
     env_path.write_text(new_content, encoding="utf-8")
 
 
+# 账号管理写操作互斥：排序/改名/删除与 import_from_ide 都是「读 env → 改 → 写回」，
+# 两个并发写会互相覆盖掉对方那一条。
+_profiles_write_lock = threading.Lock()
+
+
+def _read_profiles_items() -> list[dict[str, Any]]:
+    """当前 profiles 的原始条目（未排序、含秘密；仅进程内使用，不得进日志/响应）。"""
+    raw = os.environ.get(_BEARER_PROFILES, "").strip()
+    if not raw:
+        return []
+    try:
+        items = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise _PatConfigError(
+            f"TRAE_PAT_BEARER_PROFILES 不是合法 JSON（当前值长度 {len(raw)}；"
+            "若 .env 里配置正常，检查 shell/服务环境里是否残留同名变量把它挡住了）"
+        ) from exc
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise _PatConfigError("TRAE_PAT_BEARER_PROFILES 必须是非空 JSON 数组")
+    return items
+
+
+def _write_profiles_items(items: list[dict[str, Any]],
+                          env_path: pathlib.Path | None = None) -> None:
+    serialized = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+    os.environ[_BEARER_PROFILES] = serialized
+    _update_env_file(env_path if env_path is not None else pathlib.Path(".env"), serialized)
+
+
+def reorder_profiles(ids: list[str]) -> list[dict[str, Any]]:
+    """按给定 id 顺序重写 ``priority``（管理页 ▲▼/置顶）。
+
+    必须提交**完整** id 列表：漏一个或多个都拒绝，否则「完整顺序」的语义不成立，
+    漏掉的那个 priority 不变、可能插到中间去。新 priority 取 10/20/30…，给以后
+    新追加的账号留出空档（追加时取 max+10）。返回重排后的账号状态。
+    """
+    profiles = ensure_pat_config()
+    current = [profile.id for profile in profiles]
+    if sorted(ids) != sorted(current):
+        raise _PatConfigError("ids 必须是当前全部账号 id 的完整顺序列表")
+    by_id = {item.get("id", f"profile-{i}"): item
+             for i, item in enumerate(_read_profiles_items())}
+    items = []
+    for position, account_id in enumerate(ids):
+        item = dict(by_id[account_id])
+        item["priority"] = (position + 1) * 10
+        items.append(item)
+    with _profiles_write_lock:
+        _write_profiles_items(items)
+    log.info("PAT 账号顺位已调整（共 %d 个）", len(items))
+    return accounts_status_snapshot()
+
+
+def rename_profile(account_id: str, alias: str) -> list[dict[str, Any]]:
+    """改账号别名（仅管理页显示名，凭据与顺位不动）；空串 = 恢复默认显示名。"""
+    account_id = str(account_id or "").strip()
+    alias = str(alias or "").strip()
+    if len(alias) > 64:
+        raise _PatConfigError("别名过长（≤64 字符）")
+    items = _read_profiles_items()
+    target = None
+    for item in items:
+        if str(item.get("id") or "").strip() == account_id:
+            target = item
+            break
+    if target is None:
+        raise _PatConfigError(f"账号不存在: {account_id}")
+    if alias:
+        target["alias"] = alias
+    else:
+        target.pop("alias", None)
+    with _profiles_write_lock:
+        _write_profiles_items(items)
+    return accounts_status_snapshot()
+
+
+def delete_profile(account_id: str) -> list[dict[str, Any]]:
+    """删除一个账号（从 profiles 摘掉；状态文件里的 token 缓存/冷却一并清）。"""
+    account_id = str(account_id or "").strip()
+    profiles = ensure_pat_config()
+    target = next((profile for profile in profiles if profile.id == account_id), None)
+    if target is None:
+        return None
+    items = [item for item in _read_profiles_items()
+             if str(item.get("id") or "").strip() != account_id]
+    if not items:
+        raise _PatConfigError("至少保留一个账号")
+    with _profiles_write_lock:
+        _write_profiles_items(items)
+    # cache_key 由 bearer 派生，删号后无法再从配置反查——先按旧 profiles 算好再清。
+    from .store import clear_account_state
+    clear_account_state(target.cache_key)
+    log.info("PAT 账号已删除（剩余 %d 个）", len(items))
+    return accounts_status_snapshot()
+
+
+def accounts_status_snapshot() -> list[dict[str, Any]]:
+    """账号状态列表（不含秘密），供管理接口在写操作后直接返回。"""
+    from .keeper import accounts_status
+    return accounts_status(start_keeper=False)["accounts"]
+
+
 def import_from_ide(
     edition: str | None = None,
     env_path: pathlib.Path | None = None,
@@ -264,19 +386,30 @@ def import_from_ide(
         new_entry["expires_at"] = expires_at
 
     updated = False
-    for i, item in enumerate(items):
-        if isinstance(item, dict) and str(item.get("id") or "").strip() == profile_id:
-            items[i] = new_entry
-            updated = True
-            break
-    if not updated:
-        if len(items) >= _MAX_PROFILES:
-            raise _PatConfigError(f"TRAE_PAT_BEARER_PROFILES 最多允许 {_MAX_PROFILES} 个账号")
-        items.append(new_entry)
-
-    serialized = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
-    os.environ[_BEARER_PROFILES] = serialized
-    _update_env_file(env_path if env_path is not None else pathlib.Path(".env"), serialized)
+    with _profiles_write_lock:
+        items = _read_profiles_items()
+        for i, item in enumerate(items):
+            if isinstance(item, dict) and str(item.get("id") or "").strip() == profile_id:
+                # 同号重导保留原 priority/alias：重新登录不改变 failover 顺位和显示名。
+                new_entry.setdefault("priority", item.get("priority"))
+                if item.get("alias"):
+                    new_entry["alias"] = item["alias"]
+                items[i] = new_entry
+                updated = True
+                break
+        if not updated:
+            if len(items) >= _MAX_PROFILES:
+                raise _PatConfigError(f"TRAE_PAT_BEARER_PROFILES 最多允许 {_MAX_PROFILES} 个账号")
+            # 追加到末尾：取现有最大 priority + 10（没排过序时下标即 priority，
+            # 可能 >1000 上限，夹一下），新号不会插到别人前面。
+            priorities = [int(it.get("priority", i) or 0)
+                          for i, it in enumerate(items) if isinstance(it, dict)]
+            new_entry["priority"] = min((max(priorities) + 10) if priorities else 0, 1000)
+            items.append(new_entry)
+        serialized = json.dumps(items, ensure_ascii=False, separators=(",", ":"))
+        os.environ[_BEARER_PROFILES] = serialized
+        _update_env_file(
+            env_path if env_path is not None else pathlib.Path(".env"), serialized)
     return {
         "id": profile_id,
         "edition": picked_ed,

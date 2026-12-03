@@ -101,6 +101,17 @@ def _account_state(account_id: str) -> dict[str, Any]:
     return dict(state) if isinstance(state, dict) else {}
 
 
+def clear_account_state(account_id: str) -> None:
+    """删除账号时清掉它的状态（token 缓存、冷却、model_skips、配额快照）。"""
+    with _cache_lock:
+        document = _read_cache_unlocked()
+        profiles = document.get("profiles")
+        if not isinstance(profiles, dict) or account_id not in profiles:
+            return
+        profiles.pop(account_id, None)
+        _atomic_write_json(_token_file(), document)
+
+
 def _ensure_fingerprint(account_id: str) -> tuple[str, str]:
     state = _account_state(account_id)
     machine_id = state.get("machine_id")

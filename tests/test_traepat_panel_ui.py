@@ -12,9 +12,15 @@ def test_account_status_is_backfilled_into_matching_quota_card():
     assert 'data-pat-idx="${idx}"' in js
     assert 'const idx = Number(a.display_index) || (i + 1)' in js
     assert 'card.querySelector(\'.pat-pkg-name\')' in js
-    assert 'name.textContent = `PAT #${idx}（${a.id}）`' in js
+    # alias 回填（改名后显示别名而非裸 id）
+    assert 'displayName' in js
+    assert 'a.alias' in js
     assert "tokenText(a.token)" in js
     assert "bits.push(`剩 ${a.hours_left}h`)" in js
+    # 账号操作按钮（✎/▲▼/✕）
+    assert "acctRenameButton('traepat'" in js
+    assert "acctMoveButtons('traepat'" in js
+    assert "acctDeleteButton('traepat'" in js
     assert "P${a.priority}" not in js, "priority 对用户无意义，不应显示 P10 之类内部值"
     assert 'id="traepat-accounts"' not in js, "不应再在卡片尾部集中重复账号状态"
 

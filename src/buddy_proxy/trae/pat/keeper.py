@@ -186,8 +186,20 @@ def accounts_status(*, start_keeper: bool = True) -> dict[str, Any]:
             if minutes_left > 0:
                 cooling.append({"kind": kind, "minutes_left": round(minutes_left)})
         hours_left = (expires_at - now) / 3600 if current else None
+        # 1005/4026 跳过条目（账号×模型级，与 cooldowns 并列）
+        model_skips = []
+        skips = state.get("model_skips") if isinstance(state.get("model_skips"), dict) else {}
+        for mdl, until in skips.items():
+            try:
+                minutes_left = (float(until) - now) / 60
+            except (TypeError, ValueError):
+                continue
+            if minutes_left > 0:
+                model_skips.append({"model": mdl, "minutes_left": round(minutes_left)})
         accounts.append({
             "id": profile.id,
+            "alias": profile.alias,
+            "model_skips": model_skips,
             # 额度 label 由 quota.py 用原配置下标生成 PAT #N；账号状态虽按
             # priority 排序返回，也必须带同一稳定序号，前端才能回填到正确卡片。
             "display_index": profile.index + 1,
