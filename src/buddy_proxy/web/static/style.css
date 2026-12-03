@@ -862,6 +862,12 @@
   .pat-ops { margin-left: 6px; display: inline-flex; align-items: center; gap: 2px;
              flex-shrink: 0; }
   .pat-ops button { font-size: 10px; padding: 1px 5px; border-radius: 4px; }
+  /* PAT 下拉菜单：复用 .opick 的浮层样式（挂 body、fixed 定位，不受 .pat-pkg
+     的 overflow:hidden 裁切），只补「删除」的红色语义。菜单项是纯文字行，
+     不是按钮（用户 2026-12-03：「下拉不要再放按钮了，就是普通的菜单」）。 */
+  .pat-menu { min-width: 132px; }
+  .pat-menu .opick-item.danger { color: var(--err); }
+  .pat-menu .opick-item.danger:hover { background: rgba(248, 113, 113, .12); }
   .pat-pkg-head .pat-pkg-status { flex: 1; min-width: 0; overflow: hidden;
                                   text-overflow: ellipsis; }
   .pat-pkg-name { font-weight: 600; font-size: 12px; min-width: 0; overflow: hidden;
