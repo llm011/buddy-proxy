@@ -1728,20 +1728,26 @@ def test_stream_read_timeout_exceeds_semantic_timeout(monkeypatch):
             yield b'event: done\ndata: {}\n\n'
 
     class FakeClient:
-        def __init__(self, *, timeout):
+        def __init__(self, *, timeout, **kwargs):
             captured["timeout"] = timeout
+            captured["client_kwargs"] = kwargs
         def __enter__(self): return self
         def __exit__(self, *_args): return False
         def stream(self, *_args, **_kwargs): return FakeResponse()
 
     monkeypatch.setattr(pat.chat.httpx, "Client", FakeClient)
     monkeypatch.setattr(pat.chat, "TRAE_SEMANTIC_TIMEOUT", 90)
+    monkeypatch.delenv(pat.chat.net.PROXY_URL_ENV, raising=False)
+    monkeypatch.delenv(pat.chat.net.PROXY_ENV, raising=False)
     creds = pat.PatCredentials("token", "uid", "machine", "device")
     events = list(pat.chat._stream_profile_events(
         "https://offline.invalid/chat", b"{}", creds, __import__("threading").Event()))
     assert ("output", {"response": "late but valid"}) in events
     assert captured["timeout"].read == 95.0
     assert captured["timeout"].read > pat.chat.TRAE_SEMANTIC_TIMEOUT
+    # 没配代理时必须显式直连：httpx 默认 trust_env=True 会读环境里的 HTTPS_PROXY，
+    # 那正是 net.py 要避开的坑（见 test_trae_pat_net_proxy）。
+    assert captured["client_kwargs"] == {"proxy": None, "trust_env": False}
 
 
 # ───────────────────── 非流式总时长插断（防上游滴字拖死） ─────────────────────

@@ -276,7 +276,15 @@ def _stream_profile_events(
         pool=min(20.0, float(_CHAT_TIMEOUT_S)),
     )
     headers = _pat_headers(credentials, "text/event-stream")
-    with httpx.Client(timeout=timeout) as client:
+    # 代理设置要和 urllib 那条路（net.open_direct）一致：配了 TRAE_PAT_PROXY 就
+    # 经它，否则关掉 trust_env 直连。httpx 默认 trust_env=True 会读环境里的
+    # HTTPS_PROXY——那正是 net.py 要避开的坑，这里不显式关掉就会两条路行为不一。
+    pat_proxy = net.proxy_url()
+    with httpx.Client(
+        timeout=timeout,
+        proxy=pat_proxy or None,
+        trust_env=not pat_proxy and net._env_wants_proxy(),
+    ) as client:
         with client.stream("POST", url, headers=headers, content=payload) as response:
             response.raise_for_status()
             decoder = _SSEDecoder()
