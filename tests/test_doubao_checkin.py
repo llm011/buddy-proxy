@@ -17,6 +17,7 @@ class FakeSocket:
     def __init__(self):
         self.commands: list[tuple[str, dict]] = []
         self.closed = False
+        self.href = doubao_checkin._PAGE_URL
 
     def cmd(self, method, params, timeout=20.0):
         self.commands.append((method, params))
@@ -24,14 +25,17 @@ class FakeSocket:
         if "fetch(" in expression:
             return {"result": {"result": {"value": {"http": 500, "body": ""}}}}
         if expression == "location.href":
-            return {"result": {"result": {"value": doubao_checkin._PAGE_URL}}}
+            return {"result": {"result": {"value": self.href}}}
         if expression == "document.readyState":
             return {"result": {"result": {"value": "complete"}}}
         if "performance.getEntriesByType" in expression:
             # 模拟页面 JS 已执行 delete('msToken') / delete('a_bogus') 后的结果。
             assert "url.searchParams.delete('msToken')" in expression
             assert "url.searchParams.delete('a_bogus')" in expression
-            return {"result": {"result": {"value": "?aid=497858"}}}
+            return {"result": {"result": {"value":
+                "?aid=1044603&device_id=test-device&web_id=test-web&web_tab_id=test-tab"}}}
+        if "getBoundingClientRect" in expression:
+            return {"result": {"result": {"value": {"x": 320, "y": 180}}}}
         return {"result": {"result": {"value": None}}}
 
     def close(self):
@@ -54,6 +58,8 @@ class FakeClient:
         self.closed_targets: list[str] = []
         self.commands: list[str] = []
         self.requests: list[tuple[str, dict]] = []
+        self.clicks = 0
+        self.page_options: list[dict] = []
         self.target = {
             "id": "user-signin", "type": "webview", "url": doubao_checkin._PAGE_URL,
             "webSocketDebuggerUrl": "ws://127.0.0.1:9223/devtools/page/user-signin",
@@ -97,6 +103,8 @@ class FakeClient:
 def _fake_page_websocket(monkeypatch):
     def _connect(_host, _port, _path):
         socket = FakeSocket()
+        if "main-app" in _path:
+            socket.href = "chrome://doubaowork-chat/chat"
         _fake_page_websocket.sockets.append(socket)
         return socket
     _fake_page_websocket.sockets = []
@@ -140,12 +148,16 @@ class FakePage:
 
     def __init__(self, client, **kwargs):
         self.client = client
+        client.page_options.append(kwargs)
 
     def __enter__(self):
         return self
 
     def __exit__(self, *args):
         return None
+
+    def click_checkin(self):
+        self.client.clicks += 1
 
     def request(self, path, body, timeout, **kwargs):
         self.client.requests.append((path, body))
@@ -267,13 +279,11 @@ def test_cdp_login_probe_uses_real_chat_route(monkeypatch):
     assert all("/api/chat/completion/chat" not in expr for expr in seen)
 
 
-def test_claim_uses_daily_checkin_and_rechecks(fake_page, monkeypatch):
+def test_claim_uses_main_app_click_and_rechecks(fake_page, monkeypatch):
     client = FakeClient(_responses(checked=False, task_status=1))
-    client.responses["POST /alice/ug/campaign/landing/checkin"] = (
-        200, {"code": 0, "data": {"checked_in": True, "reward_status": 3,
-                                  "continuous_days": 7, "idempotent": False}})
     calls = 0
     original = FakePage.request
+
     def _request(page, path, body, timeout, **kwargs):
         nonlocal calls
         if path == doubao_checkin._DETAIL_PATH:
@@ -281,50 +291,60 @@ def test_claim_uses_daily_checkin_and_rechecks(fake_page, monkeypatch):
             if calls == 2:
                 page.client.responses[f"POST {path}"] = (200, _payload(checked=True))
         return original(page, path, body, timeout, **kwargs)
+
     monkeypatch.setattr(FakePage, "request", _request)
     result = doubao_checkin.claim_checkin(client, doubao_checkin._DETAIL_PATH)
     assert result["checked_in"] is True and result["claimable"] is False
-    assert client.requests[-2] == (
-        "/alice/ug/campaign/landing/checkin", {"scene": "pc_incentive_task_mvp_v3"})
-    assert all("campaign_item_code" not in body and "task_id" not in body
-               for _, body in client.requests)
+    assert client.clicks == 1
+    assert client.page_options == [{"main_app": True}]
+    assert [path for path, _ in client.requests] == [
+        doubao_checkin._DETAIL_PATH, doubao_checkin._DETAIL_PATH]
 
 
-def test_claim_warns_when_accepted_but_recheck_is_unconfirmed(fake_page, monkeypatch, caplog):
+def test_claim_warns_when_click_recheck_is_unconfirmed(fake_page, monkeypatch, caplog):
     client = FakeClient(_responses(checked=False, task_status=1))
-    client.responses["POST /alice/ug/campaign/landing/checkin"] = (
-        200, {"code": 0, "data": {"checked_in": True}})
     original = FakePage.request
+
     def _request(page, path, body, timeout, **kwargs):
-        if path == doubao_checkin._DETAIL_PATH and any(
-                request_path == doubao_checkin._CLAIM_PATH
-                for request_path, _ in page.client.requests):
+        if path == doubao_checkin._DETAIL_PATH and page.client.clicks:
+            page.client.requests.append((path, body))
             return 0, None, ""
         return original(page, path, body, timeout, **kwargs)
+
     monkeypatch.setattr(FakePage, "request", _request)
+    now = [0.0]
+    monkeypatch.setattr(doubao_checkin.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(doubao_checkin.time, "sleep",
+                        lambda seconds: now.__setitem__(0, now[0] + seconds))
     # 全量跑时别的测试会调 setup_logging（把 buddy_proxy 的 propagate 关掉），
     # 记录走到 buddy_proxy 那层就停了，caplog 的 handler 挂在 root 上收不到——
     # 单跑不复现。库里多处这么修，见 tests/test_qoder_umid.py。
     monkeypatch.setattr(logging.getLogger("buddy_proxy"), "propagate", True)
     with caplog.at_level(logging.WARNING):
-        assert doubao_checkin.claim_checkin(client, doubao_checkin._DETAIL_PATH) is None
-    assert "accepted but recheck unconfirmed" in caplog.text
+        assert doubao_checkin.claim_checkin(
+            client, doubao_checkin._DETAIL_PATH, timeout=0.1) is None
+    assert "click sent but recheck unconfirmed" in caplog.text
+    assert client.clicks == 1
+    assert [path for path, _ in client.requests] == [doubao_checkin._DETAIL_PATH] * 3
 
 
-def test_claim_already_done_does_not_post(fake_page):
+def test_claim_already_done_does_not_click_or_post(fake_page):
     client = FakeClient(_responses(checked=True))
     result = doubao_checkin.claim_checkin(client, doubao_checkin._DETAIL_PATH)
     assert result["checked_in"] is True
+    assert client.clicks == 0
+    assert client.page_options == [{"main_app": True}]
     assert [path for path, _ in client.requests] == [doubao_checkin._DETAIL_PATH]
 
 
-def test_claim_refuses_unverified_path_or_unconfirmed_result(fake_page):
+def test_claim_refuses_unverified_path_or_unclaimable_status(fake_page):
     client = FakeClient()
     assert doubao_checkin.claim_checkin(client, "/api/nope") is None
     assert client.requests == []
-    client = FakeClient(_responses(checked=False, task_status=1))
-    client.responses["POST /alice/ug/campaign/landing/checkin"] = (200, {"code": 0, "data": {}})
+    assert client.page_options == []
+    client = FakeClient(_responses(checked=False, task_status=3))
     assert doubao_checkin.claim_checkin(client, doubao_checkin._DETAIL_PATH) is None
+    assert client.clicks == 0
 
 
 def test_detail_projection_handles_large_example_cases():
@@ -348,7 +368,8 @@ def test_detail_projection_handles_large_example_cases():
 def test_reuses_user_webview_without_touching_chat_target():
     client = FakeClient(_responses())
     with doubao_checkin.CheckinPage(client) as page:
-        assert page.query == "?aid=497858"  # 借页面业务参数，但剥掉旧签名
+        assert "device_id=test-device" in page.query
+        assert "msToken" not in page.query and "a_bogus" not in page.query
         assert page.evaluate("location.href") == doubao_checkin._PAGE_URL
     assert client.commands == []
     assert client.created_targets == 0 and client.closed_targets == []
@@ -584,12 +605,7 @@ def test_page_query_has_single_pc_version_placeholder():
 
 
 def test_prefers_same_origin_subframe_over_landing_page():
-    """主 App 聊天界面里的 doubao.com 子 frame 要优先于活动落地页。
-
-    实测（2026-11-08）：落地页上的「立即签到」按钮自己就是坏的（真人点也回
-    710010702），在它里面跑求值必然失败；真正能签到的是主 App 内嵌的同源子
-    frame。两个 target 同时存在时必须选后者。
-    """
+    """状态查询优先复用主 App 的同源子 frame，不另开活动落地页。"""
     client = FakeClient()
     sub = {
         "id": "same-origin", "type": "iframe",
@@ -605,112 +621,100 @@ def test_prefers_same_origin_subframe_over_landing_page():
     assert client.closed_targets == []
 
 
-def test_claim_sends_report_before_checkin(monkeypatch):
-    """领取前先发 report 埋点，顺序必须早于 checkin。
-
-    主 App 的签到按钮每次都先 POST /alice/ug/campaign/landing/report
-    （event_type=user_operate, biz_event_name=check_in）再发 checkin；
-    落地页的按钮缺了这一步就恒回 710010702。这里锁住顺序。
-    """
-    sent: list[tuple[str, dict]] = []
-    detail_calls: list[int] = []
-
-    class Page:
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def request(self, path, body, timeout, *, daily_task_only=False):
-            sent.append((path, body))
-            if path == doubao_checkin._DETAIL_PATH:
-                # 第二次查 detail 是领取后的复查，要返回「今天已签」
-                detail_calls.append(1)
-                checked = len(detail_calls) > 1
-                return 200, {"code": 0, "data": {"campaign_code": doubao_checkin._CAMPAIGN_GROUP,
-                        "tasks": [{"task_kind": "daily_signin",
-                                   "campaign_code": "daily_signin",
-                                   "campaign_group_code": doubao_checkin._CAMPAIGN_GROUP,
-                                   "task_status": 2 if checked else 1,
-                                   "daily_checkin": {"checked_in_today": checked,
-                                                     "last_checkin_date": "2026-11-05",
-                                                     "total_days": 5,
-                                                     "reward": {"reward_amount": 200,
-                                                                "reward_type": "quota_grant"}}}]}}, ""
-            if path == doubao_checkin._REPORT_PATH:
-                return 200, {"code": 0, "data": None}, ""
-            if path == doubao_checkin._CLAIM_PATH:
-                return 200, {"code": 0, "data": {"checked_in": True,
-                                                 "checkin_date": "2026-11-08",
-                                                 "reward_amount": 200}}, ""
-            return 200, {"code": 0}, ""
-
-    monkeypatch.setattr(doubao_checkin, "CheckinPage", lambda *a, **k: Page())
-    result = doubao_checkin.claim_checkin(object(), doubao_checkin._DETAIL_PATH, timeout=10)
-    assert result is not None and result["checked_in"] is True
-
-    paths = [p for p, _ in sent]
-    assert doubao_checkin._REPORT_PATH in paths, "必须发 report 埋点"
-    assert paths.index(doubao_checkin._REPORT_PATH) < paths.index(doubao_checkin._CLAIM_PATH), \
-        "report 必须早于 checkin"
-    report_body = dict(sent) [doubao_checkin._REPORT_PATH]
-    assert report_body == {"event_type": "user_operate", "biz_event_name": "check_in"}
+def test_claim_selects_main_app_instead_of_same_origin_iframe(monkeypatch):
+    client = FakeClient()
+    iframe = {
+        "id": "same-origin", "type": "iframe",
+        "url": "https://www.doubao.com/drive-iframe/drive/home/",
+        "webSocketDebuggerUrl": "ws://127.0.0.1:9223/devtools/page/same-origin",
+    }
+    main = {
+        "id": "main-app", "type": "webview",
+        "url": "doubaowork://doubaowork-chat/chat",
+        "webSocketDebuggerUrl": "ws://127.0.0.1:9223/devtools/page/main-app",
+    }
+    monkeypatch.setattr(client, "_fetch_targets", lambda: [iframe, main])
+    with doubao_checkin.CheckinPage(client, main_app=True) as page:
+        assert page._target_id == "main-app"
+        assert page.evaluate("location.href") == "chrome://doubaowork-chat/chat"
+    assert client.created_targets == 0 and client.closed_targets == []
+    assert client.commands == []
 
 
-def test_report_failure_does_not_block_claim(monkeypatch):
-    """埋点失败不该让领取失败——它只是模拟用户操作痕迹。"""
-    detail_calls = []
-
-    class Page:
-        def __enter__(self): return self
-        def __exit__(self, *a): return False
-        def request(self, path, body, timeout, *, daily_task_only=False):
-            if path == doubao_checkin._DETAIL_PATH:
-                # 第二次查 detail 是领取后的复查，要返回「今天已签」
-                detail_calls.append(1)
-                checked = len(detail_calls) > 1
-                return 200, {"code": 0, "data": {"campaign_code": doubao_checkin._CAMPAIGN_GROUP,
-                        "tasks": [{"task_kind": "daily_signin",
-                                   "campaign_code": "daily_signin",
-                                   "campaign_group_code": doubao_checkin._CAMPAIGN_GROUP,
-                                   "task_status": 2 if checked else 1,
-                                   "daily_checkin": {"checked_in_today": checked,
-                                                     "last_checkin_date": "2026-11-05",
-                                                     "total_days": 5,
-                                                     "reward": {"reward_amount": 200,
-                                                                "reward_type": "quota_grant"}}}]}}, ""
-            if path == doubao_checkin._REPORT_PATH:
-                raise RuntimeError("report 挂了")
-            if path == doubao_checkin._CLAIM_PATH:
-                return 200, {"code": 0, "data": {"checked_in": True,
-                                                 "checkin_date": "2026-11-08",
-                                                 "reward_amount": 200}}, ""
-            return 200, {"code": 0}, ""
-
-    monkeypatch.setattr(doubao_checkin, "CheckinPage", lambda *a, **k: Page())
-    result = doubao_checkin.claim_checkin(object(), doubao_checkin._DETAIL_PATH, timeout=10)
-    assert result is not None and result["checked_in"] is True
+def test_claim_never_falls_back_to_iframe_or_new_landing_page():
+    client = FakeClient()
+    client.target = {
+        "id": "same-origin", "type": "iframe",
+        "url": "https://www.doubao.com/drive-iframe/drive/home/",
+        "webSocketDebuggerUrl": "ws://127.0.0.1:9223/devtools/page/same-origin",
+    }
+    with pytest.raises(RuntimeError, match="main App chat page"):
+        with doubao_checkin.CheckinPage(client, main_app=True):
+            pass
+    assert client.created_targets == 0 and client.closed_targets == []
+    assert client.commands == []
+    assert _fake_page_websocket.sockets == []
 
 
+def test_click_checkin_dispatches_real_mouse_events():
+    page = doubao_checkin.CheckinPage(FakeClient())
+    page._ws = FakeSocket()
+    page.click_checkin()
+    commands = page._ws.commands
+    expression = commands[0][1]["expression"]
+    assert "button,[role=\"button\"]" in expression
+    assert "立即签到" in expression and "scrollIntoView" in expression
+    assert "getComputedStyle" in expression and "aria-disabled" in expression
+    assert "fetch(" not in expression and ".click()" not in expression
+    assert commands[1:] == [
+        ("Page.bringToFront", {}),
+        ("Input.dispatchMouseEvent", {
+            "type": "mouseMoved", "x": 320, "y": 180, "button": "none"}),
+        ("Input.dispatchMouseEvent", {
+            "type": "mousePressed", "x": 320, "y": 180,
+            "button": "left", "clickCount": 1}),
+        ("Input.dispatchMouseEvent", {
+            "type": "mouseReleased", "x": 320, "y": 180,
+            "button": "left", "clickCount": 1}),
+    ]
+
+
+@pytest.mark.parametrize("position", [None, {}, {"x": -1, "y": 20}, {"x": 20, "y": "bad"}])
+def test_click_checkin_rejects_missing_or_invalid_button(position):
+    page = doubao_checkin.CheckinPage(FakeClient())
+    page._ws = FakeSocket()
+    page.evaluate = lambda _expr: position
+    with pytest.raises(RuntimeError):
+        page.click_checkin()
+    assert page._ws.commands == []
+
+
+def test_open_without_official_query_uses_live_client_version(monkeypatch):
+    original = FakeSocket.cmd
+
+    def _cmd(socket, method, params, timeout=20.0):
+        expression = params.get("expression", "")
+        if "performance.getEntriesByType" in expression:
+            return {"result": {"result": {"value": ""}}}
+        if "SamanthaDoubaoWork" in expression:
+            return {"result": {"result": {"value": "2.38.17"}}}
+        return original(socket, method, params, timeout)
+
+    monkeypatch.setattr(FakeSocket, "cmd", _cmd)
+    with doubao_checkin.CheckinPage(FakeClient()) as page:
+        assert "pc_version=2.38.17" in page.query
+        assert "device_id=" not in page.query
+
+
+# 渠道参数：查询使用豆包工作 aid，且不能把代理自己的请求当成完整 App 上下文
 # ---------------------------------------------------------------------------
-# 渠道参数：aid 必须与 App 一致，且不能被自己的请求污染
-# ---------------------------------------------------------------------------
 #
-# 真实事故（2026-11 连续三周）：签到领取恒回 ``710010702 系统错误``，而查询
-# 一切正常 —— 表现是"界面说可以领、点了没反应"。用户为此找了三轮。
-#
-# 根因有两层，互相叠加：
-#
-# 1. ``_PAGE_QUERY`` 用的是 ``aid=497858`` + ``web`` / ``work_desktop``，
-#    而豆包工作 App 真实值是 ``aid=1044603`` + ``desktop``。查询接口对 aid
-#    宽容（照常返回），领取接口严格校验（直接系统错误）。
-# 2. ``_DETAIL_QUERY_JS`` 取 performance 里"最后一条" /alice/ 请求 —— 而我们
-#    自己发的也进 performance，于是第一轮跑完就把错误参数**自我固化**，
-#    后面永远自动纠正不回来。
+# 修正 aid 并不能修复领取：同源 iframe 的精简请求即使 aid=1044603 也失败。
+# 查询仍需使用正确渠道，并且只借鉴带 device_id / web_id / web_tab_id 的
+# App 请求参数，避免把自己的精简参数和旧版本号反复固化。
 
 def test_fallback_query_uses_doubao_work_app_id():
-    """兜底参数集必须是豆包工作的渠道标识。
-
-    ``aid=497858`` 是另一个产品线的 id。用它查得通、领不了，而且错误码是笼统的
-    「系统错误」，极难定位。
-    """
+    """查询兜底参数必须使用豆包工作的渠道标识，而非旧活动页渠道。"""
     from buddy_proxy.doubao import checkin
 
     q = checkin._PAGE_QUERY
@@ -730,5 +734,7 @@ def test_detail_query_js_filters_out_own_requests():
     from buddy_proxy.doubao import checkin
 
     js = checkin._DETAIL_QUERY_JS
-    assert "1044603" in js, "判据里必须校验 aid，否则排除不了自己的请求"
+    assert "1044603" in js, "判据里必须校验 aid"
     assert "desktop" in js, "还要校验 doubao_device_platform"
+    for field in ("device_id", "web_id", "web_tab_id"):
+        assert f"p.get('{field}')" in js, "代理精简参数缺少设备字段，不能冒充 App 请求"
