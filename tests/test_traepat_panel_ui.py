@@ -41,12 +41,37 @@ def test_low_frequency_header_actions_moved_into_menu():
     header = js[head_start:head_end]
 
     # 标题行只留「…」入口
-    assert "traepatMoreMenu()" in header
+    assert "traepatMoreMenu(this)" in header
     assert "refreshTraepatTokens(this)" not in header, "补签 Token 应已收进菜单"
     assert "importTraepatFromIde(this)" not in header, "从 IDE 导入 应已收进菜单"
     # 菜单里两个操作都还在
     assert "refreshTraepatTokens()" in js
     assert "importTraepatFromIde()" in js
+
+
+def test_menus_are_dropdowns_not_modals():
+    """「…」必须是下拉浮层，不是居中弹窗。
+
+    2026-12-03 用户实报「点击变成弹窗？太奇怪了，下拉菜单就行了呀」。同时
+    下拉不能是 details（.pat-pkg overflow:hidden 会裁掉浮层），也不能放按钮
+    （菜单项就是普通文字行）。
+    """
+    js = (_STATIC / "benefits_panels.js").read_text("utf-8")
+    css = (_STATIC / "style.css").read_text("utf-8")
+
+    # 两个菜单都走 patMenuOpen（挂 body 的 fixed 浮层）
+    assert "function patMenuOpen(" in js
+    assert "document.body.appendChild(el)" in js
+    # 不再用 modal 骨架
+    for fn in ("traepatMoreMenu", "traepatAcctMenu"):
+        start = js.index(f"function {fn}(")
+        body = js[start:start + 900]
+        assert "setModalFoot" not in body, f"{fn} 不该再弹 modal"
+        assert "overlay" not in body, f"{fn} 不该再弹 modal"
+        assert "patMenuOpen(" in body
+    # 菜单项是 div.opick-item 纯文字行，不是 button
+    assert 'class="opick-item' in js
+    assert ".pat-menu" in css
 
 
 def test_model_load_is_after_quota_and_uses_two_column_grid():

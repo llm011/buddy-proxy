@@ -52,7 +52,7 @@ function renderTraepatPanel() {
         <!-- 低频操作（从 IDE 导入 / 补签 Token）收进「…」：标题行按钮从 4 个降到 3 个，
              用户 2026-12-03 实报「开关太多」。用 modal，与账号卡「…」同一交互。 -->
         <button class="ghost" title="更多操作（从 IDE 导入 / 补签 Token）"
-                onclick="traepatMoreMenu()">…</button></span>
+                onclick="traepatMoreMenu(this)">…</button></span>
       </div>
       ${fold.bodyStart}<div class="pat-quota-grid">${quotaHtml}</div>
       <div id="traepat-account-error"></div>
@@ -78,6 +78,8 @@ async function loadTraepatAccounts() {
     // 同一通道在飞时复用（acctFetch）：30s 轮询 + 整页重绘叠加不再并排多发
     const r = await acctFetch('traepat', () => api('/ui/api/traepat/accounts'));
     if (!r.enabled) { panel.innerHTML = ''; return; }
+    // 账号「…」菜单要读 alias/internal 决定菜单文案，存一份全局快照。
+    window.__TRAEPAT_ACCTS = r.accounts || [];
     // 额度网关不可达时分组可能为空，以真实账号快照补开关，不把多号误判成单号。
     const routingBox = document.getElementById('traepat-routing');
     if (routingBox) routingBox.innerHTML = providerSessionRotationToggle('traepat', (r.accounts || []).length > 1);
@@ -123,7 +125,7 @@ async function loadTraepatAccounts() {
         // 「…」用 modal 而不是浮层：.pat-pkg 是 overflow:hidden，details 浮层会被
         // 裁掉（菜单只露出一半）。modal 走全站现成的 overlay 骨架，不受裁切影响。
         const moreBtn = `<button class="ghost" title="更多操作（改名 / 内网通道 / 删除）" ` +
-          `onclick="traepatAcctMenu('${a.id}')">…</button>`;
+          `onclick="traepatAcctMenu(this,'${a.id}')">…</button>`;
         btns.innerHTML = moveBtns + moreBtn;
       }
     }
@@ -206,41 +208,79 @@ async function traepatMoveAccount(idx, delta, id, pin) {
   finally { TRAEPAT_MOVING = false; }
 }
 
-/** 面板标题行「…」：从 IDE 导入 / 补签 Token（低频操作收进来，减少标题行按钮）。 */
-function traepatMoreMenu() {
-  document.getElementById('modal-title').textContent = 'Trae PAT 操作';
-  document.getElementById('modal-body').innerHTML =
-    `<p class="muted" style="margin:0;font-size:12px">从本机 Trae IDE 导入登录态，` +
-    `或立即补签缺失/临期 Token。</p>`;
-  setModalFoot(
-    `<button onclick="closeModal()">取消</button>` +
-    `<button onclick="closeModal();importTraepatFromIde()">从 IDE 导入</button>` +
-    `<button onclick="closeModal();refreshTraepatTokens()">补签 Token</button>`);
-  document.getElementById('overlay').classList.add('show');
+// ---- PAT 面板下拉菜单（挂 body 的 fixed 浮层）----
+// 不能用 details 浮层：.pat-pkg 是 overflow:hidden，浮层会被裁掉；也不该用
+// modal——点「…」弹个居中对话框太重（用户 2026-12-03：「点击变成弹窗？太奇怪了，
+// 下拉菜单就行了」）。沿用 opick 的做法：fixed 定位挂 body，点外面/Esc 关闭，
+// 菜单项是纯文字行（不是按钮）。
+let _patMenuEl = null;
+
+function patMenuClose() {
+  if (_patMenuEl) { _patMenuEl.remove(); _patMenuEl = null; }
+  document.removeEventListener('mousedown', patMenuOutside, true);
+  document.removeEventListener('keydown', patMenuEsc, true);
 }
 
-/** 账号「…」操作菜单（modal 版）：改名 / 内网通道开关 / 删除。
- *  用 modal 而不是 details 浮层——.pat-pkg 是 overflow:hidden，浮层会被裁掉。 */
-async function traepatAcctMenu(id) {
-  let acct = null;
-  try {
-    const r = await api('/ui/api/traepat/accounts');
-    acct = (r.accounts || []).find(x => x.id === id) || null;
-  } catch (e) { /* 拿不到快照就按无别名/外网处理 */ }
-  const a = acct || {id, alias: '', internal: false};
-  const name = a.alias ? `${a.alias}（${a.id}）` : a.id;
-  document.getElementById('modal-title').textContent = '账号操作';
-  document.getElementById('modal-body').innerHTML =
-    `<p style="margin:0 0 10px">${esc(name)}</p>` +
-    `<p class="muted" style="margin:0;font-size:12px">内网通道：走 copilot-cn.bytedance.net，` +
-    `不扣 standard 日额度，需连字节办公网/VPN。</p>`;
-  setModalFoot(
-    `<button onclick="closeModal()">取消</button>` +
-    `<button onclick="closeModal();acctRenamePrompt('traepat','${id}')">改名</button>` +
-    `<button onclick="closeModal();setTraepatInternal('${id}',${a.internal ? 'false' : 'true'})">` +
-    `${a.internal ? '关闭内网通道' : '开启内网通道'}</button>` +
-    `<button class="danger" onclick="closeModal();acctDelete('traepat','${id}')">删除账号</button>`);
-  document.getElementById('overlay').classList.add('show');
+function patMenuOutside(ev) {
+  if (_patMenuEl && !_patMenuEl.contains(ev.target)) patMenuClose();
+}
+
+function patMenuEsc(ev) {
+  if (ev.key === 'Escape') patMenuClose();
+}
+
+/** 在 anchor 按钮下方弹出菜单。items: [{label, onclick, danger}]。
+ *  定位规则同 opick：右缘对齐按钮，超出视口翻到上方。 */
+function patMenuOpen(anchor, items) {
+  patMenuClose();
+  const el = document.createElement('div');
+  el.className = 'opick pat-menu';
+  el.innerHTML = items.map((it, i) =>
+    `<div class="opick-item${it.danger ? ' danger' : ''}" data-i="${i}">${esc(it.label)}</div>`
+  ).join('');
+  el.addEventListener('click', ev => {
+    const row = ev.target.closest('.opick-item');
+    if (!row) return;
+    const it = items[Number(row.dataset.i)];
+    patMenuClose();
+    if (it && it.onclick) it.onclick();
+  });
+  document.body.appendChild(el);
+  const b = anchor.getBoundingClientRect();
+  el.style.visibility = 'hidden'; el.style.display = 'block';
+  const ew = el.offsetWidth, eh = el.offsetHeight;
+  const x = Math.min(b.right - ew, window.innerWidth - ew - 8);
+  let y = b.bottom + 4;
+  if (y + eh > window.innerHeight - 8) y = b.top - eh - 4;
+  el.style.left = `${Math.max(8, x)}px`;
+  el.style.top = `${Math.max(8, y)}px`;
+  el.style.visibility = '';
+  _patMenuEl = el;
+  setTimeout(() => {  // 跳过打开这次 mousedown，否则立刻被 outside 关掉
+    document.addEventListener('mousedown', patMenuOutside, true);
+    document.addEventListener('keydown', patMenuEsc, true);
+  }, 0);
+}
+
+/** 面板标题行「…」：从 IDE 导入 / 补签 Token。 */
+function traepatMoreMenu(btn) {
+  patMenuOpen(btn, [
+    {label: '从 IDE 导入', onclick: () => importTraepatFromIde()},
+    {label: '补签 Token', onclick: () => refreshTraepatTokens()},
+  ]);
+}
+
+/** 账号「…」：改名 / 内网通道开关 / 删除。 */
+function traepatAcctMenu(btn, id) {
+  // 从面板已渲染的按钮闭包拿不到账号快照，直接读全局缓存（loadTraepatAccounts
+  // 每轮回填时写入）；没有就按外网、无别名处理。
+  const a = (window.__TRAEPAT_ACCTS || []).find(x => x.id === id) || {id, alias: '', internal: false};
+  patMenuOpen(btn, [
+    {label: '改名', onclick: () => acctRenamePrompt('traepat', id)},
+    {label: a.internal ? '关闭内网通道' : '开启内网通道',
+     onclick: () => setTraepatInternal(id, !a.internal)},
+    {label: '删除账号', danger: true, onclick: () => acctDelete('traepat', id)},
+  ]);
 }
 
 /** 切换账号内网通道（copilot-cn.bytedance.net）。
