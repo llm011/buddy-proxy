@@ -320,3 +320,50 @@ console.log(JSON.stringify({
     data = json.loads(out)
     assert data["blockedName"] and data["disabledText"], "手动下线账号要明确标成不可用"
     assert data["noAvailableBadge"] and data["summary"], "可用标记与汇总必须和转发过滤一致"
+
+
+def test_token_budget_stop_reason_is_shown_per_window():
+    """token 预算停用要分情况：哪个窗口、用了多少/上限多少、为什么减半。
+
+    2026-12-03 用户明确要求「具体的停用原因要分情况展示出来」——只说
+    「预算到顶」等于没说：日窗口要等几小时，TPM 窗口一分钟就恢复，
+    用户得知道该不该等。
+    """
+    out = _run_js("""
+ globalThis.BENEFITS = {providers: [{
+   id: 'raccoon', name: '商汤小浣熊', disabled: false,
+   quota: {supported: true, items: [
+     {label: '小浣熊 #1 · 积分总额', remaining: 100, total: 100, used: 0, percent: 0},
+     {label: '小浣熊 #2 · 积分总额', remaining: 200, total: 200, used: 0, percent: 0},
+     {label: '小浣熊 #3 · 积分总额', remaining: 300, total: 300, used: 0, percent: 0},
+   ]},
+ }]};
+ globalThis.api = async () => ({enabled: true, accounts: [
+   {id:'u1', name:'日到顶', alias:'', index:1, auto_renew:true, available:false,
+    cooling:[{kind:'budget_daily', seconds_left:7200, minutes_left:120,
+      budget:{kind:'daily', used:{daily:12000000}, limit:{daily:12000000},
+              scale:1.0, cascade:false, slow_start:false}}]},
+   {id:'u2', name:'级联减半', alias:'', index:2, auto_renew:true, available:false,
+    cooling:[{kind:'budget_tpm', seconds_left:30, minutes_left:0.5,
+      budget:{kind:'tpm', used:{tpm:500000}, limit:{tpm:500000},
+              scale:0.5, cascade:true, slow_start:false}}]},
+   {id:'u3', name:'慢启动', alias:'', index:3, auto_renew:true, available:false,
+    cooling:[{kind:'budget_tpm_5min', seconds_left:125, minutes_left:2.1,
+      budget:{kind:'tpm_5min', used:{tpm_5min:2000000}, limit:{tpm_5min:2000000},
+              scale:0.5, cascade:false, slow_start:true}}]},
+ ]});
+ renderRaccoonPanel();
+ await new Promise(r => setTimeout(r, 80));
+ const html = document.getElementById('raccoon-panel').innerHTML;
+ console.log(JSON.stringify({
+   daily: html.includes('token 预算 · 今日 12.0M/12.0M · 剩余 2.0 小时'),
+   tpmCascade: html.includes('token 预算 · 每分钟 500K/500K（池内有号被封，阈值减半） · 剩余 30 秒'),
+   tpm5Slow: html.includes('token 预算 · 每 5 分钟 2.0M/2.0M（解封慢启动，阈值减半） · 剩余 2.1 分钟'),
+   allBlocked: html.includes('可用 0/3'),
+ }));
+ """)
+    data = json.loads(out)
+    assert data["daily"], "日窗口要显示「今日 用了/上限」和剩余小时"
+    assert data["tpmCascade"], "级联减半要说明「池内有号被封」"
+    assert data["tpm5Slow"], "慢启动要说明「解封慢启动」"
+    assert data["allBlocked"], "三个号都停用时汇总要显示 0/3"

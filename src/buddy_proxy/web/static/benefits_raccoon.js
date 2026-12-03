@@ -49,6 +49,11 @@ function _raccoon_cooling_text(c) {
     rate: '频率窗口',
     account: '账号冷却',
   };
+  // token 预算类：kind 形如 budget_tpm / budget_tpm_5min / budget_daily。
+  // 文案要说清三件事：哪个窗口、用了多少/上限多少、为什么上限比平时低。
+  if (typeof c.kind === 'string' && c.kind.startsWith('budget_')) {
+    return _raccoon_budget_text(c);
+  }
   const seconds = c.seconds_left != null
     ? Number(c.seconds_left) : Number(c.minutes_left) * 60;
   let left;
@@ -57,6 +62,29 @@ function _raccoon_cooling_text(c) {
   else if (seconds >= 60) left = `剩余 ${(seconds / 60).toFixed(1)} 分钟`;
   else left = `剩余 ${Math.ceil(seconds)} 秒`;
   return `${labels[c.kind] || (c.kind ? `${c.kind} 冷却` : '冷却')} · ${left}`;
+}
+
+/** token 预算停用文案。后端给的是结构化 budget（used/limit/scale/cascade/slow_start）。 */
+function _raccoon_budget_text(c) {
+  const b = c.budget || {};
+  const winLabels = { tpm: '每分钟', tpm_5min: '每 5 分钟', daily: '今日' };
+  const win = winLabels[b.kind] || '预算';
+  const fmt = n => {
+    n = Number(n) || 0;
+    return n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${(n / 1e3).toFixed(0)}K` : String(n);
+  };
+  const used = (b.used && b.used[b.kind]) || 0;
+  const limit = (b.limit && b.limit[b.kind]) || 0;
+  let why = '';
+  if (b.slow_start) why = '（解封慢启动，阈值减半）';
+  else if (b.cascade) why = '（池内有号被封，阈值减半）';
+  const seconds = Number(c.seconds_left) || 0;
+  let left;
+  if (!Number.isFinite(seconds) || seconds <= 0) left = '恢复时间待刷新';
+  else if (seconds >= 3600) left = `剩余 ${(seconds / 3600).toFixed(1)} 小时`;
+  else if (seconds >= 60) left = `剩余 ${(seconds / 60).toFixed(1)} 分钟`;
+  else left = `剩余 ${Math.ceil(seconds)} 秒`;
+  return `token 预算 · ${win} ${fmt(used)}/${fmt(limit)}${why} · ${left}`;
 }
 
 /** 账号副标题：手机号 / 自动续期 / 当前可用性。 */

@@ -58,7 +58,7 @@ from ..core import net as core_net
 from ..core.account_store import quota_epoch_from
 from ..core import load_balance as lb_mod
 from ..core.metrics import ACCOUNT_META
-from . import devices, failover, rate_limit
+from . import devices, failover, rate_limit, token_budget
 from .credentials import (
     AuthError,
     ensure_account_token,
@@ -309,6 +309,10 @@ class RaccoonProvider(BaseProvider):
         # 而不是「所有账号均不可用（最后错误 n/a）」——后者会让人误以为上游挂了。
         rate_limited: list[str] = []
         rate_win = rate_limit.window()
+        # token 预算到顶被跳过的账号：与 rate_limited 分开报，面板/错误文案
+        # 要能分清「请求数到顶」和「token 量到顶」——后者恢复可能要几小时。
+        budget_limited: list[str] = []
+        budget = token_budget.budget()
         # 本轮已经因为 200108/200109 停掉的账号数。见 _risk_control_stop 的说明：
         # 这类判定是账号级的，但**不等于**同一时刻所有号都在被封状态。实测
         # 2026-11-30：一个号回 200109、同秒另一个号 200 正常。所以允许换号，
@@ -320,6 +324,12 @@ class RaccoonProvider(BaseProvider):
             # 没消耗任何上游时间，不该占尝试预算。
             if not rate_win.has_capacity(acct.id):
                 rate_limited.append(acct.id)
+                continue
+            # token 预算：按完整 prompt_tokens 记账（不扣缓存），到顶换号。
+            # 与上面的请求数窗口是两回事——2026-12-03 实测 9 个号全部 200109
+            # 时没有一个碰到 28/5min 的线，是 token 量先到顶的。
+            if not budget.has_capacity(acct.id):
+                budget_limited.append(acct.id)
                 continue
             if tried and time.monotonic() - started > _ATTEMPT_DEADLINE_S:
                 last_status = last_status or 504
@@ -370,6 +380,11 @@ class RaccoonProvider(BaseProvider):
             if not rate_win.has_capacity(acct.id):
                 lease.release()
                 rate_limited.append(acct.id)
+                continue
+            # 同上，acquire 排队期间别的请求可能已经把 token 预算填满。
+            if not budget.has_capacity(acct.id):
+                lease.release()
+                budget_limited.append(acct.id)
                 continue
 
             # v2 已恢复计费；继续沿用稳定的非流式上游 + 本地合成，客户端要
@@ -518,6 +533,11 @@ class RaccoonProvider(BaseProvider):
             # 部走完——此时才敢说这是一次成功。
             failover.note_risk_recovered(acct.id)
 
+            # token 预算记账：按**完整** prompt_tokens，不扣缓存命中。放在这里
+            # 而不是响应收尾：合成流/非流式两条出口都要记，而 payload 此处已经
+            # 完整在手；usage 缺失（上游没给）就不记——宁可少记也不能瞎估。
+            _record_prompt_tokens(budget, acct.id, gate.payload)
+
             frame = ACCOUNT_META.get()
             if isinstance(frame, dict):
                 frame["account"] = acct.id
@@ -585,9 +605,27 @@ class RaccoonProvider(BaseProvider):
         # 到这里 last_status 仍是 0 = 没有任何请求拿到过上游响应、也没 AuthError/
         # 超时——只可能是全部账号都被窗口跳过（开头快路径或 acquire 后复查）。
         # 不能用 tried == 0 判：复查失败的账号 tried 已经加过了。
-        if last_status == 0 and rate_limited:
+        if last_status == 0 and (rate_limited or budget_limited):
             # 全部账号都是「滑动窗口到顶」被跳过的：一个上游请求都没发。
             # 直接 429 并说清最快多久恢复——调用方（model_order）据此换通道。
+            # token 预算到顶优先报：它的恢复时间（分钟到小时）远长于请求数
+            # 窗口（秒到分钟），报错了会让调用方按错误的 retry_after 空等。
+            if budget_limited:
+                recover = min(budget.recovery_in(a) for a in budget_limited)
+                reasons = [budget.stop_reason(a) for a in budget_limited]
+                kinds = sorted({r["kind"] for r in reasons if r})
+                raise HTTPException(
+                    status_code=429,
+                    detail={"error": {
+                        "message": (
+                            f"raccoon 所有账号均达 token 预算上限（"
+                            f"{'/'.join(kinds)}，账号 {len(budget_limited)} 个），"
+                            f"最快 {recover:.0f}s 后恢复；未打上游"),
+                        "type": "rate_limit_error",
+                        "retry_after_s": round(recover, 1),
+                        "budget": [r for r in reasons if r],
+                    }},
+                )
             recover = min(rate_win.recovery_in(a) for a in rate_limited)
             n1, n5 = rate_win.counts(rate_limited[0])
             raise HTTPException(
@@ -1609,6 +1647,28 @@ def _mark_account_limited(account_id: str, code: str, detail: str) -> bool:
     failover.mark_cooldown(account_id, risk_control=True,
                            reason=f"账号风控(200108): {detail}")
     return False
+
+
+def _record_prompt_tokens(budget: token_budget.TokenBudget,
+                          account_id: str, payload: dict[str, Any] | None) -> int:
+    """把这次请求的 prompt_tokens 记进 token 预算，返回记了多少（0 = 没记）。
+
+    只认 ``usage.prompt_tokens``：上游 v2 的 usage 是 OpenAI 口径。缺失或非
+    正数就不记——预算宁可少记也不能瞎估，估高了会把健康号白白挡住。
+    """
+    if not isinstance(payload, dict):
+        return 0
+    usage = payload.get("usage")
+    if not isinstance(usage, dict):
+        return 0
+    try:
+        prompt = int(usage.get("prompt_tokens") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if prompt <= 0:
+        return 0
+    budget.record(account_id, prompt)
+    return prompt
 
 
 def _risk_control_stop(account_id: str, *, client_blocked: bool = False) -> HTTPException:
