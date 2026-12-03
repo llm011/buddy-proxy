@@ -17,10 +17,14 @@ DIRECT。且 ``.env`` 不覆盖已有环境变量，改 ``HTTPS_PROXY`` 也改�
 
 from __future__ import annotations
 
+import io
+import json
 import urllib.request
+from contextlib import contextmanager
 
 import pytest
 
+from buddy_proxy.trae import benefits_api
 from buddy_proxy.trae.pat import net
 
 
@@ -136,6 +140,29 @@ def test_open_direct_reads_env_every_call(monkeypatch):
     monkeypatch.setenv(net.PROXY_URL_ENV, "http://127.0.0.1:2")
     net.open_direct(req, timeout=1)
     assert seen == ["direct", "proxy:http://127.0.0.1:1", "proxy:http://127.0.0.1:2"]
+
+
+def test_personal_benefits_ignore_pat_proxy(monkeypatch):
+    """个人账号的公网接口不能被 PAT 内网代理劫持（曾致全账号查询失败）。"""
+    seen = _spy_openers(monkeypatch)
+    monkeypatch.setenv(net.PROXY_URL_ENV, "http://127.0.0.1:28080")
+    monkeypatch.setenv(net.PROXY_ENV, "1")
+    @contextmanager
+    def response():
+        yield io.BytesIO(b'{"code": 0}')
+
+    def public_open(request, timeout):
+        seen.append("direct")
+        return response()
+
+    monkeypatch.setattr(net._DIRECT_OPENER, "open", public_open)
+    for call in (benefits_api.fetch_checkin_status,
+                 benefits_api.fetch_ent_usage,
+                 benefits_api.fetch_usage_logs):
+        call(token="not-a-secret", account_id="test", region="cn")
+    assert seen == ["direct"] * 3
+    assert net.open_direct(urllib.request.Request("https://example.invalid/"), timeout=1) \
+        == "proxy:http://127.0.0.1:28080-RESP"
 
 
 # ---- _proxy_opener()：真实构造，不 mock ---------------------------------------
