@@ -455,7 +455,9 @@ def test_record_prompt_tokens_reads_usage_from_payload():
     from buddy_proxy.raccoon.provider import _record_prompt_tokens
 
     b = TokenBudget(tpm=10_000, tpm_5min=0, daily=0)
-    now = 32_000.0
+    # record 内部用真实 monotonic，查询也要用真实时间（假时间会出窗）
+    import time
+    now = time.monotonic()
     assert _record_prompt_tokens(b, "a", {"usage": {"prompt_tokens": 150_000}}) == 150_000
     # 记账真的发生了：150K ≥ 10K，到顶
     assert b.has_capacity("a", now=now) is False
