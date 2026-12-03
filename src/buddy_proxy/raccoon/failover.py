@@ -34,7 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.account_failover import CooldownTracker, diagnose_available
-from . import rate_limit
+from . import rate_limit, token_budget
 from .credentials import (
     AccountRef,
     has_relogin_cred,
@@ -337,6 +337,10 @@ def mark_cooldown(account_id: str, *, retry_after: str | None = None,
         seconds = retry_after or str(int(_client_blocked_seconds(account_id)))
         with _risk_lock:
             _probe_pending.add(account_id)
+        # 200109 不只是这个号的事：池子里有一个被盯上，其它的会更快被牵连
+        # （2026-12-03 远端 16:00 那轮，第一个号 50 条才倒、后面 24–31 条就倒）。
+        # 所以同时触发全池 token 预算减半，并登记它的解封慢启动。
+        token_budget.budget().note_client_blocked(account_id)
         return _tracker.mark(account_id, retry_after=seconds,
                              kind="client_blocked",
                              reason=reason, log=log)
@@ -470,10 +474,19 @@ def available_accounts(model: str = "") -> list[AccountRef]:
     # 健康号参与正常选号——它们只是「可能已经解封」。这类号统一排队，等
     # probe_target() 逐个放出去试水，一次只放一个。
     probe_holder = probe_target()
+    budget = token_budget.budget()
     out: list[AccountRef] = []
     for a in accts:
         if cooldown_left(a.id)[0] > 0:
             continue
+        if _needs_probe(a.id):
+            # 冷却刚到点（left 归零、待探路标记还在）：200109 的号从这里开始
+            # 慢启动。放在 available_accounts 而不是 mark_cooldown：解封时刻
+            # 只有这里知道——冷却时长是 4h→24h 递进的，mark 时拿不到。
+            # 用 _needs_probe 判而不是 cooldown_left 的 kind：后者到期后返回
+            # (0, "")，类别就丢了；_probe_pending 要等成功一次才摘，跨到期保留。
+            # 200108 不需要慢启动：它是「模型调用受限」，解封即恢复。
+            budget.note_unblocked(a.id)
         if model and model_cooldown_left(a.id, model)[0] > 0:
             continue
         if _needs_probe(a.id) and a.id != probe_holder:
@@ -505,6 +518,7 @@ def accounts_status() -> dict[str, Any]:
     """UI 账号状态面板数据（纯本地，不触网、不含秘密）。"""
     accounts = list_accounts()
     rate_win = rate_limit.window()
+    budget = token_budget.budget()
     items: list[dict[str, Any]] = []
     for i, a in enumerate(accounts):
         cred = load_account_cred(a.id) or {}
@@ -526,6 +540,18 @@ def accounts_status() -> dict[str, Any]:
                 "kind": "rate",
                 "seconds_left": round(rate_left, 1),
                 "minutes_left": round(rate_left / 60, 1),
+            })
+        # token 预算到顶同理：不进 CooldownTracker，但账号确实不可用。
+        # 原因要分情况给（tpm / tpm_5min / daily），再叠加「为什么阈值比平时低」
+        # （级联刹车 / 解封慢启动）——用户看到「停用」时第一反应是「为什么」，
+        # 只说「预算到顶」等于没说。
+        budget_stop = budget.stop_reason(a.id)
+        if budget_stop:
+            cooling.append({
+                "kind": f"budget_{budget_stop['kind']}",
+                "seconds_left": budget_stop["seconds_left"],
+                "minutes_left": round(budget_stop["seconds_left"] / 60, 1),
+                "budget": budget_stop,
             })
         items.append({
             "id": a.id,
