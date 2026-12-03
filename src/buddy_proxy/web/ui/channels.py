@@ -2410,11 +2410,9 @@ async def ui_runninghub_accounts_refresh(request: Request):
                 balance = await refresh_balance(
                     WebAccountSession(acc, persist=rh_store.update_session), include_welfare=True
                 )
-                rh_store.update_account_info(aid, balance)
-                # 积分回来了（16:00 UTC 重置 / 用户手动领了）就清掉「已耗尽」标记；
-                # 顺序不动——自动挪后面可以，自动挪回来不行，那是用户排的
-                if (balance.get("activityPoints") or 0) > 0:
-                    rh_store.clear_account_depleted(aid)
+                # 普通余额更新保留耗尽字段；只有对应资源按错误码恢复后才清标记。
+                # 自动领取后的 dailygift 刷新也走同一入口，不能只修这条手动路径。
+                rh_store.update_account_info(aid, balance, recover_depleted=True)
             elif acc.get("api_key"):
                 info = await rh_client.fetch_account_status(acc["api_key"])
                 rh_store.update_account_info(aid, info)

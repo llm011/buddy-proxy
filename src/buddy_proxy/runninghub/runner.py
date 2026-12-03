@@ -424,6 +424,7 @@ async def execute_task(
                 try:
                     rh_store.move_account_to_end(
                         account.get("account_id") or "", reason=f"{exc.raw_code}: {exc}", info=info,
+                        code=str(exc.raw_code or ""),
                     )
                 except Exception:  # noqa: BLE001 — 排序失败不影响任务记录
                     pass

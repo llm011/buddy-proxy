@@ -238,19 +238,55 @@ def clear_session(account_id: str) -> bool:
     return False
 
 
-def update_account_info(account_id: str, account_info: dict[str, Any]) -> dict[str, Any] | None:
-    """更新指定账号的额度缓存信息。"""
+def _positive_number(info: dict[str, Any], key: str) -> bool:
+    value = info.get(key)
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0
+
+
+def _depleted_recovered(info: dict[str, Any]) -> bool:
+    """按导致耗尽的上游错误码判断对应资源是否恢复，顺序保持不变。"""
+    code = str(info.get("depletedCode") or "").strip()
+    if not code:
+        code = str(info.get("depletedReason") or "").split(":", 1)[0].strip()
+    if code == "414":
+        return _positive_number(info, "activityPoints")
+    if code == "605":
+        return _positive_number(info, "transitionCoins") or _positive_number(info, "walletBalance")
+    if code == "821":
+        return _positive_number(info, "paidPoints")
+    return False
+
+
+def update_account_info(
+    account_id: str, account_info: dict[str, Any], *, recover_depleted: bool = False,
+) -> dict[str, Any] | None:
+    """更新额度缓存；耗尽标记必须显式恢复，不能被普通余额刷新顺手抹掉。
+
+    手动刷新和每日领取后的自动刷新都传 ``recover_depleted=True``，共用
+    :func:`_depleted_recovered` 的错误码/资源映射，避免 605 被活动积分误恢复。
+    """
     data = _read_raw()
     for item in data["accounts"]:
         if item.get("account_id") == account_id:
-            item["account_info"] = dict(account_info)
+            previous = item.get("account_info")
+            previous = previous if isinstance(previous, dict) else {}
+            info = dict(account_info)
+            for key in ("depletedAt", "depletedReason", "depletedCode"):
+                if key in previous:
+                    info[key] = previous[key]
+            if recover_depleted and _depleted_recovered(info):
+                for key in ("depletedAt", "depletedReason", "depletedCode"):
+                    info.pop(key, None)
+            item["account_info"] = info
             item["quota_updated_at"] = int(time.time())
             _write_raw(data)
             return _public(item)
     return None
 
 
-def move_account_to_end(account_id: str, *, reason: str = "", info: dict[str, Any] | None = None) -> bool:
+def move_account_to_end(
+    account_id: str, *, reason: str = "", info: dict[str, Any] | None = None, code: str = "",
+) -> bool:
     """把账号挪到列表末尾，并在 account_info 里记一笔「为什么」。
 
     「账号用完了」的判定在上游：414 = 活动积分低于预估（门槛，不扣）、605 = 钱包 /
@@ -272,6 +308,8 @@ def move_account_to_end(account_id: str, *, reason: str = "", info: dict[str, An
     acc["account_info"] = dict(acc.get("account_info") or {})
     acc["account_info"]["depletedAt"] = int(time.time())
     acc["account_info"]["depletedReason"] = reason[:200]
+    # 恢复判据必须看结构化错误码；从整段文案猜会让 605/821 被活动积分误清。
+    acc["account_info"]["depletedCode"] = code.strip() or reason.split(":", 1)[0].strip()
     acc["updated_at"] = int(time.time())
     accounts.append(acc)
     _write_raw(data)
@@ -285,10 +323,11 @@ def clear_account_depleted(account_id: str) -> bool:
     for item in data["accounts"]:
         if item.get("account_id") == account_id:
             info = dict(item.get("account_info") or {})
-            # 两个键都要 pop（不能用 or 短路——depletedAt 为真时 reason 会被留下）
-            changed = "depletedAt" in info or "depletedReason" in info
+            # 三个键都要清（不能用 or 短路——depletedAt 为真时其余会被留下）
+            changed = any(key in info for key in ("depletedAt", "depletedReason", "depletedCode"))
             info.pop("depletedAt", None)
             info.pop("depletedReason", None)
+            info.pop("depletedCode", None)
             if changed:
                 item["account_info"] = info
                 _write_raw(data)

@@ -941,12 +941,35 @@ def test_move_account_to_end_records_reason_and_keeps_info(isolated_store: Path)
     info = store.get_account(a["account_id"])["account_info"]
     assert info["activityPoints"] == 0 and info["transitionCoins"] == 900
     assert "414" in info["depletedReason"] and info["depletedAt"] > 0
+    assert info["depletedCode"] == "414"
     # 积分恢复 → 清标记，但顺序不动
     assert store.clear_account_depleted(a["account_id"]) is True
     assert "depletedAt" not in store.get_account(a["account_id"])["account_info"]
     assert _order() == ["b@x.com", "c@x.com", "a@x.com"], "清标记不改顺序"
     assert store.clear_account_depleted(a["account_id"]) is False, "已经没标记了"
     assert store.move_account_to_end("nope") is False
+
+
+@pytest.mark.parametrize("code,balance,recovered", [
+    ("414", {"activityPoints": 0}, False),
+    ("414", {"activityPoints": 30}, True),
+    ("605", {"activityPoints": 30, "transitionCoins": 0, "walletBalance": 0}, False),
+    ("605", {"activityPoints": 0, "transitionCoins": 900, "walletBalance": 0}, True),
+    ("821", {"activityPoints": 30, "paidPoints": 0}, False),
+    ("821", {"activityPoints": 0, "paidPoints": 10}, True),
+])
+def test_balance_refresh_recovers_only_matching_depleted_resource(
+    isolated_store: Path, code: str, balance: dict, recovered: bool,
+):
+    """余额刷新先保留耗尽字段，再按导致耗尽的错误码判断是否恢复。"""
+    a = _acct(isolated_store)
+    aid = a["account_id"]
+    store.move_account_to_end(aid, reason=f"{code}: insufficient", code=code, info={})
+    store.update_account_info(aid, balance, recover_depleted=True)
+    info = store.get_account(aid)["account_info"]
+    assert ("depletedAt" not in info) is recovered
+    if not recovered:
+        assert info["depletedCode"] == code
 
 
 def _routes_for_create(code: int, msg: str) -> dict:

@@ -230,7 +230,7 @@ class DailyGiftManager:
                 # include_welfare=True 是有意的：领完账号卡要同时显示「今日积分 ✓」和免费次数，
                 # 这里一天只跑一次，多一个往返无所谓。claim_gift=False：就是本函数刚领过
                 bal = await refresh_balance(ws, include_welfare=True, claim_gift=False)
-                store.update_account_info(aid, bal)
+                store.update_account_info(aid, bal, recover_depleted=True)
             except WebSessionError:
                 pass  # 余额刷不出来不影响「已领」的事实
         return ok
