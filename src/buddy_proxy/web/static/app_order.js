@@ -204,6 +204,8 @@ function renderOrderPage() {
   box.innerHTML = rows.map(r => orderPageCard(r)).join('');
   // 拖拽/编辑只绑一次：整块容器用事件委托，避免每张卡片重复绑定
   bindOrderPage(box);
+  // 有待定位的卡（锚点跳转 / 刷新后带 #order/<键>）：画出来才能滚，滚完即清
+  if (ORDER_PENDING_FOCUS && orderFocusCard(ORDER_PENDING_FOCUS)) ORDER_PENDING_FOCUS = null;
 }
 
 function orderPageCard(r) {
@@ -520,10 +522,112 @@ function orderAddModelPick(provider, model) {
     ORDER_DRAFT[key] = row ? orderTargetsToItems(row.targets) : [];
   }
   closeModal();
+  orderGoto(key);
+}
+
+// ── 顺序页锚点 ──
+// 锚点格式 `#order/<编码后的模型键>`：switchTab 只认 `#order`，键放在斜杠后面。
+// 卡片本身用 data-key 定位（不加 id：键里可能有 . / 等字符，做 id 还得再编码一层）。
+function orderAnchorHash(key) {
+  return '#order/' + encodeURIComponent(String(key));
+}
+
+// 页面刚打开时数据还没到，卡片不存在：先记下要定位的键，等 renderOrderPage
+// 真画出卡片再消费。立刻 setTimeout 去找会在冷启动时稳定落空。
+let ORDER_PENDING_FOCUS = null;
+
+function orderFocusCard(key) {
+  const card = document.querySelector(`.order-card[data-key="${CSS.escape(key)}"]`);
+  if (!card) return false;
+  card.scrollIntoView({block: 'center', behavior: 'smooth'});
+  card.classList.remove('order-flash');
+  void card.offsetWidth;  // 重启动画：连点两次也要再闪一次
+  card.classList.add('order-flash');
+  return true;
+}
+
+// 跳到顺序页并定位到某张卡：展开 → 重绘 → 滚到中间 → 闪一下，最后把锚点写回地址栏
+// （switchTab 会把 hash 重置成 `#order`，所以写回必须在它之后）。
+function orderGoto(key) {
+  ORDER_OPEN.add(key);
+  ORDER_PENDING_FOCUS = key;
   switchTab('order');
   renderOrderPage();
-  setTimeout(() => {
-    const card = document.querySelector(`.order-card[data-key="${CSS.escape(key)}"]`);
-    if (card) card.scrollIntoView({block: 'center', behavior: 'smooth'});
-  }, 60);
+  try {
+    history.replaceState(null, '', location.pathname + location.search + orderAnchorHash(key));
+  } catch (e) {}
+}
+
+// 从地址栏解出 `#order/<key>` 里的键；不是这个形态返回 null。
+function orderAnchorFromHash(hash) {
+  const m = /^#?order\/(.+)$/.exec(String(hash || ''));
+  if (!m) return null;
+  try { return decodeURIComponent(m[1]); } catch (e) { return null; }
+}
+
+// 在已配置的顺序键里找「名字最匹配」的那个。
+//   1. 忽略大小写后完全相同
+//   2. 去掉 - _ . 空格等分隔后相同（glm-5.3 / GLM_5.3）
+//   3. 一方是另一方的子串：取长度比最大的，且至少 0.6，避免 `gpt-5` 吞掉 `gpt-5-codex-max`
+// 没有任何一档命中返回 null，调用方就新建一张卡。
+function orderBestKey(bare, keys) {
+  const low = s => String(s).toLowerCase();
+  const norm = s => low(s).replace(/[^a-z0-9]/g, '');
+  const b = low(bare), nb = norm(bare);
+  const exact = keys.find(k => low(k) === b);
+  if (exact) return exact;
+  const loose = keys.find(k => norm(k) === nb && nb);
+  if (loose) return loose;
+  let best = null, bestRatio = 0;
+  keys.forEach(k => {
+    const nk = norm(k);
+    if (!nk || !nb) return;
+    if (!(nk.includes(nb) || nb.includes(nk))) return;
+    const ratio = Math.min(nk.length, nb.length) / Math.max(nk.length, nb.length);
+    if (ratio > bestRatio) { best = k; bestRatio = ratio; }
+  });
+  return bestRatio >= 0.6 ? best : null;
+}
+
+// 模型页行内「加入顺序」：把 provider/模型 追加到最匹配那张卡的**末位**。
+// 不弹窗、不要求用户先去顺序页：落库后 toast 告诉落在哪张卡的第几位，并给链接跳过去。
+async function orderAppendFromRow(provider, modelId) {
+  const bare = bareModelId(modelId, provider);
+  const target = `${provider}/${bare}`;
+  try {
+    // 模型页不带 order 数据（dataForTab('models') 没有它）：缺就补拉一次
+    if (!ORDER) await ensureData('order');
+    const keys = orderRows().map(it => it.model);
+    const hit = orderBestKey(bare, keys);
+    const key = hit || bare;
+    // 同一张卡上有未保存草稿时以草稿为底，保存后草稿作废，不能把用户在顺序页
+    // 编辑到一半的内容悄悄丢掉。
+    const row = orderRowOf(key);
+    const base = ORDER_DRAFT[key]
+      ? ORDER_DRAFT[key].filter(i => i.model)
+      : orderTargetsToItems(row ? row.targets : []);
+    const at = base.findIndex(i => `${i.provider}/${i.model}`.toLowerCase() === target.toLowerCase());
+    const link = {text: '查看顺序', href: orderAnchorHash(key), onclick: () => orderGoto(key)};
+    if (at >= 0) {
+      toast(`${target} 已在「${key}」的顺序里（第 ${at + 1} 位）`, false, link);
+      return;
+    }
+    const items = base.concat([{provider, model: bare}]);
+    const r = await api('/ui/api/model-order', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ provider: '', model: key, targets: items })});
+    const saved = r.targets || [];
+    delete ORDER_DRAFT[key];
+    delete ORDER_PAGE_MARKS[key];
+    delete ORDER_PAGE_BLOCKED[key];
+    // 以服务端返回为准报位置（可能被别名/去重规范化过）
+    const pos = saved.findIndex(t => String(t).toLowerCase() === target.toLowerCase());
+    const where = pos >= 0 ? `第 ${pos + 1}/${saved.length} 位` : `末位（共 ${saved.length} 个）`;
+    toast(hit
+      ? `已加入「${key}」的顺序，${where}`
+      : `没有匹配的顺序，已新建「${key}」：${saved.join(' → ')}`, false, link);
+    await refreshAll();
+    await ensureData('order', true);
+    if (currentTab() === 'order') renderOrderPage();
+  } catch (e) { toast('加入顺序失败: ' + e.message, true); }
 }

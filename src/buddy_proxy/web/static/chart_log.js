@@ -173,15 +173,24 @@ function renderGroups() {
         <td class="num mono muted"${dim}>${st.count || '—'}</td>
         <td class="num mono muted"${dim}${_recentMsTitle(st)}>${st.recent_count && st.recent_avg_ms != null ? fmtMs(st.recent_avg_ms) : '—'}</td>
         <td class="num" style="white-space:nowrap">
-            ${(m.is_default || dis) ? '' : `<button title="客户端请求未带 model 字段时，自动改用此模型（不影响已指定 model 的请求）" onclick='setDefault(${jsq(g.id)},${jsq(m.id)})'>设为默认</button>`}
             <button class="primary" onclick='runTest(${jsq(g.id)},${jsq(bareModelId(m.id, g.id))})'>测试</button>
-            <button class="ghost" title="设置限时可用时段：仅在窗口内可调用，窗口外直接失败（支持跨天）" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
-            <!-- 候选顺序的编辑入口只在「模型顺序」页签：这张表行多列窄，塞进去
+            <!-- 候选顺序的**编辑**入口只在「模型顺序」页签：这张表行多列窄，塞进去
                  既挤又难找（用户当初就是在这一列里找不到它）。行内只留一个
-                 徽标，区分本通道模型、其他候选冷却与渠道封禁。 -->
+                 徽标，区分本通道模型、其他候选冷却与渠道封禁。下面菜单里的
+                 「加入顺序」只做一件事：把本行追加到最匹配那张卡的末位。 -->
             ${ordMarks.length ? `<button class="ghost" title="${esc(clearTitle)}" onclick='clearOrderMarks(${jsq(g.id)},${jsq(bareModelId(m.id, g.id))})'>清候选冷却</button>` : ''}
             <button class="${dis ? 'primary' : 'ghost'}" title="${dis ? '重新启用后可正常调用' : '停用后调用此模型的请求直接失败'}" onclick='toggleModel(${jsq(g.id)},${jsq(m.id)},${dis ? 'false' : 'true'})'>${dis ? '启用' : '停用'}</button>
-            <button class="ghost" title="只从模型列表和选择器隐藏；直接点名仍可调用" onclick='hideModel(${jsq(g.id)},${jsq(m.id)})'>隐藏</button>
+            <!-- 低频操作收进「…」：设为默认 / 时段 / 加入顺序 / 隐藏。用原生 details，
+                 键盘与读屏免费可用；点外面/按 Esc/点菜单项由 closeRowMenus 收起。 -->
+            <details class="row-more">
+              <summary class="ghost" title="更多操作" aria-label="更多操作：设为默认、时段、加入顺序、隐藏">…</summary>
+              <div class="row-more-menu">
+                ${(m.is_default || dis) ? '' : `<button class="ghost" title="客户端请求未带 model 字段时，自动改用此模型（不影响已指定 model 的请求）" onclick='setDefault(${jsq(g.id)},${jsq(m.id)})'>设为默认</button>`}
+                <button class="ghost" title="设置限时可用时段：仅在窗口内可调用，窗口外直接失败（支持跨天）" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
+                <button class="ghost" title="追加到名字最匹配的那张「顺序」卡片末位；没有匹配的就新建一张" onclick='orderAppendFromRow(${jsq(g.id)},${jsq(m.id)})'>加入顺序</button>
+                <button class="ghost" title="只从模型列表和选择器隐藏；直接点名仍可调用" onclick='hideModel(${jsq(g.id)},${jsq(m.id)})'>隐藏</button>
+              </div>
+            </details>
         </td></tr>`;
     }).join('');
     const gdis = !!g.disabled;

@@ -250,6 +250,28 @@
   button.copy-model { padding: 1px 6px; margin-left: 6px; font-size: 11px;
     line-height: 1.4; vertical-align: middle; opacity: .75; }
   button.copy-model:hover { opacity: 1; }
+  /* 模型行「…」菜单：原生 <details>，菜单浮层绝对定位。.group 不能 overflow:hidden
+     （会废掉 sticky），所以浮层不会被裁；z-index 压过吸顶的列头(11)/组头(12)。 */
+  .row-more { display: inline-block; position: relative; vertical-align: middle; }
+  .row-more > summary { list-style: none; cursor: pointer; user-select: none;
+    border: 1px solid var(--line-soft); border-radius: 8px; padding: 5px 10px;
+    font-size: 12.5px; line-height: 1.2; color: var(--text); }
+  .row-more > summary::-webkit-details-marker { display: none; }
+  .row-more > summary:hover, .row-more[open] > summary {
+    border-color: var(--accent); color: var(--gold-soft); }
+  .row-more-menu { position: absolute; right: 0; top: calc(100% + 4px); z-index: 20;
+    display: flex; flex-direction: column; gap: 2px; min-width: 112px; padding: 4px;
+    background: var(--card2); border: 1px solid var(--line); border-radius: 10px;
+    box-shadow: 0 6px 18px rgba(0,0,0,.35); text-align: left; }
+  .row-more-menu button { width: 100%; text-align: left; border-color: transparent;
+    white-space: nowrap; }
+  .row-more-menu button:hover { border-color: var(--accent); }
+  /* 顺序卡被「加入顺序」的 toast 链接跳转后短暂高亮，告诉用户落在哪一张 */
+  .order-card.order-flash { animation: order-flash 1.8s ease-out 1; }
+  @keyframes order-flash { 0% { box-shadow: 0 0 0 2px var(--gold); }
+                           100% { box-shadow: 0 0 0 2px transparent; } }
+  #toast a { color: var(--gold-soft); margin-left: 10px; text-decoration: underline;
+             cursor: pointer; }
   /* 表单控件：浏览器默认是白底 + 浅色边框，放在深色卡片上会刺眼（且 select
      的默认箭头在暗色下几乎看不见）。统一成与 button 同一套配色。 */
   input:not([type="checkbox"]):not([type="radio"]), select, textarea {
