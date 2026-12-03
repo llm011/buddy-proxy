@@ -86,6 +86,11 @@ def _proxy_opener(url: str) -> urllib.request.OpenerDirector:
     return opener
 
 
+def open_public(request: urllib.request.Request, timeout: float):
+    """个人账号公网接口始终直连，不继承 PAT 的内网专用代理。"""
+    return _DIRECT_OPENER.open(request, timeout=timeout)
+
+
 def open_direct(request: urllib.request.Request, timeout: float):
     """取代 ``urllib.request.urlopen``，语义相同但默认不经代理。
 

@@ -23,6 +23,8 @@ from .config import TraeRegion, resolve_trae_region
 from .credentials import _auth
 from .pat import net
 
+# PAT 的内网专用代理只服务 PAT；个人账号走公网，复用 open_direct 会被它带走。
+
 log = logging.getLogger(__name__)
 
 # ───────────────────────── 签到 / 积分 ─────────────────────────
@@ -196,7 +198,7 @@ def _post_ug(path: str, token: str = "", account_id: str = "",
         method="POST",
     )
     try:
-        with net.open_direct(req, timeout=15) as resp:
+        with net.open_public(req, timeout=15) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Trae UG {path} [{e.code}]: {e.read().decode()[:300]}")
@@ -288,7 +290,7 @@ def fetch_ent_usage(token: str = "", account_id: str = "",
         data=b"{}", headers=headers, method="POST",
     )
     try:
-        with net.open_direct(req, timeout=15) as resp:
+        with net.open_public(req, timeout=15) as resp:
             return json.loads(resp.read().decode("utf-8", errors="replace"))
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Trae usage [{e.code}]: {e.read().decode()[:300]}")
@@ -372,7 +374,7 @@ def fetch_usage_logs(token: str = "", account_id: str = "",
         headers=_build_usage_logs_headers(token, reg), method="POST",
     )
     try:
-        with net.open_direct(req, timeout=20) as resp:
+        with net.open_public(req, timeout=20) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
     except urllib.error.HTTPError as e:
         raise RuntimeError(f"Trae usage logs [{e.code}]: {e.read().decode()[:300]}")

@@ -14,7 +14,7 @@
   显示原话，不把整个面板拖挂；缺 ``id`` → 400。
 - **只读**：端点全是 GET，不碰 metrics。
 
-全离线：网络层打桩 ``trae.pat.net.open_direct``（它就是为此留的注入点）与
+全离线：网络层打桩 ``trae.pat.net.open_public``（个人账号纯直连入口）与
 ``raccoon`` 的 ``core_net.client``。
 """
 
@@ -141,7 +141,7 @@ def _stub_trae_net(payload, *, capture: dict | None = None, raise_exc=None):
 def test_trae_fetch_usage_logs_builds_browser_shaped_request():
     """请求头必须是浏览器 Web 形态且**不带** IDE 指纹——带了上游 9004。"""
     cap: dict = {}
-    with mock.patch.object(trae_net, "open_direct", _stub_trae_net(_TRAE_SESSIONS, capture=cap)):
+    with mock.patch.object(trae_net, "open_public", _stub_trae_net(_TRAE_SESSIONS, capture=cap)):
         out = trae_api.fetch_usage_logs(token="tok", region="cn", page_num=2, page_size=30)
     assert out["total"] == 2 and out["page"] == 2 and out["page_size"] == 30
     assert out["billing"] == trae_config.resolve_trae_region("cn").billing
@@ -160,7 +160,7 @@ def test_trae_fetch_clamps_window_and_page_size():
     """窗口 ≤ 30 天、page_size ≤ 50：超了上游 9004，必须在本地收窄。"""
     cap: dict = {}
     end = 1764000000
-    with mock.patch.object(trae_net, "open_direct", _stub_trae_net(_TRAE_SESSIONS, capture=cap)):
+    with mock.patch.object(trae_net, "open_public", _stub_trae_net(_TRAE_SESSIONS, capture=cap)):
         trae_api.fetch_usage_logs(token="t", region="cn", start_ts=end - 90 * 86400,
                                   end_ts=end, page_size=999)
     assert cap["body"]["end_time"] - cap["body"]["start_time"] <= 30 * 86400
@@ -183,11 +183,11 @@ def test_trae_normalize_row_merges_max_mode_and_defends_missing_fields():
 
 def test_trae_fetch_raises_on_upstream_reject_or_http_error():
     """9004 应用级错误（HTTP 可能 200）与 HTTP 错误都要抛 RuntimeError，由端点转空态。"""
-    with mock.patch.object(trae_net, "open_direct",
+    with mock.patch.object(trae_net, "open_public",
                            _stub_trae_net({"code": 9004, "message": "param invalid"})):
         with pytest.raises(RuntimeError, match="9004"):
             trae_api.fetch_usage_logs(token="t", region="cn")
-    with mock.patch.object(trae_net, "open_direct", _stub_trae_net(
+    with mock.patch.object(trae_net, "open_public", _stub_trae_net(
             None, raise_exc=urllib.error.HTTPError(
                 "u", 500, "err", {}, io.BytesIO(b"boom")))):
         with pytest.raises(RuntimeError, match="500"):
