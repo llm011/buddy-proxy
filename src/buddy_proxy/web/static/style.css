@@ -854,6 +854,16 @@
              border-radius: 10px; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22); }
   .pat-pkg-head { display: flex; align-items: center; gap: 10px; padding-bottom: 6px;
                   margin-bottom: 8px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+  /* PAT 账号操作：**流式**排在标题行右侧，不用 .ag-move 的绝对定位——那套是给
+     「块尾渲染」的卡设计的，PAT 卡的状态行（token 正常 · 剩 Xh）也在右侧，
+     绝对定位会压上去（用户 2026-12-03 截图实报重叠）。 */
+  /* 顺序：名字（可省略）→ 状态（占满剩余、右对齐）→ 操作（固定宽度贴右）。
+     状态吃掉中间空间，按钮就不会压到文字上（原来绝对定位就是这么重叠的）。 */
+  .pat-ops { margin-left: 6px; display: inline-flex; align-items: center; gap: 2px;
+             flex-shrink: 0; }
+  .pat-ops button { font-size: 10px; padding: 1px 5px; border-radius: 4px; }
+  .pat-pkg-head .pat-pkg-status { flex: 1; min-width: 0; overflow: hidden;
+                                  text-overflow: ellipsis; }
   .pat-pkg-name { font-weight: 600; font-size: 12px; min-width: 0; overflow: hidden;
                   text-overflow: ellipsis; white-space: nowrap; }
   .pat-pkg-status { margin-left: auto; font-size: 11px; text-align: right; white-space: nowrap; }

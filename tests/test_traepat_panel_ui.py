@@ -17,22 +17,36 @@ def test_account_status_is_backfilled_into_matching_quota_card():
     assert 'a.alias' in js
     assert "tokenText(a.token)" in js
     assert "bits.push(`剩 ${a.hours_left}h`)" in js
-    # 账号操作按钮（✎/▲▼/✕）
-    assert "acctRenameButton('traepat'" in js
-    assert "acctMoveButtons('traepat'" in js
-    assert "acctDeleteButton('traepat'" in js
+    # 账号操作：▲▼ 常驻 + 「…」菜单（改名/内网/删除收进 modal，减少按钮）
+    assert "acctMove('traepat'" in js
+    assert "traepatAcctMenu" in js
+    assert "setTraepatInternal" in js
+    assert "acctDelete('traepat'" in js
+    # 按钮容器必须是流式 .pat-ops，不能再用会压住状态行的绝对定位 .ag-move
+    assert "className = 'pat-ops'" in js
+    assert "className = 'ag-move'" not in js, "PAT 卡不能用绝对定位按钮（会压状态行）"
     assert "P${a.priority}" not in js, "priority 对用户无意义，不应显示 P10 之类内部值"
     assert 'id="traepat-accounts"' not in js, "不应再在卡片尾部集中重复账号状态"
 
 
-def test_token_refresh_button_is_in_panel_header():
+def test_low_frequency_header_actions_moved_into_menu():
+    """补签 Token / 从 IDE 导入 收进「…」菜单，标题行不再直接摆两个按钮。
+
+    2026-12-03 用户实报「开关太多」：标题行 4 个按钮（会话轮转 + ↻ + 从 IDE 导入
+    + 补签 Token）压成一排。
+    """
     js = (_STATIC / "benefits_panels.js").read_text("utf-8")
     head_start = js.index('<div class="pat-head">')
     head_end = js.index('</div>', head_start)
     header = js[head_start:head_end]
 
-    assert "refreshTraepatTokens(this)" in header
-    assert "补签 Token" in header
+    # 标题行只留「…」入口
+    assert "traepatMoreMenu()" in header
+    assert "refreshTraepatTokens(this)" not in header, "补签 Token 应已收进菜单"
+    assert "importTraepatFromIde(this)" not in header, "从 IDE 导入 应已收进菜单"
+    # 菜单里两个操作都还在
+    assert "refreshTraepatTokens()" in js
+    assert "importTraepatFromIde()" in js
 
 
 def test_model_load_is_after_quota_and_uses_two_column_grid():
