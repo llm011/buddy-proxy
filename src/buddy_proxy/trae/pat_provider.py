@@ -16,6 +16,7 @@ from fastapi import HTTPException
 
 from ..core.metrics import ACCOUNT_META
 from ..core.load_balance import session_rotation_enabled
+from ..core.account_store import quota_epoch_from
 from .provider_policy import _lb_state
 from .pat import ensure_pat_config, pat_enabled, pat_model_names, fetch_pat_ent_usage
 from .provider import TraeProvider
@@ -121,6 +122,20 @@ class TraePatProvider(TraeProvider):
             # 额度查询失败不抛——UI 展示为查询错误，不影响其它 provider
             return {"items": [{"label": "PAT 额度查询失败", "used": None, "total": None,
                                "remaining": str(e)[:120], "percent": None, "reset_ts": None}]}
+
+    def quota_epoch(self) -> str:
+        """quota 缓存代：账号列表一变（导入/删号/换顺位）旧快照就该作废。
+
+        PAT 的额度条目 label 里**写死了** ``PAT #N``（N = 配置数组下标 + 1），
+        额度页的卡片按这个 label 分组定位。benefits 层的 quota 缓存键只有
+        provider id（TTL 300s）——重排账号后下标全变，但旧快照里的 ``PAT #3``
+        还会在缓存里顶满 5 分钟，把账号画回原来的位置，看起来就像「点了 ▲
+        没反应」（2026-12-03 实报）。键里带上账号指纹后，一重排键就变，旧缓存
+        自然失效、立刻按新下标重查。
+
+        ``ensure_pat_config`` 抛错（配置损坏）时退回常量键，不影响额度展示。
+        """
+        return quota_epoch_from(ensure_pat_config)
 
     # —— 打卡/积分/用量记录均为个人账号专属：显式覆盖为 None，防止继承的
     # TraeProvider 实现拿个人凭证调用（supports_checkin=False 已挡住 UI 调度）——

@@ -2657,3 +2657,39 @@ def test_internal_4031_not_recorded_as_pool_exhausted(monkeypatch):
     staff = pat.ensure_pat_config()[0]
     state = pat._account_state(staff.cache_key)
     assert not (state.get("quota") or {}).get("standard"), "内网号不该记 standard 池"
+
+
+# ---------------------------------------------------------------------------
+# 重排账号后额度缓存必须失效（quota_epoch）
+# ---------------------------------------------------------------------------
+
+def test_pat_provider_declares_quota_epoch_that_changes_on_reorder(monkeypatch):
+    """TraePatProvider 必须声明 quota_epoch，且重排后值要变。
+
+    2026-12-03 实报：管理页点 ▲▼ 之后账号「还在原来的位置」。转发顺位其实
+    变了，但额度条目的 label 里写死了 ``PAT #N``（N = 配置数组下标），而
+    benefits 层的 quota 缓存键只有 provider id（TTL 300s）——旧快照顶着不失效，
+    卡片就按旧 label 画回原位。其他多账号通道（antigravity / codebuddy）早就
+    声明了 quota_epoch，PAT 一直漏着。
+    """
+    _configure_two(monkeypatch)
+    provider = TraePatProvider()
+    assert callable(getattr(provider, "quota_epoch", None)), (
+        "TraePatProvider 没声明 quota_epoch，重排后额度缓存不会失效")
+
+    before = provider.quota_epoch()
+    assert "primary#0" in before and "backup#1" in before
+
+    from buddy_proxy.trae.pat.config import reorder_profiles
+    reorder_profiles(["backup", "primary"])
+
+    after = provider.quota_epoch()
+    assert after != before, "重排后 quota_epoch 没变，benefits 会继续用旧快照"
+    assert "backup#10" in after and "primary#20" in after
+
+
+def test_pat_quota_epoch_survives_broken_config(monkeypatch):
+    """配置损坏时 quota_epoch 退回常量键，不能把额度页一起带崩。"""
+    monkeypatch.setenv("TRAE_PAT_BEARER_PROFILES", "not json at all")
+    provider = TraePatProvider()
+    assert provider.quota_epoch() == "unknown"
