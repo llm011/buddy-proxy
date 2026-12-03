@@ -478,6 +478,10 @@ def _response_is_channel_unavailable(resp: JSONResponse) -> bool:
     只看 ``body`` 里的 ``error.type``，与 :func:`_exc_is_channel_unavailable`
     共用同一份白名单——两条路径（异常 / 响应对象）判定必须一致，否则又是
     「修一条漏一条」。
+
+    Anthropic 口径的错误体（trae 的 ``{"type":"error","error":{"type":"api_error"}}``）
+    里 ``error.type`` 是给客户端 SDK 看的 Anthropic 类型，「本通道用不了」的
+    OpenAI 口径 type 由 provider 放在顶层 ``channel_error_type``——先读它。
     """
     try:
         body = json.loads(bytes(resp.body).decode("utf-8", "replace"))
@@ -485,6 +489,9 @@ def _response_is_channel_unavailable(resp: JSONResponse) -> bool:
         return False
     if not isinstance(body, dict):
         return False
+    channel_type = str(body.get("channel_error_type") or "")
+    if channel_type:
+        return channel_type in _CHANNEL_UNAVAILABLE_TYPES
     detail = body.get("detail", body)
     if not isinstance(detail, dict):
         return False

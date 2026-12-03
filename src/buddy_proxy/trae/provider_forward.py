@@ -165,13 +165,29 @@ class ForwardMixin:
             if hooks._is_context_overflow(e):
                 hooks._mark_model_overflow(entitlement_model)
             if protocol == "anthropic":
-                return hooks.JSONResponse(
-                    status_code=e.status_code,
-                    content={
-                        "type": "error",
-                        "error": {"type": "api_error", "message": str(e.detail)},
-                    },
-                )
+                # ``error.type`` 必须是 Anthropic 口径（api_error / overloaded_error
+                # 等），Claude Code 等 SDK 靠它渲染。但「本通道用不了」的判定依据
+                # 是 OpenAI 口径的 type（model_not_available_in_channel 等）——压成
+                # api_error 就丢了，外层 model_order 换档循环认不出来，直接把错误
+                # 返回给客户端（2026-12-03 实报：trae 5 个号全 1005，排在后面的
+                # traepat 一次没试）。故额外带 ``channel_error_type`` 原样透传，
+                # 供 codebuddy_provider.forward._response_is_channel_unavailable 识别。
+                err = e.detail.get("error") if isinstance(e.detail, dict) else None
+                channel_type = str((err or {}).get("type") or "") if isinstance(err, dict) else ""
+                # message 只取人话：``str(e.detail)`` 会把整个 dict 的 repr 吐给
+                # 客户端（"{'error': {'message': ...}}"），Claude Code 的报错弹窗
+                # 里就是这一坨。
+                message = (str(err.get("message") or "") if isinstance(err, dict) and err.get("message")
+                           else str(e.detail))
+                content = {
+                    "type": "error",
+                    "error": {"type": "api_error", "message": message},
+                }
+                # 无条件透传：trae 不该知道外层的换档白名单（那是 model_order 的
+                # 职责）。是否换档由外层 _response_is_channel_unavailable 判断。
+                if channel_type:
+                    content["channel_error_type"] = channel_type
+                return hooks.JSONResponse(status_code=e.status_code, content=content)
             raise
         # 全部账号失败（循环正常跑完不该到这，兜底）
         raise last_exc or hooks.HTTPException(status_code=429, detail=hooks.failover.cooldown_report())
