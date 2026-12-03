@@ -17,7 +17,13 @@ from fastapi import HTTPException
 # 名字，见包 __init__ 兼容约定）及包内共享状态经 _ns 调用期解析。
 import buddy_proxy.trae.pat as _ns
 
-from .config import _ACCOUNT_COOLDOWN_S, PatProfile, ensure_pat_config
+from .config import (
+    _ACCOUNT_COOLDOWN_S,
+    _ACCOUNT_MODEL_SKIP_TTL_S,
+    _CONTEXT_OVERFLOW_SKIP_TTL_S,
+    PatProfile,
+    ensure_pat_config,
+)
 from .models import pat_gateway_is_plus
 from .store import _account_state, _mutate_account
 
@@ -275,10 +281,70 @@ def _mark_account_cooldown(profile: PatProfile, *, retry_after: str | None = Non
     _mutate_account(profile.cache_key, store)
 
 
+# ───────────── 账号×模型级跳过（1005 权益 / 4026 上下文超限）─────────────
+#
+# 与 _mark_cooldown 的整账号冷却**并列**，不是同一套：
+# - 1005（套餐权益不足）：该账号对这个模型没权益，但对其他模型照常能服务。
+#   整号冷却会误伤——免费号没 glm-5.4，glm-5.3 却完全正常。记 (账号, 模型) 级
+#   跳过，TTL 内选号时跳过这个组合，其他模型不受影响。
+# - 4026（上下文超限）：真实上限按账号浮动，换号可能过；但账号没坏，同样不能
+#   整号冷却。TTL 更短（60s）——客户端压缩上下文后很快重试短请求，不该让账号
+#   白等 10 分钟。
+#
+# 与 trae 通道 provider_policy._mark_entitlement_skip 同一套语义（那边是内存 dict，
+# 这边走状态文件持久化——PAT 的状态本来就在 trae_pat_token.json 里，重启后跳过
+# 记录仍在，避免每次重启都重新踩一遍 1005）。
+
+
+def _mark_model_skip(profile: PatProfile, model: str, *, code: int) -> None:
+    """记「该账号对本模型不可用」（1005/4026），TTL 内选号跳过这个组合。"""
+    model_key = str(model or "").strip().lower()
+    if not model_key:
+        return
+    ttl = _CONTEXT_OVERFLOW_SKIP_TTL_S if code == 4026 else _ACCOUNT_MODEL_SKIP_TTL_S
+    until = time.time() + ttl
+
+    def store(state: dict[str, Any]) -> None:
+        skips = state.setdefault("model_skips", {})
+        try:
+            old = float(skips.get(model_key) or 0)
+        except (TypeError, ValueError):
+            old = 0
+        skips[model_key] = max(old, until)
+
+    _mutate_account(profile.cache_key, store)
+    log.warning("PAT 账号序号=%d 对模型 %s 不可用（code=%d），%ds 内跳过该组合",
+                profile.index, model_key, code, int(ttl))
+
+
+def _model_skipped(profile: PatProfile, model: str) -> bool:
+    """该账号是否因 1005/4026 被记为本模型不可用（过期条目视为未跳过）。"""
+    model_key = str(model or "").strip().lower()
+    if not model_key:
+        return False
+    state = _account_state(profile.cache_key)
+    skips = state.get("model_skips") if isinstance(state.get("model_skips"), dict) else {}
+    try:
+        until = float(skips.get(model_key) or 0)
+    except (TypeError, ValueError):
+        return False
+    return until > time.time()
+
+
 def _ordered_available_profiles(quota_class: str) -> tuple[PatProfile, ...]:
     now = time.time()
     return tuple(profile for profile in ensure_pat_config()
                  if _cooldown_until(profile, quota_class) <= now)
+
+
+def _filter_model_available(profiles: tuple[PatProfile, ...], model: str) -> tuple[PatProfile, ...]:
+    """从可用账号里剔除「对本模型被 1005/4026 跳过」的组合。
+
+    独立函数而不是 _ordered_available_profiles 加参数：后者被大量测试 monkeypatch
+    成单参 lambda（test_trae_pat_session），改签名会全炸。调用方（chat.py）先
+    _ordered_available_profiles 再 _filter_model_available，两步语义清晰。
+    """
+    return tuple(profile for profile in profiles if not _model_skipped(profile, model))
 
 
 def _clear_standard_cooldowns() -> int:

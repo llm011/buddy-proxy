@@ -523,6 +523,7 @@ const ACCT_MOVE_PREFIX = {
   antigravity: 'ag', kimi: 'kimi', codex: 'codex', copilot: 'copilot',
   qoder: 'qoder', trae: 'trae', codebuddy: 'codebuddy', kiro: 'kiro',
   raccoon: 'raccoon', codearts: 'codearts', inkstone: 'inkstone',
+  traepat: 'traepat',
 };
 
 function acctMove(pid, idx, delta, id, pin) {

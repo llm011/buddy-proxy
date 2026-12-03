@@ -87,13 +87,31 @@ async function loadTraepatAccounts() {
       if (!card) continue;  // 该账号本轮无额度数据时不凭空造一张空卡
       const name = card.querySelector('.pat-pkg-name');
       const status = card.querySelector('.pat-pkg-status');
-      if (name) name.textContent = `PAT #${idx}（${a.id}）`;
+      const displayName = a.alias ? `${a.alias}（${a.id}）` : a.id;
+      if (name) name.textContent = `PAT #${idx}（${displayName}）`;
       const bits = [tokenText(a.token)];
       if (a.hours_left != null) bits.push(`剩 ${a.hours_left}h`);
       for (const c of a.cooling || []) bits.push(`${c.kind} 冷却 ${c.minutes_left}min`);
+      // 1005/4026 跳过状态（账号×模型级）
+      for (const s of a.model_skips || []) bits.push(`${s.model} 跳过 ${s.minutes_left}min`);
       if (status) {
         status.textContent = bits.join(' · ');
         status.classList.toggle('warn', a.token !== 'ok' || (a.cooling || []).length > 0);
+      }
+      // 账号操作按钮（✎/▲▼/✕）：插在卡片标题行右侧，多账号才显示排序。
+      const head = card.querySelector('.pat-pkg-head');
+      if (head) {
+        let btns = head.querySelector('.ag-move');
+        if (!btns) {
+          btns = document.createElement('span');
+          btns.className = 'ag-move';
+          head.appendChild(btns);
+        }
+        const n = (r.accounts || []).length;
+        const renameBtn = acctRenameButton('traepat', a);
+        const moveBtns = n > 1 ? acctMoveButtons('traepat', i + 1, n, a.id) : '';
+        const delBtn = acctDeleteButton('traepat', a, '不再使用/凭据失效时');
+        btns.innerHTML = renameBtn + moveBtns + delBtn;
       }
     }
     if (errorBox) errorBox.innerHTML = '';
@@ -142,3 +160,60 @@ async function importTraepatFromIde(btn) {
   } catch (e) { toast('从 IDE 导入失败：' + e.message, true); }
   if (btn) { btn.disabled = false; btn.textContent = old || '从 IDE 导入'; }
 }
+
+// ---- traepat 账号排序 / 删除（与其他通道的 MoveAccount/DeleteAccount 同形状）----
+
+let TRAEPAT_MOVING = false;
+
+async function traepatMoveAccount(idx, delta, id, pin) {
+  if (TRAEPAT_MOVING) return;
+  TRAEPAT_MOVING = true;
+  try {
+    // 按钮随额度数据先到、账号状态可能还没回：补一次快照。
+    // 不走 acctFetch——加载器整个在飞去重，借到的可能是重排前那趟。
+    const r0 = await api('/ui/api/traepat/accounts');
+    const accts = r0.accounts || [];
+    if (id) {  // 按 id 校正到快照里的真实位次（面板重绘滞后时 idx 会过期）
+      const at = accts.findIndex(a => a.id === id);
+      if (at < 0) return;
+      idx = at + 1;
+    }
+    const to = pin ? 1 : idx + delta;
+    if (to < 1 || to > accts.length) return;
+    const ids = accts.map(a => a.id);
+    const [moved] = ids.splice(idx - 1, 1);
+    ids.splice(to - 1, 0, moved);
+    await api('/ui/api/traepat/accounts/order', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids})});
+    const movedName = (accts.find(a => a.id === moved) || {}).alias || moved;
+    toast(`${movedName} 已移到顺位 #${to}`);
+    refreshAll();
+  } catch (e) { toast('调整失败: ' + e.message, true); }
+  finally { TRAEPAT_MOVING = false; }
+}
+
+async function traepatDeleteAccount(id) {
+  if (TRAEPAT_MOVING) return;
+  const r0 = await api('/ui/api/traepat/accounts');
+  const a = (r0.accounts || []).find(x => x.id === id);
+  const name = (a && (a.alias || a.id)) || id;
+  if (!(await confirmAccountDelete({
+      title: '删除 traepat 账号',
+      name,
+      extra: '删除后该账号不再参与转发，凭据与本地缓存一并清除。',
+      yes: '删除该账号'}))) return;
+  TRAEPAT_MOVING = true;
+  try {
+    await api('/ui/api/traepat/accounts/delete', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({id})});
+    toast(`${name} 已删除`);
+    refreshAll();
+  } catch (e) { toast('删除失败: ' + e.message, true); }
+  finally {
+    TRAEPAT_MOVING = false;
+    ACCT_CONFIRM_OPEN = false;
+  }
+}
+

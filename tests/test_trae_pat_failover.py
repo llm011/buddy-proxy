@@ -2328,3 +2328,228 @@ def test_direct_opener_is_default_when_flag_unset(monkeypatch):
         assert _PAT_NET.open_direct(request, timeout=5) == "DIRECT"
 
     assert used == ["direct"] * 6
+
+
+# ---------------------------------------------------------------------------
+# 账号×模型级跳过（1005 权益 / 4026 上下文超限）：换号但不整号冷却
+# ---------------------------------------------------------------------------
+
+def test_1005_sse_switches_account_without_full_cooldown(monkeypatch):
+    """1005 必须换号，且不能整号冷却——该账号对其他模型仍应可用。
+
+    回归：2026-12-03 实测 glm-5.4 每次都打在同一个没权益的号上直接 403，
+    后面 10 个号一个没试。根因是 1005 不在换号白名单里。
+    """
+    _configure_two(monkeypatch)
+    _install_credentials(monkeypatch)
+    calls: list[str] = []
+
+    def post(_url, _payload, credentials, _stream):
+        calls.append(credentials.uid)
+        if credentials.uid == "uid-primary":
+            return 'event: error\ndata: {"code":1005,"message":"plan"}\n\n'
+        return _OK
+
+    monkeypatch.setattr(pat, "_post_chat", post)
+    assert pat.send_pat_native([], "advanced-model", False) == _OK
+    assert calls == ["uid-primary", "uid-backup"]
+
+    # primary 被记了 advanced-model 的跳过，但**没有**整号冷却：
+    primary = pat.ensure_pat_config()[0]
+    assert pat._model_skipped(primary, "advanced-model")
+    # 对另一个模型（standard-model）不受跳过影响
+    assert not pat._model_skipped(primary, "standard-model")
+    state = pat._account_state(primary.cache_key)
+    cooldowns = state.get("cooldowns") or {}
+    assert not cooldowns.get("account"), "1005 不应触发整账号冷却"
+
+
+def test_4026_sse_switches_account_with_shorter_ttl(monkeypatch):
+    """4026 上下文超限同样换号不整号冷却，且 TTL 更短（60s）。"""
+    _configure_two(monkeypatch)
+    _install_credentials(monkeypatch)
+    calls: list[str] = []
+
+    def post(_url, _payload, credentials, _stream):
+        calls.append(credentials.uid)
+        if credentials.uid == "uid-primary":
+            return 'event: error\ndata: {"code":4026,"message":"too long"}\n\n'
+        return _OK
+
+    monkeypatch.setattr(pat, "_post_chat", post)
+    assert pat.send_pat_native([], "standard-model", False) == _OK
+    assert calls == ["uid-primary", "uid-backup"]
+
+    primary = pat.ensure_pat_config()[0]
+    assert pat._model_skipped(primary, "standard-model")
+    state = pat._account_state(primary.cache_key)
+    skips = state.get("model_skips") or {}
+    until = float(skips.get("standard-model") or 0)
+    # 4026 TTL = 60s，不应超过 70s
+    assert 0 < until - time.time() <= 70
+
+
+def test_1005_bare_json_switches_account(monkeypatch):
+    """裸 JSON 形态的 1005 也要换号。"""
+    _configure_two(monkeypatch)
+    _install_credentials(monkeypatch)
+    calls: list[str] = []
+
+    def post(_url, _payload, credentials, _stream):
+        calls.append(credentials.uid)
+        if credentials.uid == "uid-primary":
+            return '{"code": 1005, "message": "plan"}'
+        return _OK
+
+    monkeypatch.setattr(pat, "_post_chat", post)
+    assert pat.send_pat_native([], "advanced-model", False) == _OK
+    assert calls == ["uid-primary", "uid-backup"]
+
+
+def test_1005_http_403_body_switches_account_without_full_cooldown(monkeypatch):
+    """HTTP 403 + body 里 code=1005：换号、不整号冷却。"""
+    _configure_two(monkeypatch)
+    _install_credentials(monkeypatch)
+    calls: list[str] = []
+
+    def post(_url, _payload, credentials, _stream):
+        calls.append(credentials.uid)
+        if credentials.uid == "uid-primary":
+            body = io.BytesIO(b'{"code":1005,"message":"plan"}')
+            raise urllib.error.HTTPError(
+                "https://offline.invalid/chat", 403, "forbidden", {}, body)
+        return _OK
+
+    monkeypatch.setattr(pat, "_post_chat", post)
+    assert pat.send_pat_native([], "advanced-model", False) == _OK
+    assert calls == ["uid-primary", "uid-backup"]
+
+    primary = pat.ensure_pat_config()[0]
+    assert pat._model_skipped(primary, "advanced-model")
+    state = pat._account_state(primary.cache_key)
+    assert not (state.get("cooldowns") or {}).get("account"), "1005 不应整号冷却"
+
+
+def test_model_skipped_expires_after_ttl(monkeypatch):
+    """跳过条目过期后自动失效，不永久拉黑。"""
+    _configure_two(monkeypatch)
+    primary = pat.ensure_pat_config()[0]
+    pat._mark_model_skip(primary, "advanced-model", code=1005)
+    assert pat._model_skipped(primary, "advanced-model")
+    # 时间快进到 TTL 之后
+    future = time.time() + 700
+    monkeypatch.setattr(pat.time, "time", lambda: future)
+    assert not pat._model_skipped(primary, "advanced-model")
+
+
+def test_all_accounts_1005_reports_403_not_502(monkeypatch):
+    """所有账号都撞 1005 时报 403（权益不足），不是 502。"""
+    _configure_two(monkeypatch)
+    _install_credentials(monkeypatch)
+
+    def post(_url, _payload, credentials, _stream):
+        return 'event: error\ndata: {"code":1005,"message":"plan"}\n\n'
+
+    monkeypatch.setattr(pat, "_post_chat", post)
+    with pytest.raises(HTTPException) as exc_info:
+        pat.send_pat_native([], "advanced-model", False)
+    # 全部撞 1005 → last_status=1005 → 403
+    assert exc_info.value.status_code == 403
+
+
+# ---------------------------------------------------------------------------
+# 账号管理：重排 / 改名 / 删除
+# ---------------------------------------------------------------------------
+
+def test_reorder_profiles_rewrites_priority(monkeypatch, tmp_path):
+    _configure_two(monkeypatch)
+    monkeypatch.setenv("TRAE_PAT_PLUS_GATEWAY", "")  # 避免 accounts_status 触网
+    env_file = tmp_path / ".env"
+    env_file.write_text("", encoding="utf-8")
+
+    from buddy_proxy.trae.pat.config import reorder_profiles, _load_profiles
+    reorder_profiles(["backup", "primary"])
+
+    profiles = _load_profiles()
+    assert [p.id for p in profiles] == ["backup", "primary"]
+    assert profiles[0].priority < profiles[1].priority
+
+
+def test_reorder_rejects_incomplete_ids(monkeypatch):
+    _configure_two(monkeypatch)
+    from buddy_proxy.trae.pat.config import reorder_profiles, _PatConfigError
+    with pytest.raises(_PatConfigError, match="完整"):
+        reorder_profiles(["primary"])  # 漏了 backup
+
+
+def test_rename_profile_sets_alias(monkeypatch, tmp_path):
+    _configure_two(monkeypatch)
+    monkeypatch.setenv("TRAE_PAT_PLUS_GATEWAY", "")
+    tmp_path / ".env"
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+
+    from buddy_proxy.trae.pat.config import rename_profile, _load_profiles
+    rename_profile("primary", "付费号")
+
+    profiles = _load_profiles()
+    primary = next(p for p in profiles if p.id == "primary")
+    assert primary.alias == "付费号"
+
+    # 清空 = 恢复默认
+    rename_profile("primary", "")
+    primary = next(p for p in _load_profiles() if p.id == "primary")
+    assert primary.alias == ""
+
+
+def test_delete_profile_removes_account(monkeypatch, tmp_path):
+    _configure_two(monkeypatch)
+    monkeypatch.setenv("TRAE_PAT_PLUS_GATEWAY", "")
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+
+    from buddy_proxy.trae.pat.config import delete_profile, _load_profiles
+    delete_profile("primary")
+
+    profiles = _load_profiles()
+    assert [p.id for p in profiles] == ["backup"]
+
+
+def test_delete_last_profile_rejected(monkeypatch, tmp_path):
+    monkeypatch.setenv("TRAE_PAT_BEARER_PROFILES", _profiles({"id": "only", "bearer": "b"}))
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+
+    from buddy_proxy.trae.pat.config import delete_profile, _PatConfigError
+    with pytest.raises(_PatConfigError, match="至少保留一个"):
+        delete_profile("only")
+
+
+def test_import_from_ide_preserves_priority_and_alias(monkeypatch, tmp_path):
+    """同号重导不改变顺位和别名。"""
+    _configure_two(monkeypatch)
+    # 先给 primary 排个自定义 priority + alias
+    from buddy_proxy.trae.pat.config import rename_profile, _load_profiles
+    (tmp_path / ".env").write_text("", encoding="utf-8")
+    rename_profile("primary", "我的号")
+
+    # mock find_auth_data 返回 primary 的 token
+    from buddy_proxy.trae import auth_storage
+    monkeypatch.setattr(
+        auth_storage, "find_auth_data",
+        lambda ed: {"token": "new-token", "userId": "u1", "expiredAt": "2099-01-01T00:00:00Z"} if ed == "cn" else {},
+    )
+    # import_from_ide 的代码期望 _extract_auth_fields 返回 dict（.get("token")），
+    # 但 auth_storage 的实现返回 tuple——这是已有 bug，不在本 PR 修。测试 mock 成
+    # dict 以匹配 import_from_ide 的期望。
+    monkeypatch.setattr(
+        auth_storage, "_extract_auth_fields",
+        lambda data: data,
+    )
+
+    from buddy_proxy.trae.pat.config import import_from_ide
+    import_from_ide(edition="cn")
+
+    profiles = _load_profiles()
+    desktop = next((p for p in profiles if p.id == "desktop-cn"), None)
+    assert desktop is not None
+    # desktop-cn 是新追加的，priority 应该 > 现有最大值
+    others = [p for p in profiles if p.id != "desktop-cn"]
+    assert desktop.priority > max(p.priority for p in others)

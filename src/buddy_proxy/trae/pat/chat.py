@@ -40,6 +40,7 @@ from buddy_proxy.trae.telemetry import finish_attempt, mark_final_success, respo
 from .config import (
     _CHAT_TIMEOUT_S,
     PatCredentials,
+    _ACCOUNT_MODEL_SSE_CODES,
     _CONNECT_RETRY_DELAYS_S,
     _CONNECT_RETRY_ERRNOS,
     _FAILOVER_SSE_CODES,
@@ -47,9 +48,11 @@ from .config import (
     _RATE_LIMIT_SSE_CODES,
 )
 from .cooldown import (
+    _filter_model_available,
     _mark_account_cooldown,
     _mark_channel_exhausted,
     _mark_cooldown,
+    _mark_model_skip,
     _mark_quota_exhausted,
     _ordered_available_profiles,
     _quota_class,
@@ -78,8 +81,9 @@ def _json_error_code(text: str) -> int | None:
         return None
 
 
-# 首个语义事件前撞到即换号的业务码：额度码 + 频控码。
-_SWITCH_SSE_CODES = _FAILOVER_SSE_CODES | _RATE_LIMIT_SSE_CODES
+# 首个语义事件前撞到即换号的业务码：额度码 + 频控码 + 账号×模型级码（1005/4026）。
+# 后者换号但**不整号冷却**——由下方分支单独走 _mark_model_skip。
+_SWITCH_SSE_CODES = _FAILOVER_SSE_CODES | _RATE_LIMIT_SSE_CODES | _ACCOUNT_MODEL_SSE_CODES
 
 
 def _sse_failover_code(raw: str) -> int | None:
@@ -411,7 +415,7 @@ def stream_pat_native(
         raise HTTPException(status_code=400, detail=f"模型 {model} 不在 PAT 通道目录内")
     quota_class = _quota_class(model)
     _raise_channel_exhausted(quota_class)  # 通道级 4031 限制期：快速失败，不逐账号探测
-    profiles = _ordered_available_profiles(quota_class)
+    profiles = _filter_model_available(_ordered_available_profiles(quota_class), model)
     if not profiles:
         raise HTTPException(status_code=429, detail=f"PAT {quota_class} 账号均在额度冷却中")
 
@@ -463,7 +467,7 @@ def stream_pat_native(
                         return
                     code = _event_error_code(event, data)
                     if code is not None:
-                        if not committed and code in (_RATE_LIMIT_SSE_CODES | _FAILOVER_SSE_CODES):
+                        if not committed and code in (_RATE_LIMIT_SSE_CODES | _FAILOVER_SSE_CODES | _ACCOUNT_MODEL_SSE_CODES):
                             finish_attempt(attempt_meta, outcome="fallback")
                         else:
                             # 首个语义事件后的 error 不可重放，也绝不能伪装成成功。
@@ -471,6 +475,12 @@ def stream_pat_native(
                         if not committed and code in _RATE_LIMIT_SSE_CODES:
                             mark_rate_limited(profile, model, code)
                             rate_limited = True
+                            last_status = code
+                            break
+                        if not committed and code in _ACCOUNT_MODEL_SSE_CODES:
+                            # 1005 权益 / 4026 上下文超限：账号×模型级，换号但不
+                            # 整号冷却（免费号没 glm-5.4 不代表 glm-5.3 也不能用）。
+                            _mark_model_skip(profile, model, code=code)
                             last_status = code
                             break
                         if not committed and code in _FAILOVER_SSE_CODES:
@@ -550,6 +560,17 @@ def stream_pat_native(
                         raise HTTPException(
                             status_code=502, detail="trae PAT credential refresh unavailable") from None
                     continue
+                if status == 403:
+                    # 同非流式：403 body 里可能是 1005（权益不足），账号×模型级，
+                    # 不整号冷却。读 body 不影响后续流程（已经异常退出了）。
+                    try:
+                        body_text = exc.response.read().decode("utf-8", errors="replace")[:2000]
+                        body_code = _json_error_code(body_text)
+                    except Exception:
+                        body_code = None
+                    if body_code in _ACCOUNT_MODEL_SSE_CODES:
+                        _mark_model_skip(profile, model, code=body_code)
+                        break
                 if status in (403, 429):
                     _mark_account_cooldown(profile, retry_after=exc.response.headers.get("Retry-After"))
                     break
@@ -586,7 +607,7 @@ def stream_pat_native(
         _raise_channel_exhausted(quota_class)
     if rate_limited:
         raise HTTPException(status_code=429, detail=_rate_limited_detail(model))
-    status = 429 if last_status in (403, 429) or last_status in _FAILOVER_SSE_CODES else 401
+    status = 429 if last_status in (403, 429) or last_status in _FAILOVER_SSE_CODES else 403 if last_status in _ACCOUNT_MODEL_SSE_CODES else 401
     raise HTTPException(status_code=status, detail="trae PAT 所有账号均不可用")
 
 
@@ -605,7 +626,7 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
     upstream_model, config = _ns.PAT_MODELS[model]
     quota_class = _quota_class(model)
     _raise_channel_exhausted(quota_class)  # 通道级 4031 限制期：快速失败，不逐账号探测
-    profiles = _ordered_available_profiles(quota_class)
+    profiles = _filter_model_available(_ordered_available_profiles(quota_class), model)
     if not profiles:
         raise HTTPException(status_code=429, detail=f"PAT {quota_class} 账号均在额度冷却中")
 
@@ -669,10 +690,21 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
                 status = exc.code
                 last_status = status
                 # 消耗响应体但不记录、不回显，避免上游把秘密带进诊断。
-                try:
-                    exc.read()
-                except Exception:
-                    pass
+                # 403 时先尝试从 body 解析业务码：1005（权益不足）是账号×模型级，
+                # 不能走整账号冷却——否则免费号撞一次 glm-5.4 就被整号拉黑 60s，
+                # 连 glm-5.3 也用不了。
+                body_code: int | None = None
+                if status == 403:
+                    try:
+                        body_text = exc.read().decode("utf-8", errors="replace")[:2000]
+                        body_code = _json_error_code(body_text)
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        exc.read()
+                    except Exception:
+                        pass
                 if status == 401 and not refreshed:
                     refreshed = True
                     rejected_token = credentials.token
@@ -684,6 +716,9 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
                         raise HTTPException(
                             status_code=502, detail="trae PAT credential refresh unavailable") from None
                     continue
+                if status == 403 and body_code in _ACCOUNT_MODEL_SSE_CODES:
+                    _mark_model_skip(profile, model, code=body_code)
+                    break
                 if status in (403, 429):
                     _mark_account_cooldown(
                         profile,
@@ -716,6 +751,12 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
                 finish_attempt(attempt_meta, outcome="fallback")
                 mark_rate_limited(profile, model, failover_code)
                 rate_limited = True
+                last_status = failover_code
+                break
+            if failover_code in _ACCOUNT_MODEL_SSE_CODES:
+                # 1005 权益 / 4026 上下文超限：账号×模型级，换号但不整号冷却。
+                finish_attempt(attempt_meta, outcome="fallback")
+                _mark_model_skip(profile, model, code=failover_code)
                 last_status = failover_code
                 break
             if failover_code is not None:
@@ -788,7 +829,7 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
         _raise_channel_exhausted(quota_class)
     if rate_limited:
         raise HTTPException(status_code=429, detail=_rate_limited_detail(model))
-    status = 429 if last_status in (403, 429) or last_status in _FAILOVER_SSE_CODES else 401
+    status = 429 if last_status in (403, 429) or last_status in _FAILOVER_SSE_CODES else 403 if last_status in _ACCOUNT_MODEL_SSE_CODES else 401
     raise HTTPException(status_code=status, detail="trae PAT 所有账号均不可用")
 
 
