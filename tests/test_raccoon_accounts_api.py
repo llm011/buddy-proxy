@@ -155,3 +155,48 @@ def test_change_password_auth_error_becomes_400(monkeypatch):
     with pytest.raises(HTTPException) as ei:
         asyncio.run(ch.ui_raccoon_accounts_change_password(req))
     assert ei.value.status_code == 400
+
+
+def test_change_password_relogin_failure_carries_new_password(monkeypatch):
+    """改密成功但重登失败时，AuthError 必须带新密码明文——这是用户的救急通道。
+
+    上游改密后所有会话被吊销，密码又改了；如果这时新密码随异常一起丢，
+    用户就只能走短信/微信救号。这条路径一旦改坏就是丢号事故，单独护住。
+    """
+    from buddy_proxy.raccoon import login as raccoon_login
+    from buddy_proxy.raccoon import credentials as creds
+
+    # 假凭据：旧密码 seal 后能解开
+    monkeypatch.setattr(creds, "load_account_cred", lambda aid: {
+        "access_token": "t.old",
+        "phone": "13800000000",
+        "password": raccoon_login.seal_password("OldPass123"),
+        "password_enc": raccoon_login._SEAL_FORMAT,
+        "uid": "u-1",
+    })
+
+    # 假上游：PUT 改密返回 200 + access_token_revoked:true
+    class _FakeResp:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+        def json(self):
+            return {"code": "OK", "data": {"access_token_revoked": True}}
+
+    class _FakeClient:
+        def __init__(self, *a, **k): pass
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def put(self, url, json=None, headers=None): return _FakeResp()
+
+    monkeypatch.setattr(raccoon_login, "_client", lambda: _FakeClient())
+
+    # 假重登：永远失败
+    def _relogin_fails(phone, pw):
+        raise raccoon_login.AuthError("模拟：上游抽风")
+    monkeypatch.setattr(raccoon_login, "login_with_password", _relogin_fails)
+
+    with pytest.raises(raccoon_login.AuthError) as ei:
+        raccoon_login.change_password("u-1", "XhNewRandomXyz9")
+    # 关键断言：新密码必须出现在错误消息里
+    assert "XhNewRandomXyz9" in str(ei.value)
+    assert "密码已改为新值" in str(ei.value)
