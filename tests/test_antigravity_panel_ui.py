@@ -164,7 +164,7 @@ const subOf = i => { const seg = parts.find(x => x.startsWith(i + '"')); const m
 console.log(JSON.stringify({
   n1: nameOf(1), n2: nameOf(2),
   sub1: subOf(1), sub2: subOf(2),
-  btns: (PANEL.innerHTML.match(/class="ag-move"/g) || []).length}));
+  btns: (PANEL.innerHTML.match(/class="ag-move acct-toolbar"/g) || []).length}));
 """)
     data = json.loads(out.strip().splitlines()[-1])
     assert data["n1"] == "生产号", "标题 1 优先显示别名（✎ 改的名）"
@@ -523,7 +523,7 @@ renderAntigravityPanel();
 console.log(JSON.stringify({html: PANEL.innerHTML}));
 """)
     html = json.loads(out.strip().splitlines()[-1])["html"]
-    groups = re.findall(r'<span class="ag-move">(.*?)</span>', html, re.S)
+    groups = re.findall(r'<span class="ag-move acct-toolbar"[^>]*><span class="acct-action-source" hidden>(.*?)</span>', html, re.S)
     assert len(groups) == 2, f"每个账号一个按钮组: {html}"
     for g in groups:
         assert "agMoveAccount(" in g and "agDeleteAccount(" in g, \

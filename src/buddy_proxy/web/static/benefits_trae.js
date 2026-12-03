@@ -190,7 +190,7 @@ function renderTraePanel() {
     const logsBtn = (acct && acct.region !== 'global')
       ? `<button class="ghost" title="查看该账号的官方消耗明细（会话级，最近 30 天）" ` +
         `onclick="openUsageLogs('trae','${acct.id}')">📜 明细</button>` : '';
-    const rowBtns = `<span class="ag-move">${renameBtn}${moveBtns}${acctDisableButton('trae', acct)}${logsBtn}${delBtn}</span>`;
+    const rowBtns = acctToolbar('trae', {acct, buttons: `${renameBtn}${moveBtns}${acctDisableButton('trae', acct)}${logsBtn}${delBtn}`});
     // 合计行：总额度那条（head_only，unshift 到组首）单独供数——各权益包是
     // 它的明细不能相加，quotaHeadSum 走非 sum_items 分支取第一条有数的。
     const headSum = quotaHeadSum({items: its});
@@ -318,8 +318,7 @@ function renderTraeIntlPanel() {
       acct = intl.length === 1 ? intl[0] : null;
     }
     const rowBtns = acct
-      ? `<span class="ag-move">${acctRenameButton('traeintl', acct)}` +
-        `${acctDisableButton('traeintl', acct)}</span>`
+      ? acctToolbar('traeintl', {acct, buttons: acctRenameButton('traeintl', acct) + acctDisableButton('traeintl', acct)})
       : '';
     const planBadge = _trae_plan_badge(its);
     const badgeRow = (planBadge || headSum)

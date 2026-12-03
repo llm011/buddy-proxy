@@ -137,7 +137,7 @@ console.log(JSON.stringify({html: PANEL.innerHTML}));
     assert "b@x.com" in html, "无 alias 的账号走 email"
 
     # 按钮组最前是 ✎（不插名字与副标题中间——就地回填靠这个相邻关系）
-    m = re.search(r'<span class="ag-move">(.*?)</span>', html, re.S)
+    m = re.search(r'<span class="ag-move acct-toolbar"[^>]*><span class="acct-action-source" hidden>(.*?)</span>', html, re.S)
     assert m, "缺 .ag-move 按钮组"
     row = m.group(1)
     assert row.startswith('<button class="ghost" title="重命名'), f"✎ 不在按钮组最前: {row[:80]}"

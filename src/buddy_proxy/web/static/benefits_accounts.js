@@ -424,7 +424,193 @@ async function setAccountDisabled(pid, id, on, el) {
  *  绝对定位——load 的就地回填靠「名字元素的下一个兄弟是副标题」定位，
  *  中间插任何元素会乱。acct 给定时附带「临时下线」按钮（禁用/启用）。 */
 function acctRowButtons(pid, moveBtns, delBtn, acct) {
-  return `<span class="ag-move">${moveBtns}${acctDisableButton(pid, acct)}${delBtn}</span>`;
+  return acctToolbar(pid, {acct, buttons: moveBtns + (pid === 'dumate' ? '' : acctDisableButton(pid, acct)) + delBtn});
+}
+
+// Account actions keep their original handlers: moving a control into the menu must
+// not lose provider-specific listeners, region parameters or confirmation dialogs.
+const ACCT_TOOLBAR_STATE = new WeakMap();
+let ACCT_MENU = null;
+
+function acctToolbar(pid, opts) {
+  const o = opts || {};
+  const ready = !!(o.acct && o.acct.id);
+  return `<span class="ag-move acct-toolbar" data-acct-provider="${esc(pid)}" data-acct-ready="${ready}">` +
+    `<span class="acct-action-source" hidden>${o.buttons || ''}</span></span>`;
+}
+
+function acctMenuClose(restoreFocus = false) {
+  if (!ACCT_MENU) return;
+  const {el, anchor} = ACCT_MENU;
+  ACCT_MENU = null;
+  el.remove();
+  anchor.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('pointerdown', acctMenuOutside, true);
+  document.removeEventListener('keydown', acctMenuKey, true);
+  document.removeEventListener('scroll', acctMenuScroll, true);
+  window.removeEventListener('resize', acctMenuScroll);
+  if (restoreFocus && anchor.isConnected) anchor.focus();
+}
+function acctMenuOutside(ev) {
+  if (ACCT_MENU && !ACCT_MENU.el.contains(ev.target) && !ACCT_MENU.anchor.contains(ev.target)) acctMenuClose();
+}
+function acctMenuScroll(ev) {
+  if (!ACCT_MENU || (ev && ev.type === 'scroll' && ACCT_MENU.el.contains(ev.target))) return;
+  acctMenuClose();
+}
+function acctMenuKey(ev) {
+  if (!ACCT_MENU) return;
+  if (ev.key === 'Escape') { ev.preventDefault(); acctMenuClose(true); return; }
+  if (ev.key === 'Tab') { acctMenuClose(true); return; }
+  const rows = [...ACCT_MENU.el.querySelectorAll('[role="menuitem"]')].filter(e => e.getAttribute('aria-disabled') !== 'true');
+  if (!rows.length) return;
+  const at = rows.indexOf(document.activeElement);
+  let to;
+  if (ev.key === 'ArrowDown') to = (at + 1) % rows.length;
+  if (ev.key === 'ArrowUp') to = (at - 1 + rows.length) % rows.length;
+  if (ev.key === 'Home') to = 0;
+  if (ev.key === 'End') to = rows.length - 1;
+  if (to != null) { ev.preventDefault(); rows[to].focus(); }
+}
+function acctMenuOpen(anchor, items) {
+  acctMenuClose();
+  if (!anchor.isConnected || !items.length) return;
+  const el = document.createElement('div');
+  el.className = 'opick acct-menu';
+  el.setAttribute('role', 'menu');
+  for (const item of items) {
+    const row = document.createElement('div');
+    row.className = 'opick-item' + (item.danger ? ' danger' : '');
+    row.setAttribute('role', 'menuitem');
+    row.tabIndex = -1;
+    row.textContent = item.label;
+    if (item.title) row.title = item.title;
+    row.setAttribute('aria-disabled', String(!!item.disabled));
+    const invoke = () => {
+      if (item.disabled || !anchor.isConnected) return;
+      acctMenuClose(true);
+      item.onclick();
+    };
+    row.addEventListener('click', invoke);
+    row.addEventListener('keydown', ev => {
+      if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); invoke(); }
+    });
+    el.appendChild(row);
+  }
+  document.body.appendChild(el);
+  const b = anchor.getBoundingClientRect();
+  const width = el.offsetWidth, height = el.offsetHeight;
+  el.style.left = `${Math.max(8, Math.min(b.right - width, window.innerWidth - width - 8))}px`;
+  const top = b.bottom + height + 4 <= window.innerHeight - 8 ? b.bottom + 4 : b.top - height - 4;
+  el.style.top = `${Math.max(8, top)}px`;
+  anchor.setAttribute('aria-expanded', 'true');
+  ACCT_MENU = {el, anchor};
+  document.addEventListener('pointerdown', acctMenuOutside, true);
+  document.addEventListener('keydown', acctMenuKey, true);
+  document.addEventListener('scroll', acctMenuScroll, true);
+  window.addEventListener('resize', acctMenuScroll);
+  el.querySelector('[role="menuitem"][aria-disabled="false"]')?.focus();
+}
+
+function acctEnhanceToolbar(toolbar) {
+  if (ACCT_TOOLBAR_STATE.has(toolbar)) return;
+  const source = toolbar.querySelector('.acct-action-source');
+  if (!source) return;
+  const ready = toolbar.dataset.acctReady === 'true';
+  const buttons = [...source.querySelectorAll('button')];
+  const moves = buttons.filter(b => ['▲', '▼', '↑', '↓'].includes(b.textContent.trim()));
+  const single = moves.length === 2 && moves.every(b => b.disabled);
+  const menuButtons = [];
+  const visible = document.createElement('span');
+  visible.className = 'acct-toolbar-visible';
+  for (const original of buttons) {
+    const text = original.textContent.trim();
+    const up = text === '▲' || text === '↑';
+    const down = text === '▼' || text === '↓';
+    if (up || down) {
+      if (single) continue;
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'ghost acct-tool';
+      btn.textContent = up ? '▲' : '▼';
+      btn.title = up ? '上移（更优先使用）' : '下移';
+      btn.disabled = original.disabled || !ready;
+      btn.addEventListener('click', () => { if (original.isConnected && !original.disabled) original.click(); });
+      visible.appendChild(btn);
+    } else if (original.classList.contains('acct-pin') && single) {
+      continue;
+    } else if (text === '…') {
+      // PAT's existing menu is now the shared menu too; keep its current-state factory.
+      menuButtons.push({source: original, more: true});
+    } else {
+      let label = text.replace(/^[✎✕↻📜⏸▶🔑📌]+\s*/u, '').trim();
+      if (!label) label = text === '✎' ? '改名' : text === '✕' ? '删除账号' : text === '🔑' ? '重新登录' : '刷新额度';
+      if (label === '别名') label = '改名';
+      if (label === '删除') label = '删除账号';
+      if (label === '明细') label = '官方明细';
+      if (toolbar.dataset.acctProvider === 'dumate' && text === '✕') label = '清除本地缓存';
+      if (text === '↻登录') label = '重新登录';
+      if (original.classList.contains('acct-pin')) label = '置顶';
+      if (label === '下线') label = '临时下线';
+      menuButtons.push({source: original, label, title: original.title || original.dataset.tip,
+        danger: original.classList.contains('danger') || label.includes('删除')});
+    }
+  }
+  if (menuButtons.length && ready) {
+    const more = document.createElement('button');
+    more.type = 'button'; more.className = 'ghost acct-tool acct-more'; more.textContent = '…';
+    more.title = '更多账号操作'; more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
+    const open = () => {
+      if (ACCT_MENU && ACCT_MENU.anchor === more) { acctMenuClose(true); return; }
+      const items = [];
+      const ranked = menuButtons.slice().sort((a, b) => {
+        const rank = it => it.more ? 2 : it.label === '置顶' ? 0 : it.label === '改名' ? 1 : it.danger ? 4 : it.label === '临时下线' || it.label === '恢复' ? 3 : 2;
+        return rank(a) - rank(b);
+      });
+      for (const item of ranked) {
+        if (item.more) {
+          const factory = toolbar._acctMenuItems;
+          if (factory) items.push(...factory());
+        } else items.push({...item, disabled: item.source.disabled,
+          onclick: () => { if (item.source.isConnected && !item.source.disabled) item.source.click(); }});
+      }
+      acctMenuOpen(more, items);
+    };
+    more.addEventListener('click', open);
+    more.addEventListener('keydown', ev => { if (ev.key === 'ArrowDown') { ev.preventDefault(); open(); } });
+    visible.appendChild(more);
+  }
+  source.hidden = true;
+  toolbar.appendChild(visible);
+  const card = toolbar.closest('.pat-pkg');
+  if (card) {
+    card.classList.add('acct-managed-card');
+    const heading = card.firstElementChild;
+    if (heading && heading !== toolbar) heading.classList.add('acct-card-heading');
+    // Toolbars previously lived inside titles, inline headers or at the card tail.
+    // Put only the toolbar in the grid's right column; leave subtitle anchors untouched.
+    if (toolbar.parentElement !== card) {
+      const parent = toolbar.parentElement;
+      card.appendChild(toolbar);
+      if (parent.classList.contains('pat-ops') && !parent.children.length) parent.remove();
+    }
+  }
+  ACCT_TOOLBAR_STATE.set(toolbar, true);
+}
+function acctEnhanceToolbars(root = document) {
+  if (ACCT_MENU && !ACCT_MENU.anchor.isConnected) acctMenuClose();
+  root.querySelectorAll('.acct-toolbar').forEach(acctEnhanceToolbar);
+}
+// Async loaders replace cards independently of the main render. Observe insertions
+// rather than keeping function closures in a global map across endless 30s redraws.
+if (typeof MutationObserver !== 'undefined' && document.body) {
+  new MutationObserver(records => {
+    if (ACCT_MENU && !ACCT_MENU.anchor.isConnected) acctMenuClose();
+    for (const record of records) for (const node of record.addedNodes) {
+      if (node.nodeType !== 1) continue;
+      if (node.matches('.acct-toolbar')) acctEnhanceToolbar(node);
+      node.querySelectorAll('.acct-toolbar').forEach(acctEnhanceToolbar);
+    }
+  }).observe(document.body, {childList: true, subtree: true});
 }
 
 /** 按「<Prefix> #N」切分组。额度 label 形如「<Prefix> #N · <条目>」，单账号无前缀。
@@ -523,7 +709,7 @@ const ACCT_MOVE_PREFIX = {
   antigravity: 'ag', kimi: 'kimi', codex: 'codex', copilot: 'copilot',
   qoder: 'qoder', trae: 'trae', codebuddy: 'codebuddy', kiro: 'kiro',
   raccoon: 'raccoon', codearts: 'codearts', inkstone: 'inkstone',
-  traepat: 'traepat',
+  traepat: 'traepat', comate: 'comate',
 };
 
 function acctMove(pid, idx, delta, id, pin) {

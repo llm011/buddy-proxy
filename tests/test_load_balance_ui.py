@@ -146,7 +146,7 @@ def test_account_disable_button_covers_first_paint_path():
     # 两处都要有：acctRowButtons 的第 4 参 + 内联 rowBtns
     assert "acctRowButtons('antigravity'," in src and ", delBtn, a)" in src
     inline = re.search(
-        r"const rowBtns = `<span class=\"ag-move\">.*?`;", src, re.S)
+        r"const rowBtns = acctToolbar\('antigravity'.*?;", src, re.S)
     assert inline, "找不到 antigravity 首屏的内联 rowBtns"
     assert "acctDisableButton('antigravity'" in inline.group(0), (
         f"首屏 rowBtns 缺下线按钮：{inline.group(0)!r}")

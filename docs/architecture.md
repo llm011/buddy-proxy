@@ -3,6 +3,19 @@
 `buddy-proxy` is a local FastAPI gateway that exposes OpenAI Chat Completions,
 Responses, and Anthropic Messages APIs over several upstream providers.
 
+## Account-card UI actions
+
+Quota panels share `acctToolbar` and the body-mounted dropdown in
+`web/static/benefits_accounts.js`. Only move-up/down and the menu trigger stay
+visible. Channel adapters supply supported actions; original handlers retain
+region selection, confirmation, and backend request semantics. The dropdown
+activates the original control rather than cloning it, preserving delegated
+listeners (including RunningHub). Missing account IDs disable unsafe actions.
+
+Browser regression coverage lives in `tests/account_toolbar_browser.cjs` and
+`tests/test_account_toolbar_unification.py`, including keyboard navigation,
+repeated account backfills, callback parameters, and narrow-card layouts.
+
 ## Package layout
 
 The flat package root was reorganized into domain subpackages (no

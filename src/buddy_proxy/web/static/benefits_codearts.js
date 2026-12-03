@@ -30,7 +30,7 @@ function renderCodeArtsPanel() {
       acctDeleteButton('codearts', acct, '只删除 buddy 保存的账号快照，不影响官方客户端') : '';
     return `<div class="pat-pkg"><span class="pat-pkg-name">${esc(name)} ${status}</span>
       ${its.length ? quotaItemsHtml(its, 'codearts:' + idx) : '<div class="muted">暂无额度数据</div>'}
-      <span class="ag-move">${buttons}</span></div>`;
+      ${acctToolbar('codearts', {acct, buttons})}</div>`;
   }).join('');
   const fold = quotaProviderFold(count ? null : 'empty', 'codearts');
   panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head">

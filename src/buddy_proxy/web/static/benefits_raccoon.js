@@ -402,8 +402,8 @@ function renderRaccoonPanel() {
     const logsBtn = acct
       ? `<button class="ghost" title="查看该账号的官方积分消耗流水（最近 30 天）" ` +
         `onclick="openUsageLogs('raccoon','${acct.id}')">📜 明细</button>` : '';
-    const rowBtns = `<span class="ag-move">${renameBtn}${renewBtn}${clearBtn}${moveBtns}` +
-      `${acctDisableButton('raccoon', acct)}${logsBtn}${delBtn}</span>`;
+    const rowBtns = acctToolbar('raccoon', {acct, buttons: `${renameBtn}${renewBtn}${clearBtn}${moveBtns}` +
+      `${acctDisableButton('raccoon', acct)}${logsBtn}${delBtn}`});
     const headSum = quotaHeadSum({ items: its });
     return `
     <div class="pat-pkg"${acct ? ` data-raccoon-available="${!_raccoon_unavailable(acct)}"` : ''}>

@@ -1462,3 +1462,26 @@ button.ghost {
   background: #f3f4f6;
   border-color: #9ca3af;
 }
+
+/* One account toolbar for every provider. Original controls stay hidden to retain
+   provider listeners; only these three controls are visible. Grid reserves actual
+   space rather than laying absolute buttons over account names/status. */
+.acct-action-source[hidden] { display: none !important; }
+.pat-pkg.acct-managed-card { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start; column-gap: 8px; }
+.pat-pkg.acct-managed-card > * { grid-column: 1 / -1; min-width: 0; }
+.pat-pkg.acct-managed-card > .acct-card-heading { grid-column: 1; grid-row: 1; }
+.pat-pkg.acct-managed-card > .acct-toolbar { grid-column: 2; grid-row: 1; }
+.acct-toolbar.ag-move { position: static; display: inline-flex; align-items: start;
+  gap: 4px; margin: 0; opacity: 1; }
+.acct-toolbar-visible { display: inline-flex; gap: 4px; }
+.acct-toolbar-visible .acct-tool.ghost { width: 26px; height: 26px; min-width: 26px;
+  padding: 0; border: 1px solid var(--line-soft); border-radius: 5px;
+  font-size: 12px; line-height: 24px; color: var(--text); background: transparent; }
+.acct-toolbar-visible .acct-tool:hover { background: var(--gold-deep); }
+[data-theme="light"] .acct-toolbar-visible .acct-tool:hover { background: var(--line); }
+.acct-menu { min-width: 150px; max-width: min(320px, calc(100vw - 16px)); }
+.acct-menu .opick-item { border: 0; box-shadow: none; outline-offset: -2px; }
+.acct-menu .opick-item.danger { color: var(--err); }
+.acct-menu .opick-item[aria-disabled="true"] { opacity: .45; cursor: default; }
+.acct-menu .opick-item.danger:hover { background: rgba(248, 113, 113, .12); }

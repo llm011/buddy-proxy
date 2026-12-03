@@ -51,9 +51,13 @@
     return data;
   }
 
+  const renderedHtml = new WeakMap();
   function setHtmlIfChanged(el, html) {
-    if (el.innerHTML === html) return false;
+    // Shared toolbar enhancement changes DOM markup after render. Compare the
+    // source snapshot instead, or unchanged polling would recreate every card.
+    if (renderedHtml.get(el) === html) return false;
     el.innerHTML = html;
+    renderedHtml.set(el, html);
     return true;
   }
 
@@ -202,8 +206,8 @@
       const apiTypeRaw = String(info.apiType || (isWeb ? 'WEB' : 'NORMAL')).toUpperCase();
       const apiTypeLabel = isWeb ? '站内登录态' : (apiTypeRaw === 'SHARED' ? '共享 API' : (apiTypeRaw === 'EXCLUSIVE' ? '独享 API' : apiTypeRaw));
 
-      const upBtn = idx > 0
-        ? `<button class="ghost" data-tip="上移" data-rh-action="up" data-id="${escapeHtml(acc.account_id)}">↑</button>`
+      const upBtn = accounts.length > 1
+        ? `<button class="ghost" data-tip="上移" ${idx === 0 ? 'disabled' : ''} data-rh-action="up" data-id="${escapeHtml(acc.account_id)}">↑</button>`
         : '';
 
       return `
@@ -211,13 +215,14 @@
           <div style="display:flex;align-items:center;gap:8px;min-width:0;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:10px;">
             <span class="pat-pkg-name" style="font-size:14px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(acc.masked_email || '')}">${escapeHtml(acc.label || acc.masked_email || acc.account_id)}</span>
             <span class="tag ${isWeb ? 'tag-coins' : ''}" style="flex-shrink:0;" data-tip="${isWeb ? '网页端登录态（Bearer JWT）：能花站内过渡币' : '只有 api_key，走 OpenAPI 要钱包余额 ($)'}">${escapeHtml(apiTypeLabel)}</span>
-            <span style="flex-shrink:0;display:inline-flex;gap:4px;">
+            ${acctToolbar('runninghub', {acct: {id: acc.account_id}, buttons: `
               <button class="ghost" title="刷新额度" data-rh-action="refresh" data-id="${escapeHtml(acc.account_id)}">↻</button>
               ${acc.email ? `<button class="ghost" title="重新登录（网页改过密码 / 登录态坏了）" data-rh-action="relogin" data-id="${escapeHtml(acc.account_id)}">🔑</button>` : ''}
               <button class="ghost" title="重命名" data-rh-action="rename" data-id="${escapeHtml(acc.account_id)}">✎</button>
               ${upBtn}
+              ${accounts.length > 1 ? `<button class="ghost" title="下移" ${idx === accounts.length - 1 ? 'disabled' : ''} data-rh-action="down" data-id="${escapeHtml(acc.account_id)}">▼</button>` : ''}
               <button class="ghost" title="删除" data-rh-action="delete" data-id="${escapeHtml(acc.account_id)}">✕</button>
-            </span>
+            `})}
           </div>
           <div class="muted mono" style="font-size:11px;margin:0 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap">
             <span>${escapeHtml(acc.masked_email || acc.masked_key || '')}</span>
@@ -277,11 +282,12 @@
             if (!window.confirm('确认删除该 RunningHub 账号？')) return;
             const res = await rhFetch('/ui/api/runninghub/accounts/delete', { method: 'POST', body: JSON.stringify({ account_id: id }) });
             renderAccounts(panel, res.accounts);
-          } else if (action === 'up') {
+          } else if (action === 'up' || action === 'down') {
             const ids = accounts.map((a) => a.account_id);
             const i = ids.indexOf(id);
-            if (i > 0) {
-              [ids[i - 1], ids[i]] = [ids[i], ids[i - 1]];
+            const to = action === 'up' ? i - 1 : i + 1;
+            if (i >= 0 && to >= 0 && to < ids.length) {
+              [ids[to], ids[i]] = [ids[i], ids[to]];
               const res = await rhFetch('/ui/api/runninghub/accounts/order', { method: 'POST', body: JSON.stringify({ order: ids }) });
               renderAccounts(panel, res.accounts);
             }
@@ -462,7 +468,9 @@
       renderWorkflows(panel, wfRes.workflows || []);
       renderTaskQueue(panel);
     } catch (err) {
-      panel.querySelector('#rh-accounts-body').innerHTML = `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message)}</div>`;
+      // Keep the source snapshot in sync with error markup so the same account
+      // data can render again after a transient failure.
+      setHtmlIfChanged(panel.querySelector('#rh-accounts-body'), `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message)}</div>`);
     }
   };
 
@@ -557,7 +565,7 @@
       const res = await rhFetch(`/ui/api/runninghub/tasks?limit=100${archived ? '&archived=1' : ''}`);
       tasks = res.tasks || [];
     } catch (err) {
-      bodyEl.innerHTML = `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message || err)}</div>`;
+      setHtmlIfChanged(bodyEl, `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message || err)}</div>`);
       return;
     }
     const cnt = panel.querySelector('#rh-queue-count');

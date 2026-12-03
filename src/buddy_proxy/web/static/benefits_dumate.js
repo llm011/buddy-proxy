@@ -74,7 +74,7 @@ function renderDumatePanel() {
   const acct = acctFor(DUMATE_STATE, 1);
   const delBtn = acctDeleteButton('dumate', acct, '清除本地累计签到缓存');
   // 单账号没有 ▲▼ 顺位（moveBtns 传空串），↻ + ✕ 两个。
-  const rowBtns = acctRowButtons('dumate', '', delBtn);
+  const rowBtns = acctRowButtons('dumate', '', delBtn, acct);
   // 合计行：取 items[0]「订阅积分」——它本身已是各积分包的合计（head_only）。
   // **不能传 sum_items**：那样会把汇总行和它下面的每个包一起相加，标题翻倍
   // （用户 2026-11-01 报障 33,037 vs 线上 16,286）。传非合计模式，quotaHeadSum

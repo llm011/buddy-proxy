@@ -281,7 +281,9 @@ console.log(JSON.stringify({
     assert "acctDelete('dumate','u1')" in data["del"] and "清除本地缓存" in data["del"]
     assert "ghost danger" in data["del"]
     assert data["delNoAcct"] == "", "没有账号（快照未到）时不渲染 ✕"
-    assert data["row"].startswith('<span class="ag-move"><button class="ghost acct-pin" title="置顶')
+    assert 'class="ag-move acct-toolbar"' in data["row"]
+    assert 'class="acct-action-source" hidden' in data["row"]
+    assert 'acct-pin' in data["row"]
     assert "refreshProviderQuota" not in data["row"], "账号卡内不应重复放渠道级 ↻"
     assert "refreshProviderQuota('dumate', this)" in _run_js(
         "console.log(providerRefreshButton('dumate'));"

@@ -115,6 +115,8 @@ async function loadTraepatAccounts() {
       // （用户 2026-12-03 截图实报重叠）——收进菜单后既解决重叠也减少按钮。
       const head = card.querySelector('.pat-pkg-head');
       if (head) {
+        // Previous async fill may have moved the toolbar into the card grid.
+        card.querySelector(':scope > .acct-toolbar')?.remove();
         let btns = head.querySelector('.pat-ops');
         if (!btns) {
           btns = document.createElement('span');
@@ -124,6 +126,7 @@ async function loadTraepatAccounts() {
         const n = (r.accounts || []).length;
         // 只留 ▲▼（不用 acctMoveButtons：它还带「📌 置顶」文字按钮，PAT 卡里太宽）
         const pos = i + 1;
+        a._toolbarFirst = pos === 1;
         const moveBtns = n > 1
           ? `<button class="ghost" title="上移（更优先使用）" ${pos <= 1 ? 'disabled' : ''} ` +
             `onclick="acctMove('traepat',${pos},-1,'${a.id}')">▲</button>` +
@@ -134,7 +137,9 @@ async function loadTraepatAccounts() {
         // 裁掉（菜单只露出一半）。modal 走全站现成的 overlay 骨架，不受裁切影响。
         const moreBtn = `<button class="ghost" title="更多操作（改名 / 内网通道 / 删除）" ` +
           `onclick="traepatAcctMenu(this,'${a.id}')">…</button>`;
-        btns.innerHTML = moveBtns + moreBtn;
+        btns.innerHTML = acctToolbar('traepat', {acct: a, buttons: moveBtns + moreBtn});
+        const toolbar = btns.querySelector('.acct-toolbar');
+        if (toolbar) toolbar._acctMenuItems = () => traepatAccountMenuItems(a);
       }
     }
     if (errorBox) errorBox.innerHTML = '';
@@ -216,59 +221,8 @@ async function traepatMoveAccount(idx, delta, id, pin) {
   finally { TRAEPAT_MOVING = false; }
 }
 
-// ---- PAT 面板下拉菜单（挂 body 的 fixed 浮层）----
-// 不能用 details 浮层：.pat-pkg 是 overflow:hidden，浮层会被裁掉；也不该用
-// modal——点「…」弹个居中对话框太重（用户 2026-12-03：「点击变成弹窗？太奇怪了，
-// 下拉菜单就行了」）。沿用 opick 的做法：fixed 定位挂 body，点外面/Esc 关闭，
-// 菜单项是纯文字行（不是按钮）。
-let _patMenuEl = null;
-
-function patMenuClose() {
-  if (_patMenuEl) { _patMenuEl.remove(); _patMenuEl = null; }
-  document.removeEventListener('mousedown', patMenuOutside, true);
-  document.removeEventListener('keydown', patMenuEsc, true);
-}
-
-function patMenuOutside(ev) {
-  if (_patMenuEl && !_patMenuEl.contains(ev.target)) patMenuClose();
-}
-
-function patMenuEsc(ev) {
-  if (ev.key === 'Escape') patMenuClose();
-}
-
-/** 在 anchor 按钮下方弹出菜单。items: [{label, onclick, danger}]。
- *  定位规则同 opick：右缘对齐按钮，超出视口翻到上方。 */
-function patMenuOpen(anchor, items) {
-  patMenuClose();
-  const el = document.createElement('div');
-  el.className = 'opick pat-menu';
-  el.innerHTML = items.map((it, i) =>
-    `<div class="opick-item${it.danger ? ' danger' : ''}" data-i="${i}">${esc(it.label)}</div>`
-  ).join('');
-  el.addEventListener('click', ev => {
-    const row = ev.target.closest('.opick-item');
-    if (!row) return;
-    const it = items[Number(row.dataset.i)];
-    patMenuClose();
-    if (it && it.onclick) it.onclick();
-  });
-  document.body.appendChild(el);
-  const b = anchor.getBoundingClientRect();
-  el.style.visibility = 'hidden'; el.style.display = 'block';
-  const ew = el.offsetWidth, eh = el.offsetHeight;
-  const x = Math.min(b.right - ew, window.innerWidth - ew - 8);
-  let y = b.bottom + 4;
-  if (y + eh > window.innerHeight - 8) y = b.top - eh - 4;
-  el.style.left = `${Math.max(8, x)}px`;
-  el.style.top = `${Math.max(8, y)}px`;
-  el.style.visibility = '';
-  _patMenuEl = el;
-  setTimeout(() => {  // 跳过打开这次 mousedown，否则立刻被 outside 关掉
-    document.addEventListener('mousedown', patMenuOutside, true);
-    document.addEventListener('keydown', patMenuEsc, true);
-  }, 0);
-}
+// PAT uses the shared body-mounted menu, identical to every other account card.
+function patMenuOpen(anchor, items) { acctMenuOpen(anchor, items); }
 
 /** 面板标题行「…」：从 IDE 导入 / 补签 Token。 */
 function traepatMoreMenu(btn) {
@@ -279,16 +233,19 @@ function traepatMoreMenu(btn) {
 }
 
 /** 账号「…」：改名 / 内网通道开关 / 删除。 */
-function traepatAcctMenu(btn, id) {
-  // 从面板已渲染的按钮闭包拿不到账号快照，直接读全局缓存（loadTraepatAccounts
-  // 每轮回填时写入）；没有就按外网、无别名处理。
-  const a = (window.__TRAEPAT_ACCTS || []).find(x => x.id === id) || {id, alias: '', internal: false};
-  patMenuOpen(btn, [
-    {label: '改名', onclick: () => acctRenamePrompt('traepat', id)},
+function traepatAccountMenuItems(a) {
+  return [
+    {label: '置顶', disabled: a._toolbarFirst === true,
+     onclick: () => acctMove('traepat', a.display_index, 0, a.id, true)},
+    {label: '改名', onclick: () => acctRenamePrompt('traepat', a.id, a.alias || a.id)},
     {label: a.internal ? '关闭内网通道' : '开启内网通道',
-     onclick: () => setTraepatInternal(id, !a.internal)},
-    {label: '删除账号', danger: true, onclick: () => acctDelete('traepat', id)},
-  ]);
+     onclick: () => setTraepatInternal(a.id, !a.internal)},
+    {label: '删除账号', danger: true, onclick: () => acctDelete('traepat', a.id)},
+  ];
+}
+function traepatAcctMenu(btn, id) {
+  const a = (window.__TRAEPAT_ACCTS || []).find(x => x.id === id);
+  if (a) acctMenuOpen(btn, traepatAccountMenuItems(a));
 }
 
 /** 切换账号内网通道（copilot-cn.bytedance.net）。
