@@ -48,8 +48,22 @@ function fmtTime(ts) {
   const pad = n => String(n).padStart(2, '0');
   return `${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
-function toast(msg, isErr) {
+// action（可选）：{text, href, onclick} —— 在文案后挂一个可点的链接。带链接的 toast
+// 停留更久（5s）：用户要有时间读完再去点，2.6s 够读字、不够点。
+function toast(msg, isErr, action) {
   const el = document.getElementById('toast');
   el.textContent = msg; el.className = isErr ? 'err' : ''; el.style.display = 'block';
-  clearTimeout(el._t); el._t = setTimeout(() => el.style.display = 'none', 2600);
+  if (action && action.text && typeof document.createElement === 'function') {
+    const a = document.createElement('a');
+    a.textContent = action.text;
+    if (action.href) a.setAttribute('href', action.href);
+    a.addEventListener('click', ev => {
+      ev.preventDefault();
+      el.style.display = 'none';
+      if (action.onclick) action.onclick();
+    });
+    el.appendChild(a);
+  }
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.style.display = 'none', action ? 5000 : 2600);
 }

@@ -1398,7 +1398,11 @@ def test_order_page_renders_pending_draft_cards(env):
     astart = ui.index("function orderAddModelPick(")
     abody = ui[astart:ui.index("\n}", astart)]
     assert "ORDER_OPEN.add(key)" in abody, "选中的模型应自动展开"
-    assert "renderOrderPage()" in abody, "选完要重绘（否则卡片不出现）"
+    # 切页 + 重绘 + 定位收敛到 orderGoto（「加入顺序」的 toast 链接也走它）
+    assert "orderGoto(key)" in abody, "选完要跳到顺序页并定位"
+    gstart = ui.index("function orderGoto(")
+    gbody = ui[gstart:ui.index("\n}", gstart)]
+    assert "renderOrderPage()" in gbody, "选完要重绘（否则卡片不出现）"
 
 
 def test_order_save_wont_post_empty_targets_when_dom_desynced(env):

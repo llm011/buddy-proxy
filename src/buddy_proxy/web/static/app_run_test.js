@@ -54,9 +54,31 @@ document.getElementById('overlay').addEventListener('click', e => {
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
-let initTab = location.hash.replace('#', '');
+// `#order/<模型键>` 是顺序页某张卡的锚点：页签取斜杠前的 `order`，键留给
+// renderOrderPage 在卡片真画出来后定位（见 ORDER_PENDING_FOCUS）。不拆的话
+// 整串当页签名查不到，会静默落回总览页。
+const initAnchorKey = orderAnchorFromHash(location.hash);
+let initTab = initAnchorKey !== null ? 'order' : location.hash.replace('#', '');
 try { initTab = initTab || localStorage.getItem('bp-tab') || ''; } catch (e) {}
+if (initAnchorKey !== null) { ORDER_OPEN.add(initAnchorKey); ORDER_PENDING_FOCUS = initAnchorKey; }
 switchTab(initTab);
+if (initAnchorKey !== null) {
+  // switchTab 会把 hash 重置成 `#order`，写回去刷新才还能定位
+  try { history.replaceState(null, '', location.pathname + location.search + orderAnchorHash(initAnchorKey)); } catch (e) {}
+}
+
+// 模型行「…」菜单：点菜单项、点外面、按 Esc 都收起。原生 <details> 自己不会
+// 因为点了别处而关，不收的话两行的菜单会叠在一起。
+function closeRowMenus(except) {
+  document.querySelectorAll('details.row-more[open]').forEach(d => { if (d !== except) d.removeAttribute('open'); });
+}
+document.addEventListener('click', e => {
+  const d = e.target.closest && e.target.closest('details.row-more');
+  closeRowMenus(d || null);
+  // 点的是菜单里的按钮：动作已触发，菜单也收起
+  if (d && e.target.closest('.row-more-menu button')) d.removeAttribute('open');
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeRowMenus(null); });
 // 负载均衡开关状态先取一次再首屏渲染：额度卡标题行的 toggle 直接读
 // LOAD_BALANCE_ON，后到会让第一帧画成「全关」再跳出勾选（自动轮询还会
 // 冲掉这个抖动）。失败不阻塞首屏——loadLoadBalanceState 自己吞异常。
