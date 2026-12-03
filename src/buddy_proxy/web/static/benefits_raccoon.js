@@ -257,6 +257,37 @@ async function raccoonRelogin(id) {
   }
 }
 
+/* 改密码：先弹输入框（留空自动生成随机密码），成功后弹窗展示一次新密码。
+   新密码同时已加密落盘（password_enc），网关续期不受影响——用户只需自己另外备份。 */
+async function raccoonChangePassword(id) {
+  const input = window.prompt(
+    `修改账号 ${id} 的上游密码\n\n` +
+    `留空 = 自动生成随机密码（推荐）。\n` +
+    `改完会自动重新登录，网关里的凭据同步更新，不用手动再填。`,
+    '');
+  if (input === null) return;  // 用户取消
+  toast('正在改密码…');
+  try {
+    const r = await api('/ui/api/raccoon/accounts/change-password', {
+      method: 'POST', body: JSON.stringify({id, new_password: input.trim()}),
+    });
+    const newPw = r.password_changed && r.password_changed.new_password;
+    if (!newPw) { toast('改密返回异常', 'err'); return; }
+    RACCOON_ACCTS = r.accounts || [];
+    renderRaccoonPanel();
+    document.getElementById('modal-title').textContent = `✅ ${id} 密码已修改`;
+    document.getElementById('modal-body').innerHTML =
+      `<p>新密码（<b>只在这里展示一次</b>，请复制保存到别处）：</p>` +
+      `<pre style="font-size:16px;padding:12px;user-select:all">${esc(newPw)}</pre>` +
+      `<p class="muted" style="font-size:12px">网关已用新密码重登并加密保存，续期不受影响。` +
+      `所有旧会话已被上游吊销。</p>`;
+    setModalFoot('<button class="primary" onclick="closeModal()">我已保存</button>');
+    document.getElementById('overlay').classList.add('show');
+  } catch (e) {
+    toast('改密码失败：' + e.message, 'err');
+  }
+}
+
 // ---- 导入弹窗 ---------------------------------------------------------------
 
 /** 导入账号弹窗：三条路（手机号密码 / 粘 token / 桌面端复用）。 */
@@ -403,11 +434,15 @@ function renderRaccoonPanel() {
     const renewBtn = (acct && acct.auto_renew)
       ? `<button class="ghost" title="用已保存的手机号密码重新登录，刷新会话" ` +
         `onclick="raccoonRelogin('${acct.id}')">↻登录</button>` : '';
+    // 改密码：同样只有有密码的号才有意义（要用旧密码验证）
+    const pwBtn = (acct && acct.auto_renew)
+      ? `<button class="ghost" title="修改上游密码；留空自动生成随机密码。改完自动重登，新密码只展示一次" ` +
+        `onclick="raccoonChangePassword('${acct.id}')">改密码</button>` : '';
     // 官方消耗明细：/points/v2/bills?type=expense，流水不带模型名，看事件/客户端
     const logsBtn = acct
       ? `<button class="ghost" title="查看该账号的官方积分消耗流水（最近 30 天）" ` +
         `onclick="openUsageLogs('raccoon','${acct.id}')">📜 明细</button>` : '';
-    const rowBtns = acctToolbar('raccoon', {acct, buttons: `${renameBtn}${renewBtn}${clearBtn}${moveBtns}` +
+    const rowBtns = acctToolbar('raccoon', {acct, buttons: `${renameBtn}${renewBtn}${pwBtn}${clearBtn}${moveBtns}` +
       `${acctDisableButton('raccoon', acct)}${logsBtn}${delBtn}`});
     const headSum = quotaHeadSum({ items: its });
     return `

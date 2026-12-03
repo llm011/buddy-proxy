@@ -582,6 +582,105 @@ def relogin_account(account_id: str) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# 改密码（2026-12-04 从官网 /account 页 JS 逆向，实测通过）
+# ---------------------------------------------------------------------------
+
+#: 改密端点：``old`` = 原密码方式。官网还支持 ``sms``/``email``/``wechat``
+#: （验证码/扫码换 ``verification_id``），这里只用 old——我们本来就存着密码。
+_CHANGE_PASSWORD_PATH = "/api/iam/v1/account/password/old"
+
+#: 自动生成的随机密码长度（``secrets.token_urlsafe`` 的实际字符数 ≈ 4/3 nbytes）。
+_AUTO_PASSWORD_NBYTES = 15
+
+
+def change_password(account_id: str, new_password: str = "") -> dict[str, Any]:
+    """改一个账号的上游密码，并原子完成「改密 → 重登 → 落盘」。
+
+    返回 ``{"password": <新密码明文>, "cred": <更新后的 cred>}``。新密码只在
+    这一次响应里出现——调用方（Web 弹窗）负责展示，网关**不写明文密码文件**。
+
+    ## 为什么必须原子
+
+    上游改密成功会**吊销全部现有会话**（响应 ``access_token_revoked:true``）。
+    如果只改密不重登，这个号立刻变成「旧 token 失效、旧密码也失效」的死号；
+    如果新密码没接住（脚本崩溃/网络断），就只能走短信/微信验证才能救回来
+    （2026-12-04 实测踩过这个坑）。所以本函数的顺序是：
+
+    1. 解旧密码（解不开就中止，上游不动）
+    2. 校验新密码强度（上游要求 ≥8 位）
+    3. 调上游改密
+    4. **立刻**用新密码重登拿新会话
+    5. 一次性 ``save_account_cred`` 写入新 token + 新密码密文
+
+    第 3 步之前失败：上游没动，账号原样。第 3 步之后失败（重登挂）：
+    密码已改但会话没换——此时抛 :class:`AuthError` 并带新密码明文，
+    让调用方至少能把密码展示给用户救急，而不是密码随异常一起丢。
+    """
+    import secrets
+
+    cred = creds.load_account_cred(account_id)
+    if cred is None:
+        raise AuthError(f"raccoon 账号 {account_id} 的凭据不存在或已损坏")
+    phone = str(cred.get("phone") or "").strip()
+    enc = str(cred.get("password") or "").strip()
+    if not phone or not enc:
+        raise AuthError(
+            f"raccoon 账号 {account_id} 没有手机号+密码，不能改密；"
+            "请先重新导入（带手机号与密码）"
+        )
+    fmt = str(cred.get("password_enc") or "")
+    old_password = unseal_password(enc) if fmt == _SEAL_FORMAT else decrypt_password(enc)
+    if not old_password:
+        raise AuthError(f"raccoon 账号 {account_id} 的旧密码解不开，无法改密")
+
+    if not new_password:
+        new_password = "Xh" + secrets.token_urlsafe(_AUTO_PASSWORD_NBYTES)
+    if len(new_password) < MIN_PASSWORD_LEN:
+        raise AuthError(f"新密码至少 {MIN_PASSWORD_LEN} 位（上游要求）")
+    if new_password == old_password:
+        raise AuthError("新密码与旧密码相同，无需修改")
+
+    headers = _base_headers()
+    token = str(cred.get("access_token") or "")
+    headers["xhx_token"] = token
+    headers["Authorization"] = f"Bearer {token}"
+    body = {
+        "new_password": encrypt_password(new_password),
+        "old_password": encrypt_password(old_password),
+    }
+    try:
+        with _client() as c:
+            resp = c.put(f"{endpoint()}{_CHANGE_PASSWORD_PATH}", json=body, headers=headers)
+    except httpx.HTTPError as exc:
+        raise AuthError(f"改密请求失败：{exc}") from exc
+    if resp.status_code >= 400:
+        _raise_for_login(resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {},
+                         resp.status_code)
+
+    # 改密成功：旧会话已被上游吊销，必须立刻重登
+    try:
+        result = login_with_password(phone, new_password)
+    except AuthError as exc:
+        raise AuthError(
+            f"密码已改为新值，但用新密码重登失败：{exc}。"
+            f"请立刻保存新密码：{new_password}"
+        ) from exc
+    new_token = result["access_token"]
+    cred["access_token"] = new_token
+    cred["password"] = seal_password(new_password)
+    cred["password_enc"] = _SEAL_FORMAT
+    cred["expires_at"] = creds.jwt_expiry(new_token)
+    cred["last_login"] = int(time.time())
+    info = fetch_user_info(new_token)
+    nick = str(info.get("nickname") or info.get("screen_name") or "").strip()
+    if nick:
+        cred["nickname"] = nick
+    save_account_cred(cred)
+    log.info("raccoon 账号 %s 密码已修改并重登成功", account_id)
+    return {"password": new_password, "cred": cred}
+
+
+# ---------------------------------------------------------------------------
 # 桌面客户端登录态（只读）
 # ---------------------------------------------------------------------------
 

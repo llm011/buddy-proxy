@@ -2335,6 +2335,41 @@ async def ui_raccoon_accounts_rename(request: Request):
     return await asyncio.to_thread(failover.accounts_status)
 
 
+@app.post("/ui/api/raccoon/accounts/change-password")
+async def ui_raccoon_accounts_change_password(request: Request):
+    """改一个 raccoon 账号的上游密码（管理页「改密码」按钮）。
+
+    ``{"id": "<账号id>", "new_password": "<可选；留空则自动生成随机密码>"}``。
+    成功后在响应里带 ``new_password`` **明文一次**（前端弹窗展示），
+    网关不落明文文件——之后只有「再改一次」能拿到新密码。
+
+    改密→重登→落盘是原子的（见 ``raccoon.login.change_password``）。
+    """
+    _ensure_local(request)
+    try:
+        from ...raccoon import login as raccoon_login
+        from ...raccoon.credentials import AuthError
+    except Exception:
+        raise HTTPException(status_code=503,
+                            detail={"error": {"message": "raccoon 通道不可用"}})
+    body = await request.json()
+    aid = str(body.get("id") or "").strip()
+    new_password = str(body.get("new_password") or "")
+    if not aid:
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id"}})
+    try:
+        result = await asyncio.to_thread(
+            raccoon_login.change_password, aid, new_password)
+    except AuthError as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
+    from ...raccoon import failover
+
+    status = await asyncio.to_thread(failover.accounts_status)
+    # 新密码只经这一次响应交给前端展示，不写日志、不落明文文件。
+    status["password_changed"] = {"id": aid, "new_password": result["password"]}
+    return status
+
+
 @app.post("/ui/api/raccoon/accounts/relogin")
 async def ui_raccoon_accounts_relogin(request: Request):
     """用落盘的手机号+密码强制重新登录一个账号（手动续期按钮）。
