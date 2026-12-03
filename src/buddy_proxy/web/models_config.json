@@ -99,6 +99,16 @@
       "desc": "Hy4-Flash 限时免费档（2026-12-01 客户端截图 0.00x、实测可用；原 hy4free 已被上游下线，请求仍发 hy4free 会 11102 model not found）。上游名 hy4flash（无横杠），回包 model 字段同为 hy4flash"
     },
     {
+      "id": "gpt5.3codex",
+      "name": "GPT-5.3-Codex",
+      "vendor": "openai",
+      "max_input": 400000,
+      "tool_call": true,
+      "reasoning": true,
+      "images": false,
+      "desc": "GPT-5.3-Codex（CodeBuddy 模型面板；上游请求名 gpt5.3codex，能力与倍率待真实请求校准）"
+    },
+    {
       "id": "glm-5.4",
       "name": "GLM-5.4",
       "vendor": "zhipu",
