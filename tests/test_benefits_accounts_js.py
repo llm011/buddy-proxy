@@ -220,6 +220,41 @@ console.log(JSON.stringify({body: globalThis.MOD['modal-body'].innerHTML}));
     assert 'value="13340014911"' in data["body"], "输入框预填卡片显示名"
 
 
+def test_rename_prompt_enter_submits():
+    """2026-12-04 实报：改名输入框敲完按回车没反应。
+
+    弹窗只有「保存」按钮的 onclick，输入框本身没接 Enter。现在
+    acctRenamePrompt 会给输入框挂 keydown：Enter → acctRenameSubmit。
+    """
+    out = _run_js("""
+RACCOON_ACCTS = [{id: 'u1', name: '13340014911', alias: ''}];
+const INPUT = {value: '新名字', listeners: {},
+  focus(){}, select(){},
+  addEventListener(ev, fn){ this.listeners[ev] = fn; }};
+const origGet = document.getElementById.bind(document);
+document.getElementById = id => (id === 'acct-rename-input' ? INPUT : origGet(id));
+acctRenamePrompt('raccoon', 'u1');
+let CALLS = [];
+globalThis.api = async (path, opts) => {
+  CALLS.push({path, body: opts ? JSON.parse(opts.body) : null});
+  return {enabled: true, accounts: [{id: 'u1', alias: '新名字'}]};
+};
+globalThis.toast = () => {};
+globalThis.renderRaccoonPanel = () => {};
+globalThis.renderBenefits = () => {};
+const handler = INPUT.listeners.keydown;
+let prevented = false;
+await handler({key: 'Enter', preventDefault(){ prevented = true; }});
+console.log(JSON.stringify({hasHandler: !!handler, prevented, calls: CALLS}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert data["hasHandler"], "输入框必须挂 keydown"
+    assert data["prevented"], "Enter 要 preventDefault，避免表单默认行为"
+    assert data["calls"] == [{"path": "/ui/api/raccoon/accounts/rename",
+                              "body": {"id": "u1", "alias": "新名字"}}], \
+        "回车应与点「保存」走同一条提交路径"
+
+
 def test_acct_rename_submit_posts_and_updates_snapshots():
     """改名提交：POST /rename → 四通道快照就地更新 → 各面板重渲 + toast。
     失败路径：请求抛错 → 警告 toast、不关弹窗（输入不丢）。"""
