@@ -76,8 +76,12 @@ function _raccoon_budget_text(c) {
   const used = (b.used && b.used[b.kind]) || 0;
   const limit = (b.limit && b.limit[b.kind]) || 0;
   let why = '';
-  if (b.slow_start) why = '（解封慢启动，阈值减半）';
-  else if (b.cascade) why = '（池内有号被封，阈值减半）';
+  // 用 scale 数值区分：0.25 = 再犯号观察期（4h），0.5 = 级联减半。
+  // 不再只看 slow_start/cascade 标志——后端现在有两档力度。
+  const scale = Number(b.scale) || 1;
+  if (b.slow_start) {
+    why = scale <= 0.26 ? '（再犯号观察期，阈值 1/4）' : '（解封慢启动，阈值减半）';
+  } else if (b.cascade) why = '（池内有号被封，阈值减半）';
   const seconds = Number(c.seconds_left) || 0;
   let left;
   if (!Number.isFinite(seconds) || seconds <= 0) left = '恢复时间待刷新';

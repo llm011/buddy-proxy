@@ -17,7 +17,9 @@
 
 还有一个限流器救不了的形态：远端 …ecf24a 闲置 16 小时后，16:53 **第一条**请求
 就吃了 200109。这不是量的问题，是账号还在上游的观察期里。所以 200109 解封后
-不能立刻全速——前 ``SLOW_START_S`` 内阈值减半。
+不能立刻全速——再犯号进入 ``SLOW_START_S``（4h）的观察期，期间阈值降到
+``SLOW_START_SCALE``（1/4）。这是 2026-12-03 那次实战后调强的：之前 10 分钟
+减半根本不够，得覆盖一整个下午。
 
 ## 阈值从哪来
 
@@ -58,10 +60,20 @@ DEFAULT_TPM_5MIN = 4_000_000
 DEFAULT_DAILY = 12_000_000
 
 #: 级联刹车持续时长：任一账号吃 200109 后，其它账号阈值减半这么久。
-CASCADE_S = 30 * 60.0
+#: 2026-12-03 那次实战：四个号横跨 33 分钟陆续被封，30min 的级联根本覆盖不到
+#: 后面几个。改到 90min——足够覆盖一整轮封号波的扩散窗口。
+CASCADE_S = 90 * 60.0
 
-#: 解封慢启动：200109 冷却结束后，前这么久阈值减半。
-SLOW_START_S = 10 * 60.0
+#: 再犯号观察期：200109 冷却结束后，前这么久阈值降到 1/4（不是减半）。
+#: 为什么不是 10 分钟减半：观察期是上游的一整轮会话评估，不是「缓冲一下就好」。
+#: 2026-12-03 实测远端 …ecf24a 闲置 16h 后第一条就被封——说明上游的「既往
+#: 违规权重」衰减得很慢。再犯号至少覆盖一整个下午（4h）才合理，且力度要更大
+#: （1/4 而不是 1/2），否则等于白降。
+SLOW_START_S = 4 * 3600.0
+
+#: 再犯号阈值系数。1/4 对应「降到之前的 25%」——明显低于正常号的 1/2 级联力度，
+#: 让再犯号在观察期内只能承担零散请求。
+SLOW_START_SCALE = 0.25
 
 #: 三个窗口的秒数（写死：阈值是按这三个口径标定的）。
 _WIN_1MIN_S = 60.0
@@ -146,10 +158,10 @@ class TokenBudget:
         self.trigger_cascade(now=now)
 
     def note_unblocked(self, account_id: str, *, now: float | None = None) -> None:
-        """账号的 200109 冷却结束：接下来 ``SLOW_START_S`` 阈值减半。
+        """账号的 200109 冷却结束：接下来 ``SLOW_START_S`` 阈值降到 ``SLOW_START_SCALE``。
 
         远端 …ecf24a 闲置 16 小时后第一条请求就吃了 200109——解封不等于上游
-        放下戒心，前几分钟得慢一点。
+        放下戒心，再犯号要进入长观察期（4h）+ 强降档（1/4）。
         """
         now = time.monotonic() if now is None else now
         with self._slow_lock:
@@ -158,13 +170,16 @@ class TokenBudget:
                 self._slow_until[account_id] = now + SLOW_START_S
 
     def _scale(self, account_id: str, now: float) -> float:
-        """该账号此刻的阈值系数（1.0 = 全速，0.5 = 减半）。调用方须持有 ``_lock``。"""
+        """该账号此刻的阈值系数。1.0 = 全速；0.5 = 级联减半；0.25 = 再犯号观察期。
+
+        调用方须持有 ``_lock``。级联和再犯号不叠加——取更狠的那个（再犯号）。
+        """
         scale = 1.0
         if self._cascade_until > now:
             scale = 0.5
         slow = self._slow_until.get(account_id)
         if slow is not None and slow > now:
-            scale = min(scale, 0.5)
+            scale = min(scale, SLOW_START_SCALE)
         return scale
 
     # ---- 查询 ---------------------------------------------------------
