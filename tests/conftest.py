@@ -68,3 +68,5 @@ def _isolate_gemini_state_paths(tmp_path, monkeypatch):
     monkeypatch.setenv("DUMATE_USER_DATA_DIR", str(tmp_path / "dumate-app"))
     monkeypatch.setenv("INKSTONE_STATE_DIR", str(tmp_path / "inkstone"))
     monkeypatch.setenv("CODEARTS_STATE_DIR", str(tmp_path / "codearts"))
+    monkeypatch.setenv("JOYCODE_HOME", str(tmp_path / "joycode"))
+    monkeypatch.setenv("JOYCODE_APP_PATH", str(tmp_path / "JoyCode.app"))

@@ -420,4 +420,4 @@ def test_ui_has_single_dedicated_card_and_account_routes():
     for action in ("浏览器登录", "从客户端导入", "providerLoadBalanceToggle", "codeartsMoveAccount", "codeartsDeleteAccount"):
         assert action in js
     excluded = (static / "benefits.js").read_text()
-    assert "'dumate', 'comate', 'kiro', 'codearts', 'inkstone'" in excluded
+    assert "'dumate', 'comate', 'joycode', 'kiro', 'codearts', 'inkstone'" in excluded

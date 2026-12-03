@@ -38,7 +38,7 @@ _SRC = Path(__file__).resolve().parents[1] / "src" / "buddy_proxy"
 #: 通道子包：彼此平行、上游互不相关，除登记豁免外不得互相 import。
 _CHANNELS = frozenset({
     "antigravity", "codebuddy_provider", "codex", "comate", "doubao", "dumate",
-    "gemini", "kimi", "mimo", "providers", "qoder", "trae",
+    "gemini", "joycode", "kimi", "mimo", "providers", "qoder", "trae",
 })
 
 #: 共享层的顶层包名：所有通道都允许依赖它们，它们本身受更严的规则约束。
@@ -92,6 +92,11 @@ _DECLARED_COUPLING: dict[tuple[str, str, str], str] = {
         "Ark 的 Responses 协议与 Codex 同构，复用其事件投影（chat↔responses）。",
     ("providers/ark.py", "buddy_proxy.codex.sse", "lazy"):
         "同上：复用 Codex 的 SSE 事件解析。",
+    ("joycode/provider.py", "buddy_proxy.codex.projection", "module"):
+        "JoyCode 本地上游就是 Responses 线缆，复用 Codex 的请求与三协议事件投影，"
+        "不平行复制多轮、工具调用和 usage 转换。",
+    ("joycode/provider.py", "buddy_proxy.codex.sse", "module"):
+        "同上：复用 Codex 的 SSE 行解析，保留首事件错误闸门之后的完整字节流。",
     # -- core → 通道（仅限函数内 + 有兜底） ---------------------------------
     ("core/credit_estimate.py", "buddy_proxy.trae.config", "lazy"):
         "积分/倍率换算要读 Trae 的倍率表与别名；带 try/except 兜底，"

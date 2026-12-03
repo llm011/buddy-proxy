@@ -494,11 +494,13 @@ def claimable_now(status: Any) -> bool:
     provider 都保证互斥（qoder 的 ``checked_in`` 就是 ``claimed and not
     claimable``），同时为真只能是上游自相矛盾或桩数据写错，此时宁可按「已打」
     处理——重复 claim 虽幂等，但每轮都会多打一次上游。
+
+    仅有代理触发记录、无上游可领状态的通道以本地日历日历史为准。
     """
     if not isinstance(status, dict):
         return False
-    if status.get("error"):
-        return False  # 查询失败：拿不到实况，不要据此推翻本地记录
+    if status.get("error") or status.get("record_only"):
+        return False  # 查询失败或无上游实况：不要据此推翻本地记录
     return bool(status.get("claimable")) and not status.get("checked_in")
 
 
