@@ -287,6 +287,10 @@ MODEL_IDS: list[str] = [
     # 用户 2026-11-24 明确要求：5.4 与 5.3 家族**并存**，不许代际收敛顶掉 5.3。
     # 见 provider._COEXIST_GENERATIONS。
     "glm-5.4",
+    # 2026-12-04 用户面板截图 + 目录刷新双证：MiniMax-M4 上架，同日上游把
+    # minimax-m3.1-flash 从目录移除。M4 实测单轮/读图/工具调用全通（chat_v3
+    # 默认档即可，不进 _WORK_FUNCTION_OVERRIDE）。
+    "minimax-m4",
 ]
 
 # 模型积分倍率：整理自知识库《模型及成本整理-workbuddy-trae-含选用建议》
@@ -318,6 +322,11 @@ MODEL_IDS: list[str] = [
 # 4001、chat_v3 出流（进覆盖表）。仍拒收：qwen3.7-plus(无连字符) / kimi-k2.8 /
 # 大写变体全 4001——名字以实测为准，勿照面板显示名抄。
 MODEL_CREDITS: dict[str, str] = {
+    # 2026-12-04 面板跟价：新增 MiniMax-M4（0.26×，与上游目录刷新拿到的
+    # consumption_rate 一致）。同日目录刷新显示上游已下架 minimax-m3.1-flash
+    # （removed 列表），这里不手工删——代际收敛会把它从列表摘掉，点名仍可调，
+    # 库里那条历史倍率也还能对上老日志。
+    "minimax-m4": "x0.26",
     # 2026-11-01 用目录接口（get_detail_param 的 consumption_rate 当前值）重核
     # 全表。Seed 两档的「限时 1 折」促销已于 **2026-10-15 23:59 到期**
     # （activity_discount.limited.end_at=1792079940，今天已过），current 回到
@@ -416,7 +425,7 @@ MODEL_CREDITS: dict[str, str] = {
 # 误剥图片，表现为「不支持读图」——即使模型本身支持。
 #
 # 未在此列表中的模型一律按不支持处理（保守）。
-MODEL_SUPPORTS_IMAGES: set[str] = {"deepseek-v4.1-flash", "glm-5.4"}
+MODEL_SUPPORTS_IMAGES: set[str] = {"deepseek-v4.1-flash", "glm-5.4", "minimax-m4"}
 
 # 实测计价（2026-09-30，官方「使用记录」对账法）：模型 -> (输入单价, 输出单价, 校准倍率)。
 # 单价单位：积分/token，是**校准时刻的绝对值**（已含当时倍率与折扣）。
