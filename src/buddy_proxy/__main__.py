@@ -440,6 +440,8 @@ def main():
     parser.add_argument("--comate", action="store_true", default=os.getenv("COMATE_ENABLED", "") == "1",
                         help="启用 Comate provider（百度文心快码/Zulu；优先自动复用 Comate.app 登录态，"
                              "也可 COMATE_LICENSE 或 zulu login；模型目录来自账号）")
+    parser.add_argument("--joycode", action="store_true", default=os.getenv("JOYCODE_ENABLED", "") == "1",
+                        help="启用 JoyCode provider（复用本机 JoyCode 桌面端登录态和本地 Responses API；需桌面端在运行）")
     parser.add_argument("--zcode-start", action="store_true", default=os.getenv("ZCODE_START_ENABLED", "") == "1",
                         help="启用 ZCode Start Plan (Trust Build) provider（glm-5.3-flash，凭据自动从 ~/.zcode/cli/config.json 读取）")
     parser.add_argument("--deepseek", action="store_true", default=os.getenv("DEEPSEEK_ENABLED", "") == "1",
@@ -787,6 +789,17 @@ def main():
         _install_comate_model_warmup(comate)
     else:
         print("[Comate] Disabled (pass --comate or COMATE_ENABLED=1 to enable)")
+
+    if args.joycode:
+        from buddy_proxy.joycode.provider import JoyCodeProvider
+
+        joycode = JoyCodeProvider()
+        providers[joycode.id] = joycode
+        _install_copilot_model_warmup(joycode)
+        logger.info("JoyCode provider enabled (local proxy)")
+        print("[JoyCode] Enabled (local proxy)")
+    else:
+        print("[JoyCode] Disabled (pass --joycode or JOYCODE_ENABLED=1 to enable)")
 
     if args.zcode_start:
         from buddy_proxy.providers.zcode_start import ZCodeStartPlanProvider

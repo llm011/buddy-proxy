@@ -53,7 +53,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "codebuddyintl": "codebuddy",
 }
 
-KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "comate", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "yuntoken", "kiro", "loomy", "inkstone", "codearts", "copilot", "raccoon")
+KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "comate", "joycode", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "yuntoken", "kiro", "loomy", "inkstone", "codearts", "copilot", "raccoon")
 
 #: ``--region`` 的取值归一：国内/海外的各种常见写法都认。
 _REGION_ALIASES = {
@@ -602,6 +602,26 @@ def _login_comate(**_kwargs) -> int:
     print("[未就绪] 请先打开并登录 Comate.app，或执行官方 `zulu login`。")
     print("     也可临时使用 COMATE_LICENSE=<你的 License>；不要在聊天或日志里粘贴它。")
     return 1
+def _login_joycode(**_kwargs) -> int:
+    """JoyCode 复用桌面端登录态；这里只做本机与额度链路自检。"""
+    from buddy_proxy.joycode import client, discovery
+
+    state = discovery.describe_state()
+    print("JoyCode provider 无独立登录流程：请先在 JoyCode 桌面端登录。")
+    if not state.get("ready"):
+        print(f"[未就绪] {state.get('hint')}")
+        return 1
+    print(f"[OK] 本地 API 已就绪：port={state.get('port')} version={state.get('app_version') or '?'}")
+    try:
+        auth = client.load_auth()
+        quota = client.quota()
+    except (client.JoyCodeAuthError, RuntimeError) as exc:
+        print(f"[登录态异常] {exc}")
+        return 1
+    remaining = sum(item.get("remaining", 0) for item in quota["items"])
+    print(f"[OK] {auth.display_name} · 剩余积分 {remaining:g}")
+    print("     启动时加 --joycode（或 JOYCODE_ENABLED=1）即可启用。")
+    return 0
 
 
 def _login_qwenpc(**_kwargs) -> int:
@@ -1373,6 +1393,7 @@ _DISPATCH = {
     "doubao": _login_doubao,
     "dumate": _login_dumate,
     "comate": _login_comate,
+    "joycode": _login_joycode,
     "qwenpc": _login_qwenpc,
     "mimo": _login_mimo,
     "qoder": _login_qoder,

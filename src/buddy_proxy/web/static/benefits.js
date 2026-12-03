@@ -625,7 +625,8 @@ function selectCalDay(date) {
 function checkinCardHtml(p) {
   const c = p.checkin || {};
   const state = checkinChannelState(p);
-  const label = CK_STATE_LABEL[state] || '状态未知';
+  const label = c.record_only && state === 'done'
+    ? '今日已尝试' : CK_STATE_LABEL[state] || '状态未知';
   const accounts = c.accounts || [];
   const pending = checkinPendingAccounts(p);
 
@@ -684,8 +685,8 @@ function checkinCardHtml(p) {
         <button class="primary" ${disabled ? 'disabled' : ''}
                 onclick="claimNow('${esc(p.id)}', this)"
                 ${unknown ? 'title="状态未知，先点「刷新」重查"' : ''}>
-          ${pending > 0 ? `打卡${pending > 1 ? ` (${pending})` : ''}`
-            : (state === 'progress' ? '未达标' : '已签')}</button>
+          ${pending > 0 ? `${c.record_only ? '领取' : '打卡'}${pending > 1 ? ` (${pending})` : ''}`
+            : c.record_only ? '已尝试' : (state === 'progress' ? '未达标' : '已签')}</button>
       </div>
     </div>
     ${details}
@@ -754,7 +755,7 @@ function renderBenefits(opts) {
   // 结果额度卡整块消失（后端数据明明有）。各专属面板都在这里登记。
   const _PANEL_PROVIDERS = new Set(['traepat', 'antigravity', 'kimi', 'raccoon', 'codex',
     'qoder', 'qoderintl', 'trae', 'traeintl', 'codebuddy', 'codebuddyintl',
-    'dumate', 'comate', 'kiro', 'codearts', 'inkstone']);
+    'dumate', 'comate', 'joycode', 'kiro', 'codearts', 'inkstone']);
   const qps = (BENEFITS.providers || []).filter(
     p => !p.disabled && p.quota.supported && !_PANEL_PROVIDERS.has(p.id));
   // zcode / zcode-start 是同一家产品的两档套餐，卡片排一起好对照——providers
@@ -807,6 +808,7 @@ function renderBenefits(opts) {
   renderAntigravityPanel();
   renderDumatePanel();
   renderComatePanel();
+  renderJoyCodePanel();
   renderKiroPanel();
   renderCodeArtsPanel();
   renderInkstonePanel();

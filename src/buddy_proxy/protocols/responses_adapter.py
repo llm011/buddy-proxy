@@ -25,7 +25,7 @@ def _now_s() -> int:
     return int(time.time())
 
 
-def _extract_text(value: Any) -> str:
+def _extract_text(value: Any, *, assistant: bool = False) -> str:
     """从各种content格式中提取纯文本"""
     if isinstance(value, str):
         return value
@@ -33,7 +33,8 @@ def _extract_text(value: Any) -> str:
         parts = []
         for item in value:
             if isinstance(item, dict):
-                if item.get("type") in ("text", "input_text"):
+                allowed = ("text", "input_text", "output_text") if assistant else ("text", "input_text")
+                if item.get("type") in allowed:
                     parts.append(item.get("text", ""))
             else:
                 parts.append(str(item))
@@ -122,10 +123,10 @@ def _convert_input_items(items: list) -> list[dict]:
         role = item.get("role", "")
 
         # 普通消息（无type标记）
-        if item_type is None and role in ("user", "system", "developer"):
+        if item_type is None and role in ("user", "system", "developer", "assistant"):
             _flush_assistant()
             mapped_role = "system" if role == "developer" else role
-            content = _extract_text(item.get("content", ""))
+            content = _extract_text(item.get("content", ""), assistant=role == "assistant")
             messages.append({"role": mapped_role, "content": content})
             continue
 
@@ -133,7 +134,9 @@ def _convert_input_items(items: list) -> list[dict]:
         if item_type == "message":
             if role == "assistant":
                 _flush_assistant()
-                content = _extract_text(item.get("content", ""))
+                # Responses 历史回传的是 output_text；仅 assistant 接受这种输出块，
+                # user 仍只接受 input_text，避免把输出伪装成用户输入。
+                content = _extract_text(item.get("content", ""), assistant=True)
                 pending_assistant_content = content
             elif role in ("user", "system", "developer"):
                 _flush_assistant()

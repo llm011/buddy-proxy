@@ -34,6 +34,7 @@ EXPECTED_ORDER = [
     "antigravity-panel",
     "dumate-panel",
     "comate-panel",
+    "joycode-panel",
     # kiro 放在 dumate 之后：两者都是「个人账号」性质的直连通道，排在
     # antigravity/dumate 这组之后不打断既有的尾部顺序（2026-11-10 新增）。
     "kiro-panel",
@@ -59,10 +60,11 @@ def test_personal_tail_then_traepat_last():
     assert order[-2] == "inkstone-panel"
     assert order[-3] == "codearts-panel"
     assert order[-4] == "kiro-panel"
-    assert order[-5] == "comate-panel"
-    assert order[-6] == "dumate-panel"
-    assert order[-7] == "antigravity-panel"
-    assert order[-8] == "qoderintl-panel"
+    assert order[-5] == "joycode-panel"
+    assert order[-6] == "comate-panel"
+    assert order[-7] == "dumate-panel"
+    assert order[-8] == "antigravity-panel"
+    assert order[-9] == "qoderintl-panel"
 
 
 def test_cn_panel_precedes_its_intl_twin():

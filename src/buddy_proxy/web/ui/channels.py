@@ -1577,6 +1577,47 @@ async def ui_dumate_accounts_order(request: Request):
     return await ui_dumate_accounts(request)
 
 
+@app.get("/ui/api/joycode/status")
+async def ui_joycode_status(request: Request):
+    _ensure_local(request)
+    from ...joycode import client, discovery
+
+    info = await asyncio.to_thread(discovery.describe_state)
+    info["login_command"] = "buddy login joycode"
+    try:
+        await asyncio.to_thread(client.load_auth)
+        info["authenticated"] = True
+    except client.JoyCodeAuthError:
+        info["authenticated"] = False
+    return info
+
+
+@app.get("/ui/api/joycode/accounts")
+async def ui_joycode_accounts(request: Request):
+    _ensure_local(request)
+    from ...joycode import discovery
+
+    identity = await asyncio.to_thread(discovery.identity)
+    if not identity:
+        return {"enabled": True, "accounts": []}
+    return {"enabled": True, "accounts": [{
+        "index": 1, "id": identity["account_id"],
+        "display_name": identity["display_name"],
+    }]}
+
+
+@app.post("/ui/api/joycode/accounts/delete")
+async def ui_joycode_accounts_delete(request: Request):
+    _ensure_local(request)
+    return await ui_joycode_accounts(request)
+
+
+@app.post("/ui/api/joycode/accounts/order")
+async def ui_joycode_accounts_order(request: Request):
+    _ensure_local(request)
+    return await ui_joycode_accounts(request)
+
+
 @app.get("/ui/api/codebuddy/accounts")
 async def ui_codebuddy_accounts(request: Request):
     """codebuddy（CN 区）各账号本地凭证/冷却状态（纯本地不触网，不含秘密）。
