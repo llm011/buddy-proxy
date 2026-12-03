@@ -2614,3 +2614,46 @@ def test_internal_account_used_when_listed_first(monkeypatch):
     monkeypatch.setattr(pat, "_post_chat", post)
     assert pat.send_pat_native([], "standard-model", False) == _OK
     assert seen and seen[0].startswith("https://copilot-cn.bytedance.net")
+
+
+# ---------------------------------------------------------------------------
+# 内网号不受池冷却/4031 记账影响
+# ---------------------------------------------------------------------------
+
+def test_internal_profile_ignores_pool_cooldown(monkeypatch):
+    """内网号走独立通道，外网池冷却不该挡住它；账号级冷却仍生效。"""
+    monkeypatch.setenv(
+        "TRAE_PAT_BEARER_PROFILES",
+        _profiles({"id": "staff", "bearer": "b-staff", "internal": True}),
+    )
+    staff = pat.ensure_pat_config()[0]
+    # 模拟外网撞 4031 写下的 standard 池冷却
+    pat._mark_quota_exhausted(staff, "standard")
+    # 内网号：池冷却被忽略（_cooldown_until 返回 0），仍可用
+    assert pat._cooldown_until(staff, "standard") == 0
+    assert [p.id for p in pat._ordered_available_profiles("standard")] == ["staff"]
+    # 账号级冷却仍然生效（认证/限流是通道无关的）
+    pat._mark_account_cooldown(staff)
+    assert pat._cooldown_until(staff, "standard") > time.time()
+    assert pat._ordered_available_profiles("standard") == ()
+
+
+def test_internal_4031_not_recorded_as_pool_exhausted(monkeypatch):
+    """内网号撞 4031 时不写 standard 池快照（它不消耗那个池）。"""
+    monkeypatch.setenv(
+        "TRAE_PAT_BEARER_PROFILES",
+        _profiles({"id": "staff", "bearer": "b-staff", "internal": True}),
+    )
+    _install_credentials(monkeypatch)
+    extra = json.dumps({"used": 58, "quota": 58, "dimension": "daily"})
+    raw = f'event: error\ndata: {{"code":4031,"extra":{json.dumps(extra)}}}\n\n'
+
+    def post(_url, _payload, _credentials, _stream):
+        return raw
+
+    monkeypatch.setattr(pat, "_post_chat", post)
+    with pytest.raises(HTTPException):
+        pat.send_pat_native([], "standard-model", False)
+    staff = pat.ensure_pat_config()[0]
+    state = pat._account_state(staff.cache_key)
+    assert not (state.get("quota") or {}).get("standard"), "内网号不该记 standard 池"
