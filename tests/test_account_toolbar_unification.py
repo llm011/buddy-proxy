@@ -59,12 +59,21 @@ def test_shared_layout_reserves_space_instead_of_overlaying_names():
     assert "width: 26px; height: 26px" in css
 
 
+def test_runninghub_error_render_updates_source_snapshot():
+    """Error markup must not leave the last successful source cached."""
+    source = (STATIC / "benefits_runninghub.js").read_text("utf-8")
+    assert "setHtmlIfChanged(panel.querySelector('#rh-accounts-body')," in source
+    assert "panel.querySelector('#rh-accounts-body').innerHTML =" not in source
+    assert "setHtmlIfChanged(bodyEl, `<div class=\"empty\" style=\"padding:18px 0;color:#ef4444\">加载失败:" in source
+
+
 def test_real_browser_all_provider_menu_actions_and_layout():
     """Run real Chrome with fake accounts/APIs, never the production service.
 
     Opt-in locally/CI via installed Playwright module path. The JS runner covers
     actual menu clicks, keyboard, original listener dispatch, narrow light/dark
-    cards, missing identities, regional providers, RunningHub order and refresh.
+    cards, missing identities, regional providers, RunningHub order and refresh,
+    and recovery of identical account data after a transient request failure.
     """
     module = os.environ.get("BUDDY_PLAYWRIGHT_MODULE")
     chrome = os.environ.get("BUDDY_CHROME_PATH")

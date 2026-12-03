@@ -468,7 +468,9 @@
       renderWorkflows(panel, wfRes.workflows || []);
       renderTaskQueue(panel);
     } catch (err) {
-      panel.querySelector('#rh-accounts-body').innerHTML = `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message)}</div>`;
+      // Keep the source snapshot in sync with error markup so the same account
+      // data can render again after a transient failure.
+      setHtmlIfChanged(panel.querySelector('#rh-accounts-body'), `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message)}</div>`);
     }
   };
 
@@ -563,7 +565,7 @@
       const res = await rhFetch(`/ui/api/runninghub/tasks?limit=100${archived ? '&archived=1' : ''}`);
       tasks = res.tasks || [];
     } catch (err) {
-      bodyEl.innerHTML = `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message || err)}</div>`;
+      setHtmlIfChanged(bodyEl, `<div class="empty" style="padding:18px 0;color:#ef4444">加载失败: ${escapeHtml(err.message || err)}</div>`);
       return;
     }
     const cnt = panel.querySelector('#rh-queue-count');

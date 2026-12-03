@@ -135,10 +135,15 @@ const STATIC = path.join(__dirname, '../src/buddy_proxy/web/static');
   // RunningHub's original event listeners must survive moving controls into the menu.
   await page.evaluate(() => {
     document.getElementById('fixture').innerHTML='<div id="runninghub-page-box"></div>';
-    window.fetch=async (url,opts)=>({ok:true,json:async()=>{
-      CALLS.push([url,opts?.body&&JSON.parse(opts.body)]);
-      return {accounts:[{account_id:'rh-a',label:'A',email:'a@example.invalid',account_info:{}},{account_id:'rh-b',label:'B',account_info:{}}],workflows:[],tasks:[],gift:{accounts:[]}};
-    }});
+    window.RH_FAIL_ACCOUNTS=false;
+    window.fetch=async (url,opts)=>{
+      if(window.RH_FAIL_ACCOUNTS&&url==='/ui/api/runninghub/accounts') throw new Error('temporary failure');
+      if(window.RH_FAIL_TASKS&&url.startsWith('/ui/api/runninghub/tasks?')) throw new Error('temporary task failure');
+      return {ok:true,json:async()=>{
+        CALLS.push([url,opts?.body&&JSON.parse(opts.body)]);
+        return {accounts:[{account_id:'rh-a',label:'A',email:'a@example.invalid',account_info:{}},{account_id:'rh-b',label:'B',account_info:{}}],workflows:[],tasks:[],gift:{accounts:[]}};
+      }};
+    };
     window.setHtmlIfChanged=(el,html)=>{if(el.innerHTML===html)return false;el.innerHTML=html;return true;};
   });
   await page.addScriptTag({content:fs.readFileSync(path.join(STATIC,'benefits_runninghub.js'),'utf8')});
@@ -154,6 +159,29 @@ const STATIC = path.join(__dirname, '../src/buddy_proxy/web/static');
   await page.waitForTimeout(50);
   assert((await page.evaluate(()=>CALLS)).some(c=>c[0]==='/ui/api/runninghub/accounts/order'&&c[1]?.order?.join(',')==='rh-b,rh-a'));
   console.log('runninghub listeners and down order passed');
+  // An error replaces account markup; identical successful data must recover the
+  // cards and rebind actions instead of being suppressed by the source cache.
+  await page.evaluate(async()=>{window.RH_FAIL_ACCOUNTS=true;await renderRunningHubPanel();});
+  assert((await page.locator('#rh-accounts-body').textContent()).includes('加载失败: temporary failure'));
+  assert.equal(await page.locator('#rh-accounts-body .acct-toolbar').count(),0);
+  await page.evaluate(async()=>{window.RH_FAIL_ACCOUNTS=false;await renderRunningHubPanel();});
+  await page.waitForTimeout(50);
+  assert(!(await page.locator('#rh-accounts-body').textContent()).includes('加载失败'));
+  assert.equal(await page.locator('#rh-accounts-body .acct-toolbar').count(),2,'RunningHub identical data must recover after failure');
+  await page.evaluate(()=>{CALLS=[];});
+  await page.locator('#rh-accounts-body .acct-more').first().click();
+  await page.locator('.acct-menu [role=menuitem]').filter({hasText:'刷新额度'}).click();
+  await page.waitForTimeout(50);
+  assert.equal((await page.evaluate(()=>CALLS)).filter(c=>c[0]==='/ui/api/runninghub/accounts/refresh'&&c[1]?.account_id==='rh-a').length,1,'recovered toolbar refresh must invoke its original handler once');
+  // The task queue uses the same source cache and must recover its empty state.
+  await page.evaluate(async()=>{window.RH_FAIL_TASKS=true;await renderRunningHubPanel();});
+  await page.waitForTimeout(50);
+  assert((await page.locator('#rh-queue-body').textContent()).includes('temporary task failure'));
+  await page.evaluate(async()=>{window.RH_FAIL_TASKS=false;await renderRunningHubPanel();});
+  await page.waitForTimeout(50);
+  assert((await page.locator('#rh-queue-body').textContent()).includes('暂无任务'));
+  assert(!(await page.locator('#rh-queue-body').textContent()).includes('加载失败'));
+  console.log('runninghub identical-data recovery passed');
   // Real action invocation: listeners on hidden originals remain alive, cannot run twice.
   await page.evaluate(() => {
     document.getElementById('fixture').innerHTML=acctToolbar('fixture',{acct:{id:'x'},buttons:'<button id="old-up">▲</button><button id="old-down">▼</button><button id="old-delete" class="danger">✕</button>'});
