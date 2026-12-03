@@ -195,7 +195,24 @@ def aggregate_models(
         # ``deepseek-v4.1-flash`` codebuddy 报 1M、qoder 报 180k，取最小值把目录
         # 压成 180k，用户明明跑得动长上下文，客户端却按 18 万就开始压缩。
         # 写了 tier 就是明确表态「按这个数对外」，别再让某个小通道改掉。
-        tier = preferred.get("window_tier")
+        #
+        # **必须在整组里找，不能只看 preferred**（2026-12-04 踩过）：preferred 是
+        # 展示元数据的主源，由 model_order 第一候选决定；而 tier 通常只配在静态表
+        # 那一条（CodeBuddy）上，别的通道条目是目录动态来的、根本没有这个字段。
+        # 一旦 model_order 把 trae 排到第一，preferred 就成了 trae 那条，
+        # ``preferred.get("window_tier")`` 恒为 None —— 配置里写得好好的 tier 直接
+        # 失效。实测后果：``minimax-m4`` 与 ``deepseek-v4.1-flash`` 都配了 tier，
+        # 线上却双双报 384000（Trae 的 MEASURED_MAX_WINDOW 封顶值），配置对、行为错。
+        #
+        # 取组内**最大**的合法 tier：tier 是人工核过的对外承诺值，越大越接近真实
+        # 能力；多个通道都配了且不一致时，按最大的对外（用户吃亏最小）。
+        tier = max(
+            (e["window_tier"] for e in group
+             if isinstance(e.get("window_tier"), int)
+             and not isinstance(e.get("window_tier"), bool)
+             and e["window_tier"] > 0),
+            default=None,
+        )
         if isinstance(tier, int) and not isinstance(tier, bool) and tier > 0:
             merged["max_input"] = tier
             merged["context_window"] = tier
