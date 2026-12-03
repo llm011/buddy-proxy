@@ -497,9 +497,12 @@ def stream_pat_native(
                                 # 当前账号短冷却并换号去试下一个额度未耗尽的账号；
                                 # 只有本轮所有账号都撞 4031 才升级为通道级快速失败。
                                 # 未提交任何语义事件，换号重放无重复计费风险。
-                                _ns._record_standard_pool_4031(profile, data.get("extra"))
-                                _mark_quota_exhausted(profile, quota_class)
-                                accounts_4031 += 1
+                                # 内网号不消耗 standard/advanced 池，4031 不该记到
+                                # 它头上（否则会把能走内网的号误标成池耗尽）。
+                                if not profile.internal:
+                                    _ns._record_standard_pool_4031(profile, data.get("extra"))
+                                    _mark_quota_exhausted(profile, quota_class)
+                                    accounts_4031 += 1
                                 last_status = code
                                 break
                             _mark_cooldown(profile, quota_class, code=code)
@@ -775,9 +778,11 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
                     # 当前账号打短冷却并换号，去试下一个额度未耗尽的账号；只有本轮
                     # 所有账号都撞 4031（可用账号清空）时才升级为通道级快速失败，
                     # 避免下一个请求再逐个探测全部账号。
-                    _ns._record_standard_pool_4031(profile, _sse_error_extra(raw))
-                    _mark_quota_exhausted(profile, quota_class)
-                    accounts_4031 += 1
+                    # 内网号不消耗 standard/advanced 池，4031 不该记到它头上。
+                    if not profile.internal:
+                        _ns._record_standard_pool_4031(profile, _sse_error_extra(raw))
+                        _mark_quota_exhausted(profile, quota_class)
+                        accounts_4031 += 1
                     last_status = failover_code
                     break
                 _mark_cooldown(profile, quota_class, code=failover_code)

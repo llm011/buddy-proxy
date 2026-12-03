@@ -40,8 +40,14 @@ def _cooldown_until(profile: PatProfile, quota_class: str) -> float:
     state = _account_state(profile.cache_key)
     cooldowns = state.get("cooldowns") if isinstance(state.get("cooldowns"), dict) else {}
     try:
-        return max(float(cooldowns.get("account") or 0),
-                   float(cooldowns.get(quota_class) or 0))
+        account_until = float(cooldowns.get("account") or 0)
+        # 内网员工号（profile.internal）走 copilot-cn 独立通道，不消耗 standard/
+        # advanced 日额度——外网撞 4031 写的池冷却对它没有意义。2026-12-03 实测：
+        # 外网撞 4031 后池冷却 5 分钟，把本来能走内网的 desktop-cn 一起挡住了。
+        # 账号级冷却（401/403/429 认证或限流）仍然生效，那是通道无关的。
+        if profile.internal:
+            return account_until
+        return max(account_until, float(cooldowns.get(quota_class) or 0))
     except (TypeError, ValueError):
         return 0
 
