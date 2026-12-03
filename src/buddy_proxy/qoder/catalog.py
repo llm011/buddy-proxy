@@ -105,6 +105,11 @@ FALLBACK_MODELS: tuple[dict[str, Any], ...] = (
      "is_vl": True, "price_factor": 0.18, "is_free": False, "max_input_tokens": 1000000},
     {"key": "mmodel", "display_name": "MiniMax-M3.1-Flash", "is_reasoning": True,
      "is_vl": True, "price_factor": 0.1, "max_input_tokens": 180000},
+    # 2026-12-04 实测（global 区目录）：M4 是**新 key**，与 mmodel 并存；
+    # 0.16×、180k 窗口、读图，与用户面板截图一致。CN 区账号当前回 112
+    # 权益错误拉不到目录，但 key 是同一套协议、同目录结构，故两区共用本兜底。
+    {"key": "mmodel_latest", "display_name": "MiniMax-M4", "is_reasoning": True,
+     "is_vl": True, "price_factor": 0.16, "is_free": False, "max_input_tokens": 180000},
 )
 
 #: 档位模型（由平台路由，不绑定具体底层模型）。
@@ -206,6 +211,12 @@ MODEL_IDS: dict[str, str] = {
     # ``step-5`` 同名——裸名请求由路由层 failover，写 ``qoder/step-5`` 强制本通道。
     "jmodel": "step-5",
     "mmodel": "minimax-m3.1-flash",
+    # 2026-12-04 上游给 M4 **新开了 key**（``mmodel_latest``），没有像 M3.1 那
+    # 批那样原地改名——实测同一份目录里 ``mmodel_latest``=MiniMax-M4(0.16×)、
+    # ``mmodel``=MiniMax-M3.1-Flash(0.1×) 并存。所以这里只能新增映射，绝不能
+    # 把 mmodel 改指 M4（那会让点名 minimax-m3.1-flash 的老配置请求到另一个
+    # 模型上）。
+    "mmodel_latest": "minimax-m4",
     "cmodel": "cantus",
     "smodel": "sonus",
 }

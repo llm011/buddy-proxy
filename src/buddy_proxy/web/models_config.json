@@ -99,6 +99,22 @@
       "desc": "Hy4-Flash 限时免费档（2026-12-01 客户端截图 0.00x、实测可用；原 hy4free 已被上游下线，请求仍发 hy4free 会 11102 model not found）。上游名 hy4flash（无横杠），回包 model 字段同为 hy4flash"
     },
     {
+      "id": "minimax-m4",
+      "name": "MiniMax-M4",
+      "vendor": "f",
+      "max_input": 1000000,
+      "max_output": 128000,
+      "tool_call": true,
+      "images": true,
+      "reasoning": true,
+      "credits": "x0.35 credits",
+      "desc": "MiniMax-M4（2026-12-04 CodeBuddy 面板 0.35x）。上游名就是裸 minimax-m4，实测单轮/读图（512px 纯色答「蓝色」）/原生工具调用/reasoning_effort 全通；窗口 1M 取自 800k prompt 实测通过（上游未见上限拒绝）",
+      "relatedModels": {
+        "lite": "minimax-m4",
+        "reasoning": "minimax-m4"
+      }
+    },
+    {
       "id": "glm-5.4",
       "name": "GLM-5.4",
       "vendor": "zhipu",
