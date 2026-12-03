@@ -263,9 +263,14 @@
     display: flex; flex-direction: column; gap: 2px; min-width: 112px; padding: 4px;
     background: var(--card2); border: 1px solid var(--line); border-radius: 10px;
     box-shadow: 0 6px 18px rgba(0,0,0,.35); text-align: left; }
-  .row-more-menu button { width: 100%; text-align: left; border-color: transparent;
-    white-space: nowrap; }
-  .row-more-menu button:hover { border-color: var(--accent); }
+  /* 菜单项是**纯文字行**（无边框/无圆角/无按钮 padding）：既然已经收进「…」
+     浮层，就不该再长成一个按钮——用户 2026-12-03 实报「收进去了就不要再用按钮」。
+     hover 用底色（-surface）而不是边框，点击面积仍铺满整行。 */
+  .row-more-menu button { width: 100%; text-align: left; background: none;
+    border: none; border-radius: 6px; padding: 6px 10px; font-size: 12.5px;
+    line-height: 1.4; color: var(--text); white-space: nowrap; cursor: pointer; }
+  .row-more-menu button:hover { background: var(--gold-deep); color: var(--gold-soft); }
+  [data-theme="light"] .row-more-menu button:hover { background: var(--line); color: var(--text); }
   /* 顺序卡被「加入顺序」的 toast 链接跳转后短暂高亮，告诉用户落在哪一张 */
   .order-card.order-flash { animation: order-flash 1.8s ease-out 1; }
   @keyframes order-flash { 0% { box-shadow: 0 0 0 2px var(--gold); }
