@@ -12,8 +12,8 @@
 
 * **三个窗口的边界**：各自到顶就拦，常量改了这里必须跟着改。
 * **按完整 prompt 记账**：``record`` 收的是完整 prompt_tokens，不扣缓存。
-* **级联刹车**：任一号 200109 → 全池阈值减半 30 分钟，**其它号**也受影响。
-* **解封慢启动**：200109 解封后前 10 分钟减半；200108 不需要。
+* **级联刹车**：任一号 200109 → 全池阈值减半 90 分钟，**其它号**也受影响。
+* **再犯号观察期**：200109 解封后前 4 小时阈值降到 1/4（不是减半）；200108 不需要。
 * **stop_reason 分情况**：面板据此显示「哪个窗口、用了多少、为什么减半」。
 * **recovery_in**：三个窗口取最大，日窗口到顶要等最老一条出 24h。
 """
@@ -29,6 +29,7 @@ from buddy_proxy.raccoon.token_budget import (
     DEFAULT_TPM,
     DEFAULT_TPM_5MIN,
     SLOW_START_S,
+    SLOW_START_SCALE,
     TokenBudget,
 )
 
@@ -205,18 +206,22 @@ def test_slow_start_only_once_per_block():
 
     ``available_accounts`` 每次选号都会对待探路的号调 ``note_unblocked``，
     如果每次都续期，慢启动就永远结束不了。用日窗口验证（24h 不出窗）。
+
+    阈值降到 1/4（SLOW_START_SCALE=0.25）后，记录 600/1000=0.6 的用量：
+    - 慢启动中：阈值 = 1000 * 0.25 = 250，600 ≥ 250 拦
+    - 慢启动结束后（且级联也过了）：阈值 = 1000，600 < 1000 放
     """
     b = TokenBudget(tpm=0, tpm_5min=0, daily=1000)
     now = 12_000.0
     b.note_client_blocked("a", now=now)  # 同时触发级联
     b.note_unblocked("a", now=now)
-    # 慢启动快结束时又调一次
+    # 慢启动快结束时又调一次（不应该续期）
     b.note_unblocked("a", now=now + SLOW_START_S - 5)
-    b.record("a", 600, now=now + SLOW_START_S + 2)
-    # 级联（30min）还在，所以仍减半：600 ≥ 500 拦
-    assert b.has_capacity("a", now=now + SLOW_START_S + 2) is False
-    # 级联也过期后：慢启动没续期（第一次在 now+SLOW_START_S 到期），全速放行
-    assert b.has_capacity("a", now=now + CASCADE_S + 1) is True
+    # 慢启动中：阈值 1000 * 0.25 = 250；写 600 已超
+    b.record("a", 600, now=now + 1)
+    assert b.has_capacity("a", now=now + 2) is False, "慢启动中 600 ≥ 250 拦"
+    # 慢启动和级联都过期后：阈值 1000，600 < 1000 放行——证明第二次 note_unblocked 没续期
+    assert b.has_capacity("a", now=now + SLOW_START_S + 1) is True
 
 
 # ---------------------------------------------------------------------------
@@ -524,3 +529,45 @@ def test_available_accounts_starts_slow_start_for_client_blocked(monkeypatch):
     assert "a1" in b._slow_until
     b.record("a1", 600)
     assert b.has_capacity("a1") is False, "慢启动期间阈值必须减半"
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-03 实战后调强：级联 90min + 再犯号 4h/1/4
+# ---------------------------------------------------------------------------
+
+def test_cascade_window_is_90min():
+    """2026-12-03 四个号横跨 33 分钟陆续被封——30min 的级联根本覆盖不到后面的号。
+    90min 给一整轮封号波留 buffer。改动 CASCADE_S 常量本身要在这里留痕。"""
+    assert CASCADE_S >= 90 * 60.0, "级联窗口不能比 90min 短，否则跨号陆续封的场景会漏"
+
+
+def test_recidivist_observation_is_4h_and_quarter():
+    """再犯号观察期 4h + 阈值 1/4：10min 减半力度不够，要让再犯号只接零散请求。"""
+    assert SLOW_START_S >= 4 * 3600.0, "再犯号观察期至少 4h"
+    assert SLOW_START_SCALE <= 0.25, "再犯号阈值系数必须 ≤ 1/4"
+
+
+def test_recidivist_scale_is_quarter_not_half():
+    """级联减半是 0.5，再犯号观察期必须是更狠的 0.25。两种降档不叠加，取更狠的。"""
+    b = TokenBudget(tpm=1000, tpm_5min=0, daily=0)
+    now = 50_000.0
+    b.note_client_blocked("a", now=now)
+    # 让级联还在，同时启动慢启动——观察期应该压过级联，取 0.25
+    b.note_unblocked("a", now=now)
+    assert b._scale("a", now=now + 1) == 0.25
+    # 同时刻没被封过的另一个号只是级联减半
+    assert b._scale("other", now=now + 1) == 0.5
+
+
+def test_recidivist_blocks_at_quarter_threshold():
+    """再犯号在观察期内的拦截阈值是基础阈值的 1/4，不是 1/2。"""
+    b = TokenBudget(tpm=1000, tpm_5min=0, daily=0)
+    now = 60_000.0
+    b.note_client_blocked("a", now=now)
+    b._cascade_until = 0.0  # 清级联，单独看再犯号
+    b.note_unblocked("a", now=now)
+    # 写 300 token：基础阈值 1000；1/4 = 250。300 ≥ 250 → 拦
+    b.record("a", 300, now=now + 1)
+    assert b.has_capacity("a", now=now + 2) is False, "再犯号阈值 1/4=250，300 必须拦"
+    # 出观察期后阈值恢复 1000，300 放行
+    assert b.has_capacity("a", now=now + SLOW_START_S + 1) is True
