@@ -229,8 +229,8 @@ function renderAntigravityPanel() {
     // 首屏由本函数整卡渲染，所以用户看到的就是「额度子卡片里没有下线按钮」。
     // antigravity 走 lb_mod.reorder(..., 'antigravity', ...)，键为
     // 'antigravity:<id>'，禁用真实生效。
-    const rowBtns = `<span class="ag-move">${renameBtn}${moveBtns}` +
-      `${acctDisableButton('antigravity', acct)}${delBtn}</span>`;
+    const rowBtns = acctToolbar('antigravity', {acct, buttons: `${renameBtn}${moveBtns}` +
+      `${acctDisableButton('antigravity', acct)}${delBtn}`});
     return `
     <div class="pat-pkg">
       <span class="pat-pkg-name"${m ? ` data-ag-idx="${idx}"` : ''}>${esc(acct ? (acct.alias || acct.email) : grp)}</span>

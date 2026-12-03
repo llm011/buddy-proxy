@@ -32,7 +32,7 @@ function renderInkstonePanel() {
       : '';
     return `<div class="pat-pkg"><span class="pat-pkg-name">${esc(name)}</span>
       ${its.length ? quotaItemsHtml(its, 'inkstone:' + idx) : '<div class="muted">暂无额度数据</div>'}
-      <span class="ag-move">${buttons}<button class="ghost" onclick="openInkstoneUsageLogs('${acct ? acct.id : ''}')">📜 明细</button></span></div>`;
+      ${acctToolbar('inkstone', {acct, buttons: buttons + `<button class="ghost" onclick="openInkstoneUsageLogs('${acct ? acct.id : ''}')">📜 明细</button>`})}</div>`;
   }).join('');
   // 有账号卡时保持展开：查询失败不是额度为零，失败原因要在卡里直接可见。
   const fold = quotaProviderFold(count ? null : 'empty', 'inkstone');

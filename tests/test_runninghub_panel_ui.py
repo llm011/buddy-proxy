@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(
 
 
 def _run_panel(script: str) -> dict:
-    source = (_STATIC / "benefits_runninghub.js").read_text(encoding="utf-8")
+    source = (_STATIC / "benefits_accounts.js").read_text(encoding="utf-8") + "\n" + (_STATIC / "benefits_runninghub.js").read_text(encoding="utf-8")
     stub = r"""
 class Element {
   constructor(id) {
@@ -50,6 +50,7 @@ globalThis.document = {
   createElement() { return new Element('style'); },
   head: {appendChild() {}},
 };
+globalThis.esc = s => String(s == null ? '' : s).replace(/"/g, '&quot;');
 globalThis.ACCOUNTS = [];
 globalThis.WORKFLOWS = [];
 globalThis.fetch = async path => ({

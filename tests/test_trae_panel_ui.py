@@ -158,7 +158,7 @@ console.log(JSON.stringify({html: PANEL.innerHTML}));
     assert "/ 5,300" in html or "/ 5300" in html
 
     # 按钮组最前是 ✎，✕ 带 id
-    m = re.search(r'<span class="ag-move">(.*?)</span>', html, re.S)
+    m = re.search(r'<span class="ag-move acct-toolbar"[^>]*><span class="acct-action-source" hidden>(.*?)</span>', html, re.S)
     assert m, "缺 .ag-move 按钮组"
     assert m.group(1).startswith('<button class="ghost" title="重命名'), "✎ 不在按钮组最前"
     assert "traeDeleteAccount('u1')" in html

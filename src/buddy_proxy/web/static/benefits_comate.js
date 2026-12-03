@@ -38,8 +38,13 @@ function renderComatePanel() {
           <span class="pat-pkg-name">#${a.index} ${esc(a.name)}</span>
           <div class="muted" style="font-size:11px;margin:4px 0 8px">${esc(a.id)} · ${esc(_comateSource(a.source))}${a.cooling ? ` · ${esc(a.kind)} 冷却 ${a.minutes_left}min` : ''}</div>
           ${quotaItemsHtml(items.filter(q => q.account_id === a.id || (!q.account_id && (st.accounts.length === 1 || q.label.startsWith(`Comate #${a.index} `)))), 'comate') || `<div class="muted" style="font-size:11px;padding:4px 0">${esc(quotaMsg)}</div>`}
-          <button type="button" onclick="renameComateAccount('${esc(a.id)}')">别名</button>
-          ${a.persistent ? `<button type="button" onclick="deleteComateLicense('${esc(a.id)}')">删除</button>` : '<span class="tag">环境变量</span>'}
+          ${acctToolbar('comate', {acct: a, buttons:
+            (a.persistent ? acctMoveButtons('comate',
+              (st.accounts || []).filter(x => x.persistent).findIndex(x => x.id === a.id) + 1,
+              (st.accounts || []).filter(x => x.persistent).length, a.id) : '') +
+            `<button type="button" onclick="renameComateAccount('${esc(a.id)}')">别名</button>` +
+            (a.persistent ? `<button type="button" onclick="deleteComateLicense('${esc(a.id)}')">删除</button>` : '')})}
+          ${a.persistent ? '' : '<span class="tag">环境变量</span>'}
         </div>`).join('') : `<div class="pat-pkg"><div class="muted">${esc(st && st.hint || '正在检查本机 Comate 登录态…')}</div></div>`}
         <div class="pat-pkg"><form onsubmit="return importComateLicense(event)" style="margin-top:10px;display:flex;gap:7px;flex-wrap:wrap">
           <input id="comate-license" name="license" type="password" autocomplete="off" spellcheck="false"
@@ -160,4 +165,26 @@ async function deleteComateLicense(accountId) {
     await loadBenefits();
     renderComatePanel();
   } catch (e) { toast('删除失败：' + e.message, true); }
+}
+
+// Environment accounts cannot be reordered into the persistent license pool.
+let COMATE_MOVING = false;
+async function comateMoveAccount(idx, delta, id, pin) {
+  if (COMATE_MOVING) return;
+  COMATE_MOVING = true;
+  try {
+    const st = await api('/ui/api/comate/account');
+    const ids = (st.accounts || []).filter(a => a.persistent).map(a => a.id);
+    const at = ids.indexOf(id);
+    const to = pin ? 0 : at + delta;
+    if (at < 0 || to < 0 || to >= ids.length) return;
+    const [moved] = ids.splice(at, 1);
+    ids.splice(to, 0, moved);
+    COMATE_STATE.status = await api('/ui/api/comate/accounts/order', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids})});
+    renderComatePanel();
+    refreshAll();
+  } catch (e) { toast('调整失败: ' + e.message, true); }
+  finally { COMATE_MOVING = false; }
 }

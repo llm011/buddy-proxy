@@ -150,7 +150,7 @@ function renderCodebuddyPanel() {
     const logsBtn = acct
       ? `<button class="ghost" title="查看该账号的官方消耗明细（请求级，最近 30 天）" ` +
         `onclick="openUsageLogs('codebuddy','${acct.id}')">📜 明细</button>` : '';
-    const rowBtns = `<span class="ag-move">${renameBtn}${moveBtns}${acctDisableButton('codebuddy', acct)}${logsBtn}${delBtn}</span>`;
+    const rowBtns = acctToolbar('codebuddy', {acct, buttons: `${renameBtn}${moveBtns}${acctDisableButton('codebuddy', acct)}${logsBtn}${delBtn}`});
     // 合计行：codebuddy 的订阅套餐/资源包是并存的份额，加起来才是账号总量
     // （后端 sum_items 声明可合计）。
     const headSum = quotaHeadSum({items: its, sum_items: true});
@@ -262,10 +262,10 @@ function renderCodebuddyIntlPanel() {
       `${acctSubHtml(acct, null, 'data-codebuddyintl-sub')}` +
       `${headSum ? `<div style="display:flex;align-items:center;margin:0 0 6px">${headSum}</div>` : ''}` +
       `${quotaItemsHtml(its, 'codebuddyintl:' + grp)}` +
-      `${acct ? `<span class="ag-move">${acctRenameButton('codebuddyintl', acct)}` +
+      `${acct ? acctToolbar('codebuddyintl', {acct, buttons: `${acctRenameButton('codebuddyintl', acct)}` +
         `<button class="ghost" title="查看该账号的官方消耗明细（请求级，最近 30 天）" ` +
         `onclick="openUsageLogs('codebuddy','${acct.id}')">📜 明细</button>` +
-        `${acctDisableButton('codebuddyintl', acct)}</span>` : ''}</div>`;
+        `${acctDisableButton('codebuddyintl', acct)}`}) : ''}</div>`;
   }).join('');
   const noticeHtml = notices.map(quotaItemHtml).join('');
   // 同上：没有账号卡（未登录 / 查询为空）就收起明细，以免整块空白占屏。

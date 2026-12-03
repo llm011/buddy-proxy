@@ -61,17 +61,18 @@ def test_menus_are_dropdowns_not_modals():
 
     # 两个菜单都走 patMenuOpen（挂 body 的 fixed 浮层）
     assert "function patMenuOpen(" in js
-    assert "document.body.appendChild(el)" in js
+    shared = (_STATIC / "benefits_accounts.js").read_text("utf-8")
+    assert "document.body.appendChild(el)" in shared
     # 不再用 modal 骨架
     for fn in ("traepatMoreMenu", "traepatAcctMenu"):
         start = js.index(f"function {fn}(")
         body = js[start:start + 900]
         assert "setModalFoot" not in body, f"{fn} 不该再弹 modal"
         assert "overlay" not in body, f"{fn} 不该再弹 modal"
-        assert "patMenuOpen(" in body
+        assert "patMenuOpen(" in body or "acctMenuOpen(" in body
     # 菜单项是 div.opick-item 纯文字行，不是 button
-    assert 'class="opick-item' in js
-    assert ".pat-menu" in css
+    assert "row.className = 'opick-item'" in shared
+    assert ".acct-menu" in css
 
 
 def test_model_load_is_after_quota_and_uses_two_column_grid():

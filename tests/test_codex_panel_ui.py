@@ -398,7 +398,7 @@ const html = PANEL.innerHTML;
 const cards = html.split('pat-pkg-name').slice(1);
 const seg = (n) => {
   const part = cards[n];
-  const end = part.indexOf('</div>', part.indexOf('<span class="ag-move"'));
+  const end = part.indexOf('</div>', part.indexOf('<span class="ag-move acct-toolbar"'));
   return part.slice(0, end > 0 ? end : part.length);
 };
 console.log(JSON.stringify({

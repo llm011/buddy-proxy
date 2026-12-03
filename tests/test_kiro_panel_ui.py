@@ -117,7 +117,7 @@ const html = PANEL.innerHTML;
 console.log(JSON.stringify({{
   hasGrid: html.includes('class="pat-quota-grid"'),
   pkgCount: (html.match(/class="pat-pkg"/g) || []).length,
-  agMoveCount: (html.match(/class="ag-move"/g) || []).length,
+  agMoveCount: (html.match(/class="ag-move acct-toolbar"/g) || []).length,
   hasTotal: html.includes('TOTAL(2,true)'),
   hasMove: html.includes("acctMove('kiro'"),
   hasRename: html.includes("acctRenamePrompt('kiro','c-1')"),

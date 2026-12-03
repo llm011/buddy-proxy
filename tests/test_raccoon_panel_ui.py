@@ -78,6 +78,7 @@ def _run_js(body: str) -> str:
         # 面板依赖它们，不能自己造 stub —— 那样测不到「是否真的复用了组件」。
         + (STATIC / "ui_format.js").read_text(encoding="utf-8")
         + (STATIC / "benefits_quota.js").read_text(encoding="utf-8")
+        + (STATIC / "benefits_accounts.js").read_text(encoding="utf-8")
         + (STATIC / "benefits_raccoon.js").read_text(encoding="utf-8")
         + "\n(async () => {\n" + body
         + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
@@ -297,7 +298,7 @@ console.log(JSON.stringify({
 def test_manually_disabled_account_is_not_counted_available():
     """手动下线不参与转发，面板不能仍把「✓ 可用」和可用汇总送给它。"""
     out = _run_js("""
-globalThis.DISABLED_ACCOUNTS = ['raccoon:u1'];
+DISABLED_ACCOUNTS = ['raccoon:u1'];
 globalThis.BENEFITS = {providers: [{
   id: 'raccoon', name: '商汤小浣熊', disabled: false,
   quota: {supported: true, items: [
