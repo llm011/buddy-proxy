@@ -422,3 +422,121 @@ def test_forward_without_account_meta_holder_still_works():
                                side_effect=fake_forward_once):
             return await _forward(p)
     assert asyncio.run(run()).status_code == 200
+
+
+# -- anthropic 协议下「本通道用不了」必须能被外层换档识别 ------------------------
+#
+# 2026-12-03 用户报障：Claude Code（anthropic 协议）请求 glm-5.4，trae 5 个号
+# 全部 1005「无权益」，但 model_order 里排在后面的 traepat **一次都没试**，
+# 错误直接返回给客户端。同一时刻 curl 走 openai 协议却能正常换档。
+#
+# 根因：forward 末尾的 anthropic 分支把错误包成 JSONResponse 返回（不 raise），
+# 且把 error.type 统一压成 "api_error"——外层 _response_is_channel_unavailable
+# 读到 api_error，不在换档白名单里，当成确定性错误直接 return。
+# 这是同一个 bug 的第六层（#384/#387/#388/#389/#391 之后）。
+
+
+def _entitlement_exc() -> HTTPException:
+    """trae 1005「无权益」的标准形状（见 provider_policy._sse_error_exception）。"""
+    return HTTPException(
+        status_code=403,
+        detail={"error": {
+            "message": "Trae plan 权益不足（当前账号/模型组合无权限） (code: 1005)",
+            "type": "model_not_available_in_channel",
+        }},
+    )
+
+
+def test_anthropic_channel_unavailable_keeps_type_for_outer_failover():
+    """anthropic 错误体必须带 channel_error_type，否则外层 model_order 认不出、不换档。"""
+    from buddy_proxy.codebuddy_provider.forward import (
+        _response_is_channel_unavailable,
+        _retryable_failure,
+    )
+
+    _seed_accounts("u1")
+    p = TraeProvider()
+
+    async def fake_forward_once(*_a, **_k):
+        raise _entitlement_exc()
+
+    async def run():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            return await _forward(p, protocol="anthropic")
+    resp = asyncio.run(run())
+
+    assert resp.status_code == 403
+    body = json.loads(bytes(resp.body).decode("utf-8"))
+    # 给客户端 SDK 看的 Anthropic 类型保持标准
+    assert body["type"] == "error"
+    assert body["error"]["type"] == "api_error"
+    # 给外层换档逻辑看的 OpenAI 口径 type 必须原样透传
+    assert body["channel_error_type"] == "model_not_available_in_channel"
+    assert _response_is_channel_unavailable(resp) is True, (
+        "外层认不出这是「本通道用不了」，就不会换到 model_order 的下一档")
+    assert _retryable_failure(resp) == 403
+
+
+def test_anthropic_error_message_is_human_readable():
+    """message 只取人话，不能把整个 detail dict 的 repr 吐给客户端。
+
+    改形状前是 ``str(e.detail)`` → ``"{'error': {'message': ...}}"``，
+    Claude Code 的报错弹窗里就是这一坨。
+    """
+    _seed_accounts("u1")
+    p = TraeProvider()
+
+    async def fake_forward_once(*_a, **_k):
+        raise _entitlement_exc()
+
+    async def run():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            return await _forward(p, protocol="anthropic")
+    resp = asyncio.run(run())
+
+    body = json.loads(bytes(resp.body).decode("utf-8"))
+    assert "权益不足" in body["error"]["message"]
+    assert "{'error'" not in body["error"]["message"], "message 不该是 dict 的 repr"
+
+
+def test_anthropic_non_channel_error_does_not_fail_over():
+    """非「本通道用不了」的错误（如 502）外层照旧不换档。
+
+    channel_error_type 是无条件透传的（trae 不该知道外层白名单），换不换档
+    完全由外层 _response_is_channel_unavailable 按白名单判断。
+    """
+    from buddy_proxy.codebuddy_provider.forward import _response_is_channel_unavailable
+
+    _seed_accounts("u1")
+    p = TraeProvider()
+
+    async def fake_forward_once(*_a, **_k):
+        raise HTTPException(status_code=502, detail={"error": {
+            "message": "upstream broke", "type": "api_error"}})
+
+    async def run():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            return await _forward(p, protocol="anthropic")
+    resp = asyncio.run(run())
+
+    body = json.loads(bytes(resp.body).decode("utf-8"))
+    assert body["channel_error_type"] == "api_error"
+    assert _response_is_channel_unavailable(resp) is False, "api_error 不在换档白名单里"
+
+
+def test_anthropic_string_detail_still_renders():
+    """detail 是裸字符串的老路径不能被改坏（没有 error dict 时 message 原样）。"""
+    _seed_accounts("u1")
+    p = TraeProvider()
+
+    async def fake_forward_once(*_a, **_k):
+        raise HTTPException(status_code=502, detail="plain failure")
+
+    async def run():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            return await _forward(p, protocol="anthropic")
+    resp = asyncio.run(run())
+
+    body = json.loads(bytes(resp.body).decode("utf-8"))
+    assert body["error"]["message"] == "plain failure"
+    assert "channel_error_type" not in body
