@@ -58,6 +58,11 @@ def test_codebuddy_minimax_m4_registered():
     assert entry["reasoning"] is True
     # 窗口是边界实测值：1,000,199 tokens 通过，1.1M 回 prompt is too long。
     assert entry["max_input"] == 1000000
+    # max_output 取自上游目录（同家族 128000），**没有**做 131073 钳位验证。
+    # 这条断言同时锁住「desc 里必须说清它是抄目录而非实测」，否则后来的人会
+    # 误以为 128k 也验过——目录值在本仓库的定位一直是保守兜底，不是真值。
+    assert entry["max_output"] == 128000
+    assert "未做" in entry["desc"] and "钳位" in entry["desc"]
 
 
 def test_codebuddy_minimax_m4_has_no_upstream_alias():
