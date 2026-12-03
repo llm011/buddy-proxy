@@ -109,3 +109,49 @@ def test_clear_cooldown_verify_false_skips_probe(monkeypatch):
     req._body = json.dumps({"id": "acct-1", "verify": False}).encode()
     out = asyncio.run(ch.ui_raccoon_accounts_clear_cooldown(req))
     assert out["cleared"] == ["acct-1"]
+
+
+def test_change_password_returns_new_password_once(monkeypatch):
+    """改密成功必须带 password_changed.new_password——前端要展示一次给用户。"""
+    from buddy_proxy.web.ui import channels as ch
+    from buddy_proxy.raccoon import login as raccoon_login
+    from buddy_proxy.raccoon import failover
+    import asyncio, json
+    from starlette.requests import Request
+
+    monkeypatch.setattr(ch, "_ensure_local", lambda *a, **k: None)
+    monkeypatch.setattr(
+        raccoon_login, "change_password",
+        lambda aid, pw="": {"password": "XhNewRandom123", "cred": {}},
+    )
+    monkeypatch.setattr(failover, "accounts_status", lambda: {"accounts": []})
+
+    req = Request({"type": "http", "app": None, "headers": [],
+                   "method": "POST", "path": "/x", "query_string": b""})
+    req._body = json.dumps({"id": "acct-1", "new_password": ""}).encode()
+    out = asyncio.run(ch.ui_raccoon_accounts_change_password(req))
+    assert out["password_changed"] == {"id": "acct-1", "new_password": "XhNewRandom123"}
+    assert "accounts" in out
+
+
+def test_change_password_auth_error_becomes_400(monkeypatch):
+    """上游拒绝改密（旧密码不对等）时返回 400 + 明文，不要 500。"""
+    from buddy_proxy.web.ui import channels as ch
+    from buddy_proxy.raccoon import login as raccoon_login
+    import asyncio, json
+    from starlette.requests import Request
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(ch, "_ensure_local", lambda *a, **k: None)
+
+    def _raise(aid, pw=""):
+        raise raccoon_login.AuthError("旧密码不对")
+
+    monkeypatch.setattr(raccoon_login, "change_password", _raise)
+
+    req = Request({"type": "http", "app": None, "headers": [],
+                   "method": "POST", "path": "/x", "query_string": b""})
+    req._body = json.dumps({"id": "acct-1", "new_password": ""}).encode()
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(ch.ui_raccoon_accounts_change_password(req))
+    assert ei.value.status_code == 400
