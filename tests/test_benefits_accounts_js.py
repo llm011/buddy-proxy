@@ -202,6 +202,24 @@ console.log(JSON.stringify({btn, btnNoAcct, withAlias, noAlias,
     assert "acctRenameSubmit('antigravity','a@x.com')" in data["foot"]
 
 
+def test_raccoon_rename_prompt_uses_display_name_not_device_id():
+    """raccoon 的 id 是设备号，弹窗必须用卡片同款手机号/别名做主文案。
+
+    只把原始 id 放进灰色小字，既不再出现「给 pu-01a1fc0d-… 起名」与标题
+    「13340014911」对不上，又保留排障需要的真实 id。
+    """
+    out = _run_js("""
+RACCOON_ACCTS = [{id: 'pu-01a1fc0d-abcdef', name: '13340014911', alias: ''}];
+acctRenamePrompt('raccoon', 'pu-01a1fc0d-abcdef');
+console.log(JSON.stringify({body: globalThis.MOD['modal-body'].innerHTML}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert "给 <b>13340014911</b> 起个显示名" in data["body"]
+    assert "账号 id：pu-01a1fc0d-abcdef" in data["body"]
+    assert "给 <b>pu-01a1fc0d-abcdef</b>" not in data["body"]
+    assert 'value="13340014911"' in data["body"], "输入框预填卡片显示名"
+
+
 def test_acct_rename_submit_posts_and_updates_snapshots():
     """改名提交：POST /rename → 四通道快照就地更新 → 各面板重渲 + toast。
     失败路径：请求抛错 → 警告 toast、不关弹窗（输入不丢）。"""

@@ -119,6 +119,9 @@ function acctRenamePrompt(pid, id, current) {
       (typeof DUMATE_STATE !== 'undefined' && DUMATE_STATE ? DUMATE_STATE.accts : []) || [],
       (typeof KIRO_ACCTS !== 'undefined' ? KIRO_ACCTS : []) || [],
       (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : []) || [],
+      // raccoon 的 id 是上游设备号（pu-01a1fc0d-…），卡片标题却是手机号/别名。
+      // 漏了它，弹窗会拿裸 id 当显示名，用户看不出在改哪个号。
+      (typeof RACCOON_ACCTS !== 'undefined' ? RACCOON_ACCTS : []) || [],
       // 签到明细行（各通道 checkin.accounts[].name，后端按 alias 链下发）兜底——
       // 快照数组未到位（首屏）时从这里也能拿到显示名
       (typeof BENEFITS !== 'undefined' && BENEFITS.providers
@@ -126,10 +129,15 @@ function acctRenamePrompt(pid, id, current) {
     const a = snap.find(x => x && x.id === id);
     current = a ? (a.alias || a.name || a.email || a.nickname || a.id) : id;
   }
+  // 说明文字用和卡片标题一致的显示名；只有它和裸 id 不同时才把 id 作为
+  // 灰色小字附在下面，既看得懂在改哪个号，又保留对账用的原始 id。
+  const shown = current || id;
+  const idHint = shown !== id
+    ? `<div class="muted mono" style="font-size:11px;margin:0 0 8px">账号 id：${esc(id)}</div>` : '';
   document.getElementById('modal-title').textContent = '重命名账号';
   document.getElementById('modal-body').innerHTML =
-    `<p style="margin:0 0 8px">给 <span class="mono">${esc(id)}</span> 起个显示名 ` +
-    `（只改管理页显示，凭据与顺位不动）：</p>` +
+    `<p style="margin:0 0 8px">给 <b>${esc(shown)}</b> 起个显示名 ` +
+    `（只改管理页显示，凭据与顺位不动）：</p>` + idHint +
     `<input id="acct-rename-input" type="text" maxlength="64" value="${esc(current || '')}" ` +
     `style="width:100%" placeholder="留空则恢复默认名">` +
     `<p class="muted" style="margin:8px 0 0;font-size:12px">清空并保存 = 恢复默认名（邮箱 / 官方昵称）。</p>`;
@@ -166,6 +174,8 @@ async function acctRenameSubmit(pid, id) {
       (typeof DUMATE_STATE !== 'undefined' && DUMATE_STATE ? DUMATE_STATE.accts : null),
       (typeof KIRO_ACCTS !== 'undefined' ? KIRO_ACCTS : null),
       (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : null),
+      // raccoon 卡片标题同样走 alias 优先，改名后要就地更新，否则要等 30s 轮询。
+      (typeof RACCOON_ACCTS !== 'undefined' ? RACCOON_ACCTS : null),
     ];
     for (const arr of snaps) {
       const a = (arr || []).find(x => x.id === id);
@@ -198,6 +208,7 @@ async function acctRenameSubmit(pid, id) {
     if (typeof renderCodebuddyIntlPanel === 'function') renderCodebuddyIntlPanel();
     if (typeof renderDumatePanel === 'function') renderDumatePanel();
     if (typeof renderKiroPanel === 'function') renderKiroPanel();
+    if (typeof renderRaccoonPanel === 'function') renderRaccoonPanel();
     if (typeof renderBenefits === 'function') renderBenefits();
     closeModal();
     toast(alias ? `已重命名为「${alias}」` : '已恢复默认名');
