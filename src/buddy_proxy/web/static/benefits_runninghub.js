@@ -211,7 +211,7 @@
         : '';
 
       return `
-        <div class="pat-pkg" style="padding:14px 16px;">
+        <div class="pat-pkg" style="padding:14px 16px;${info.depletedAt ? 'opacity:.55;' : ''}">
           <div style="display:flex;align-items:center;gap:8px;min-width:0;border-bottom:1px solid var(--line);padding-bottom:10px;margin-bottom:10px;">
             <span class="pat-pkg-name" style="font-size:14px;font-weight:600;flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escapeHtml(acc.masked_email || '')}">${escapeHtml(acc.label || acc.masked_email || acc.account_id)}</span>
             <span class="tag ${isWeb ? 'tag-coins' : ''}" style="flex-shrink:0;" data-tip="${isWeb ? '网页端登录态（Bearer JWT）：能花站内过渡币' : '只有 api_key，走 OpenAPI 要钱包余额 ($)'}">${escapeHtml(apiTypeLabel)}</span>
@@ -233,13 +233,14 @@
               : (acc.email ? '<span class="rh-exp rh-exp-soon">未登录</span>' : '')}
             <span class="muted">运行中 <strong class="mono">${escapeHtml(String(tasks))}</strong></span>
             ${giftBadge(acc)}
+            ${info.depletedAt ? `<span class="rh-exp rh-exp-soon" data-tip="${escapeHtml(info.depletedReason || '余额不够，已自动排到最后')}" style="cursor:help">余额不足 · 已排到最后</span>` : ''}
           </div>
           <div class="rh-wallets">
             ${isWeb
               ? walletRow('过渡币', info.transitionCoins, info.transitionCoinExpireAt, '旧币体系的过渡币：只有网页端登录态能花，API 不认；有效期见右', '有效期未知')
               : walletRow('站内币', info.remainCoins, null, '站内 RH 币（纯 key 账号拿不到有效期）', '有效期未知')}
             ${isWeb
-              ? walletRow('积分', info.activityPoints, info.pointsExpireAt, '每日赠送 30 分，每天 00:00（站点时间）清零；应用里的「模型调用」扣这个', '有效期未知')
+              ? walletRow('积分', info.activityPoints, info.pointsExpireAt, '每日赠送 30 分，每天 00:00（站点时间）清零。是**门槛**不是货币：预估 estimatedPoint ≤ 余额才放行，实际付的是过渡币', '有效期未知')
               : walletRow('API 额度', info.remainPoint, null, 'API 调用可用额度（remainPoint）', '')}
             ${walletRow('钱包 $', info.walletBalance, null, '充值余额：闭源模型节点 / OpenAPI 只认这个，不过期', '不过期')}
             ${isWeb && (info.freeImageLeft != null || info.freeVideoLeft != null)

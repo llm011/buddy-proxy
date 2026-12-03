@@ -413,6 +413,20 @@ async def execute_task(
             rh_store.update_task(task_id, status=status, error=_humanize_submit_error(exc),
                                  errorCode=str(exc.raw_code or ""), closedSource=closed,
                                  upstreamTaskId=None, submitted=False, finishedAt=time.time())
+            if is_account_depleted_error(exc):
+                # 账号余额不够 → 排到最后，下次 submit 轮到下一个号。
+                # 刷一次余额带回去，让卡片能显示「还剩多少」而不是旧数。
+                info = None
+                try:
+                    info = await refresh_balance(acc, include_welfare=True, claim_gift=False)
+                except WebSessionError:
+                    pass
+                try:
+                    rh_store.move_account_to_end(
+                        account.get("account_id") or "", reason=f"{exc.raw_code}: {exc}", info=info,
+                    )
+                except Exception:  # noqa: BLE001 — 排序失败不影响任务记录
+                    pass
             return rh_store.get_task(task_id)
         upstream_id = sub["taskId"]
         rh_store.update_task(task_id, status="RUNNING", upstreamTaskId=upstream_id, submitted=True,
@@ -453,12 +467,28 @@ async def execute_task(
         _cancel_flags.discard(task_id)
 
 
+#: 提交被拒里「账号用完了」的那几个码。414 = 活动积分低于预估（2026-11-27 实验：
+#: 预估 48 > 余额 30 → 414，币一分没扣；预估 21 ≤ 30 → 成功，扣 11 币 0 分——
+#: **积分是门槛，过渡币才是实际付的**）；605 = 钱包/过渡币付不起；821 = 消费级 key
+#: 只能花付费积分。
+_ACCOUNT_DEPLETED_CODES = ("414", "605", "821")
+
+
+def is_account_depleted_error(exc: WebSessionError) -> bool:
+    """这个提交拒绝是不是「账号余额不够」（而不是参数错 / 闭源节点 / 网络）。"""
+    return str(exc.raw_code) in _ACCOUNT_DEPLETED_CODES
+
+
 def _humanize_submit_error(exc: WebSessionError) -> str:
     """提交就被拒时把站内错误码翻成能看懂的话；其余原文透传。"""
     msg = str(exc)
     if str(exc.raw_code) == "414" or any(m in msg.upper() for m in POWER_INSUFFICIENT_MARKERS):
-        return ("站内积分（每日赠送的 activityPoint）不够支付这次预估，16:00 UTC 清零后重置；"
-                f"或换积分消耗更低的应用。上游原文：{exc}")
+        return ("这个账号的活动积分低于本次预估（积分是**门槛**，不扣；实际付的是过渡币）。"
+                "积分每天 16:00 UTC 清零重置；已自动把该账号排到最后，下次提交换下一个号。"
+                f"上游原文：{exc}")
+    if str(exc.raw_code) in ("605", "821"):
+        return ("这个账号的过渡币 / 钱包付不起本次预估（605/821）；已自动排到最后，下次提交换下一个号。"
+                f"上游原文：{exc}")
     return msg[:400]
 
 

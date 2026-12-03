@@ -250,6 +250,52 @@ def update_account_info(account_id: str, account_info: dict[str, Any]) -> dict[s
     return None
 
 
+def move_account_to_end(account_id: str, *, reason: str = "", info: dict[str, Any] | None = None) -> bool:
+    """把账号挪到列表末尾，并在 account_info 里记一笔「为什么」。
+
+    「账号用完了」的判定在上游：414 = 活动积分低于预估（门槛，不扣）、605 = 钱包 /
+    过渡币付不起、821 = 消费级 key 只能花付费积分。被判了就排到最后，下次 submit
+    自然轮到下一个号。不做删除——积分每天清零重置，刷新余额够用了只是清掉标记
+    （clear_account_depleted），顺序不变，让用户排的序决定后续调度。
+
+    ``info`` 可顺带写入最新的 account_info（刷新余额时用）。
+    """
+    data = _read_raw()
+    accounts: list[dict[str, Any]] = data["accounts"]
+    idx = next((i for i, a in enumerate(accounts) if a.get("account_id") == account_id), None)
+    if idx is None:
+        return False
+    acc = accounts.pop(idx)
+    if info is not None:
+        acc["account_info"] = dict(info)
+        acc["quota_updated_at"] = int(time.time())
+    acc["account_info"] = dict(acc.get("account_info") or {})
+    acc["account_info"]["depletedAt"] = int(time.time())
+    acc["account_info"]["depletedReason"] = reason[:200]
+    acc["updated_at"] = int(time.time())
+    accounts.append(acc)
+    _write_raw(data)
+    return True
+
+
+def clear_account_depleted(account_id: str) -> bool:
+    """余额恢复（积分重置 / 刷新后够用了）就清掉「已耗尽」标记，但**不改顺序**——
+    顺序是用户排的，自动挪过去可以，自动挪回来不行。"""
+    data = _read_raw()
+    for item in data["accounts"]:
+        if item.get("account_id") == account_id:
+            info = dict(item.get("account_info") or {})
+            # 两个键都要 pop（不能用 or 短路——depletedAt 为真时 reason 会被留下）
+            changed = "depletedAt" in info or "depletedReason" in info
+            info.pop("depletedAt", None)
+            info.pop("depletedReason", None)
+            if changed:
+                item["account_info"] = info
+                _write_raw(data)
+            return changed
+    return False
+
+
 def delete_account(account_id: str) -> bool:
     data = _read_raw()
     before = len(data["accounts"])

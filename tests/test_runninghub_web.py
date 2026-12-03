@@ -580,7 +580,10 @@ def test_execute_task_submit_rejected_does_not_raise(isolated_store: Path, monke
     rec.install(monkeypatch)
     store.upsert_task({"taskId": "local-3", "status": "SUBMITTING", "webappId": "w", "inputs": [], "created_at": time.time()})
     out = asyncio.run(runner.execute_task(store.get_account(acc["account_id"]), "local-3"))
-    assert out["status"] == "FAILED" and "821" not in out["error"] and "Insufficient paid points" in out["error"]
+    # 821 现在也归为「余额不足」：文案是中文人话 + 说明已排到最后，不再是裸异常/裸 code 透传。
+    # 原断言「821 不出现在 error」针对的是旧版裸透传；文案改为主动提及 (605/821) 后，
+    # 回归保护改由「中文人话 + 上游原文在 + errorCode 落库」承担。
+    assert out["status"] == "FAILED" and "排到最后" in out["error"] and "Insufficient paid points" in out["error"]
     assert out["errorCode"] == "821"
 
 
@@ -913,3 +916,120 @@ def test_headers_have_consistent_browser_language_hints():
     assert headers["sec-ch-ua-mobile"] == "?0"
     assert headers["sec-ch-ua-platform"] == '"macOS"'
     assert "131" in headers["User-Agent"] and "131" in headers["sec-ch-ua"]
+# 账号耗尽 → 自动排到最后（PR auto-reorder）
+# ---------------------------------------------------------------------------
+
+def _three_accounts() -> list[dict]:
+    out = []
+    for i, e in enumerate(("a@x.com", "b@x.com", "c@x.com")):
+        acc = store.upsert_account(email=e, password="pw", label=e)
+        store.update_session(acc["account_id"], WebSession(access_token=_fake_jwt(sub=str(i)), refresh_token="r").to_dict())
+        out.append(store.get_account(acc["account_id"]))
+    return out
+
+
+def _order() -> list[str]:
+    return [a["label"] for a in store.list_accounts()]
+
+
+def test_move_account_to_end_records_reason_and_keeps_info(isolated_store: Path):
+    a, b, c = _three_accounts()
+    assert _order() == ["a@x.com", "b@x.com", "c@x.com"]
+    assert store.move_account_to_end(a["account_id"], reason="414: NOT_ENOUGH_POWER_VALUE",
+                                     info={"activityPoints": 0, "transitionCoins": 900}) is True
+    assert _order() == ["b@x.com", "c@x.com", "a@x.com"]
+    info = store.get_account(a["account_id"])["account_info"]
+    assert info["activityPoints"] == 0 and info["transitionCoins"] == 900
+    assert "414" in info["depletedReason"] and info["depletedAt"] > 0
+    # 积分恢复 → 清标记，但顺序不动
+    assert store.clear_account_depleted(a["account_id"]) is True
+    assert "depletedAt" not in store.get_account(a["account_id"])["account_info"]
+    assert _order() == ["b@x.com", "c@x.com", "a@x.com"], "清标记不改顺序"
+    assert store.clear_account_depleted(a["account_id"]) is False, "已经没标记了"
+    assert store.move_account_to_end("nope") is False
+
+
+def _routes_for_create(code: int, msg: str) -> dict:
+    return {
+        "/api/workflow/webapp-price-estimate": {"code": 0, "data": {"totalPrice": 0.03, "estimatedPoint": 21, "nodes": []}},
+        "/task/webapp/create": {"code": code, "msg": msg},
+        "/uc/getUserInfo": {"code": 0, "data": {"id": "1", "walletInfo": {"balance": 0}}},
+        "/uc/point/summary": {"code": 0, "data": {"transitionCoinRemained": "900", "activityPoint": 0}},
+        "/api/product/coinGainList": {"code": 0, "data": []},
+        "/api/welfare/summary": {"code": 0, "data": {}},
+    }
+
+
+@pytest.mark.parametrize("code,msg", [("414", "TASK_CREATE_FAILED_BY_NOT_ENOUGH_POWER_VALUE"), ("605", "NOT_ENOUGH_BALANCE"), ("821", "Insufficient paid points.")])
+def test_execute_task_depleted_codes_move_account_to_end(isolated_store: Path, monkeypatch: pytest.MonkeyPatch, code, msg):
+    a, b, c = _three_accounts()
+    rec = _Recorder(_routes_for_create(code, msg)); rec.install(monkeypatch)
+    store.upsert_task({"taskId": "t-dep", "status": "SUBMITTING", "webappId": "w", "inputs": [], "created_at": time.time()})
+    out = asyncio.run(runner.execute_task(a, "t-dep"))
+    assert out["status"] == "FAILED" and out["submitted"] is False
+    assert "排到最后" in out["error"], f"{code} 的文案要说清已排到最后"
+    assert _order() == ["b@x.com", "c@x.com", "a@x.com"], f"{code} 要把账号排到最后"
+    info = store.get_account(a["account_id"])["account_info"]
+    assert info["depletedAt"] > 0 and code in info["depletedReason"]
+    assert info["activityPoints"] == 0.0, "刷新过的余额要带回去"
+
+
+def test_execute_task_non_depleted_error_does_not_reorder(isolated_store: Path, monkeypatch: pytest.MonkeyPatch):
+    """参数错 / 闭源 605 以外的业务错不是「账号用完了」，不能动顺序。"""
+    a, b, c = _three_accounts()
+    rec = _Recorder(_routes_for_create(803, "APIKEY_INVALID_NODE_INFO")); rec.install(monkeypatch)
+    store.upsert_task({"taskId": "t-803", "status": "SUBMITTING", "webappId": "w", "inputs": [], "created_at": time.time()})
+    out = asyncio.run(runner.execute_task(a, "t-803"))
+    assert out["status"] == "FAILED"
+    assert _order() == ["a@x.com", "b@x.com", "c@x.com"], "非余额问题不该排到最后"
+    # 803 不该顺手写 account_info：键可能压根不存在（没刷新过余额），不能默认有
+    assert "depletedAt" not in (store.get_account(a["account_id"]).get("account_info") or {})
+
+
+def test_submit_picks_first_non_depleted_account(isolated_store: Path, monkeypatch: pytest.MonkeyPatch):
+    """a 被标耗尽 → submit 用 b；全耗尽 → 退回第一个让上游说。"""
+    a, b, c = _three_accounts()
+    rec = _Recorder({
+        "/api/workflow/webapp-price-estimate": {"code": 0, "data": {"nodes": []}},
+        "/task/webapp/create": {"code": 414, "msg": "TASK_CREATE_FAILED_BY_NOT_ENOUGH_POWER_VALUE"},
+        "/uc/getUserInfo": {"code": 0, "data": {"id": "1", "walletInfo": {"balance": 0}}},
+        "/uc/point/summary": {"code": 0, "data": {"transitionCoinRemained": "1", "activityPoint": 5}},
+        "/api/product/coinGainList": {"code": 0, "data": []},
+    }); rec.install(monkeypatch)
+    store.move_account_to_end(a["account_id"], reason="x", info={"activityPoints": 0})
+    monkeypatch.setattr(runner, "POLL_INTERVAL", 0.01)
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy import __main__ as m
+    monkeypatch.setenv("BUDDY_PROXY_ADMIN_OPEN", "1")
+    with TestClient(m.app) as client:
+        t = client.post("/ui/api/runninghub/tasks/submit", json={"webapp_id": "w", "nodeInfoList": []}).json()["task"]
+        assert t["accountId"] == b["account_id"], "a 耗尽，应该用 b"
+        deadline = time.time() + 5
+        while time.time() < deadline and store.get_task(t["taskId"])["status"] == "SUBMITTING":
+            time.sleep(0.05)
+        # b 也被 414 → 也排到最后（a 之前已经在最后，所以顺序是 c, a, b）
+        assert _order() == ["c@x.com", "a@x.com", "b@x.com"]
+    # 全部标耗尽 → 退回第一个（不 400）
+    store.move_account_to_end(c["account_id"], reason="x", info={"activityPoints": 0})
+    from buddy_proxy.web.ui import channels as ch
+    picked = ch._rh_email_account()
+    assert picked["account_id"] in {a["account_id"], b["account_id"], c["account_id"]}
+
+
+def test_refresh_clears_depleted_when_points_return(isolated_store: Path, monkeypatch: pytest.MonkeyPatch):
+    a, b, c = _three_accounts()
+    store.move_account_to_end(a["account_id"], reason="414", info={"activityPoints": 0})
+    rec = _Recorder({
+        "/api/welfare/daily-gift/claim": {"code": 0, "data": False},
+        "/uc/getUserInfo": {"code": 0, "data": {"id": "1", "walletInfo": {"balance": 0}}},
+        "/uc/point/summary": {"code": 0, "data": {"transitionCoinRemained": "900", "activityPoint": 30}},
+        "/api/product/coinGainList": {"code": 0, "data": []},
+        "/api/welfare/summary": {"code": 0, "data": {}},
+    }); rec.install(monkeypatch)
+    r = _client(monkeypatch).post("/ui/api/runninghub/accounts/refresh", json={})
+    assert r.status_code == 200
+    info = store.get_account(a["account_id"])["account_info"]
+    assert "depletedAt" not in info, "积分回到 30 就该清标记"
+    assert info["activityPoints"] == 30.0
+    assert _order() == ["b@x.com", "c@x.com", "a@x.com"], "清标记不改顺序"

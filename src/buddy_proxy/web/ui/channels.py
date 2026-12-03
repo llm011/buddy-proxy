@@ -2411,6 +2411,10 @@ async def ui_runninghub_accounts_refresh(request: Request):
                     WebAccountSession(acc, persist=rh_store.update_session), include_welfare=True
                 )
                 rh_store.update_account_info(aid, balance)
+                # 积分回来了（16:00 UTC 重置 / 用户手动领了）就清掉「已耗尽」标记；
+                # 顺序不动——自动挪后面可以，自动挪回来不行，那是用户排的
+                if (balance.get("activityPoints") or 0) > 0:
+                    rh_store.clear_account_depleted(aid)
             elif acc.get("api_key"):
                 info = await rh_client.fetch_account_status(acc["api_key"])
                 rh_store.update_account_info(aid, info)
@@ -2760,7 +2764,12 @@ async def ui_runninghub_workflows_run(request: Request):
 
 
 def _rh_email_account():
-    """拿第一个有邮箱密码的账号；没有就抛 400（站内运行必须有登录态）。"""
+    """挑一个能用的邮箱账号：跳过被标「耗尽」或积分已知为 0 的，其余按 store 顺序。
+
+    2026-11-27 实验定下来的：活动积分是**门槛**（预估 estimatedPoint ≤ 余额才放行），
+    过渡币才是实际付的。所以选号看积分有没有，不按积分多少重排——顺序是用户排的，
+    只跳过明确不能用的，不动相对次序。被 414/605/821 拒过的号已被挪到最后。
+    """
     from ...runninghub import store as rh_store
 
     accounts = [a for a in rh_store.get_active_accounts() if a.get("email") and a.get("password")]
@@ -2773,6 +2782,20 @@ def _rh_email_account():
                 "message": f"所有 {len(banned)} 个邮箱账号都已被平台封禁，无法站内运行；请申诉解封或换号"
             }})
         raise HTTPException(status_code=400, detail={"error": {"message": "请先导入一个 RunningHub 邮箱账号（需要账号密码才能走站内运行）"}})
+
+    def _pts(a: dict) -> float:
+        try:
+            return float((a.get("account_info") or {}).get("activityPoints") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    def _depleted(a: dict) -> bool:
+        return bool((a.get("account_info") or {}).get("depletedAt"))
+
+    usable = [a for a in accounts if not _depleted(a) and _pts(a) > 0]
+    if usable:
+        return usable[0]  # store 里的顺序（用户排过 / 耗尽的已被挪到最后）
+    # 全都耗尽 / 都没积分：退回第一个，让上游原文（414）告诉用户，而不是我们 400
     return accounts[0]
 
 
