@@ -6,15 +6,17 @@
 或沿用聊天接口的 aid 会得到参数错误。详情接口不需要 ``msToken`` /
 ``a_bogus``（同一请求去掉这两个参数仍返回 ``200 + code: 0``）。
 
-签到页是 ``https://www.doubao.com/pc/agent-explore`` 的独立 target。这里复用
-用户已经打开的签到页，或用 ``Target.createTarget`` 新建后台页；无论哪种都
-不切换共享聊天 target，也不关闭用户页面。新建页只在本模块创建的范围内关闭。
+状态查询复用用户已经打开的同源页面，或用 ``Target.createTarget`` 新建后台页。
+领取则必须点击主 App 聊天页的「立即签到」按钮：2026-11-28 实测，同源子页面
+里复刻的精简请求恒回 ``710010702``，主 App 原生按钮同一账号实领成功。新建页
+只在本模块创建的范围内关闭，绝不关闭用户页面。
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 import threading
 import time
@@ -30,13 +32,8 @@ _ORIGIN = "https://www.doubao.com"
 _PAGE_PATH = "/pc/agent-explore"
 _PAGE_URL = _ORIGIN + _PAGE_PATH + "?scroll_to=tasks"
 _DETAIL_PATH = "/alice/ug/campaign/v3/detail/"
+#: 仅供抓包工具标识旧直发接口；代理领取不得绕过主 App 原生按钮调用它。
 _CLAIM_PATH = "/alice/ug/campaign/landing/checkin"
-#: 领取前的「用户点了签到」埋点。主 App 的签到按钮每次都会先发它再发 checkin。
-#:
-#: ⚠ 2026-11-08 抓包里，落地页「没发 report 且恒回 ``710010702``」与主 App
-#: 「发了 report 且成功」是**同时变化**的两个差异（页面上下文也一起变了）。
-#: 所以这里照抄主 App 的两步顺序是求稳，并没有单独隔离验证 report 是否必需。
-_REPORT_PATH = "/alice/ug/campaign/landing/report"
 _LOGIN_PROBE = "/chat/completion"
 _CAMPAIGN_GROUP = "pc_incentive_task_mvp_v3"
 _TASK = "daily_signin"
@@ -45,32 +42,13 @@ _TASK = "daily_signin"
 #: session 的页面加载 / 请求 / 关闭交叉。RLock 允许领取入口先查状态再领取。
 _PAGE_LOCK = threading.RLock()
 
-#: 兜底参数集（`_open` 拿不到实时参数时用它）。
+#: 状态查询的兜底参数集（拿不到 App 已发请求的参数时用它）。``aid`` 与
+#: ``doubao_device_platform`` / ``web_platform`` 必须分别使用豆包工作的
+#: ``1044603`` / ``desktop``；旧值属于另一个活动页。
 #:
-#: ⚠⚠ **``aid`` 必须是 ``1044603``（豆包工作），``doubao_device_platform`` /
-#: ``web_platform`` 必须是 ``desktop``。**
-#:
-#: 这行 2026-11-13 之前是 ``aid=497858`` + ``web`` / ``work_desktop``，看起来
-#: 只是"另一个渠道号"，实际是**领取接口连续失败三周的根因**：查询接口
-#: （``v3/detail/``）对 aid 宽容，返回正常；但领取接口（``landing/checkin``）
-#: 严格校验渠道，aid 不对就一律回 ``710010702 系统错误``。
-#:
-#: 为什么难查：错误码是笼统的"系统错误"，不带任何字段级提示，而查询一切正常
-#: → 表现就是"状态显示可以领、点了没反应"。前几次修复都栽在只看查询路径上。
-#:
-#: 对照 App 真实请求（2026-11-13 抓包，手动点一次签到）：
-#:
-#:     ?version_code=20800&language=zh&device_platform=web
-#:     &doubao_device_platform=desktop&aid=1044603&real_aid=1044603
-#:     &device_id=3506796878367920&pc_version=2.36.11&doubao_pc_version=2.36.11
-#:     &web_id=...&tea_uuid=...&web_platform=desktop&runtime_version=3.45.3
-#:     &client_platform=pc_client&chromium_version=147.0.7727.149
-#:     &channel=mac_official&fp=verify_...
-#:
-#: ``pc_version`` 曾经写死成 ``2.34.12``（客户端 2.36 时代就过期了），现在由
-#: :meth:`CheckinPage._query_with_live_version` 从页面 UA 覆盖成实时版本。
-#: 实测 ``pc_version`` 对 ``v3/detail/`` 不是必需（写 ``9.99.99`` 也返回 code 0），
-#: 但对 ``landing/checkin`` 保守起见仍用真实值。
+#: 这些参数只保证查询可用。2026-11-28 实测，即使修正渠道号，在同源 iframe
+#: 中直发领取请求仍回 ``710010702 系统错误``；主 App 的原生按钮带有完整设备
+#: 上下文，才能实领成功，不能拿查询成功推断领取也可用。
 _PAGE_QUERY = (
     "?version_code=20800&language=zh&device_platform=web"
     "&doubao_device_platform=desktop&aid=1044603&real_aid=1044603"
@@ -95,18 +73,19 @@ _UA_VERSION_JS = """
 #: 参数集"锁死"成我们自己的（错误的）值，后面永远自动纠正不回来。这是"改一次
 #: 好一次、隔天又坏"的第二个根因：只要有一轮用错了参数，错误值就被自我固化。
 #:
-#: 判据：只认 ``aid=1044603`` 且 ``doubao_device_platform=desktop`` 的条目
-#: （App 真实签到请求的特征）。一条都没有就返回空串，让调用方走兜底参数集。
+#: 判据：只认带豆包工作渠道和完整设备上下文（``device_id`` / ``web_id`` /
+#: ``web_tab_id``）的条目。代理精简请求也带 aid 和 desktop，只校验这两项
+#: 仍会把旧版本参数固化。没有匹配项就返回空串，让调用方使用实时版本兜底。
 _DETAIL_QUERY_JS = """
 (() => {
   const es = performance.getEntriesByType('resource').filter(e => {
     if (!e.name.includes('/alice/ug/campaign')) return false;
     try {
       const p = new URL(e.name).searchParams;
-      // 只认 App 自己的请求，排除本模块发出的（那批是 aid=1044603 之外的值，
-      // 或缺少 desktop 标记的）
+      // 代理的精简请求也有 aid 和 desktop，必须有设备上下文才认作 App 请求。
       return p.get('aid') === '1044603'
-          && p.get('doubao_device_platform') === 'desktop';
+          && p.get('doubao_device_platform') === 'desktop'
+          && p.get('device_id') && p.get('web_id') && p.get('web_tab_id');
     } catch (err) { return false; }
   });
   if (!es.length) return '';
@@ -139,9 +118,10 @@ _FETCH_JS = """
 class CheckinPage:
     """一个与聊天 WebSocket 隔离的签到页求值上下文（同步，线程内使用）。"""
 
-    def __init__(self, client: Any, *, reuse_existing: bool = True):
+    def __init__(self, client: Any, *, reuse_existing: bool = True, main_app: bool = False):
         self._client = client
         self._reuse_existing = reuse_existing
+        self._main_app = main_app
         self._ws: _WS | None = None
         self._target_id = ""
         self._created = False
@@ -187,15 +167,16 @@ class CheckinPage:
     def _open(self) -> None:
         targets = self._client._fetch_targets()
         target = None
-        # 优先级：主 App 聊天界面的同源子 frame > 活动落地页 > 新建落地页。
-        #
-        # 落地页排最后是有实测原因的：它上面的「立即签到」按钮本身是坏的
-        # （真人点也回 ``710010702``），在它里面跑求值必然失败。同源 frame
-        # 才是主 App 真正用的签到上下文（详见 :func:`_is_same_origin_target`）。
-        if self._reuse_existing:
+        # 查询优先复用同源 frame，不切换用户的聊天页；领取则只能使用主 App
+        # 原生按钮。找不到聊天页时必须失败，不能静默退回必失败的 iframe 请求。
+        if self._main_app:
+            target = next((t for t in targets if _is_main_app_target(t)), None)
+            if target is None:
+                raise RuntimeError("main App chat page is required for checkin claim")
+        elif self._reuse_existing:
             target = next((t for t in targets if _is_same_origin_target(t)), None)
-        if target is None and self._reuse_existing:
-            target = next((t for t in targets if _is_checkin_target(t)), None)
+            if target is None:
+                target = next((t for t in targets if _is_checkin_target(t)), None)
         if target is None:
             result = self._shared_cmd(
                 "Target.createTarget", {"url": _PAGE_URL, "background": True})
@@ -214,16 +195,20 @@ class CheckinPage:
         if target is None:
             raise RuntimeError("new checkin page did not appear")
         self._connect(target)
-        # 同源 frame 是常驻的 App 页面，不用等它「加载完成」——它可能已经跑很久了，
-        # readyState 早就 complete，但也可能正忙。只等 href 能读出来即可。
+        # 复用的 App 页面可能已加载很久，只等能读出预期 href；新建活动页仍等
+        # readyState，避免页面脚本尚未就绪就开始查询。
         same_origin = _is_same_origin_target(target)
+        main_app = _is_main_app_target(target)
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             href = self.evaluate("location.href")
             ready = self.evaluate("document.readyState")
             ok_href = isinstance(href, str) and (
-                _is_checkin_url(href) or (same_origin and href.startswith(_ORIGIN)))
-            ok_ready = ready == "complete" or same_origin
+                (main_app and "doubaowork-chat/chat" in href)
+                or (not main_app and (_is_checkin_url(href)
+                                      or (same_origin and href.startswith(_ORIGIN))))
+            )
+            ok_ready = ready == "complete" or same_origin or main_app
             if ok_href and ok_ready:
                 query = self.evaluate(_DETAIL_QUERY_JS)
                 if isinstance(query, str) and query.startswith("?"):
@@ -262,6 +247,43 @@ class CheckinPage:
             return {"ERROR": str(description)[:500]}
         return result.get("result", {}).get("value")
 
+    def click_checkin(self) -> None:
+        """用 CDP 鼠标事件点击主 App 的原生按钮，只操作页面，不自行发请求。"""
+        if self._ws is None:
+            raise RuntimeError("checkin page not connected")
+        pos = self.evaluate("""(() => {
+          const button = [...document.querySelectorAll('button,[role="button"]')]
+            .find(el => {
+              const rect = el.getBoundingClientRect();
+              const style = getComputedStyle(el);
+              return /立即签到/.test(el.textContent || '')
+                && !el.disabled && el.getAttribute('aria-disabled') !== 'true'
+                && style.display !== 'none' && style.visibility !== 'hidden'
+                && style.pointerEvents !== 'none' && rect.width > 0 && rect.height > 0;
+            });
+          if (!button) return null;
+          button.scrollIntoView({block: 'center'});
+          const rect = button.getBoundingClientRect();
+          return {x: rect.x + rect.width / 2, y: rect.y + rect.height / 2};
+        })()""")
+        if not isinstance(pos, dict):
+            raise RuntimeError("main App has no visible enabled checkin button")
+        x, y = pos.get("x"), pos.get("y")
+        if (not isinstance(x, (int, float)) or isinstance(x, bool)
+                or not isinstance(y, (int, float)) or isinstance(y, bool)
+                or not math.isfinite(x) or not math.isfinite(y) or x < 0 or y < 0):
+            raise RuntimeError("main App checkin button has invalid coordinates")
+        ws = self._ws
+        # Runtime.evaluate 的 element.click() 不等价于真实鼠标输入；主 App 的
+        # 签到链路上下文由原生点击触发，不能替换成 fetch 或模拟 JS click。
+        ws.cmd("Page.bringToFront", {})
+        for kind, button in (("mouseMoved", "none"),
+                             ("mousePressed", "left"), ("mouseReleased", "left")):
+            params: dict[str, Any] = {"type": kind, "x": x, "y": y, "button": button}
+            if kind != "mouseMoved":
+                params["clickCount"] = 1
+            ws.cmd("Input.dispatchMouseEvent", params)
+
     def request(self, path: str, body: dict[str, Any], timeout: float,
                 *, daily_task_only: bool = False) -> tuple[int, Any, str]:
         # 2026-11-12：App 2.36.3 把网络行为改了——聊天页（chrome://）里发
@@ -296,6 +318,14 @@ class CheckinPage:
         return status, data, text if isinstance(text, str) else ""
 
 
+def _is_main_app_target(target: Any) -> bool:
+    if not isinstance(target, dict):
+        return False
+    return (target.get("type") in ("page", "webview")
+            and bool(target.get("webSocketDebuggerUrl"))
+            and "doubaowork-chat/chat" in str(target.get("url") or ""))
+
+
 def _is_checkin_url(url: Any) -> bool:
     if not isinstance(url, str):
         return False
@@ -310,21 +340,10 @@ def _is_checkin_target(target: Any) -> bool:
 
 
 def _is_same_origin_target(target: Any) -> bool:
-    """主 App 聊天界面里内嵌的 ``https://www.doubao.com`` 子 frame。
+    """主 App 聊天界面里可用于状态查询的 ``https://www.doubao.com`` 子 frame。
 
-    为什么优先用它（2026-11-08 实测）：
-
-    - 活动落地页 ``/pc/agent-explore`` 上的「立即签到」按钮**本身就是坏的**，
-      真人点也一样回 ``710010702 system error``，页面自己弹「签到失败，请稍后重试」。
-      所以在那个页面里跑求值，注定拿不到成功结果。
-    - 真正能签到的是**主 App 聊天界面**里的签到入口。它虽然宿主是
-      ``chrome://doubaowork-chat``，但签到请求发自它内嵌的 ``doubao.com`` 子 frame
-      （``/drive-iframe/...``），那个上下文与接口同源，cookie 直接带上。
-    - 同源上下文里 ``fetch('/alice/...')`` 是相对路径，不用拼绝对 URL，也不会
-      因为宿主是 chrome:// 而落到 SPA 首页（返回 200 + HTML）。
-
-    只认 ``type=iframe`` 且 host 是 ``www.doubao.com`` 的 target；不看 path，
-    因为 App 升级可能换 iframe 路径，而「同源」这个性质才是我们要的。
+    同源上下文能带 cookie 查询 detail，但在这里复刻领取请求仍恒回
+    ``710010702``；领取必须走 :meth:`CheckinPage.click_checkin` 的主 App 原生按钮。
     """
     if not isinstance(target, dict):
         return False
@@ -497,33 +516,12 @@ def fetch_checkin_status(client: Any, timeout: float = 20.0) -> tuple[dict[str, 
     return parsed, _DETAIL_PATH
 
 
-def _report_checkin(page: "CheckinPage", timeout: float) -> None:
-    """补一条「用户点了签到」的埋点，失败只记日志。
-
-    主 App 聊天界面的签到按钮会先 ``POST /alice/ug/campaign/landing/report``
-    再发 checkin（2026-11-08 抓包），而活动落地页上的按钮没有这一步、恒回
-    ``710010702 system error``。所以这里照抄主 App 的两步顺序。
-
-    埋点本身不产生任何用户可见状态，失败不该让领取失败——它只是把「这次领取
-    是用户主动点的」这件事告诉上游。
-    """
-    try:
-        status, _data, body = page.request(
-            _REPORT_PATH,
-            {"event_type": "user_operate", "biz_event_name": "check_in"},
-            timeout, daily_task_only=False)
-        if status != 200:
-            log.info("doubao checkin: report 埋点未成功 http=%s body=%s", status, body[:200])
-    except Exception as exc:  # noqa: BLE001 - 埋点失败不影响领取
-        log.info("doubao checkin: report 埋点失败（忽略）: %s", type(exc).__name__)
-
-
 def claim_checkin(client: Any, status_path: str, timeout: float = 20.0) -> dict[str, Any] | None:
-    """只领 ``daily_signin``，并以领取后的 detail 已签状态作为成功凭据。"""
+    """只点一次主 App 原生按钮，并以领取后的 detail 已签状态作为成功凭据。"""
     if status_path != _DETAIL_PATH:
         return None
     try:
-        with CheckinPage(client) as page:
+        with CheckinPage(client, main_app=True) as page:
             status, data, _ = page.request(
                 _DETAIL_PATH, {"campaign_group_code": _CAMPAIGN_GROUP}, timeout,
                 daily_task_only=True)
@@ -534,26 +532,23 @@ def claim_checkin(client: Any, status_path: str, timeout: float = 20.0) -> dict[
                 return current
             if not current["claimable"]:
                 return None
-            # 领之前先补一条「用户点了签到」的埋点，照抄主 App 界面的两步顺序
-            # （先 report 再 checkin，2026-11-08 抓包）。落地页那边没有这一步，
-            # 但它同时也换了页面上下文，两者未单独隔离验证——见 _REPORT_PATH
-            # 的注释。埋点失败不阻断领取：它只是模拟用户操作痕迹，不该成为新的
-            # 失败点。
-            _report_checkin(page, timeout)
-            status, data, body = page.request(_CLAIM_PATH, {"scene": _CAMPAIGN_GROUP}, timeout)
-            if not _is_business_ok(status, data):
-                log.info("doubao checkin: claim failed: http=%s body=%s", status, body[:300])
-                return None
-            result = data.get("data")
-            if not isinstance(result, dict) or result.get("checked_in") is not True:
-                return None
-            status, data, _ = page.request(
-                _DETAIL_PATH, {"campaign_group_code": _CAMPAIGN_GROUP}, timeout,
-                daily_task_only=True)
-            fresh = _parse_status(data) if _is_business_ok(status, data) else None
-            if fresh is not None and fresh["checked_in"] and not fresh["claimable"]:
-                return fresh
-            log.warning("doubao checkin: claim accepted but recheck unconfirmed")
+            # 同源 iframe 的直发请求与主 App 的原生请求并不等价：2026-11-28
+            # 前者三次均回 710010702，后者从可领 200 变为实领 200。只点一次，
+            # 即使复查失败也不能盲点第二次；由下一轮先查状态再决定是否领取。
+            page.click_checkin()
+            deadline = time.monotonic() + max(timeout, 0)
+            while True:
+                status, data, _ = page.request(
+                    _DETAIL_PATH, {"campaign_group_code": _CAMPAIGN_GROUP}, timeout,
+                    daily_task_only=True)
+                fresh = _parse_status(data) if _is_business_ok(status, data) else None
+                if fresh is not None and fresh["checked_in"] and not fresh["claimable"]:
+                    return fresh
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                time.sleep(min(0.5, remaining))
+            log.warning("doubao checkin: click sent but recheck unconfirmed")
     except Exception as exc:  # noqa: BLE001 - 领取未确认，交给上层报错
         log.warning("doubao checkin: claim request failed: %s", type(exc).__name__)
     return None
