@@ -1472,6 +1472,12 @@ button.ghost {
 .pat-pkg.acct-managed-card > * { grid-column: 1 / -1; min-width: 0; }
 .pat-pkg.acct-managed-card > .acct-card-heading { grid-column: 1; grid-row: 1; }
 .pat-pkg.acct-managed-card > .acct-toolbar { grid-column: 2; grid-row: 1; }
+/* 名字与订阅标签必须同属标题格，否则共享网格会把标签铺成下一行。
+   窄卡优先省略名字和日期，标签至少留四字身份与省略号；到期日可悬停看完整。 */
+.acct-plan-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.acct-plan-heading > .pat-pkg-name { flex: 0 1 auto; }
+.acct-plan-heading > .tag { flex: 0 1 auto; min-width: calc(5em + 18px); overflow: hidden;
+  text-overflow: ellipsis; white-space: nowrap; }
 .acct-toolbar.ag-move { position: static; display: inline-flex; align-items: start;
   gap: 4px; margin: 0; opacity: 1; }
 .acct-toolbar-visible { display: inline-flex; gap: 4px; }

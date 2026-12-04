@@ -247,7 +247,9 @@ def test_daily_schedule_is_stable_and_spread_over_reset_hour():
 
 def test_tick_is_serial_and_persists_backoff(iso: Path, monkeypatch: pytest.MonkeyPatch):
     a, b = _acct("a@x.com", "1"), _acct("b@x.com", "2")
+    rec = _install_routes(monkeypatch, {"2": True})
     m = dailygift.DailyGiftManager()
+    claim_one = m._claim_one
     active = 0
     peak = 0
 
@@ -259,7 +261,8 @@ def test_tick_is_serial_and_persists_backoff(iso: Path, monkeypatch: pytest.Monk
         active -= 1
         if acc["account_id"] == a["account_id"]:
             raise WebSessionError("网页端请求被限流 (HTTP 429)", code=429, kind="rate_limit")
-        return True
+        # 真正的 _claim_one 才会保存「已领」；只返回 True 会让新 manager 再次请求。
+        return await claim_one(acc)
 
     monkeypatch.setattr(m, "_claim_one", claim)
     assert asyncio.run(m.tick()) == [b["account_id"]]
@@ -267,7 +270,9 @@ def test_tick_is_serial_and_persists_backoff(iso: Path, monkeypatch: pytest.Monk
     saved = json.loads((iso.parent / "runninghub_gift.json").read_text())
     retry_at = saved[a["account_id"]]["next_try_at"]
     restarted = dailygift.DailyGiftManager()
+    calls_before = len(rec.calls)
     assert asyncio.run(restarted.tick()) == []
+    assert len(rec.calls) == calls_before, "重启后冷却号和已领取号都不该触网"
     assert restarted.status()["accounts"][a["account_id"]]["next_try_at"] == retry_at
     assert restarted._fails[a["account_id"]] == 1
 

@@ -132,6 +132,75 @@ const STATIC = path.join(__dirname, '../src/buddy_proxy/web/static');
     console.log(pid,await page.locator('.acct-menu [role=menuitem]').allTextContents());
     await page.keyboard.press('Escape');
   }
+  // Subscription identity stays beside the name, not a full-width grid row.
+  // Use the real two-column account container and actual provider render/fill paths.
+  for (const theme of ['dark', 'light']) {
+    for (const width of [1100, 721, 420]) {
+      await page.setViewportSize({width, height: 900});
+      for (const intl of [false, true]) {
+        await page.evaluate(({theme, intl}) => {
+          document.documentElement.dataset.theme = theme;
+          const pid = intl ? 'codebuddyintl' : 'codebuddy';
+          const prefix = intl ? 'CodeBuddy 海外版' : 'CodeBuddy';
+          document.getElementById('fixture').innerHTML = `<div class="wrap"><div id="${pid}-panel"></div></div>`;
+          const accounts = ['a', 'b', 'c'].map((id, i) => ({id, index:i+1,
+            nickname:'测'.repeat(i === 1 ? 64 : 35),
+            region:intl ? 'global' : 'cn', cooling:[]}));
+          window.ACCOUNTS = accounts;
+          if (intl) CODEBUDDY_INTL_ACCTS = accounts; else CODEBUDDY_ACCTS = accounts;
+          window.fmtExpireMmdd = () => '2027-01-03';
+          BENEFITS = {providers:[{id:pid, quota:{supported:true, items:accounts.map((a,i) => ({
+            label:`${prefix} #${i+1} · ${i === 1 ? '订阅套餐' : i === 0 ? '资源包' : '赠送积分'}`,
+            used:10, total:100, percent:10, expire_ts:1798934400,
+          }))}}]};
+          (intl ? renderCodebuddyIntlPanel : renderCodebuddyPanel)();
+          acctEnhanceToolbars();
+        }, {theme, intl});
+        await page.waitForTimeout(30);
+        const result = await page.evaluate(intl => {
+          const cards = [...document.querySelectorAll('.pat-quota-grid > .pat-pkg')];
+          const labels = cards.map(card => card.querySelector('.acct-plan-heading > .tag')?.textContent);
+          const badgesIntact = () => cards.every((card, i) => {
+            const badges = card.querySelectorAll('.acct-plan-heading > .tag');
+            if (badges.length !== 1 || badges[0].textContent !== labels[i]) return false;
+            const el = badges[0];
+            const name = card.querySelector('.pat-pkg-name').getBoundingClientRect();
+            const badge = el.getBoundingClientRect();
+            const toolbar = card.querySelector('.acct-toolbar').getBoundingClientRect();
+            const style = getComputedStyle(el);
+            const canvas = document.createElement('canvas');
+            const context = canvas.getContext('2d'); context.font = style.font;
+            const identity = i === 1 ? '付费订阅' : '普通号';
+            const needed = context.measureText(identity + (el.scrollWidth > el.clientWidth ? '…' : '')).width;
+            const available = el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+            return available >= needed &&
+              Math.abs((name.top + name.bottom) / 2 - (badge.top + badge.bottom) / 2) < 1 &&
+              name.right <= badge.left && badge.right <= toolbar.left;
+          });
+          if (!badgesIntact()) return {labels, aligned:false};
+          ACCT_NO_RERENDER = true;
+          const fill = intl ? fillCodebuddyIntlAccounts : fillCodebuddyAccounts;
+          const accts = ACCOUNTS.map(a => ({...a, alias:'Renamed '+ '测'.repeat(64),
+            cooling:[{kind:'quota', minutes_left:5}]}));
+          fill(accts); fill(accts);
+          const attr = intl ? 'data-codebuddyintl-sub' : 'data-codebuddy-sub';
+          const fillOk = cards.every(card => card.querySelector('.pat-pkg-name').textContent.startsWith('Renamed') &&
+            card.querySelectorAll(`[${attr}]`).length === 1 &&
+            !card.querySelector(`.acct-plan-heading [${attr}]`)) && badgesIntact();
+          fill(accts.map(a => ({...a, cooling:[]})));
+          const cleared = cards.every(card => intl
+            ? card.querySelectorAll(`[${attr}]`).length === 1 && !card.querySelector(`[${attr}]`).textContent.includes('冷却')
+            : !card.querySelector(`[${attr}]`)) && badgesIntact();
+          ACCT_NO_RERENDER = false;
+          return {labels, aligned:true, fillOk, cleared};
+        }, intl);
+        assert.deepEqual(result.labels, ['普通号', '付费订阅 · 2027-01-03 到期', '普通号']);
+        assert(result.aligned, `${theme}/${width}/${intl}: plan badge left heading row or overlaps actions`);
+        assert(result.fillOk && result.cleared, `${theme}/${width}/${intl}: silent fill loses badge or layout ${JSON.stringify(result)}`);
+      }
+    }
+  }
+  await page.setViewportSize({width:1100,height:900});
   // RunningHub's original event listeners must survive moving controls into the menu.
   await page.evaluate(() => {
     document.getElementById('fixture').innerHTML='<div id="runninghub-page-box"></div>';

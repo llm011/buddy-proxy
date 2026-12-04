@@ -21,11 +21,10 @@ function _codebuddy_plan_badge(its) {
   if (sub) {
     const exp = sub.expire_ts && typeof fmtExpireMmdd === 'function' ? fmtExpireMmdd(sub.expire_ts) : '';
     const expTxt = exp ? ` · ${exp} 到期` : '';
-    return `<span class="tag ok" style="margin-left:6px">付费订阅${esc(expTxt)}</span>`;
+    return `<span class="tag ok" title="付费订阅${esc(expTxt)}">付费订阅${esc(expTxt)}</span>`;
   }
-  const hasAddon = its.some(it => String((it && it.label) || '') === '资源包' && (it.total || 0) > 0);
-  if (hasAddon) return '<span class="tag" style="margin-left:6px">资源包</span>';
-  return '<span class="tag" style="margin-left:6px;opacity:.75">免费/无订阅</span>';
+  // 资源包是额度来源，不是账号类型；未订阅的账号统一用用户能理解的身份标签。
+  return '<span class="tag">普通号</span>';
 }
 
 function _codebuddy_sub_html(a) {
@@ -156,7 +155,7 @@ function renderCodebuddyPanel() {
     const headSum = quotaHeadSum({items: its, sum_items: true});
     return `
     <div class="pat-pkg">
-      <span class="pat-pkg-name"${m ? ` data-codebuddy-idx="${idx}"` : ''}>${esc(acct ? (acct.alias || acct.nickname || acct.id) : grp)}</span>${_codebuddy_plan_badge(its)}
+      <div class="acct-plan-heading"><span class="pat-pkg-name"${m ? ` data-codebuddy-idx="${idx}"` : ''}>${esc(acct ? (acct.alias || acct.nickname || acct.id) : grp)}</span>${_codebuddy_plan_badge(its)}</div>
       ${_codebuddy_sub_html(acct)}
       ${headSum ? `<div style="display:flex;align-items:center;margin:0 0 6px">${headSum}</div>` : ''}
       ${quotaItemsHtml(its, 'codebuddy:' + grp)}
@@ -197,11 +196,12 @@ function fillCodebuddyAccounts(accts) {
       : document.querySelector(`#codebuddy-panel [data-codebuddy-idx="${a.index}"]`);
     if (!el) continue;
     el.textContent = a.alias || a.nickname || a.id;
-    if (el.nextElementSibling && el.nextElementSibling.hasAttribute('data-codebuddy-sub')) {
-      el.nextElementSibling.remove();
+    const heading = el.closest('.acct-plan-heading');
+    if (heading.nextElementSibling && heading.nextElementSibling.hasAttribute('data-codebuddy-sub')) {
+      heading.nextElementSibling.remove();
     }
     const sub = _codebuddy_sub_html(a);
-    if (sub) el.insertAdjacentHTML('afterend', sub);
+    if (sub) heading.insertAdjacentHTML('afterend', sub);
   }
 }
 
@@ -258,7 +258,7 @@ function renderCodebuddyIntlPanel() {
       : (inRegion.length === 1 ? inRegion[0] : null);
     const title = acct ? (acct.alias || acct.nickname || acct.id) : grp;
     const headSum = quotaHeadSum({items: its, sum_items: true});
-    return `<div class="pat-pkg"><span class="pat-pkg-name"${m ? ` data-codebuddyintl-idx="${Number(m[1])}"` : ''}>${esc(title)}</span>${_codebuddy_plan_badge(its)}` +
+    return `<div class="pat-pkg"><div class="acct-plan-heading"><span class="pat-pkg-name"${m ? ` data-codebuddyintl-idx="${Number(m[1])}"` : ''}>${esc(title)}</span>${_codebuddy_plan_badge(its)}</div>` +
       `${acctSubHtml(acct, null, 'data-codebuddyintl-sub')}` +
       `${headSum ? `<div style="display:flex;align-items:center;margin:0 0 6px">${headSum}</div>` : ''}` +
       `${quotaItemsHtml(its, 'codebuddyintl:' + grp)}` +
@@ -295,11 +295,12 @@ function fillCodebuddyIntlAccounts(accts) {
       : document.querySelector(`#codebuddyintl-panel [data-codebuddyintl-idx="${a.index}"]`);
     if (!el) continue;
     el.textContent = a.alias || a.nickname || a.id;
-    if (el.nextElementSibling && el.nextElementSibling.hasAttribute('data-codebuddyintl-sub')) {
-      el.nextElementSibling.remove();
+    const heading = el.closest('.acct-plan-heading');
+    if (heading.nextElementSibling && heading.nextElementSibling.hasAttribute('data-codebuddyintl-sub')) {
+      heading.nextElementSibling.remove();
     }
     const sub = acctSubHtml(a, null, 'data-codebuddyintl-sub');
-    if (sub) el.insertAdjacentHTML('afterend', sub);
+    if (sub) heading.insertAdjacentHTML('afterend', sub);
   }
 }
 
