@@ -103,6 +103,28 @@ def test_claim_replay_without_amounts_records_none(monkeypatch):
     assert "今日已签（金额未知）" in st["message"]
 
 
+def test_claim_device_already_signed_records_none(monkeypatch):
+    """设备维度今日已签（上游 9095）：账号 status 说「可领」但这笔 claim 一分没发。
+
+    前置读到的可领金额不能当实领——否则会把没领到的钱记进日历。
+    """
+    _seed("u1", "u2")
+    monkeypatch.setattr(failover, "_cooldowns", {})
+    monkeypatch.setattr("buddy_proxy.trae.provider.claim_checkin_credits",
+                        lambda token="", account_id="", region="":
+                        {"code": 0, "already_device_signed": True,
+                         "checked_in": True, "extra_credits": None,
+                         "message": "设备今日已签：当前设备今日已经签到"})
+    monkeypatch.setattr("buddy_proxy.trae.provider.fetch_checkin_status",
+                        lambda token="", account_id="", region="":
+                        {"checked_in": False, "enable": True, "message": "",
+                         "credits": 100, "extra_credits": 100})
+    st = TraeProvider().checkin_claim()
+    assert st["extra_credits"] is None
+    assert all(a["credits"] is None for a in st["accounts"])
+    assert "今日已签（金额未知）" in st["message"]
+
+
 def test_claim_first_time_uses_pre_claim_credits(monkeypatch):
     """首次领取：claim 响应不带金额，用**领取前** status 的 credits 记实领。
 

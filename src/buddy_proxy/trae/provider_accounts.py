@@ -287,8 +287,11 @@ class AccountsMixin:
                     g = data.get("credits_granted", data.get("extra_credits"))
                     if isinstance(g, (int, float)):
                         granted = float(g)
+                    elif data.get("already_device_signed"):
+                        # 设备维度今日已签（上游 9095）：账号维度 status 说「可领」
+                        # 但这笔 claim 实际一分没发，前置读到的可领金额不能当实领
+                        granted = None
                     else:
-                        # 已签过（replay）→ claimable 为 None，记「未知」；
                         # 刚领到 → 用领取前读到的可领金额
                         granted = claimable
                     msg = str(data.get("message") or "")[:80]
