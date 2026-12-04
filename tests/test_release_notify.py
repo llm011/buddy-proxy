@@ -392,13 +392,12 @@ def test_start_update_refuses_dirty_tree(monkeypatch):
     只说「更新失败」等于让用户自己猜哪几个文件挡着；把
     ``git status --short`` 带回去，用户才知道该提交还是 stash。
     """
-    monkeypatch.setattr(rel, "_run_git",
-                        lambda *a: " M README.md\n?? scratch.py\n")
+    monkeypatch.setattr(rel, "_run_git", lambda *a: " M README.md\n")
     ok, status, payload = rel.start_update()
     assert ok is False
     assert status == 409
     assert "README.md" in payload["message"]
-    assert "scratch.py" in payload["message"]
+    assert "未提交改动" in payload["message"]
 
 
 def test_start_update_refuses_non_git_dir(monkeypatch, tmp_path):

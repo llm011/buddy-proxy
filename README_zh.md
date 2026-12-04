@@ -86,7 +86,7 @@ buddy service uninstall
 - 环境变量 `PROXY_HOST`（默认 `127.0.0.1`，只监听回环）、`PROXY_PORT`（默认 8787）、`PROXY_EXTRA_ARGS` 对 `start` 与 `service install` 生效。`/v1/*` 代理端点**本身没有鉴权**，所以默认只绑回环；绑 `0.0.0.0` 等于让同网段任何人白嫖你的订阅额度，确需 LAN 访问请显式加 `-H 0.0.0.0` 并自行加防火墙/反向代理鉴权。
 - `buddy usage` / `buddy logs` / `buddy doctor` 是查询在跑的服务用的本机工具，逐个说明见下文
 - **按渠道设置出站代理**：上游默认直连。Antigravity / Gemini 需要访问 Google 服务，国内网络通常要配置本地代理，例如 `buddy proxy antigravity 127.0.0.1:7890 && buddy restart`。该设置只影响指定渠道，不会把其他国内渠道也送进代理；用 `buddy proxy` 查看配置，`buddy proxy antigravity direct` 恢复直连。端口以本机代理软件实际监听为准。
-- `buddy update` 在安装来源那个仓库里跑 `git pull --ff-only` → `uv sync` → 重启服务。**工作树有未提交改动时它会直接拒绝执行**——不 stash、不 merge、不碰任何在制品，所以写了一半的改动不可能被悄悄覆盖。拒绝时会把「脏在哪」列出来，并按实际情况给对应的处理办法：只要含未跟踪文件就提示 `git stash -u`（普通 `git stash` 收不走未跟踪文件，照做会带着同一个 `??` 再被拦一次），纯已跟踪改动才提示普通 `git stash`。`--ff-only` 保证本地分叉时明确报错、而不是替你造一个意外的 merge commit——报错信息里会引 git 自己的原话（`Not possible to fast-forward` 对应本地分叉，`Could not read from remote` 对应连不上远端），好让你一眼分清是哪种。`uv sync` 失败则保留服务继续运行，不会用坏掉的依赖去重启。已经是最新版本时跑它也无害：只是重新同步依赖并重启一遍。
+- `buddy update` 在安装来源那个仓库里跑 `git pull --ff-only` → `uv sync` → 重启服务。**已跟踪文件有未提交改动时它会直接拒绝执行**——不 stash、不 merge、不碰任何在制品，所以写了一半的改动不可能被悄悄覆盖。未跟踪的临时文件与目录不拦更新，与网页更新按钮的预检同口径；万一未跟踪文件与上游新增文件撞名，git 会拒绝拉取并明确报出撞名文件。已跟踪改动被拒时会列出对应文件，并提示 `git stash` 或提交后重试。`--ff-only` 保证本地分叉时明确报错、而不是替你造一个意外的 merge commit——报错信息里会引 git 自己的原话（`Not possible to fast-forward` 对应本地分叉，`Could not read from remote` 对应连不上远端），好让你一眼分清是哪种。`uv sync` 失败则保留服务继续运行，不会用坏掉的依赖去重启。已经是最新版本时跑它也无害：只是重新同步依赖并重启一遍。
 
 ### 终端查额度 / 日志 / 体检
 
