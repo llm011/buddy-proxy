@@ -271,6 +271,8 @@ def test_quota_epoch_tracks_account_list():
     _write("u1")
     _write("u2")
     epoch1 = prov.quota_epoch()
-    assert epoch1 == "u1#0,u2#1"
+    assert epoch1 == "u1,u2"
+    # 换顺位**不**作废额度缓存（额度数字与顺位无关；顺位变化由写接口显式
+    # invalidate_quota 处理，见 account_store.quota_epoch 的说明）
     reorder_accounts(["u2", "u1"])
-    assert prov.quota_epoch() != epoch1  # 换顺位也作废旧快照（#71 同坑）
+    assert prov.quota_epoch() == epoch1

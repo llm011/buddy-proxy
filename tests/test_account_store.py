@@ -326,16 +326,28 @@ class _Ref:
         self.priority = priority
 
 
-def test_quota_epoch_fingerprint_tracks_accounts_and_order():
+def test_quota_epoch_fingerprint_tracks_accounts_but_not_order():
+    """指纹只看账号 id **集合**，刻意不含顺位。
+
+    2026-12-04 用户反馈「额度列表动一下就刷」：原先指纹是 ``id#priority``，
+    管理页每点一次 ▲▼/置顶都改 priority → 指纹变 → 缓存键变 → 整个通道的
+    额度掉成冷缓存同步重打上游（codebuddy 11 个号 = 22 发）。额度数字与
+    顺位无关，顺位变化由写接口显式 ``invalidate_quota``，不再靠指纹。
+    """
     assert quota_epoch([]) == "empty"
-    assert quota_epoch([_Ref("a", 0), _Ref("b", 1)]) == "a#0,b#1"
-    assert quota_epoch([_Ref("b", 0), _Ref("a", 1)]) != quota_epoch(
+    assert quota_epoch([_Ref("a", 0), _Ref("b", 1)]) == "a,b"
+    # 换顺位：指纹不变（命中 15 分钟缓存，0 发上游）
+    assert quota_epoch([_Ref("b", 0), _Ref("a", 1)]) == quota_epoch(
+        [_Ref("a", 0), _Ref("b", 1)]
+    )
+    # 加/删号：指纹必须变（旧快照作废）
+    assert quota_epoch([_Ref("a", 0), _Ref("c", 1)]) != quota_epoch(
         [_Ref("a", 0), _Ref("b", 1)]
     )
 
 
 def test_quota_epoch_from_falls_back_to_unknown_on_error():
-    assert quota_epoch_from(lambda: [_Ref("a", 0)]) == "a#0"
+    assert quota_epoch_from(lambda: [_Ref("a", 0)]) == "a"
 
     def broken():
         raise RuntimeError("state dir unreadable")

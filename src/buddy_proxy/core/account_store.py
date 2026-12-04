@@ -446,16 +446,27 @@ def _find_by_id(
 
 
 def quota_epoch(accounts: Iterable[Any]) -> str:
-    """账号集合指纹（``id#priority`` 逗号串）——额度缓存代。
+    """账号集合指纹（排序后的 ``id`` 逗号串）——额度缓存代。
 
-    benefits 层的额度缓存键默认只有 provider id（TTL 300s）：加了新账号后旧的
-    单账号快照还会顶满 5 分钟，前端看到的还是「一份额度」。把账号指纹拼进键里，
-    账号列表一变（登录/删号/换顺位）键就变，旧快照自然失效。
+    benefits 层的额度缓存键默认只有 provider id：加了新账号后旧的单账号快照
+    还会顶着 TTL 不失效，前端看到的还是「一份额度」。把账号指纹拼进键里，
+    **账号集合**一变（登录/删号）键就变，旧快照自然失效。
 
-    ``accounts`` 只要求元素有 ``id`` / ``priority``（各通道的 ``AccountRef`` 都
-    满足），空列表给 ``"empty"``（与「拿不到账号」的 ``"unknown"`` 区分开）。
+    **刻意不含顺位**（2026-12-04）：额度条目里的 ``#N`` 是按顺位编的，所以
+    原先连 ``priority`` 一起算进指纹——「换顺位也作废旧快照」。但额度数字
+    本身与顺位无关，而管理页每一次 ▲▼/置顶都会改顺位：指纹一变缓存键就变，
+    整个通道的额度从 15 分钟 TTL 的缓存直接掉成冷缓存、同步重打上游
+    （codebuddy 11 个号 = 22 发）。用户反馈「动一下就刷」就是这条路径。
+
+    顺位变了额度条目要换 ``#N`` 的问题，由 :meth:`BenefitsManager.invalidate`
+    在**写操作**（reorder/rename/delete）时显式作废该通道的 quota 缓存解决，
+    不再靠指纹顺带作废——这样只有真正改了顺位的那一次点击会重查，60s 轮询、
+    切页签、别的通道的写操作都不会误伤。
+
+    ``accounts`` 只要求元素有 ``id``（各通道的 ``AccountRef`` 都满足），
+    空列表给 ``"empty"``（与「拿不到账号」的 ``"unknown"`` 区分开）。
     """
-    return ",".join(f"{a.id}#{a.priority}" for a in accounts) or "empty"
+    return ",".join(sorted(str(a.id) for a in accounts)) or "empty"
 
 
 def quota_epoch_from(list_accounts: Callable[[], Iterable[Any]]) -> str:
