@@ -142,10 +142,12 @@ class AccountsMixin:
             "claimable": enabled and not checked_in,
             "inactive": not enabled,
             "message": data.get("message", ""),
-            # 每日可得 = credits + extra_credits（语义实测 2026-10-07：双账号
-            # 卡用户期望日入 400 → 每账号 200 = 两字段各 100 的和；单看哪个
-            # 都只有一半）。若哪天 chip 数字对不上账，先怀疑上游改了字段口径。
-            "daily_credit": (data.get("credits") or 0) + (data.get("extra_credits") or 0),
+            # 每日可得 = ``credits``（实测 2026-12-04：普通号 credits=100 /
+            # 会员号 credits=200，与当天新增的签到权益包 total 一一对应）。
+            # ``extra_credits`` 是另一份加成额度，**不进签到包**，加进来会把
+            # 100 显示成 200、200 显示成 300（12-04 之前日志里的 1700 就是
+            # 这么来的）。若哪天 chip 数字对不上账，先怀疑上游又改了字段口径。
+            "daily_credit": data.get("credits") or 0,
         }
         # trae 的 ``/ug/checkin_credits/status`` 返回里**没有任何时间字段**
         # （实测只有 checked_in / enable / credits / message），连档期都不给。
@@ -157,15 +159,25 @@ class AccountsMixin:
             status["next_ts_source"] = hooks.SOURCE_INFERRED
         return status
 
-    def _fallback_daily_credit(self, token: str, account_id: str) -> float | None:
-        """claim 响应不带金额（如上游省略字段或 replay）时，从 status 接口兜底读取今日签到积分。"""
+    def _claimable_credit(self, token: str, account_id: str) -> float | None:
+        """claim **之前**先读一次 status：还没签 → 返回今天可领金额（``credits``）；
+        已签（replay）→ 返回 None，让上层记「未知」。
+
+        为什么必须在 claim 之前读：claim 成功后 status 必然 ``checked_in=true``，
+        那时的 ``credits`` 是「今天能领多少」而不是「今天领了多少」，拿它当
+        实领会把历史签到积分记虚高（12-04 日志里的 1700 就是这么来的）。而
+        上游 claim 对已签过的号只回 ``{"code":0,"message":"success"}``，事后
+        无从区分「刚领到」和「早领过」——只有领取前知道。
+        """
         from . import provider as hooks
         try:
             st = hooks.fetch_checkin_status(token=token, account_id=account_id,
                                       region=self._region.key)
         except Exception:  # noqa: BLE001 — 兜底查询失败不影响签到主结果
             return None
-        val = (st.get("credits") or 0) + (st.get("extra_credits") or 0)
+        if st.get("checked_in"):
+            return None
+        val = st.get("credits")
         return float(val) if isinstance(val, (int, float)) and val > 0 else None
 
     def checkin_claim(self) -> dict[str, Any] | None:
@@ -199,6 +211,11 @@ class AccountsMixin:
             acct = accounts[0]
             try:
                 token, _cred = hooks.ensure_account_token(acct.id)
+                claimable = self._claimable_credit(token, acct.id)
+            except Exception as e:  # noqa: BLE001 — 与多账号循环同款容错
+                hooks.log.warning("trae 签到前置状态查询失败（%s）: %s", acct.id, e)
+                claimable = None
+            try:
                 data = hooks.claim_checkin_credits(token=token, account_id=acct.id,
                                             region=self._region.key)
             except Exception as e:  # noqa: BLE001 — 与多账号循环同款容错
@@ -207,8 +224,8 @@ class AccountsMixin:
             if data.get("code") not in (0, None):
                 raise RuntimeError(data.get("message") or hooks.json.dumps(data, ensure_ascii=False)[:200])
             granted = data.get("credits_granted", data.get("extra_credits"))
-            if granted is None:
-                granted = self._fallback_daily_credit(token, acct.id)
+            if not isinstance(granted, (int, float)):
+                granted = claimable
             return {
                 "checked_in": True,
                 "extra_credits": granted,
@@ -242,6 +259,15 @@ class AccountsMixin:
             granted: float | None = None
             last_rl = False
             device_rejected = False  # 本账号最终是不是指纹池尽（见失败分支）
+            # claim **前**读一次 status 拿可领金额（理由见 _claimable_credit）：
+            # 上游 claim 成功只回 {"code":0,"message":"success"}，不带金额；事后
+            # 再查 status 必然 checked_in=true，分不清是刚领还是早领过。
+            try:
+                token, _cred = hooks.ensure_account_token(acct.id)
+                claimable = self._claimable_credit(token, acct.id)
+            except Exception as e:  # noqa: BLE001 — 查不到就当未知，不影响领取
+                hooks.log.warning("trae 签到前置状态查询失败（%s）: %s", acct.id, e)
+                claimable = None
             for attempt in range(len(hooks._CHECKIN_RETRY_DELAYS) + 1):
                 last_rl = False
                 try:
@@ -262,7 +288,9 @@ class AccountsMixin:
                     if isinstance(g, (int, float)):
                         granted = float(g)
                     else:
-                        granted = self._fallback_daily_credit(token, acct.id)
+                        # 已签过（replay）→ claimable 为 None，记「未知」；
+                        # 刚领到 → 用领取前读到的可领金额
+                        granted = claimable
                     msg = str(data.get("message") or "")[:80]
                     break
                 msg = str(data.get("message"))[:60]
@@ -282,7 +310,10 @@ class AccountsMixin:
                 if granted is not None:
                     total_credits += granted
                     any_granted = True
-                messages.append(f"{tag} 已领 {granted or ''}".strip())
+                    messages.append(f"{tag} 已领 {granted}")
+                else:
+                    # replay（今天已签过）：金额未知，不编数、不计入总额
+                    messages.append(f"{tag} 今日已签（金额未知）")
                 acct_details.append({
                     "index": i, "id": acct.id, "name": name, "ok": True,
                     "credits": granted,

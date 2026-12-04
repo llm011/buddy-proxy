@@ -73,7 +73,8 @@ def test_catalog_and_accounts_observe_rebound_facade_dependencies(monkeypatch):
     monkeypatch.setattr(facade, 'ensure_account_token', lambda aid: ('fixture-token', {}))
     monkeypatch.setattr(facade, 'fetch_checkin_status', lambda **kwargs: {
         'checked_in': True, 'credits': 3, 'extra_credits': 4})
-    assert p.checkin_status()['daily_credit'] == 7
+    # 每日可得只认 credits：extra_credits 是另一份加成额度、不进签到包
+    assert p.checkin_status()['daily_credit'] == 3
 
 
 @pytest.mark.parametrize('pat', [False, True])
