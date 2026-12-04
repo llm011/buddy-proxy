@@ -58,10 +58,13 @@ def test_status_multi_account_reports_each(monkeypatch):
     assert a1["daily_credit"] == 100 and a2["daily_credit"] == 100
 
 
-def test_status_daily_credit_sums_base_and_extra(monkeypatch):
-    """每日可得 = credits + extra_credits（实测各 100 → 每账号 200）。
+def test_status_daily_credit_uses_credits_only(monkeypatch):
+    """每日可得 = ``credits``，**不含** ``extra_credits``。
 
-    单看哪个字段都只有一半——用户对双账号卡的预期是日入 400，对上了。
+    2026-12-04 实测：普通号 credits=100 / 会员号 credits=200，与当天新增的
+    签到权益包 total 一一对应；``extra_credits`` 是另一份加成额度、不进签到
+    包。早期把两者相加，让 100 显示成 200、200 显示成 300（checkin.jsonl
+    里的 1700 就是这么来的）。
     """
     _seed("u1", "u2")
     monkeypatch.setattr(failover, "_cooldowns", {})
@@ -72,24 +75,81 @@ def test_status_daily_credit_sums_base_and_extra(monkeypatch):
 
     monkeypatch.setattr("buddy_proxy.trae.provider.fetch_checkin_status", _fetch)
     st = TraeProvider().checkin_status()
-    assert st["daily_credit"] == 400
-    assert all(a["daily_credit"] == 200 for a in st["accounts"])
+    assert st["daily_credit"] == 200
+    assert all(a["daily_credit"] == 100 for a in st["accounts"])
 
 
 def test_claim_replay_without_amounts_records_none(monkeypatch):
     """已领过的 replay 上游不给金额：extra_credits 必须是 None，别记成 0。
 
     日历聚合保留最大非零，记录里一个 0.0 就能把当天真实领取糊成 +0
-    （2026-10-07 用户看到的 trae +0 就是这么来的）。
+    （2026-10-07 用户看到的 trae +0 就是这么来的）。也别拿 status 的
+    ``credits`` 兜底——已签过的号那是「今天能领多少」不是「领了多少」。
     """
     _seed("u1", "u2")
     monkeypatch.setattr(failover, "_cooldowns", {})
     monkeypatch.setattr("buddy_proxy.trae.provider.claim_checkin_credits",
                         lambda token="", account_id="", region="":
                         {"code": 0, "message": "already signed"})
+    # 领取前查 status：已签 → 拿不到可领金额
+    monkeypatch.setattr("buddy_proxy.trae.provider.fetch_checkin_status",
+                        lambda token="", account_id="", region="":
+                        {"checked_in": True, "enable": True, "message": "",
+                         "credits": 100, "extra_credits": 100})
     st = TraeProvider().checkin_claim()
     assert st["checked_in"] is True
     assert st["extra_credits"] is None
+    assert all(a["credits"] is None for a in st["accounts"])
+    assert "今日已签（金额未知）" in st["message"]
+
+
+def test_claim_device_already_signed_records_none(monkeypatch):
+    """设备维度今日已签（上游 9095）：账号 status 说「可领」但这笔 claim 一分没发。
+
+    前置读到的可领金额不能当实领——否则会把没领到的钱记进日历。
+    """
+    _seed("u1", "u2")
+    monkeypatch.setattr(failover, "_cooldowns", {})
+    monkeypatch.setattr("buddy_proxy.trae.provider.claim_checkin_credits",
+                        lambda token="", account_id="", region="":
+                        {"code": 0, "already_device_signed": True,
+                         "checked_in": True, "extra_credits": None,
+                         "message": "设备今日已签：当前设备今日已经签到"})
+    monkeypatch.setattr("buddy_proxy.trae.provider.fetch_checkin_status",
+                        lambda token="", account_id="", region="":
+                        {"checked_in": False, "enable": True, "message": "",
+                         "credits": 100, "extra_credits": 100})
+    st = TraeProvider().checkin_claim()
+    assert st["extra_credits"] is None
+    assert all(a["credits"] is None for a in st["accounts"])
+    assert "今日已签（金额未知）" in st["message"]
+
+
+def test_claim_first_time_uses_pre_claim_credits(monkeypatch):
+    """首次领取：claim 响应不带金额，用**领取前** status 的 credits 记实领。
+
+    claim 成功后再查 status 必然 checked_in=true，分不清刚领还是早领过，
+    所以金额必须在 claim 之前读。
+    """
+    _seed("u1", "u2")
+    monkeypatch.setattr(failover, "_cooldowns", {})
+    signed: set[str] = set()
+
+    def _claim(token="", account_id="", region=""):
+        signed.add(account_id)
+        return {"code": 0, "message": "success"}
+
+    def _fetch(token="", account_id="", region=""):
+        # 状态跟着 claim 走：领取后再查必然 checked_in=True。若实现改成
+        # 「claim 成功后才查 status」，这里就拿不到金额、断言会红。
+        return {"checked_in": account_id in signed, "enable": True, "message": "",
+                "credits": 100, "extra_credits": 100}
+
+    monkeypatch.setattr("buddy_proxy.trae.provider.claim_checkin_credits", _claim)
+    monkeypatch.setattr("buddy_proxy.trae.provider.fetch_checkin_status", _fetch)
+    st = TraeProvider().checkin_claim()
+    assert st["extra_credits"] == 200  # 2 账号 × 100，不含 extra_credits
+    assert [a["credits"] for a in st["accounts"]] == [100.0, 100.0]
 
 
 def test_status_name_prefers_alias(monkeypatch):

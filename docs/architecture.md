@@ -671,6 +671,21 @@ either state. Three invariants matter because getting them wrong is silent:
   their own aggregations (2026-10-07): both now forward `daily_credit` from
   their per-account payloads (`today_credit` / `credits`) through the
   aggregated rows and top level too.
+  **Trae's `daily_credit` is the upstream `credits` field alone** (verified
+  2026-12-04: ordinary accounts return `credits=100`, the membership account
+  `credits=200`, matching the `total` of that day's new check-in entitlement
+  pack one-to-one). The upstream `extra_credits` is a separate bonus allowance
+  that never lands in a check-in pack; it used to be added on top, which made
+  100 render as 200 and 200 as 300.
+  For the same reason the **claimed** amount is read from `status` *before*
+  `claim` is called, not after: `claim` succeeds with only
+  `{"code":0,"message":"success"}` and no amount, while a `status` query after a
+  successful claim always reports `checked_in=true` — indistinguishable from an
+  account that had already signed in earlier. Post-claim fallback therefore
+  recorded “how much could be claimed today” as “how much was claimed”, which
+  inflated `logs/checkin.jsonl` (2026-12-04 logged 1700 credits when 900 were
+  actually granted across 8 accounts). An account already signed in records
+  `credits: null` (unknown) instead of an invented number.
 - **The check-in card declutters (2026-10-07).** When per-account rows are
   present, the top-level state badge is dropped — one badge per account row
   already tells the story, and the aggregate badge next to the channel name
