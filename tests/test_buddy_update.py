@@ -158,8 +158,9 @@ def test_refuses_to_touch_a_dirty_tree(tmp_path: pathlib.Path) -> None:
     所以这里断言的不只是退出码，还有 HEAD 完全没变、脏文件内容还在。
     """
     work = _make_repo(tmp_path)
-    dirty = work / "marker.txt"
-    dirty.write_text("work in progress")
+    tracked = work / "pyproject.toml"  # marker.txt 尚未提交，是未跟踪文件，不该被当作已跟踪改动
+    dirty = "work in progress"
+    tracked.write_text(tracked.read_text() + f"\n# {dirty}\n")
     before = _head(work)
 
     proc = _run_update(work)
@@ -167,7 +168,7 @@ def test_refuses_to_touch_a_dirty_tree(tmp_path: pathlib.Path) -> None:
     assert proc.returncode != 0, f"脏工作树竟然成功了:\n{proc.stdout}"
     assert "未提交改动" in proc.stdout, proc.stdout
     assert _head(work) == before, "HEAD 不该被改动"
-    assert dirty.read_text() == "work in progress", "在制品被覆盖了"
+    assert dirty in tracked.read_text(), "在制品被覆盖了"
 
 
 def test_fast_forwards_when_clean(tmp_path: pathlib.Path) -> None:
@@ -189,51 +190,74 @@ def test_fast_forwards_when_clean(tmp_path: pathlib.Path) -> None:
     assert (work / "marker.txt").read_text() == "new upstream commit"
 
 
-def _is_dirty(work: pathlib.Path) -> bool:
-    out = subprocess.run(["git", "status", "--porcelain"], cwd=work,
-                         capture_output=True, text=True).stdout
-    return bool(out.strip())
-
-
 @pytest.mark.parametrize("also_tracked", [False, True])
-def test_dirty_hint_actually_unblocks_the_user(tmp_path: pathlib.Path,
-                                               also_tracked: bool) -> None:
-    """拦下之后给的提示，照着做必须**真的能解封**。
+def test_untracked_files_do_not_block_update(tmp_path: pathlib.Path,
+                                             also_tracked: bool) -> None:
+    """未跟踪文件不拦更新，混有已跟踪改动时仍须拒绝。
 
-    这里不满足于断言提示文案里有没有 ``-u``——而是**把建议的命令真跑一遍**，
-    再确认工作树干净了、``buddy update`` 放行了。因为原提示（``git stash``）
-    的问题恰恰是「文案看着合理、照做却没用」：
-
-    脏判定用 ``status --porcelain``，会把未跟踪文件（``??``）算进去；而
-    ``git stash`` 默认不收未跟踪的，对纯 ``??`` 的树直接说
-    "No local changes to save"，用户再跑一次又被同一理由拦住。
-
-    ``also_tracked`` 覆盖「未跟踪 + 已跟踪混合」：这种树下旧的普通 stash 会
-    把已跟踪的收走、``??`` 仍留着，**同样解不开**——所以提示要按「有没有
-    ``??``」判，而不是按「是不是只有 ``??``」判。两种都参数化跑一遍。
+    页面预检（``core/release.py``）只看已跟踪文件，``buddy update`` 必须
+    同口径，否则接口先返回 202、子进程却立刻退出，页面一直显示「正在更新」。
+    2026-12-04 用户实报的 ``skills/`` 与两个 ``.env.bak-*`` 就是纯未跟踪文件。
     """
     work = _make_repo(tmp_path)
-    (work / "scratch.txt").write_text("untracked wip")
+    _advance_upstream(work, "upstream with scratch present")
+    scratch = work / "scratch.txt"
+    scratch.write_text("untracked wip")
+    upstream_head = subprocess.run(
+        ["git", "rev-parse", "origin/main"], cwd=work,
+        capture_output=True, text=True).stdout.strip()
+
     if also_tracked:
-        # 必须改**已在 HEAD 里**的文件（pyproject.toml 由 _make_repo 提交过）。
-        # 别现造一个新文件再 add+commit 再去改：那样测得的是「未跟踪」，
-        # 混合场景根本没造出来（第一版就这么写错了）。
         tracked = work / "pyproject.toml"
         tracked.write_text(tracked.read_text() + "\n# dirty\n")
+        before = _head(work)
+        blocked = _run_update(work)
+        assert blocked.returncode != 0, blocked.stdout
+        assert "未提交改动" in blocked.stdout
+        assert _head(work) == before, "已跟踪改动未处理，不该拉取"
+    else:
+        proc = _run_update(work)
+        assert proc.returncode == 0, f"stdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+        assert _head(work) == upstream_head, "未跟踪文件不该妨碍快进"
+        assert (work / "marker.txt").read_text() == "upstream with scratch present"
+        assert "stash -u" not in proc.stdout, "没拦就不该劝用户收走未跟踪文件"
 
-    blocked = _run_update(work)
-    assert blocked.returncode != 0, blocked.stdout
-    assert "stash -u" in blocked.stdout, (
-        f"含未跟踪文件时应建议 stash -u，实际:\n{blocked.stdout}"
-    )
+    assert scratch.read_text() == "untracked wip", "更新动到了未跟踪的在制品"
 
-    # 照提示做，然后确认真的解封了
-    _git("stash", "-u", cwd=work)
-    assert not _is_dirty(work), "照提示做完工作树还是脏的，提示等于没用"
-    again = _run_update(work)
-    assert "未提交改动" not in again.stdout, (
-        f"照提示做完仍被同一理由拦住（用户会以为卡死）:\n{again.stdout}"
-    )
+
+def test_tracked_dirty_hint_does_not_mention_untracked(tmp_path: pathlib.Path) -> None:
+    """已跟踪改动被拦时，提示只针对真正挡更新的文件。"""
+    work = _make_repo(tmp_path)
+    tracked = work / "pyproject.toml"
+    tracked.write_text(tracked.read_text() + "\n# dirty\n")
+    (work / "scratch.txt").write_text("not the problem")
+    proc = _run_update(work)
+    assert proc.returncode != 0, proc.stdout
+    assert "未提交改动" in proc.stdout
+    assert "pyproject.toml" in proc.stdout
+    assert "scratch.txt" not in proc.stdout
+    assert "stash -u" not in proc.stdout
+    assert " stash " in proc.stdout
+
+
+def test_untracked_collision_with_upstream_is_still_refused(tmp_path: pathlib.Path,
+                                                            ) -> None:
+    """真撞名仍由 git 拒绝：未跟踪文件保留，服务不重启，错误如实上报。"""
+    work = _make_repo(tmp_path)
+    _advance_upstream(work, "upstream owns marker.txt now")
+    local = work / "marker.txt"
+    local.write_text("local untracked content")
+    before = _head(work)
+
+    proc = _run_update(work)
+
+    output = proc.stdout + proc.stderr
+    assert proc.returncode != 0, f"撞名竟然成功了:\n{output}"
+    assert "marker.txt" in output, output
+    assert "未跟踪" in output or "untracked" in output, output
+    assert _head(work) == before
+    assert local.read_text() == "local untracked content"
+    assert not (tmp_path / "restart.log").exists(), "拉取失败不该重启服务"
 
 
 def test_tracked_only_dirty_tree_gets_plain_stash_hint(tmp_path: pathlib.Path) -> None:
