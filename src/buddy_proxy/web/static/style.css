@@ -63,6 +63,43 @@
               background: var(--card); border: 1px solid var(--line); border-radius: 12px;
               padding: 10px 14px; margin-bottom: 14px; }
   .rangebar.show { display: flex; }
+  #page-overview .rangebar { background: transparent; border: 0; border-radius: 0; padding: 2px 0; margin-bottom: 16px; }
+  #page-overview .cards[hidden] { display: none; }
+  .ov-section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .ov-section-head h2 { margin-bottom: 10px; }
+  .ov-section-head button { font-size: 12px; padding: 4px 10px; }
+  .overview-credit-group summary { display: grid; grid-template-columns: 130px minmax(30px, 1fr) auto; align-items: center; gap: 14px; padding: 9px 0; cursor: pointer; font-size: 13px; }
+  .overview-credit-group + .overview-credit-group { border-top: 1px solid var(--line-soft); }
+  .overview-credit-group summary > .mono::before { content: '▸ '; color: var(--muted); }
+  .overview-credit-group[open] summary > .mono::before { content: '▾ '; }
+  .overview-credit-track { height: 5px; background: var(--bg); border-radius: 4px; overflow: hidden; }
+  .overview-credit-track i { display: block; height: 100%; }
+  .overview-credit-models { padding: 0 0 10px 20px; }
+  .overview-credit-models > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 12px; color: var(--muted); }
+  .overview-credit-models .mono { min-width: 0; overflow-wrap: anywhere; }
+  .overview-routing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+  .overview-model-card { padding: 14px 16px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
+  .overview-model-head { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
+  .overview-model-head b { overflow-wrap: anywhere; }
+  .overview-share-bar { display: flex; height: 6px; border-radius: 4px; overflow: hidden; margin: 12px 0; }
+  .overview-shares { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 12px; color: var(--muted); }
+  .overview-shares i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 2px; }
+  .overview-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
+  .overview-summary b { color: var(--text); }
+  .overview-fold summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 6px 0; }
+  .overview-trend-dialog { width: min(860px, calc(100vw - 40px)); max-height: 80vh; overflow: auto; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
+  #chart-latency { overflow-x: auto; }
+  .overview-trend-dialog::backdrop { background: rgba(0,0,0,.5); }
+  @media (max-width: 600px) {
+    #page-overview .ov-sec h2 { display: block; position: relative; padding-left: 12px; }
+    #page-overview .ov-sec h2::before { position: absolute; left: 0; top: 4px; }
+    #page-overview .ov-sec h2 .sub { display: block; margin: 5px 0 0; line-height: 1.5; }
+    .ov-section-head { align-items: flex-start; }
+    .ov-section-head h2 { min-width: 0; flex: 1; }
+    .ov-section-head button { flex-shrink: 0; white-space: nowrap; }
+    .overview-routing { grid-template-columns: minmax(0, 1fr); }
+    .overview-credit-group summary { grid-template-columns: 100px minmax(10px,1fr) auto; gap: 6px; font-size: 11px; }
+  }
   .rb-quick { display: inline-flex; gap: 4px; flex-wrap: wrap; }
   .rb-btn { border: 1px solid var(--line); background: var(--bg); color: var(--muted);
             border-radius: 999px; padding: 3px 12px; font-size: 12.5px; }
@@ -1087,7 +1124,8 @@
   .mix-center-v { fill: var(--text); font-size: 21px; font-weight: 600;
                   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
   .mix-center-k { fill: var(--muted); font-size: 11px; }
-  /* 图例 = 明细表。行是可点的按钮（focus 框留在键盘导航上，不抢视觉） */
+  /* 图例是可点明细，不是操作按钮：全局按钮皮肤必须排除 .mix-row，
+     否则更高特异性的主题规则会把透明行重新画成一排带框胶囊。 */
   .mix-legend { display: flex; flex-direction: column; gap: 1px; min-width: 0;
                 width: 100%; max-width: 560px;
                 max-height: 214px; overflow-y: auto; overscroll-behavior: contain; }
@@ -1097,7 +1135,8 @@
              background: transparent; text-align: left; font-size: 12.5px;
              transition: background .13s, opacity .13s; }
   .mix-row:hover { background: var(--card2); border-color: transparent; color: var(--text); }
-  .mix-row.on { background: rgba(216,182,100,.1); border-color: rgba(216,182,100,.35); }
+  .mix-row.on { background: rgba(216,182,100,.1); }
+  .mix-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
   .mix-row.dim { opacity: .45; }
   /* 饼图错误态：圆环位置换成一块有指向的说明（而不是把后端原话「Not Found」
      直接铺在卡里）。宽度跟圆环列对齐，不把图例挤走。 */
@@ -1269,13 +1308,13 @@
   background: var(--card2);
   border: 1px solid var(--line);
 }
-button:not(.ghost):not(.tab):not(.rb-btn) {
+button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row) {
   background: var(--card2);
   color: var(--gold);
   border-color: var(--line-soft);
   font-weight: 500;
 }
-button:not(.ghost):not(.tab):not(.rb-btn):hover {
+button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):hover {
   background: var(--gold-deep);
   border-color: var(--line);
 }
@@ -1290,12 +1329,12 @@ button.primary:hover {
   background: var(--gold-soft);
   border-color: var(--gold-soft);
 }
-[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn) {
+[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row) {
   background: #f3f4f6;
   color: #111827;
   border-color: #d1d5db;
 }
-[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):hover {
+[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):hover {
   background: #e5e7eb;
   border-color: #9ca3af;
 }

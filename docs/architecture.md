@@ -201,7 +201,16 @@ blocking through sync helpers remain review territory.
   `app_run_test.js` is intentionally last. `chart_credits.js` consumes
   `MetricsCollector.snapshot().model_daily` and keeps upstream `credit_sum`
   separate from locally estimated `credit_est_sum` in both views and tooltips.
-  The overview uses the same date-range predicate as request charts.
+  The overview uses the same date-range predicate as request charts, defaulting
+  to today when neither URL nor saved state supplies a selection. `overview.js`
+  renders actual-model usage (one row per model, without duplicating shared
+  model-order targets), traffic totals and on-demand trend controls. Credit
+  provider details retain open state across redraws; empty-model credit buckets
+  remain account-level rather than being allocated to models. Credit trends are
+  calculated on dialog open and traffic trends on disclosure expansion. Latency
+  uses a shared log1p scale with inverse-transformed ticks and real-value labels.
+  These are frontend aggregations of existing `/stats` and `/model-order` data;
+  no logical request attribution or new upstream requests are introduced.
   The panel mount order in `index.html` is also the visible quota-card order:
   regional twins stay adjacent (CN then Global), Kimi sits between Trae and
   Qoder, and the operational Trae PAT card is intentionally last. Dedicated

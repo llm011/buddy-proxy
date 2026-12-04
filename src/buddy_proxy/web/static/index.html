@@ -59,17 +59,35 @@
 <div class="wrap">
   <section class="page active" id="page-overview">
     <div class="range-slot"></div>
-    <div class="cards" id="cards"></div>
+    <div class="cards" id="cards" hidden></div>
+
+    <div class="ov-sec" id="overview-credits">
+      <div class="ov-section-head"><h2>积分消耗 <span class="sub" id="credits-sub">按渠道 · 点击展开模型明细</span></h2>
+        <button class="ghost" onclick="openCreditsTrend()">查看趋势 ↗</button></div>
+      <div class="chart-card"><div id="chart-credits-providers"></div></div>
+    </div>
+
+    <div class="ov-sec" id="overview-latency">
+      <h2>耗时 <span class="sub" id="latency-sub">按通道分组 · 极端耗时压缩显示，数值不变</span></h2>
+      <div class="chart-card"><div id="chart-latency"></div><div class="legend" id="legend-latency"></div></div>
+    </div>
+
+    <div class="ov-sec" id="overview-routing">
+      <h2>模型调用 <span class="sub">按「模型顺序」的模型分组 · 看实际使用了哪些渠道</span></h2>
+      <div id="chart-routing" class="overview-routing"><div class="empty">加载中…</div></div>
+    </div>
 
     <!-- 总览按「看什么」分三个区，每区一个 h2 + 一句副标题说明这张图回答
          什么问题。之前是六个图平铺、只有 h2 没有分区，读起来像一堆并列的
          盒子，看不出哪几张是一组。 -->
     <div class="ov-sec">
       <h2>流量 <span class="sub" id="traffic-sub">请求量随时间的变化，以及花在哪些模型上</span></h2>
-      <div class="grid2">
+      <div id="overview-traffic-summary" class="overview-summary"></div>
+      <details id="overview-daily" class="overview-fold" ontoggle="renderTrafficTrend()">
+        <summary>按天请求趋势</summary>
         <div class="chart-card"><div id="chart-daily"></div><div class="legend" id="legend-daily"></div></div>
-        <div class="chart-card"><div id="chart-models"></div></div>
-      </div>
+      </details>
+      <div id="chart-models" hidden></div>
       <!-- 各模型使用占比：从请求日志页搬来。它与上面「模型 Top10」是同一套
            流量口径（按模型计请求数），放在一起才读得出「前几名占了多少」。
            **口径一致是有前提的**：饼图读 model_distribution 的 _model_counts，
@@ -94,24 +112,12 @@
       </div>
     </div>
 
-    <div class="ov-sec">
-      <h2>积分消耗 <span class="sub" id="credits-sub">实扣 + 估算（半透明段）；只含上报单次消耗的通道</span></h2>
-      <div class="grid2">
-        <div class="chart-card">
-          <div class="benefit-head"><span class="bh-title">按天堆叠趋势</span><span class="muted" style="font-size:12px">实色：上游实扣 · 半透明：本地估算</span></div>
-          <div id="chart-credits-daily"></div>
-        </div>
-        <div class="chart-card">
-          <div class="benefit-head"><span class="bh-title">按渠道汇总</span><span class="muted" style="font-size:12px">当前日期范围合计</span></div>
-          <div id="chart-credits-providers"></div>
-        </div>
-      </div>
-    </div>
-
-    <div class="ov-sec">
-      <h2>耗时 <span class="sub" id="latency-sub">同一个模型在不同通道上快慢差多少</span></h2>
-      <div class="chart-card"><div id="chart-latency"></div><div class="legend" id="legend-latency"></div></div>
-    </div>
+    <!-- 趋势容器常驻以保留事件委托，打开弹窗时才计算并移动进去。 -->
+    <dialog id="credits-trend-dialog" class="overview-trend-dialog">
+      <div class="ov-section-head"><h3>积分消耗趋势</h3><button class="ghost" onclick="document.getElementById('credits-trend-dialog').close()">关闭</button></div>
+      <p class="muted">当前筛选范围 · 实色：上游实扣 · 半透明：本地估算</p>
+      <div id="chart-credits-daily"></div>
+    </dialog>
   </section>
 
   <section class="page" id="page-log">
@@ -337,6 +343,7 @@
 <script src="/ui/app_model_actions.js"></script>
 <script src="/ui/app_order.js"></script>
 <script src="/ui/app_order_rows.js"></script>
+<script src="/ui/overview.js"></script>
 <script src="/ui/app.js"></script>
 <script src="/ui/app_run_test.js"></script>
 <!-- 版本提示放最后：它只读 /ui/api/release，不参与首屏渲染，

@@ -30,6 +30,10 @@ document.getElementById('cal').addEventListener('click', e => {
 // 请求趋势图表悬停 tooltip（与日历同款即时悬浮框）
 const chartTip = document.getElementById('chart-tip');
 function showChartTip(html, rect) {
+  // 普通 z-index 无法盖过 modal 顶层；提示必须跟随打开的趋势弹窗进入顶层。
+  const dialog = document.getElementById('credits-trend-dialog');
+  const parent = dialog && dialog.open ? dialog : document.body;
+  if (chartTip.parentElement !== parent) parent.appendChild(chartTip);
   chartTip.innerHTML = html;
   chartTip.style.display = 'block';
   let x = rect.left + rect.width / 2 - chartTip.offsetWidth / 2;

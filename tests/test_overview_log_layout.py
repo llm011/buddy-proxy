@@ -92,7 +92,7 @@ def test_model_mix_card_moved_to_overview():
 def test_mix_card_sits_in_traffic_section_next_to_model_top10():
     """它要和「模型 Top10」在同一个分区里——两张图同口径，放一起才有意义。"""
     ov = _section("overview")
-    sec = ov[ov.index('class="ov-sec"'):ov.index('class="ov-sec"', ov.index('class="ov-sec"') + 1)]
+    sec = ov[ov.index('<h2>流量'): ]
     assert 'id="chart-models"' in sec, "流量区里没有模型 Top10"
     assert 'id="log-mix"' in sec, "占比图不在流量区"
 
@@ -136,8 +136,10 @@ def test_overview_is_split_into_three_sections():
     n = ov.count('class="ov-sec"')
     # 先落变量再断言：f-string 里写 'class="ov-sec"' 需要反斜杠转义引号，
     # 而 3.10 的 f-string 不允许反斜杠（ruff 按 target-version 拦）。
-    assert n == 3, f"分区数不对：{n}"
-    for title in ("流量", "积分消耗", "耗时"):
+    assert n == 4, f"分区数不对：{n}"
+    titles = ("积分消耗", "耗时", "模型调用", "流量")
+    assert [ov.index(f'<h2>{title}') for title in titles] == sorted(ov.index(f'<h2>{title}') for title in titles)
+    for title in titles:
         assert f"<h2>{title}" in ov, f"缺少「{title}」分区标题"
 
 
@@ -159,9 +161,10 @@ def test_every_overview_chart_is_inside_a_section():
     """不能有图漏在分区外面——漏一个就回到「一堆盒子」的老样子。"""
     ov = _section("overview")
     # 去掉三个 ov-sec 的内容，剩下的不该再有图表容器
-    stripped = re.sub(r'<div class="ov-sec">.*?\n    </div>\n', '', ov, flags=re.S)
+    stripped = re.sub(r'<div class="ov-sec"[^>]*>.*?\n    </div>\n', '', ov, flags=re.S)
+    assert '<dialog id="credits-trend-dialog"' in stripped
     for chart_id in ("chart-daily", "chart-models", "chart-latency",
-                     "chart-credits-daily", "chart-credits-providers"):
+                     "chart-routing", "chart-credits-providers"):
         assert f'id="{chart_id}"' not in stripped, \
             f"{chart_id} 落在了分区外面"
 
@@ -184,9 +187,10 @@ def test_section_heading_has_visual_hierarchy():
     标题等于没有层级——分区感必须由标题自身扛（线已经不让画了）。
     """
     css = _css()
-    m = re.search(r"\.ov-sec h2\s*\{[^}]*\}", css)
-    assert m, "缺少 .ov-sec h2 规则"
-    rule = m.group(0)
+    rules = re.findall(r"\.ov-sec h2\s*\{[^}]*\}", css)
+    assert rules, "缺少 .ov-sec h2 规则"
+    # 窄屏布局补充规则不重复声明字体，检查真正定义字号的公共规则。
+    rule = next((r for r in rules if 'font-size:' in r), '')
     size = re.search(r"font-size:\s*([\d.]+)px", rule)
     assert size and float(size.group(1)) >= 16, "分区标题字号太小，压不住卡片标题"
     assert "font-weight: 600" in rule, "分区标题要加粗"
