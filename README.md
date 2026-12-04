@@ -199,7 +199,7 @@ the upstream per account):
 | `doubao-seed-2.1-pro` | x0.80 |
 | `qwen4-max` | x0.69 |
 | `doubao-seed-2.1-turbo` | x0.10 |
-| `step-5-preview` | x0.48 |
+| `step-5` | x0.48 |
 | `doubao-seed-code` | x0.03 |
 | `mimo-v2.6-flash` | x0.06 |
 | `mimo-v2.6-pro` | x0.15 |

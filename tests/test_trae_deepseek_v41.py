@@ -60,8 +60,9 @@ def test_work_catalog_ids_are_lowercase_and_map_upstream_names():
     assert map_model_for("cn", "doubao-seed-evolving") == "Doubao-Seed-Evolving"
     assert map_model_for("cn", "doubao-seed-2.1-pro") == "Doubao-Seed-2.1-Pro"
     assert map_model_for("cn", "deepseek-v4-pro") == "DeepSeek-V4-Pro"
-    # step-5-preview 上游只认全小写（2026-10-07 实测），原样透传不进映射表
-    assert map_model_for("cn", "step-5-preview") == "step-5-preview"
+    # step-5 上游只认全小写（2026-10-07 实测 step-5-preview、2026-12-04 复测
+    # step-5 同样只通小写），原样透传不进映射表
+    assert map_model_for("cn", "step-5") == "step-5"
     # qwen-3.7-plus 2026-10-12 实测收录（上游只认带连字符名）；无连字符的
     assert map_model_for("cn", "deepseek-v4-pro-official") == "DeepSeek-V4-Pro-Official"
 

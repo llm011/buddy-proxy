@@ -97,6 +97,7 @@ class CatalogMixin:
         4. **合并**：新名字进 ``self._discovered``（展示名/上下文/读图能力）。
         ``force`` 保留兼容通用刷新接口（本实现恒强拉）。"""
         from . import provider as hooks
+        from .config import CATALOG_SUPERSEDED
         from .config import DISCOVERED_CREDITS
         from .credentials import ensure_account_token
 
@@ -132,6 +133,17 @@ class CatalogMixin:
         known = {m.lower() for m in model_ids} | set(self._discovered)
         # 上游真名 -> 对外 id（转发时由 map_model_for 还原大小写，见 MODEL_MAP）
         upstream_by_id = {e["id"]: e["name"] for e in union.values() if e.get("id")}
+
+        # 已改名的旧 config_name 归一到当前对外 id（见 config.CATALOG_SUPERSEDED）：
+        # 不归一的话，旧名会因不在 ``known`` 里被当成「未知新名字」探测后收进
+        # ``_discovered``，/v1/models 冒出第二条同名模型。step-5 就是这么复现的。
+        if CATALOG_SUPERSEDED:
+            for e in union.values():
+                new_id = CATALOG_SUPERSEDED.get(str(e.get("id") or "").lower())
+                if new_id:
+                    e["id"] = new_id
+            upstream_by_id = {e["id"]: e["name"] for e in union.values() if e.get("id")}
+
         verified = await self._verify_candidates(
             [e["id"] for e in union.values() if e.get("id") not in known])
 
