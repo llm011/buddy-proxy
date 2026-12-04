@@ -23,6 +23,29 @@ from .common import _ensure_local
 log = logging.getLogger(__name__)
 
 
+def _invalidate_quota_cache(provider_id: str) -> None:
+    """账号写操作（reorder/rename/delete）后作废该通道的额度缓存。
+
+    ``quota_epoch`` 自 2026-12-04 起**只按账号 id 集合**算指纹、不含顺位
+    （否则管理页每点一次 ▲▼ 整个通道的额度都会掉成冷缓存重打上游）。
+    代价是「换顺位」不再自动作废旧快照——而额度条目的 ``#N`` 是按顺位编的，
+    旧快照会把条目画回原位。所以由写接口自己显式作废：只有真正改了顺位的
+    那一次点击会重查，60s 轮询 / 切页签 / 别的通道的写操作都不受影响。
+    rename 不改顺位，但账号名在额度条目里（前端按快照回填），一并作废。
+    """
+    # get_state() 在 proxy 未初始化时会抛 503（单测直连 app、未走 startup）；
+    # 作废缓存是附带优化，拿不到 state 就跳过，不能把写操作一起带崩。
+    try:
+        manager = getattr(get_state(), "benefits", None)
+    except Exception:  # noqa: BLE001 - 未初始化：没有缓存可作废
+        return
+    if manager is not None and hasattr(manager, "invalidate_quota"):
+        try:
+            manager.invalidate_quota(provider_id)
+        except Exception:  # noqa: BLE001 - 作废失败只影响新鲜度，不挡写操作
+            log.warning("作废 %s 额度缓存失败", provider_id, exc_info=True)
+
+
 def _query_int(request: Request, name: str, default: int, *, maximum: int | None = None) -> int:
     """解析正整数查询参数；非法输入给 400，而不是漏成未捕获的 ValueError。"""
     raw = request.query_params.get(name)
@@ -129,9 +152,10 @@ async def ui_qoder_accounts_order(request: Request):
     """调整 qoder 账号的 failover 顺位（管理页上移/下移按钮）。
 
     提交完整账号 id 顺序列表，重写 index.json 的 priority；返回重排后的账号
-    状态（与 GET 同构）。quota 缓存键带 priority（``quota_epoch``），重排后旧
-    额度快照自动失效。
+    状态（与 GET 同构）。重排后作废该通道额度缓存（``_invalidate_quota_cache``），
+    下一轮刷新按新顺位重查。
     """
+    _invalidate_quota_cache("qoder")
     _ensure_local(request)
     try:
         from ...qoder import credentials as creds
@@ -157,6 +181,7 @@ async def ui_qoder_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("qoder")
     _ensure_local(request)
     try:
         from ...qoder import credentials as creds
@@ -185,6 +210,7 @@ async def ui_qoder_accounts_delete(request: Request):
     不再使用或凭据作废的账号从轮换里摘掉——留着每轮 failover 白打一次上游。
     返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
+    _invalidate_quota_cache("qoder")
     _ensure_local(request)
     try:
         from ...qoder import credentials as creds
@@ -257,6 +283,7 @@ async def ui_traepat_accounts_order(request: Request):
     提交完整账号 id 顺序列表，重写 .env 里 TRAE_PAT_BEARER_PROFILES 的 priority；
     返回重排后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("traepat")
     _ensure_local(request)
     try:
         from ...trae.pat.config import reorder_profiles, _PatConfigError
@@ -281,6 +308,7 @@ async def ui_traepat_accounts_rename(request: Request):
     只改 profiles 的 ``alias`` 字段（显示名），凭据与顺位不动；
     空串 = 恢复默认显示名。返回改后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("traepat")
     _ensure_local(request)
     try:
         from ...trae.pat.config import rename_profile, _PatConfigError
@@ -330,6 +358,7 @@ async def ui_traepat_accounts_delete(request: Request):
 
     不再使用或凭据作废的账号从轮换里摘掉。返回删除后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("traepat")
     _ensure_local(request)
     try:
         from ...trae.pat.config import delete_profile, _PatConfigError
@@ -366,9 +395,10 @@ async def ui_antigravity_accounts_order(request: Request):
     """调整 antigravity 账号的 failover 顺位（管理页上移/下移按钮）。
 
     提交完整的账号 id 顺序列表，重写 index.json 的 priority；返回重排后的
-    账号状态（与 GET 同构，前端直接重渲染）。quota 缓存键带 priority
-    （``quota_epoch``），重排后旧额度快照自动失效、下一轮刷新即换新顺位。
+    账号状态（与 GET 同构，前端直接重渲染）。重排后作废该通道额度缓存
+    （``_invalidate_quota_cache``），下一轮刷新按新顺位重查。
     """
+    _invalidate_quota_cache("antigravity")
     _ensure_local(request)
     try:
         from ...antigravity import credentials as creds
@@ -395,6 +425,7 @@ async def ui_antigravity_accounts_delete(request: Request):
     疑似拉黑）」或不再使用的账号准备——留在轮换里只会每轮 failover 白打
     一次。返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
+    _invalidate_quota_cache("antigravity")
     _ensure_local(request)
     try:
         from ...antigravity import credentials as creds
@@ -422,6 +453,7 @@ async def ui_antigravity_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("antigravity")
     _ensure_local(request)
     try:
         from ...antigravity import credentials as creds
@@ -459,9 +491,10 @@ async def ui_trae_accounts_order(request: Request):
     """调整 trae work 账号的 failover 顺位（管理页上移/下移按钮）。
 
     提交完整账号 id 顺序列表，重写 index.json 的 priority；返回重排后的账号
-    状态（与 GET 同构）。quota 缓存键带 priority（``quota_epoch``），重排后旧
-    额度快照自动失效。
+    状态（与 GET 同构）。重排后作废该通道额度缓存（``_invalidate_quota_cache``），
+    下一轮刷新按新顺位重查。
     """
+    _invalidate_quota_cache("trae")
     _ensure_local(request)
     try:
         from ...trae import credentials as creds
@@ -487,6 +520,7 @@ async def ui_trae_accounts_delete(request: Request):
     不再使用或凭据作废的账号从轮换里摘掉——留着每轮 failover 白打一次上游。
     返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
+    _invalidate_quota_cache("trae")
     _ensure_local(request)
     try:
         from ...trae import credentials as creds
@@ -514,6 +548,7 @@ async def ui_trae_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("trae")
     _ensure_local(request)
     try:
         from ...trae import credentials as creds
@@ -796,6 +831,7 @@ async def ui_codearts_accounts_login(request: Request):
 
 @app.post("/ui/api/codearts/accounts/order")
 async def ui_codearts_accounts_order(request: Request):
+    _invalidate_quota_cache("codearts")
     _ensure_local(request)
     from ...codearts import credentials as creds
     body = await request.json()
@@ -811,6 +847,7 @@ async def ui_codearts_accounts_order(request: Request):
 
 @app.post("/ui/api/codearts/accounts/rename")
 async def ui_codearts_accounts_rename(request: Request):
+    _invalidate_quota_cache("codearts")
     _ensure_local(request)
     from ...codearts import credentials as creds
     body = await request.json()
@@ -828,6 +865,7 @@ async def ui_codearts_accounts_rename(request: Request):
 
 @app.post("/ui/api/codearts/accounts/delete")
 async def ui_codearts_accounts_delete(request: Request):
+    _invalidate_quota_cache("codearts")
     _ensure_local(request)
     from ...codearts import credentials as creds
     from ...codearts import failover
@@ -946,6 +984,7 @@ async def ui_comate_account_delete(request: Request):
 
 @app.post("/ui/api/comate/accounts/order")
 async def ui_comate_accounts_order(request: Request):
+    _invalidate_quota_cache("comate")
     _ensure_local(request)
     from ...comate import credentials
 
@@ -962,6 +1001,7 @@ async def ui_comate_accounts_order(request: Request):
 
 @app.post("/ui/api/comate/accounts/rename")
 async def ui_comate_accounts_rename(request: Request):
+    _invalidate_quota_cache("comate")
     _ensure_local(request)
     from ...comate import credentials
 
@@ -1012,6 +1052,7 @@ async def ui_inkstone_accounts_login(request: Request):
 
 @app.post("/ui/api/inkstone/accounts/order")
 async def ui_inkstone_accounts_order(request: Request):
+    _invalidate_quota_cache("inkstone")
     _ensure_local(request)
     from ...inkstone import credentials as creds
     body = await request.json()
@@ -1027,6 +1068,7 @@ async def ui_inkstone_accounts_order(request: Request):
 
 @app.post("/ui/api/inkstone/accounts/rename")
 async def ui_inkstone_accounts_rename(request: Request):
+    _invalidate_quota_cache("inkstone")
     _ensure_local(request)
     from ...inkstone import credentials as creds
     body = await request.json()
@@ -1044,6 +1086,7 @@ async def ui_inkstone_accounts_rename(request: Request):
 
 @app.post("/ui/api/inkstone/accounts/delete")
 async def ui_inkstone_accounts_delete(request: Request):
+    _invalidate_quota_cache("inkstone")
     _ensure_local(request)
     from ...inkstone import credentials as creds
     body = await request.json()
@@ -1146,9 +1189,10 @@ async def ui_kimi_accounts_order(request: Request):
     """调整 kimi 账号的 failover 顺位（管理页上移/下移按钮）。
 
     与 antigravity 同款：提交完整账号 id 顺序列表，重写 index.json 的
-    priority；返回重排后的账号状态（与 GET 同构）。quota 缓存键带 priority
-    （``quota_epoch``），重排后旧额度快照自动失效。
+    priority；返回重排后的账号状态（与 GET 同构）。重排后作废该通道额度缓存
+    （``_invalidate_quota_cache``），下一轮刷新按新顺位重查。
     """
+    _invalidate_quota_cache("kimi")
     _ensure_local(request)
     try:
         from ...kimi import credentials as creds
@@ -1174,6 +1218,7 @@ async def ui_kimi_accounts_delete(request: Request):
     refresh_token 作废/不再使用的账号从轮换里摘掉——留着每轮 failover 白打
     一次上游。返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
+    _invalidate_quota_cache("kimi")
     _ensure_local(request)
     try:
         from ...kimi import credentials as creds
@@ -1201,6 +1246,7 @@ async def ui_kimi_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("kimi")
     _ensure_local(request)
     try:
         from ...kimi import credentials as creds
@@ -1263,9 +1309,10 @@ async def ui_codex_accounts_order(request: Request):
     """调整 codex 账号的 failover 顺位（管理页上移/下移按钮）。
 
     与其它通道同款：提交完整账号 id 顺序列表，重写 index.json 的 priority；
-    返回重排后的账号状态（与 GET 同构）。quota 缓存键带 priority
-    （``quota_epoch``），重排后旧额度快照自动失效。
+    返回重排后的账号状态（与 GET 同构）。重排后作废该通道额度缓存
+    （``_invalidate_quota_cache``），下一轮刷新按新顺位重查。
     """
+    _invalidate_quota_cache("codex")
     _ensure_local(request)
     try:
         from ...codex import credentials as creds
@@ -1287,6 +1334,7 @@ async def ui_codex_accounts_order(request: Request):
 @app.post("/ui/api/codex/accounts/delete")
 async def ui_codex_accounts_delete(request: Request):
     """删除一个 codex 账号（索引条目 + cred 文件 + 冷却标记）。"""
+    _invalidate_quota_cache("codex")
     _ensure_local(request)
     try:
         from ...codex import credentials as creds
@@ -1314,6 +1362,7 @@ async def ui_codex_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。
     """
+    _invalidate_quota_cache("codex")
     _ensure_local(request)
     try:
         from ...codex import credentials as creds
@@ -1566,6 +1615,7 @@ async def ui_dumate_usage_records(
 @app.post("/ui/api/dumate/accounts/delete")
 async def ui_dumate_accounts_delete(request: Request):
     """dumate 无多账号 failover，删除是 no-op（返回当前账号列表，前端据此刷新）。"""
+    _invalidate_quota_cache("dumate")
     _ensure_local(request)
     return await ui_dumate_accounts(request)
 
@@ -1573,6 +1623,7 @@ async def ui_dumate_accounts_delete(request: Request):
 @app.post("/ui/api/dumate/accounts/order")
 async def ui_dumate_accounts_order(request: Request):
     """dumate 单账号，重排无意义（no-op，返回当前账号列表）。"""
+    _invalidate_quota_cache("dumate")
     _ensure_local(request)
     return await ui_dumate_accounts(request)
 
@@ -1608,12 +1659,14 @@ async def ui_joycode_accounts(request: Request):
 
 @app.post("/ui/api/joycode/accounts/delete")
 async def ui_joycode_accounts_delete(request: Request):
+    _invalidate_quota_cache("joycode")
     _ensure_local(request)
     return await ui_joycode_accounts(request)
 
 
 @app.post("/ui/api/joycode/accounts/order")
 async def ui_joycode_accounts_order(request: Request):
+    _invalidate_quota_cache("joycode")
     _ensure_local(request)
     return await ui_joycode_accounts(request)
 
@@ -1653,9 +1706,10 @@ async def ui_codebuddy_accounts_order(request: Request):
     """调整 codebuddy 账号的 failover 顺位（管理页上移/下移按钮）。
 
     提交完整账号 id 顺序列表，重写 index.json 的 priority；返回重排后的账号
-    状态（与 GET 同构）。quota 缓存键带 priority（``quota_epoch``），重排后旧
-    额度快照自动失效。
+    状态（与 GET 同构）。重排后作废该通道额度缓存（``_invalidate_quota_cache``），
+    下一轮刷新按新顺位重查。
     """
+    _invalidate_quota_cache("codebuddy")
     _ensure_local(request)
     try:
         from ...codebuddy_provider import credentials as creds
@@ -1688,6 +1742,7 @@ async def ui_codebuddy_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
+    _invalidate_quota_cache("codebuddy")
     _ensure_local(request)
     try:
         from ...codebuddy_provider import credentials as creds
@@ -1719,6 +1774,7 @@ async def ui_codebuddy_accounts_delete(request: Request):
     不再使用或凭据作废的账号从轮换里摘掉——留着每轮 failover 白打一次上游。
     返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
+    _invalidate_quota_cache("codebuddy")
     _ensure_local(request)
     try:
         from ...codebuddy_provider import credentials as creds
@@ -1865,6 +1921,7 @@ async def ui_kiro_login_poll(request: Request):
 @app.post("/ui/api/kiro/accounts/order")
 async def ui_kiro_accounts_order(request: Request):
     """调整 kiro 账号的 failover 顺位。"""
+    _invalidate_quota_cache("kiro")
     _ensure_local(request)
     from ...kiro import credentials as kiro_creds
 
@@ -1898,6 +1955,7 @@ async def ui_kiro_account_delete(account_id: str, request: Request):
 @app.post("/ui/api/kiro/accounts/rename")
 async def ui_kiro_account_rename(request: Request):
     """改 kiro 账号显示名（只改索引里的 label，不动凭据）。"""
+    _invalidate_quota_cache("kiro")
     _ensure_local(request)
     from ...kiro import credentials as kiro_creds
 
@@ -1941,6 +1999,7 @@ async def ui_copilot_accounts(request: Request):
 @app.post("/ui/api/copilot/accounts/order")
 async def ui_copilot_accounts_order(request: Request):
     """调整 copilot 账号 failover 顺位（提交完整 id 顺序）。"""
+    _invalidate_quota_cache("copilot")
     _ensure_local(request)
     creds, failover = _copilot_modules()
     body = await request.json()
@@ -1958,6 +2017,7 @@ async def ui_copilot_accounts_order(request: Request):
 @app.post("/ui/api/copilot/accounts/delete")
 async def ui_copilot_accounts_delete(request: Request):
     """删除一个 copilot 账号（索引条目 + cred 文件 + 冷却标记）。"""
+    _invalidate_quota_cache("copilot")
     _ensure_local(request)
     creds, failover = _copilot_modules()
     body = await request.json()
@@ -1977,6 +2037,7 @@ async def ui_copilot_accounts_delete(request: Request):
 @app.post("/ui/api/copilot/accounts/rename")
 async def ui_copilot_accounts_rename(request: Request):
     """改一个 copilot 账号的本地别名（只改显示名，顺位与凭据不动）。"""
+    _invalidate_quota_cache("copilot")
     _ensure_local(request)
     creds, failover = _copilot_modules()
     body = await request.json()
@@ -2266,6 +2327,7 @@ def _raccoon_probe_state(account_id: str) -> str:
 @app.post("/ui/api/raccoon/accounts/order")
 async def ui_raccoon_accounts_order(request: Request):
     """调整 raccoon 账号的 failover 顺位（管理页上移/下移按钮）。"""
+    _invalidate_quota_cache("raccoon")
     _ensure_local(request)
     try:
         from ...raccoon import credentials as creds
@@ -2289,6 +2351,7 @@ async def ui_raccoon_accounts_order(request: Request):
 @app.post("/ui/api/raccoon/accounts/delete")
 async def ui_raccoon_accounts_delete(request: Request):
     """删除一个 raccoon 账号（索引条目 + cred 文件 + 冷却标记）。"""
+    _invalidate_quota_cache("raccoon")
     _ensure_local(request)
     try:
         from ...raccoon import credentials as creds
@@ -2314,6 +2377,7 @@ async def ui_raccoon_accounts_delete(request: Request):
 @app.post("/ui/api/raccoon/accounts/rename")
 async def ui_raccoon_accounts_rename(request: Request):
     """改一个 raccoon 账号的本地别名（管理页 ✎）。"""
+    _invalidate_quota_cache("raccoon")
     _ensure_local(request)
     try:
         from ...raccoon import credentials as creds
@@ -2593,6 +2657,7 @@ async def ui_runninghub_accounts_relogin(request: Request):
 
 @app.post("/ui/api/runninghub/accounts/order")
 async def ui_runninghub_accounts_order(request: Request):
+    _invalidate_quota_cache("runninghub")
     _ensure_local(request)
     from ...runninghub import store as rh_store
 
@@ -2605,6 +2670,7 @@ async def ui_runninghub_accounts_order(request: Request):
 
 @app.post("/ui/api/runninghub/accounts/rename")
 async def ui_runninghub_accounts_rename(request: Request):
+    _invalidate_quota_cache("runninghub")
     _ensure_local(request)
     from ...runninghub import store as rh_store
 
@@ -2620,6 +2686,7 @@ async def ui_runninghub_accounts_rename(request: Request):
 
 @app.post("/ui/api/runninghub/accounts/delete")
 async def ui_runninghub_accounts_delete(request: Request):
+    _invalidate_quota_cache("runninghub")
     _ensure_local(request)
     from ...runninghub import store as rh_store
 

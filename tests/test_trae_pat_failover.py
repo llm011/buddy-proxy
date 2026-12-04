@@ -2669,29 +2669,37 @@ def test_internal_4031_not_recorded_as_pool_exhausted(monkeypatch):
 # 重排账号后额度缓存必须失效（quota_epoch）
 # ---------------------------------------------------------------------------
 
-def test_pat_provider_declares_quota_epoch_that_changes_on_reorder(monkeypatch):
-    """TraePatProvider 必须声明 quota_epoch，且重排后值要变。
+def test_pat_provider_declares_quota_epoch_that_tracks_account_set(monkeypatch):
+    """TraePatProvider 必须声明 quota_epoch，且账号**集合**一变值要变。
 
     2026-12-03 实报：管理页点 ▲▼ 之后账号「还在原来的位置」。转发顺位其实
     变了，但额度条目的 label 里写死了 ``PAT #N``（N = 配置数组下标），而
     benefits 层的 quota 缓存键只有 provider id（TTL 300s）——旧快照顶着不失效，
     卡片就按旧 label 画回原位。其他多账号通道（antigravity / codebuddy）早就
     声明了 quota_epoch，PAT 一直漏着。
+
+    2026-12-04 起指纹不含顺位（见 ``account_store.quota_epoch``）：重排后
+    旧快照的作废改由 ``/accounts/order`` 接口显式 ``invalidate_quota``，
+    这里只钉「加/删号 → 指纹变」。
     """
     _configure_two(monkeypatch)
     provider = TraePatProvider()
     assert callable(getattr(provider, "quota_epoch", None)), (
-        "TraePatProvider 没声明 quota_epoch，重排后额度缓存不会失效")
+        "TraePatProvider 没声明 quota_epoch，加删号后额度缓存不会失效")
 
     before = provider.quota_epoch()
-    assert "primary#0" in before and "backup#1" in before
+    assert "primary" in before and "backup" in before
 
     from buddy_proxy.trae.pat.config import reorder_profiles
     reorder_profiles(["backup", "primary"])
+    # 换顺位：指纹不变（额度数字与顺位无关，不该为此重打上游）
+    assert provider.quota_epoch() == before
 
-    after = provider.quota_epoch()
-    assert after != before, "重排后 quota_epoch 没变，benefits 会继续用旧快照"
-    assert "backup#10" in after and "primary#20" in after
+    monkeypatch.setenv("TRAE_PAT_BEARER_PROFILES", json.dumps([
+        {"name": "primary", "bearer": "b1", "priority": 0},
+    ]))
+    after = TraePatProvider().quota_epoch()
+    assert after != before, "删号后 quota_epoch 没变，benefits 会继续用旧快照"
 
 
 def test_pat_quota_epoch_survives_broken_config(monkeypatch):

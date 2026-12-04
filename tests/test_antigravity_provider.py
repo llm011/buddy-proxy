@@ -80,14 +80,14 @@ def test_quota_epoch_tracks_account_list(provider):
                              "expiry": "2099-01-01T00:00:00+00:00",
                              "email": "u@x.com", "project_id": "p1"})
     one = provider.quota_epoch()
-    assert one == "u@x.com#0", one  # priority 从 0 起算（前端 index 才是 +1）
+    assert one == "u@x.com", one  # 只含 id，不含 priority（顺位变化不作废缓存）
 
     creds.save_account_cred({"access_token": "b", "refresh_token": "r2",
                              "expiry": "2099-01-01T00:00:00+00:00",
                              "email": "v@y.com", "project_id": "p2"})
     two = provider.quota_epoch()
     assert two != one, "加了账号缓存代必须变，否则旧快照继续顶满 TTL"
-    assert "u@x.com#0" in two and "v@y.com#1" in two, two
+    assert two == "u@x.com,v@y.com", two
 
 
 def test_quota_falls_back_to_note_on_fetch_failure(provider, tmp_path, monkeypatch):
