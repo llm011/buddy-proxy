@@ -12,6 +12,11 @@ region selection, confirmation, and backend request semantics. The dropdown
 activates the original control rather than cloning it, preserving delegated
 listeners (including RunningHub). Missing account IDs disable unsafe actions.
 
+CodeBuddy CN/global cards wrap the account name and subscription badge in one
+`.acct-plan-heading` grid item so the badge cannot become a full-width row.
+Silent backfills update only the name, placing cooldown metadata after the
+heading wrapper; narrow cards truncate text without overlapping toolbar controls.
+
 Browser regression coverage lives in `tests/account_toolbar_browser.cjs` and
 `tests/test_account_toolbar_unification.py`, including keyboard navigation,
 repeated account backfills, callback parameters, and narrow-card layouts.
