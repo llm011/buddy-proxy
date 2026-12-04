@@ -21,7 +21,7 @@ function renderLatency() {
     e.provs[m.provider] = m;
     byModel.set(m.model, e);
   }
-  const top = [...byModel.entries()].sort((a, b) => b[1].total - a[1].total).slice(0, 8);
+  const top = [...byModel.entries()].sort((a, b) => b[1].total - a[1].total);
   const topNames = top.map(([n]) => n);
   // 数据刷新后所选模型可能已无请求，自动退回“全部”
   if (LATENCY_MODEL && !topNames.includes(LATENCY_MODEL)) LATENCY_MODEL = null;
@@ -31,22 +31,30 @@ function renderLatency() {
   const MCOLORS = ['#5b8def', '#e5a54b', '#4fc48f', '#e06c9f', '#9a7be0', '#4fb8d8', '#c9d05a', '#e07b5b'];
   const mcolor = new Map(topNames.map((n, i) => [n, MCOLORS[i % MCOLORS.length]]));
   LATENCY_DATA = { providers, topNames, byModel, mcolor };
-  const W = 1100, H = 250, padL = 46, padB = 24, padT = 18; // 全宽卡片：viewBox≈实际显示宽度，避免整体被拉伸放大
+  // 每组为实际模型留最小柱宽和间距；密集数据横向滚动，不能跨组挤到相邻热区。
+  const groupWidth = Math.max(100, ...providers.map(p =>
+    shown.filter(name => byModel.get(name).provs[p]).length * 8 + 20));
+  const W = Math.max(1100, 54 + providers.length * groupWidth);
+  const H = 250, padL = 46, padB = 24, padT = 18;
   const base = H - padB;
   const max = Math.max(1, ...providers.flatMap(p =>
     shown.map(n => (byModel.get(n).provs[p] || {}).avg_ms || 0)));
   const slot = providers.length ? (W - padL - 8) / providers.length : 1;
-  const scale = (base - padT) / max;
+  // 线性坐标会让一个分钟级请求压平所有秒级柱；统一用 log1p 压缩，轴与真实数字仍明确。
+  const heightOf = ms => Math.log1p(Math.max(0, ms) / 1000) / Math.log1p(max / 1000) * (base - padT);
 
-  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">`;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:${W > 1100 ? W : 600}px;height:auto">`;
   for (let i = 0; i <= 4; i++) {
     const y = base - (base - padT) * i / 4;
     svg += `<line x1="${padL}" y1="${y}" x2="${W-4}" y2="${y}" stroke="var(--line)" stroke-width="1"/>` +
-           `<text x="${padL-6}" y="${y+4}" fill="var(--muted)" font-size="11" text-anchor="end">${fmtMs(Math.round(max * i / 4))}</text>`;
+           `<text x="${padL-6}" y="${y+4}" fill="var(--muted)" font-size="11" text-anchor="end">${fmtMs(Math.round(Math.expm1(Math.log1p(max / 1000) * i / 4) * 1000))}</text>`;
   }
   providers.forEach((p, i) => {
     const x0 = padL + i * slot;
-    const n = shown.length;
+    svg += `<rect x="${x0 + 3}" y="${padT}" width="${Math.max(0, slot - 6)}" height="${base - padT}" fill="${i % 2 ? 'var(--card2)' : 'transparent'}" rx="5"/>`;
+    if (i) svg += `<line x1="${x0}" x2="${x0}" y1="${padT}" y2="${base}" stroke="var(--line-soft)" stroke-dasharray="3 4"/>`;
+    const localNames = shown.filter(name => byModel.get(name).provs[p]);
+    const n = localNames.length;
     const inner = slot - 14;
     const bw = Math.min(38, Math.max(5, (inner - (n - 1) * 3) / n));
     const xStart = x0 + (slot - (n * bw + (n - 1) * 3)) / 2;
@@ -56,13 +64,13 @@ function renderLatency() {
       const m = byModel.get(name).provs[p];
       if (m && (!slowest || m.avg_ms > slowest.avg_ms)) slowest = m;
     }
-    shown.forEach((name, k) => {
+    localNames.forEach((name, k) => {
       const m = byModel.get(name).provs[p];
       if (!m) return;
-      const h = Math.max(0, m.avg_ms * scale);
+      const h = heightOf(m.avg_ms);
       const x = xStart + k * (bw + 3);
       const y = base - h;
-      svg += `<rect x="${x}" y="${y}" width="${bw}" height="${h}" fill="${mcolor.get(name)}" rx="2"/>`;
+      svg += `<rect data-latency-provider="${esc(p)}" x="${x}" y="${y}" width="${bw}" height="${h}" fill="${mcolor.get(name)}" rx="2"/>`;
       if (n === 1 || m === slowest)
         svg += `<text x="${x + bw/2}" y="${Math.max(10, y - 4)}" fill="var(--text)" font-size="10.5" font-weight="600" text-anchor="middle">${fmtMs(m.avg_ms)}</text>`;
     });
@@ -84,7 +92,7 @@ function renderLatency() {
   // 只有标题没有解释的状态（用户 2026-11-29：「图也有混乱，想想我需要看什么」）。
   const subEl = document.getElementById('latency-sub');
   if (subEl) {
-    const what = '同一个模型在不同通道上快慢差多少';
+    const what = '按通道分组 · 对数压缩柱高，标注为真实平均耗时（包含失败）';
     subEl.textContent = filt
       ? `${what} · 仅 ${filt} · ${rangeLabel()}`
       : `${what} · ${rangeLabel()}（点下方图例可只看某模型）`;

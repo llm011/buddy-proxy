@@ -8,6 +8,7 @@
 // 并进 model_daily，所以这里照常当「上游实扣」画——图里看到的就是账号真实
 // 消耗（含用户直接在 App 里用的量，不止经本代理转发的）。
 let CREDITS_VIEW = [];
+const CREDITS_OPEN = new Set();
 function creditsByProvider() {
   const per = new Map();  // provider -> {real, est}
   for (const b of (STATS && STATS.model_daily) || []) {
@@ -24,26 +25,35 @@ function creditsByProvider() {
 function renderCreditsBars() {
   const el = document.getElementById('chart-credits-providers');
   const rows = creditsByProvider();
+  // 在销毁旧 DOM 前采集状态，避免用户刚点击但 toggle 事件尚未派发时丢展开态。
+  if (el.querySelectorAll) el.querySelectorAll('[data-credit-provider]').forEach(row => {
+    if (row.open) CREDITS_OPEN.add(row.dataset.creditProvider);
+    else CREDITS_OPEN.delete(row.dataset.creditProvider);
+  });
   if (!rows.length) {
     el.innerHTML = '<div class="empty">范围内暂无积分消耗数据（仅统计上报了单次消耗的通道）</div>';
     return;
   }
   const max = Math.max(1e-9, ...rows.map(r => r.real + r.est));
+  // 模型明细保持 provider/model 两个维度，账号级账单不能按次数摊到模型。
+  const per = new Map();
+  for (const b of (STATS && STATS.model_daily) || []) {
+    if (!inRange(b.date) || !(b.credit_sum || b.credit_est_sum)) continue;
+    if (!per.has(b.provider)) per.set(b.provider, new Map());
+    const key = b.model || '账号级 / 未分配模型';
+    const group = per.get(b.provider);
+    if (!group.has(key)) group.set(key, {real: 0, est: 0});
+    const entry = group.get(key);
+    entry.real += b.credit_sum || 0; entry.est += b.credit_est_sum || 0;
+  }
   el.innerHTML = rows.map((r, i) => {
-    const wReal = r.real / max * 100, wEst = r.est / max * 100;
-    const total = r.real + r.est;
-    const totalTxt = r.est && r.real ? `${fmtCredit(total)}（含估算）`
-      : r.est ? `≈${fmtCredit(r.est)}` : fmtCredit(r.real);
-    return `<div data-ci="${i}" style="display:flex;align-items:center;gap:10px;margin:7px 0;cursor:crosshair">
-      <div class="mono" style="width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${esc(r.provider)}">
-        <i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i>${esc(r.provider)}
-      </div>
-      <div class="bar-wrap" style="flex:1;display:flex">${
-        wReal ? `<div class="bar" style="width:${Math.max(2, wReal)}%;background:${pcolor(r.provider)}"></div>` : ''}${
-        wEst ? `<div class="bar" style="width:${Math.max(2, wEst)}%;background:${pcolor(r.provider)};opacity:.45" title="本地估算部分"></div>` : ''}
-      </div>
-      <div class="num muted" style="width:110px;font-size:12px;text-align:right">${totalTxt} 积分</div>
-    </div>`;
+    const text = v => `${v.real ? fmtCredit(v.real) + ' 实扣' : ''}${v.real && v.est ? ' + ' : ''}${v.est ? '≈' + fmtCredit(v.est) + ' 估算' : ''}`;
+    return `<details class="overview-credit-group" data-credit-provider="${esc(r.provider)}"${CREDITS_OPEN.has(r.provider) ? ' open' : ''}>
+      <summary data-ci="${i}"><span class="mono">${esc(r.provider)}</span><span class="overview-credit-track"><i style="width:${(r.real + r.est) / max * 100}%;background:${pcolor(r.provider)}"></i></span><b>${text(r)}</b></summary>
+      <div class="overview-credit-models">${[...per.get(r.provider).entries()]
+        .sort((a, b) => b[1].real + b[1].est - a[1].real - a[1].est)
+        .map(([model, v]) => `<div><span class="mono">${esc(model)}</span><span>${text(v)}</span></div>`).join('')}</div>
+      </details>`;
   }).join('');
 }
 
@@ -106,6 +116,13 @@ function renderCreditsDaily() {
   svg += '</svg>';
   el.innerHTML = svg;
 }
+
+document.getElementById('chart-credits-providers').addEventListener('toggle', e => {
+  const row = e.target;
+  if (!row.isConnected || !row.dataset || !row.dataset.creditProvider) return;
+  if (row.open) CREDITS_OPEN.add(row.dataset.creditProvider);
+  else CREDITS_OPEN.delete(row.dataset.creditProvider);
+}, true);
 
 // 积分图 tooltip：通道条 → 实扣/估算分明细；按天柱 → 当日各通道分明细
 document.getElementById('chart-credits-providers').addEventListener('mousemove', e => {

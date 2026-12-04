@@ -36,7 +36,7 @@ function rangeFromUrl(params) {
 }
 const INITIAL_URL_PARAMS = new URLSearchParams(location.search);
 const URL_RANGE = rangeFromUrl(INITIAL_URL_PARAMS);
-let RANGE = URL_RANGE || rangeFromQuick('d14');
+let RANGE = URL_RANGE || rangeFromQuick('today');
 if (!URL_RANGE) {
   try {
     const s = JSON.parse(localStorage.getItem('bp-range') || 'null');

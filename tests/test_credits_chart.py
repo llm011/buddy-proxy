@@ -163,9 +163,10 @@ console.log(JSON.stringify({daily,
     assert 'fill="#111111" opacity="0.45"' in data["dailyHtml"]
     assert "09-30" not in data["dailyHtml"] and "outside" not in data["dailyHtml"]
     assert "only-multiplier" not in data["providerHtml"] and "kimi" not in data["providerHtml"]
-    assert "2.75（含估算） 积分" in data["providerHtml"]
-    assert "≈2.50 积分" in data["providerHtml"]
-    assert 'background:#111111;opacity:.45' in data["providerHtml"]
+    assert "2.00 实扣 + ≈0.75 估算" in data["providerHtml"]
+    assert "≈2.50 估算" in data["providerHtml"]
+    assert 'data-credit-provider="qoder"' in data["providerHtml"]
+    assert "1.25 实扣 + ≈0.25 估算" in data["providerHtml"]
 
 
 def test_tooltips_show_separate_real_and_estimated_amounts():

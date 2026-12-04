@@ -193,7 +193,7 @@ function dataForTab(name) {
   // 分页只是展示层的拆分，不多打一次上游。
   if (name === 'checkin') return ['stats', 'benefits'];
   if (name === 'benefits') return ['stats', 'benefits'];
-  return ['stats'];  // overview：概览卡片与图表都来自 stats
+  return name === 'overview' ? ['stats', 'order'] : ['stats'];
 }
 
 // 拉取指定数据集后统一渲染一次。
@@ -330,8 +330,8 @@ function render() {
 
   // 只渲染当前页的区块：模型页/日志页的重活不再随总览页一起跑
   if (tab === 'overview') {
-    renderDaily(); renderModelBars(); renderLatency();
-    renderCreditsDaily(); renderCreditsBars();
+    renderTrafficTrend(); renderOverviewTraffic(); renderRoutingUsage(); renderLatency();
+    renderCreditsBars();
     // 各模型使用占比（从日志页搬来，见 chart_mix.js 顶部说明）。
     // 数据源是内存计数表，不扫磁盘，随范围/筛选联动。
     loadModelMix();
