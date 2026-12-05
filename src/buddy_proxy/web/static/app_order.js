@@ -238,7 +238,7 @@ function orderPageCard(r) {
       <button class="ghost copy-model" data-label="复制键名"
               title="复制 ${esc(key)}（本卡片的键；要带通道前缀的全名请用下面某一档的「复制」）"
               onclick="event.stopPropagation();copyModelName(this,${jsq(key)})">⧉</button>
-      <button class="ghost order-test" onclick="runTest('','${esc(key)}')">测试</button>
+      <button class="ghost order-test" title="测试这个模型键的候选通道" onclick="runTest('','${esc(key)}')">测试</button>
     </div>
     ${open ? `<div class="order-body">
       <div class="order-rows" data-key="${esc(key)}"></div>

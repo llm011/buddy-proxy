@@ -1432,7 +1432,7 @@ def test_order_page_cards_have_independent_model_test_button(env):
     ui = _ui_source(env.client)
     start = ui.index("function orderPageCard(r)")
     body = ui[start:ui.index("\n}", start)]
-    assert "class=\"ghost order-test\" onclick=\"runTest('','${esc(key)}')\"" in body
+    assert 'class="ghost order-test" title="测试这个模型键的候选通道" onclick="runTest(\'\',\'${esc(key)}\')"' in body
     assert '<div class="order-head-main" onclick="orderToggle(' in body
     assert '<div class="order-head" onclick="orderToggle(' not in body
 

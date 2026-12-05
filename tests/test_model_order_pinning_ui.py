@@ -39,6 +39,14 @@ def test_order_pin_card_has_reversible_control():
     assert "最近置顶的在最上" in card
 
 
+def test_card_head_actions_share_one_compact_button_skin():
+    css = _read("style.css")
+    assert ".order-head > button { flex: none; min-width: 30px; height: 28px;" in css
+    assert ".order-head > button.copy-model { margin-left: 0; opacity: 1; }" in css
+    assert ".order-head > button.order-test { margin-right: 0; }" in css
+    assert ".order-pin { padding: 2px 8px;" not in css, "置顶不能再单独用另一套 padding"
+
+
 def test_global_button_tooltip_has_pointer_and_keyboard_lifecycle():
     js = _read("app.js")
     tooltip = js[js.index("(function initGlobalTooltip()") : js.index("const RANGE_TABS")]
