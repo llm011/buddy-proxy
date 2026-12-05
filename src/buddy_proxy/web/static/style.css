@@ -509,6 +509,9 @@
   td { padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: middle; }
   tr:last-child td { border-bottom: none; }
   tr:hover td { background: rgba(216,182,100,.04); }
+  /* 模型行双击高亮：只加浅金底色，不改变文字/标签颜色，也不持久化。 */
+  #groups tbody tr.highlighted td { background: rgba(216,182,100,.13); }
+  #groups tbody tr.highlighted:hover td { background: rgba(216,182,100,.17); }
   /* 请求日志「通道」列的账号名：alias 是用户自由文本（rename 允许 64 字符），
      不限宽会把整行撑开，把后面的模型/客户端列挤出视口；完整原始值已在
      hover title 里，所以这里舍得狠切。9em 是实测值：再宽（原 14em）在
