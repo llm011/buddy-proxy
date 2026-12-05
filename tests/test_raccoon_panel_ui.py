@@ -24,19 +24,78 @@ from pathlib import Path
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "buddy_proxy" / "web" / "static"
 
-_STUB = """
+_STUB = r"""
 const panels = new Map();
+function mkClassList() {
+  return {_s: new Set(),
+    add(c) { this._s.add(c); }, remove(c) { this._s.delete(c); },
+    contains(c) { return this._s.has(c); }};
+}
+globalThis.__FOOT = '';
+globalThis.__CLOSED = 0;
+globalThis.closeModal = () => { globalThis.__CLOSED++; };
+globalThis.setModalFoot = html => { globalThis.__FOOT = html; };
+function mkEl(id) {
+  const el = {id, type:undefined, textContent:'', value:'', disabled:false, hidden:false,
+    listeners:{}, dataset:{}, classList:mkClassList(),
+    insertAdjacentHTML(){}, closest(){return null;},
+    focus(){}, select(){ this.selected = true; },
+    addEventListener(ev, fn){ this.listeners[ev] = fn; }};
+  let html = '';
+  Object.defineProperty(el, 'innerHTML', {
+    get() { return html; },
+    set(value) {
+      html = value;
+      if (id !== 'modal-body') return;
+      // modal-body 重建时，旧弹窗的 input/result 必须消失，不能像静态面板
+      // 那样留在 Map 里串场。
+      for (const key of panels.keys()) {
+        if (key.startsWith('raccoon-change-password-')) panels.delete(key);
+      }
+      const re = /<([a-z0-9]+)((?: [^>]*)?)>/g;
+      const found = [];
+      let m;
+      while ((m = re.exec(html))) found.push(m);
+      for (const m of found) {
+        const idMatch = m[2].match(/\bid="([^"]+)"/);
+        if (!idMatch || !idMatch[1].startsWith('raccoon-change-password-')) continue;
+        const child = mkEl(idMatch[1]);
+        if (m[1] === 'input') {
+          const type = m[2].match(/\btype="([^"]+)"/);
+          if (type) child.type = type[1];
+        }
+        if (/\bhidden\b/.test(m[2])) child.hidden = true;
+        panels.set(idMatch[1], child);
+      }
+      for (const key of ['raccoon-change-password-result',
+                         'raccoon-change-password-recovery-password']) {
+        const child = panels.get(key);
+        if (!child) continue;
+        const match = html.match(new RegExp('id="' + key + '"[^>]*>([^<]*)</div>'));
+        if (match) child.textContent = match[1].replace(/<[^>]*>/g, '')
+          .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&')
+          .replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+      }
+    },
+  });
+  return el;
+}
 globalThis.document = {
+  createElement(tag) {
+    return {tag, value:'', style:{}, select(){}, textContent:'', disabled:false,
+      hidden:false, listeners:{},
+      focus(){}, addEventListener(ev, fn){ this.listeners[ev] = fn; }};
+  },
+  body: {appendChild(){}, removeChild(){}},
+  execCommand() { return true; },
   getElementById(id) {
-    if (!panels.has(id)) {
-      panels.set(id, {id, innerHTML: '', insertAdjacentHTML(){}, closest(){return null;}});
-    }
+    if (!panels.has(id)) panels.set(id, mkEl(id));
     return panels.get(id);
   },
   querySelector(sel) {
     const p = panels.get('raccoon-panel');
     if (!p || !p.innerHTML) return null;
-    const m = p.innerHTML.match(/<span class="pat-pkg-name"[^>]*>([^<]*)<\\/span>/);
+    const m = p.innerHTML.match(/<span class="pat-pkg-name"[^>]*>([^<]*)<\/span>/);
     if (!m) return null;
     return {
       textContent: m[1],
@@ -51,15 +110,14 @@ globalThis.document = {
   },
   querySelectorAll(){ return []; },
 };
-globalThis.esc = s => String(s == null ? '' : s);
+globalThis.esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c =>
+  ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 globalThis.pcolor = () => '#000';
 globalThis.acctFetch = async (pid, fn) => fn();
 globalThis.api = async () => ({enabled: true, accounts: []});
 globalThis.syncQuotaFold = () => {};
 globalThis.toast = () => {};
 // 不 stub openModal：真实页面没有它，弹窗必须走骨架节点 + overlay.show。
-globalThis.closeModal = () => {};
-globalThis.setModalFoot = () => {};
 globalThis.acctMoveButtons = () => '';
 globalThis.acctRenameButton = () => '';
 globalThis.acctDisableButton = () => '';
@@ -84,6 +142,12 @@ def _run_js(body: str) -> str:
         + "\n(async () => {\n" + body
         + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
     )
+    if "raccoonChangePassword(" in body or "raccoonChangePasswordSubmit(" in body:
+        # 改密成功后的重渲不属于本组单测目标；真实面板渲染由上面那些用例覆盖。
+        # 在源码之后、用例之前替换，避免函数声明覆盖 globalThis 赋值。
+        marker = "\n" + (STATIC / "benefits_raccoon.js").read_text(encoding="utf-8")
+        override = "\nfunction renderRaccoonPanel() {}\n"
+        script = script.replace(marker, marker + override, 1)
     proc = subprocess.run(["node", "-e", script], capture_output=True,
                           text=True, timeout=30)
     assert proc.returncode == 0, f"node 执行失败:\n{proc.stderr}"
@@ -397,3 +461,199 @@ def test_import_modal_opens_without_openModal():
     assert data["shown"], "overlay 必须加 show，否则弹窗不可见"
     assert data["hasPhone"] and data["hasSession"], "手机号密码与粘 token 两条路都要有"
     assert data["noDesktop"], "桌面端不可用时不显示方式三"
+
+
+def test_change_password_modal_prefills_crypto_password_without_native_prompt():
+    """改密码必须走全站模态骨架，打开即用 Web Crypto 生成可编辑密码。"""
+    out = _run_js("""
+    globalThis.window = globalThis;
+    Object.defineProperty(globalThis, 'crypto', {value: globalThis.crypto, configurable: true, writable: true});
+    window.crypto = {getRandomValues(bytes) {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = i * 7;
+      return bytes;
+    }};
+    window.prompt = () => { throw new Error('native prompt called'); };
+    window.alert = () => { throw new Error('native alert called'); };
+    Math.random = () => { throw new Error('Math.random called'); };
+    RACCOON_ACCTS = [{id:'pu-1', name:'13340014911', alias:'主力号'}];
+    raccoonChangePassword('pu-1');
+    const input = document.getElementById('raccoon-change-password-input');
+    console.log(JSON.stringify({
+      title: document.getElementById('modal-title').textContent,
+      shown: document.getElementById('overlay').classList.contains('show'),
+      body: document.getElementById('modal-body').innerHTML,
+      password: input.value,
+      inputType: input.type,
+      selected: input.selected,
+      foot: globalThis.__FOOT,
+    }));
+    """)
+    data = json.loads(out)
+    assert data["shown"], "必须显示共享 overlay 模态框"
+    assert data["title"] == "修改 主力号 的密码"
+    assert data["inputType"] == "password", "密码输入必须 masking"
+    assert data["password"].startswith("Xh")
+    assert len(data["password"]) == 22
+    assert "=" not in data["password"] and "+" not in data["password"] and "/" not in data["password"]
+    assert data["selected"], "打开后要选中随机密码，方便直接覆盖"
+    assert "raccoon-change-password-regenerate" in data["body"]
+    assert "raccoonChangePasswordSubmit()" in data["foot"]
+    assert "留空自动生成" not in data["body"]
+
+
+def test_change_password_regenerate_and_enter_submit_same_request():
+    """换一个重新生成；Enter 与按钮共用提交路径，并把预填密码发给本机 API。"""
+    out = _run_js("""
+    globalThis.window = globalThis;
+    Object.defineProperty(globalThis, 'crypto', {value: globalThis.crypto, configurable: true, writable: true});
+    let n = 0;
+    window.crypto = {getRandomValues(bytes) {
+      for (let i = 0; i < bytes.length; i++) bytes[i] = ++n;
+      return bytes;
+    }};
+    const calls = [];
+    globalThis.api = async (path, opts) => {
+      calls.push({path, body: JSON.parse(opts.body)});
+      return {accounts: [], password_changed:{id:'u1', new_password:'XhServerResult'}};
+    };
+    globalThis.renderRaccoonPanel = () => {};
+    raccoonChangePassword('u1');
+    const input = document.getElementById('raccoon-change-password-input');
+    const first = input.value;
+    _raccoonPasswordRegenerate(RACCOON_PASSWORD_FLOW);
+    const second = input.value;
+    let prevented = false;
+    await input.listeners.keydown({key:'Enter', preventDefault(){ prevented = true; }});
+    console.log(JSON.stringify({first, second, prevented, calls,
+      result: document.getElementById('raccoon-change-password-result').textContent,
+      hasSubmit: !!panels.has('raccoon-change-password-submit')}));
+    """)
+    data = json.loads(out)
+    assert data["first"] != data["second"], "换一个必须生成不同密码"
+    assert data["prevented"], "Enter 要阻止默认行为"
+    assert data["calls"] == [{"path": "/ui/api/raccoon/accounts/change-password",
+                              "body": {"id": "u1", "new_password": data["second"]}}]
+    assert data["result"] == "XhServerResult", "一次性结果必须用后端返回值"
+    assert not data["hasSubmit"], "成功后不能残留提交按钮"
+
+
+def test_change_password_missing_web_crypto_fails_closed():
+    """没有 Web Crypto 时不能降级成弱随机或空密码。"""
+    out = _run_js("""
+    globalThis.window = globalThis;
+    Object.defineProperty(globalThis, 'crypto', {value: globalThis.crypto, configurable: true, writable: true});
+    window.crypto = {};
+    Math.random = () => 'weak';
+    raccoonChangePassword('u1');
+    console.log(JSON.stringify({
+      value: document.getElementById('raccoon-change-password-input').value,
+      error: document.getElementById('raccoon-change-password-error').textContent,
+      shown: document.getElementById('overlay').classList.contains('show'),
+    }));
+    """)
+    data = json.loads(out)
+    assert data["shown"], "即使生成失败也要打开弹窗让用户看到原因"
+    assert data["value"] == "", "不能填入弱随机密码"
+    assert "无法生成随机密码" in data["error"]
+
+
+def test_change_password_validation_and_pending_double_submit():
+    """空/过短密码不发请求；pending 时重复 Enter 只发一次，且不允许关弹窗。"""
+    out = _run_js("""
+    globalThis.window = globalThis;
+    Object.defineProperty(globalThis, 'crypto', {value: globalThis.crypto, configurable: true, writable: true});
+    window.crypto = {getRandomValues(bytes) { bytes.fill(65); return bytes; }};
+    let calls = 0;
+    let release;
+    globalThis.api = () => { calls++; return new Promise(resolve => { release = resolve; }); };
+    raccoonChangePassword('u1');
+    const input = document.getElementById('raccoon-change-password-input');
+    input.value = '';
+    await raccoonChangePasswordSubmit();
+    const emptyError = document.getElementById('raccoon-change-password-error').textContent;
+    input.value = '1234567';
+    await raccoonChangePasswordSubmit();
+    const shortError = document.getElementById('raccoon-change-password-error').textContent;
+    input.value = '12345678';
+    const first = raccoonChangePasswordSubmit();
+    await input.listeners.keydown({key:'Enter', preventDefault(){}});
+    const overlay = document.getElementById('overlay');
+    const beforeClose = overlay.classList.contains('show');
+    closeModal();
+    const afterClose = overlay.classList.contains('show');
+    console.log(JSON.stringify({calls, emptyError, shortError, beforeClose, afterClose,
+      disabled: input.disabled,
+      submitDisabled: document.getElementById('raccoon-change-password-submit').disabled,
+      submitText: document.getElementById('raccoon-change-password-submit').textContent}));
+    release({accounts: [], password_changed:{id:'u1', new_password:'12345678'}});
+    await first;
+    """)
+    data = json.loads(out)
+    assert data["emptyError"] == "请输入新密码"
+    assert data["shortError"] == "新密码至少 8 位（上游要求）"
+    assert data["calls"] == 1, "pending 期间重复提交必须被拦下"
+    assert data["beforeClose"] and data["afterClose"], "改密在飞时不能关弹窗"
+    assert data["disabled"] and data["submitDisabled"]
+    assert data["submitText"] == "修改中…"
+
+
+def test_change_password_failure_keeps_input_and_recovery_password():
+    """失败保留输入并完整展示救号信息；救号密码必须可复制且不被 toast 泄露。"""
+    out = _run_js("""
+    globalThis.window = globalThis;
+    Object.defineProperty(globalThis, 'crypto', {value: globalThis.crypto, configurable: true, writable: true});
+    window.crypto = {getRandomValues(bytes) { bytes.fill(66); return bytes; }};
+    const recovery = 'XhRecovery<&123';
+    globalThis.api = async () => { throw new Error('密码已改为新值，但用新密码重登失败。请立刻保存新密码：' + recovery); };
+    const toasts = [];
+    globalThis.toast = msg => toasts.push(msg);
+    raccoonChangePassword('u1');
+    const input = document.getElementById('raccoon-change-password-input');
+    input.value = 'XhRecovery<&123';
+    await raccoonChangePasswordSubmit();
+    const box = document.getElementById('raccoon-change-password-recovery');
+    console.log(JSON.stringify({
+      value: input.value,
+      shown: document.getElementById('overlay').classList.contains('show'),
+      error: document.getElementById('raccoon-change-password-error').textContent,
+      recoveryHidden: box.hidden,
+      recovery: document.getElementById('raccoon-change-password-recovery-password').textContent,
+      toasts,
+    }));
+    """)
+    data = json.loads(out)
+    assert data["value"] == "XhRecovery<&123"
+    assert data["shown"], "失败后弹窗不能消失"
+    assert "密码已改为新值" in data["error"], "后端救号错误不能被截断"
+    assert not data["recoveryHidden"], "重登失败要单独突出新密码"
+    assert data["recovery"] == "XhRecovery<&123"
+    assert data["toasts"] == [], "密码和原始错误不能进 toast"
+
+
+def test_change_password_success_escapes_once_only_result_and_clears_on_close():
+    """一次性结果必须转义；关闭时清空 DOM，并恢复全局 closeModal。"""
+    out = _run_js("""
+    globalThis.window = globalThis;
+    Object.defineProperty(globalThis, 'crypto', {value: globalThis.crypto, configurable: true, writable: true});
+    window.crypto = {getRandomValues(bytes) { bytes.fill(67); return bytes; }};
+    globalThis.api = async () => ({accounts: [],
+      password_changed:{id:'u1', new_password:'<img src=x onerror=alert(1)>'}});
+    globalThis.renderRaccoonPanel = () => {};
+    const originalClose = globalThis.closeModal;
+    raccoonChangePassword('u1');
+    await raccoonChangePasswordSubmit();
+    const body = document.getElementById('modal-body').innerHTML;
+    const guardedBeforeClose = globalThis.closeModal !== originalClose;
+    raccoonPasswordDone(RACCOON_PASSWORD_FLOW);
+    console.log(JSON.stringify({body, guardedBeforeClose,
+      cleared: document.getElementById('modal-body').innerHTML,
+      closed: globalThis.__CLOSED,
+      restoredAfterClose: globalThis.closeModal === originalClose}));
+    """)
+    data = json.loads(out)
+    assert "<img src=x onerror=alert(1)>" not in data["body"], "结果不能作为 HTML 注入"
+    assert "&lt;img src=x onerror=alert(1)&gt;" in data["body"]
+    assert data["guardedBeforeClose"], "结果展示期间仍要保留守卫，关闭时才清 DOM"
+    assert data["cleared"] == "", "关闭后不能把一次性密码留在 DOM"
+    assert data["closed"] == 1
+    assert data["restoredAfterClose"], "关闭后必须还原全局 closeModal"

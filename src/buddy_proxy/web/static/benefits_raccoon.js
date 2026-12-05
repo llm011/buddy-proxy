@@ -14,6 +14,13 @@
 
 let RACCOON_ACCTS = null;   // 最近一次 accounts 快照
 let RACCOON_IMPORTING = false;
+// 改密是破坏性操作：请求在飞时不许关弹窗，否则重登失败时唯一的新密码会随弹窗
+// 一起消失。closeModal 的临时包装同时覆盖遮罩、Escape 和页内关闭按钮。
+let RACCOON_PASSWORD_PENDING = false;
+let RACCOON_PASSWORD_FLOW = 0;
+let RACCOON_PASSWORD_ACCOUNT_ID = '';
+let RACCOON_PASSWORD_CLOSE_GUARD = null;
+let RACCOON_PASSWORD_PREV_CLOSE = null;
 
 /** 单个账号在快照里的位置（按 index 对齐「小浣熊 #N」分组名）。
  *
@@ -261,34 +268,226 @@ async function raccoonRelogin(id) {
   }
 }
 
-/* 改密码：先弹输入框（留空自动生成随机密码），成功后弹窗展示一次新密码。
-   新密码同时已加密落盘（password_enc），网关续期不受影响——用户只需自己另外备份。 */
-async function raccoonChangePassword(id) {
-  const input = window.prompt(
-    `修改账号 ${id} 的上游密码\n\n` +
-    `留空 = 自动生成随机密码（推荐）。\n` +
-    `改完会自动重新登录，网关里的凭据同步更新，不用手动再填。`,
-    '');
-  if (input === null) return;  // 用户取消
-  toast('正在改密码…');
+/* 改密码：弹窗打开即生成强随机密码，可编辑或换一个。新密码同时已加密落盘，
+   网关续期不受影响；结果只在当前弹窗里展示一次，供用户另外备份。 */
+function raccoonGeneratePassword() {
+  // 与后端 secrets.token_urlsafe(15) 对齐：120 bit 熵，URL-safe、无 padding。
+  // 密码绝不用 Math.random 降级；Web Crypto 缺失时让用户看到可重试的错误。
+  const bytes = new Uint8Array(15);
+  window.crypto.getRandomValues(bytes);
+  let binary = '';
+  for (const b of bytes) binary += String.fromCharCode(b);
+  return 'Xh' + btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function _raccoonPasswordError(message) {
+  const el = document.getElementById('raccoon-change-password-error');
+  if (el) el.textContent = message || '';
+}
+
+function _raccoonPasswordPending(pending) {
+  RACCOON_PASSWORD_PENDING = pending;
+  const input = document.getElementById('raccoon-change-password-input');
+  const regenerate = document.getElementById('raccoon-change-password-regenerate');
+  const submit = document.getElementById('raccoon-change-password-submit');
+  const cancel = document.getElementById('raccoon-change-password-cancel');
+  if (input) input.disabled = pending;
+  if (regenerate) regenerate.disabled = pending;
+  if (submit) {
+    submit.disabled = pending;
+    submit.textContent = pending ? '修改中…' : '确认修改';
+  }
+  if (cancel) cancel.disabled = pending;
+}
+
+function _raccoonPasswordRestoreClose(flow) {
+  const guard = RACCOON_PASSWORD_CLOSE_GUARD;
+  // 只有当前全局仍是自己装的包装时才还原，避免覆盖其它弹窗后来的包装。
+  if (guard && globalThis.closeModal === guard) {
+    globalThis.closeModal = RACCOON_PASSWORD_PREV_CLOSE;
+  }
+  // 旧流程不能清新弹窗的守卫状态。
+  if (flow === RACCOON_PASSWORD_FLOW) {
+    RACCOON_PASSWORD_CLOSE_GUARD = null;
+    RACCOON_PASSWORD_PREV_CLOSE = null;
+  }
+}
+
+function _raccoonPasswordGuardClose(flow) {
+  // 改密请求一旦发出就不可取消：遮罩、Escape、关闭按钮全部拦住。失败后包装
+  // 继续保留，但放行关闭，确保用户读完救号信息后能正常退出。
+  if (RACCOON_PASSWORD_PENDING && flow === RACCOON_PASSWORD_FLOW) return;
+  const prevClose = RACCOON_PASSWORD_PREV_CLOSE;
+  if (flow === RACCOON_PASSWORD_FLOW) {
+    RACCOON_PASSWORD_FLOW++;
+    const body = document.getElementById('modal-body');
+    const input = document.getElementById('raccoon-change-password-input');
+    if (input) input.value = '';
+    if (body) body.innerHTML = '';
+  }
+  _raccoonPasswordRestoreClose(flow);
+  if (prevClose) prevClose();
+  else document.getElementById('overlay').classList.remove('show');
+}
+
+function _raccoonPasswordRegenerate(flow) {
+  if (RACCOON_PASSWORD_PENDING || flow !== RACCOON_PASSWORD_FLOW) return;
+  const input = document.getElementById('raccoon-change-password-input');
+  if (!input) return;
+  try {
+    input.value = raccoonGeneratePassword();
+    _raccoonPasswordError('');
+    input.focus();
+    input.select();
+  } catch (e) {
+    _raccoonPasswordError('无法生成随机密码：' + (e.message || String(e)));
+    input.focus();
+  }
+}
+
+function _raccoonPasswordShowRecovery(password) {
+  const box = document.getElementById('raccoon-change-password-recovery');
+  if (!box) return;
+  box.hidden = false;
+  document.getElementById('raccoon-change-password-recovery-password').textContent = password;
+}
+
+function _raccoonPasswordRecoveryFromError(message) {
+  // 后端在「上游改密成功、但重登失败」时把新密码附在错误里。此时密码可能
+  // 已经改了，不能当成普通失败让用户直接重试；必须先把救号密码显式留下来。
+  if (!message.includes('密码已改为新值')) return '';
+  const match = message.match(/请立刻保存新密码：([\s\S]*)$/);
+  return match ? match[1].trim() : '';
+}
+
+function raccoonChangePassword(id) {
+  if (RACCOON_PASSWORD_PENDING) return;
+  const flow = ++RACCOON_PASSWORD_FLOW;
+  RACCOON_PASSWORD_ACCOUNT_ID = id;
+  const acct = (RACCOON_ACCTS || []).find(a => a.id === id);
+  const shown = acct ? (acct.alias || acct.name || id) : id;
+  document.getElementById('modal-title').textContent = `修改 ${shown} 的密码`;
+  document.getElementById('modal-body').innerHTML = `
+    <div style="padding:4px 0">
+      <p style="margin:0 0 10px">修改上游密码后，所有旧会话都会被吊销。网关会自动用新密码重新登录并更新凭据。</p>
+      <div style="display:flex;gap:6px;margin-bottom:8px">
+        <input id="raccoon-change-password-input" type="password" autocomplete="off" spellcheck="false"
+          placeholder="新密码（至少 8 位）" style="flex:1;min-width:0" />
+        <button id="raccoon-change-password-regenerate" class="ghost"
+          onclick="_raccoonPasswordRegenerate(${flow})">换一个</button>
+      </div>
+      <div id="raccoon-change-password-error" class="muted" role="alert"
+        style="min-height:18px;font-size:12px;color:var(--err)"></div>
+      <div id="raccoon-change-password-recovery" hidden
+        style="margin:10px 0;padding:10px;border:1px solid var(--err);border-radius:6px">
+        <div style="font-weight:600;margin-bottom:6px">上游密码可能已经修改，请先保存这个新密码</div>
+        <div class="mono" id="raccoon-change-password-recovery-password"
+          style="padding:8px;user-select:all;overflow-wrap:anywhere"></div>
+        <button class="ghost" style="margin-top:6px"
+          onclick="raccoonCopyChangedPassword('raccoon-change-password-recovery-password', this)">复制密码</button>
+      </div>
+    </div>`;
+  setModalFoot(
+    '<button id="raccoon-change-password-cancel" onclick="closeModal()">取消</button>' +
+    `<button id="raccoon-change-password-submit" class="primary" onclick="raccoonChangePasswordSubmit()">确认修改</button>`);
+  document.getElementById('overlay').classList.add('show');
+
+  const input = document.getElementById('raccoon-change-password-input');
+  input.addEventListener('keydown', ev => {
+    if (ev.key === 'Enter') { ev.preventDefault(); raccoonChangePasswordSubmit(); }
+  });
+  _raccoonPasswordRegenerate(flow);
+
+  const prevClose = globalThis.closeModal;
+  const guard = () => _raccoonPasswordGuardClose(flow);
+  RACCOON_PASSWORD_PREV_CLOSE = prevClose;
+  RACCOON_PASSWORD_CLOSE_GUARD = guard;
+  globalThis.closeModal = guard;
+}
+
+async function raccoonChangePasswordSubmit() {
+  if (RACCOON_PASSWORD_PENDING) return;
+  const input = document.getElementById('raccoon-change-password-input');
+  const flow = RACCOON_PASSWORD_FLOW;
+  if (!input || flow !== RACCOON_PASSWORD_FLOW) return;
+  const password = input.value.trim();
+  if (!password) { _raccoonPasswordError('请输入新密码'); input.focus(); return; }
+  if (password.length < 8) {
+    _raccoonPasswordError('新密码至少 8 位（上游要求）');
+    input.focus();
+    return;
+  }
+
+  _raccoonPasswordError('');
+  _raccoonPasswordPending(true);
   try {
     const r = await api('/ui/api/raccoon/accounts/change-password', {
-      method: 'POST', body: JSON.stringify({id, new_password: input.trim()}),
+      method: 'POST', body: JSON.stringify({id: RACCOON_PASSWORD_ACCOUNT_ID, new_password: password}),
     });
+    if (flow !== RACCOON_PASSWORD_FLOW) return;
     const newPw = r.password_changed && r.password_changed.new_password;
-    if (!newPw) { toast('改密返回异常', 'err'); return; }
+    if (!newPw) throw new Error('改密返回异常：没有拿到新密码，请勿重复提交');
+    _raccoonPasswordPending(false);
+    // 先不还原 closeModal：结果弹窗的「我已保存」、Escape、遮罩都要经守卫
+    // 清掉一次性密码 DOM，再调用原关闭函数。
     RACCOON_ACCTS = r.accounts || [];
     renderRaccoonPanel();
-    document.getElementById('modal-title').textContent = `✅ ${id} 密码已修改`;
-    document.getElementById('modal-body').innerHTML =
-      `<p>新密码（<b>只在这里展示一次</b>，请复制保存到别处）：</p>` +
-      `<pre style="font-size:16px;padding:12px;user-select:all">${esc(newPw)}</pre>` +
-      `<p class="muted" style="font-size:12px">网关已用新密码重登并加密保存，续期不受影响。` +
-      `所有旧会话已被上游吊销。</p>`;
-    setModalFoot('<button class="primary" onclick="closeModal()">我已保存</button>');
-    document.getElementById('overlay').classList.add('show');
+    document.getElementById('modal-title').textContent = '✅ 密码已修改';
+    document.getElementById('modal-body').innerHTML = `
+      <div style="padding:4px 0">
+        <p style="margin:0 0 10px">新密码（<b>只在这里展示一次</b>，请复制保存到别处）：</p>
+        <div class="mono" id="raccoon-change-password-result"
+          style="font-size:16px;padding:12px;user-select:all;overflow-wrap:anywhere">${esc(newPw)}</div>
+        <button class="ghost" style="margin-top:10px"
+          onclick="raccoonCopyChangedPassword('raccoon-change-password-result', this)">复制密码</button>
+        <p class="muted" style="font-size:12px;margin-bottom:0">网关已用新密码重登并加密保存，续期不受影响。所有旧会话已被上游吊销。</p>
+      </div>`;
+    setModalFoot(`<button class="primary" id="raccoon-change-password-done"
+      onclick="raccoonPasswordDone(${flow})">我已保存</button>`);
   } catch (e) {
-    toast('改密码失败：' + e.message, 'err');
+    if (flow !== RACCOON_PASSWORD_FLOW) return;
+    _raccoonPasswordPending(false);
+    const message = e.message || String(e);
+    _raccoonPasswordError(message);
+    const recovery = _raccoonPasswordRecoveryFromError(message);
+    if (recovery) _raccoonPasswordShowRecovery(recovery);
+  }
+}
+
+function raccoonPasswordDone(flow) {
+  if (flow !== RACCOON_PASSWORD_FLOW) return;
+  closeModal();
+}
+
+async function raccoonCopyChangedPassword(id, btn) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  const password = el.textContent || '';
+  if (!password) return;
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(password);
+    } else {
+      // 局域网 HTTP 访问没有 Clipboard API；沿用项目现有 execCommand 回退，
+      // 但不能复用 copyModelName——它会把明文密码写进 toast。
+      const ta = document.createElement('textarea');
+      ta.value = password;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (!ok) throw new Error('复制失败');
+    }
+    if (btn) btn.textContent = '已复制';
+  } catch (e) {
+    if (btn) btn.textContent = '复制失败，请手动选择';
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
   }
 }
 
@@ -440,7 +639,7 @@ function renderRaccoonPanel() {
         `onclick="raccoonRelogin('${acct.id}')">↻登录</button>` : '';
     // 改密码：同样只有有密码的号才有意义（要用旧密码验证）
     const pwBtn = (acct && acct.auto_renew)
-      ? `<button class="ghost" title="修改上游密码；留空自动生成随机密码。改完自动重登，新密码只展示一次" ` +
+      ? `<button class="ghost" title="修改上游密码；自动生成强随机密码，可编辑或换一个。改完自动重登，新密码只展示一次" ` +
         `onclick="raccoonChangePassword('${acct.id}')">改密码</button>` : '';
     // 官方消耗明细：/points/v2/bills?type=expense，流水不带模型名，看事件/客户端
     const logsBtn = acct
