@@ -100,6 +100,18 @@ console.log(JSON.stringify({opened, redrawHidden: newBody.hidden,
     assert result["closed"] is True and result["aria"] == "false"
 
 
+def test_unknown_card_defaults_to_header_only_with_persistent_toggle():
+    text = BENEFITS_JS.read_text(encoding="utf-8")
+    assert "const CHECKIN_UNKNOWN_FOLD = { open: {} };" in text
+    assert "const unknownOpen = unknown && !!CHECKIN_UNKNOWN_FOLD.open[p.id];" in text
+    assert 'class="ghost ck-unknown-toggle"' in text
+    assert '${unknownOpen ? \'收起详情 ▴\' : \'查看详情 ▾\'}' in text
+    assert 'id="checkin-unknown-${esc(p.id)}"${unknownOpen ? \'\' : \' hidden\'}' in text
+    assert "checkinUnknownToggle(pid)" in text
+    css = BENEFITS_JS.parent.joinpath("style.css").read_text(encoding="utf-8")
+    assert ".ck-unknown-details[hidden] { display: none !important; }" in css
+
+
 def test_only_multiple_accounts_get_detail_controls():
     text = BENEFITS_JS.read_text(encoding="utf-8")
     assert "const multi = accounts.length > 1;" in text

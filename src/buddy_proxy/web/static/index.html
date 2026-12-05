@@ -189,27 +189,8 @@
     <!-- 签到独立成页（2026-11-07 用户要求）：原先与额度挤在「打卡 & 额度」，
          十来张额度卡把签到区压到最上面、滚两屏就看不见了。签到是**每天都要
          看一眼**的动作，额度是**偶尔查一次**的信息，拆开后各按自己的节奏排。 -->
-    <!-- 顶部主卡：今日签到概览 + 一键全领。数字由 renderCheckin() 按
-         /ui/api/benefits 的 providers 快照算，不额外请求。 -->
-    <div class="ck-hero" id="ck-hero">
-      <div class="ck-hero-main">
-        <div class="ck-hero-k">今日签到</div>
-        <div class="ck-hero-v" id="ck-hero-value">—</div>
-        <div class="ck-hero-sub" id="ck-hero-sub">加载中…</div>
-      </div>
-      <div class="ck-hero-side">
-        <div class="ck-kpis" id="ck-kpis"></div>
-        <button class="primary ck-claim-all" id="ck-claim-all"
-                onclick="claimAllCheckin(this)">一键领取</button>
-      </div>
-    </div>
-
-    <!-- 通道卡片网格：每个通道一张卡（自适应列宽），不再是长条列表。
-         账号胶囊、状态、下次时间、操作都收在卡内，多账号通道点「明细」展开
-         逐号小卡。 -->
-    <div class="ck-grid" id="checkin-rows">
-      <div class="empty" style="padding:14px 0">加载中…</div>
-    </div>
+    <!-- 打卡日历是每天都要扫一眼的信息，放在签到页最上面；
+         今日概览、一键领取和通道卡片随后排列。 -->
 
     <!-- 打卡日历 + 自动打卡设置。
          左右两栏（2026-11-07 用户要求）：原先日历 width 只有 460px 却独占整宽
@@ -236,6 +217,22 @@
           <div class="empty" style="padding:14px 0">加载中…</div>
         </div>
       </div>
+    </div>
+
+    <div class="ck-hero" id="ck-hero">
+      <div class="ck-hero-main">
+        <div class="ck-hero-k">今日签到</div>
+        <div class="ck-hero-v" id="ck-hero-value">—</div>
+        <div class="ck-hero-sub" id="ck-hero-sub">加载中…</div>
+      </div>
+      <div class="ck-hero-side">
+        <div class="ck-kpis" id="ck-kpis"></div>
+        <button class="primary ck-claim-all" id="ck-claim-all"
+                onclick="claimAllCheckin(this)">一键领取</button>
+      </div>
+    </div>
+    <div class="ck-grid" id="checkin-rows">
+      <div class="empty" style="padding:14px 0">加载中…</div>
     </div>
   </section>
 
