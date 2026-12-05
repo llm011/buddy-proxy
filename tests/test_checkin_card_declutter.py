@@ -29,7 +29,8 @@ def test_status_badge_is_single_source_of_truth():
     """
     text = BENEFITS_JS.read_text(encoding="utf-8")
     assert 'class="ck-status ck-${state}"' in text, "卡片右上角要有唯一状态徽标"
-    assert text.count('class="ck-status') == 1, "状态徽标只能渲染一处，避免两套口径"
+    assert text.count('class="ck-status') == 2, \
+        "未知卡与普通卡两条互斥模板各有一个状态徽标，不能出现第三套口径"
 
 
 def test_activity_name_chip_is_gone():
@@ -104,12 +105,14 @@ def test_unknown_card_defaults_to_header_only_with_persistent_toggle():
     text = BENEFITS_JS.read_text(encoding="utf-8")
     assert "const CHECKIN_UNKNOWN_FOLD = { open: {} };" in text
     assert "const unknownOpen = unknown && !!CHECKIN_UNKNOWN_FOLD.open[p.id];" in text
-    assert 'class="ghost ck-unknown-toggle"' in text
-    assert '${unknownOpen ? \'收起详情 ▴\' : \'查看详情 ▾\'}' in text
-    assert 'id="checkin-unknown-${esc(p.id)}"${unknownOpen ? \'\' : \' hidden\'}' in text
-    assert "checkinUnknownToggle(pid)" in text
+    assert 'class="ck-card-top ck-unknown-head"' in text
+    assert 'role="button" tabindex="0" aria-expanded="${unknownOpen}"' in text
+    assert "checkinUnknownToggle('${esc(p.id)}')" in text
+    assert 'class="ck-unknown-body" id="checkin-unknown-body-${esc(p.id)}"' in text
+    assert 'class="ghost ck-unknown-toggle"' not in text
     css = BENEFITS_JS.parent.joinpath("style.css").read_text(encoding="utf-8")
-    assert ".ck-unknown-details[hidden] { display: none !important; }" in css
+    assert ".ck-card.ck-unknown { gap: 0; }" in css
+    assert ".ck-card.ck-unknown .ck-unknown-body { display: none; }" in css
 
 
 def test_only_multiple_accounts_get_detail_controls():

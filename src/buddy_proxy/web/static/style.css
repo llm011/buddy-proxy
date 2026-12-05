@@ -1289,8 +1289,18 @@
               padding: 6px 9px; border-radius: 8px;
               background: color-mix(in srgb, var(--muted) 8%, transparent); }
 
-.ck-unknown-toggle { padding: 2px 8px; font-size: 11.5px; color: var(--muted); }
-.ck-unknown-details[hidden] { display: none !important; }
+/* 未知卡默认真的只有标题行：说明、操作按钮和卡片间 gap 都收起来，
+     不是把底部按钮换成另一枚展开按钮继续占高度。 */
+.ck-card.ck-unknown { gap: 0; }
+.ck-card.ck-unknown .ck-unknown-body { display: none; }
+.ck-card.ck-unknown.ck-unknown-open { gap: 10px; }
+.ck-card.ck-unknown.ck-unknown-open .ck-unknown-body { display: flex;
+  flex-direction: column; gap: 10px; }
+.ck-unknown-head { cursor: pointer; border-radius: 8px; }
+.ck-unknown-head:hover { background: color-mix(in srgb, var(--muted) 5%, transparent); }
+.ck-unknown-head:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.ck-unknown-chev { color: var(--muted); transition: transform .15s; }
+.ck-unknown-open .ck-unknown-chev { transform: rotate(180deg); }
 .ck-card-accounts { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .ck-card-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
                 margin-top: auto; padding-top: 2px; }
