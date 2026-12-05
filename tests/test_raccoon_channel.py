@@ -1727,3 +1727,172 @@ def test_risk_streak_advances_even_with_retry_after():
     finally:
         failover.note_risk_recovered(acct)
         failover.clear_cooldown(acct)
+
+
+# ---------------------------------------------------------------------------
+# 5. 内容安全拒绝（400 + 100041）不能当账号故障
+# ---------------------------------------------------------------------------
+
+def test_content_rejected_classifier_is_narrow():
+    """只认 400+100041 语义，不能把别的 400 一网打尽。
+
+    判据放宽到「任何 400」的话，参数错/模型名错也会被归成「内容被拒」，
+    日志里就再也分不清「上游不收这段内容」和「我们发错了格式」。
+    """
+    detail = ('{"error":{"code":100041,"message":"Inappropriate input/output '
+              'rejected for security reasons"}}')
+    assert failover.is_content_rejected(400, "100041", detail) is True
+    # 码抠不出来时按文案兜底
+    assert failover.is_content_rejected(400, "", detail) is True
+    # 普通 400（参数/模型名错误）不能命中
+    assert failover.is_content_rejected(
+        400, "100001", '{"error":{"code":100001,"message":"bad param"}}') is False
+    # 积分耗尽、限流也不是内容拒绝
+    assert failover.is_content_rejected(429, "", "user_model_rate_limited") is False
+    assert failover.is_content_rejected(402, "", "积分不足") is False
+
+
+def _make_fake_client(responses: list):
+    """按序返回预置响应的 httpx.AsyncClient 替身（只实现 forward 用到的两个方法）。"""
+    import httpx
+
+    queue = list(responses)
+
+    class _FakeClient:
+        def __init__(self):
+            self.built: list[httpx.Request] = []
+
+        def build_request(self, method, url, json=None, headers=None,
+                          timeout=None, **kwargs):
+            req = httpx.Request(method, url, headers=headers or {})
+            self.built.append(req)
+            return req
+
+        async def send(self, req, stream=False):
+            return queue.pop(0)
+
+    return _FakeClient()
+
+
+class _AsyncReturn:
+    def __init__(self, value):
+        self._value = value
+
+    def __await__(self):
+        async def _inner():
+            return self._value
+        return _inner().__await__()
+
+
+def _content_rejected_response():
+    import httpx
+
+    # 上游原样文案：真实事故里就是这个码 + 这句话
+    body = (b'{"error":{"code":100041,"message":"Inappropriate input/output '
+            b'rejected for security reasons"}}')
+    return httpx.Response(400, content=body,
+                          request=httpx.Request("POST", "https://example/chat"))
+
+
+def _setup_forward_env(monkeypatch, n_accounts: int = 2):
+    """把 forward 之外的世界全部挡掉：账号 / token / 设备 / 限流 / 埋点。"""
+    from buddy_proxy.raccoon import provider as raccoon_provider
+
+    accts = [creds.AccountRef(id=f"acct-fwd{i}", name=f"a{i}", priority=i,
+                              added_at=0) for i in range(n_accounts)]
+    monkeypatch.setattr(failover, "list_accounts", lambda: accts)
+    monkeypatch.setattr(failover, "available_accounts", lambda model: accts)
+    monkeypatch.setattr(raccoon_provider, "has_cred", lambda: True)
+    monkeypatch.setattr(raccoon_provider, "ensure_account_token",
+                        lambda acct_id, **kw: ("tok", {}))
+    monkeypatch.setattr(raccoon_provider, "_ensure_device_bound",
+                        lambda *a, **k: None)
+    monkeypatch.setattr(raccoon_provider, "_device_id_for",
+                        lambda acct_id: "dev")
+    failover._clear_all_cooldowns()
+    return accts
+
+
+def test_forward_content_rejected_does_not_cool_or_switch_accounts(monkeypatch):
+    """请求级验证：一次 100041 只打**一个**账号，且两个账号都不进冷却。
+
+    2026-12-06 实测事故就是这条：同一个 prompt 被 9 个账号依次撞了一遍，
+    9 个号全冷却 1 分钟、模型目标又冷却 5 分钟。请求级的断言是「上游被调用
+    次数 == 1」——只断言分类器、或只看冷却表，在「先冷却再换号」的实现下
+    照样能通过（冷却被清掉也能过），拦不住回归。
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    _setup_forward_env(monkeypatch, n_accounts=2)
+    provider = RaccoonProvider()
+    fake = _make_fake_client([_content_rejected_response(),
+                              _content_rejected_response()])
+    monkeypatch.setattr(provider, "_get_client", lambda: _AsyncReturn(fake))
+    monkeypatch.setattr(provider, "_balance_now", lambda tok: 100.0)
+
+    body = {"model": "raccoon/sn-kimi-k3-1-pro", "messages": [
+        {"role": "user", "content": "hello"}]}
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(provider.forward(body, "openai"))
+    assert ei.value.status_code == 400
+    assert ei.value.detail["error"]["type"] == "content_rejected"
+
+    assert len(fake.built) == 1, (
+        f"内容拒绝不许换号，实际打了 {len(fake.built)} 个账号")
+    for i in range(2):
+        left, _kind = failover.cooldown_left(f"acct-fwd{i}")
+        assert left <= 0, "内容拒绝不许给账号打冷却"
+
+
+def test_forward_creates_account_meta_so_credit_still_settles(monkeypatch):
+    """ACCOUNT_META 为 None 时 forward 也要自己建一份，否则积分结算写不出去。
+
+    结算是旁路、不建 frame 也不报错，所以退化时**完全静默**：日志的积分列
+    永远是空，直到有人去翻面板才发现。这里在请求级钉住 frame 真的被写进
+    ContextVar（而不是只写进一个临时 dict，那样 nobody 看得到）。
+    """
+    import asyncio
+
+    import httpx
+
+    from buddy_proxy.core.metrics import ACCOUNT_META
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    _setup_forward_env(monkeypatch, n_accounts=1)
+    provider = RaccoonProvider()
+    ok_body = json.dumps({
+        "id": "chatcmpl-1",
+        "model": "sn-kimi-k3-1-pro",
+        "choices": [{"index": 0, "finish_reason": "stop",
+                     "message": {"role": "assistant", "content": "hi"}}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 1,
+                  "total_tokens": 6},
+    })
+    ok = httpx.Response(200, content=ok_body.encode(),
+                        request=httpx.Request("POST", "https://example/chat"))
+    monkeypatch.setattr(provider, "_get_client",
+                        lambda: _AsyncReturn(_make_fake_client([ok])))
+    # 一次 forward 读两次余额：请求前快照、结算前读数
+    balances = iter([100.0, 98.0])
+    monkeypatch.setattr(provider, "_balance_now", lambda tok: next(balances))
+
+    ACCOUNT_META.set(None)
+    captured = {}
+
+    async def _run():
+        body = {"model": "raccoon/sn-kimi-k3-1-pro", "messages": [
+            {"role": "user", "content": "hello"}]}
+        await provider.forward(body, "openai")
+        # 必须在**同一个**协程里读：asyncio.run 的协程跑在 contextvars
+        # 复制的副本里，回到主线程时 set() 的改动看不回来。
+        captured["frame"] = ACCOUNT_META.get()
+
+    asyncio.run(_run())
+    frame = captured["frame"]
+    assert isinstance(frame, dict), "forward 没有建立 ACCOUNT_META frame"
+    assert frame.get("account") == "acct-fwd0"
+    assert frame.get("ag_credit") == 2.0

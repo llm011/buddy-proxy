@@ -256,6 +256,20 @@ def risk_streak(account_id: str) -> int:
 CODE_RISK_CONTROL = "200108"
 CODE_CLIENT_BLOCKED = "200109"
 
+#: 上游对**请求内容**的安全审核拒绝（``400 + 100041``，文案「Inappropriate
+#: input/output rejected for security reasons」）。
+#:
+#: 它与上面两个账号级风控码的性质完全不同，**不能**混为一谈：
+#:
+#: * 200108/200109 是「这个账号被限制了」——换号有意义，且必须冷却；
+#: * 100041 是「这段内容我不收」——换哪个账号都是同一个答案。
+#:
+#: 2026-12-06 实测事故：一个触发内容审核的 prompt，把 9 个账号依次撞了一遍，
+#: 全部回 100041，于是 9 个账号**全被冷却 1 分钟**、整个
+#: ``sn-kimi-k3-1-pro`` 目标又冷却 5 分钟，用户看到的是「所有账号都可用却不
+#: 让我用」。实际上账号一个都没坏，只是这段内容上游不收。
+CODE_CONTENT_REJECTED = "100041"
+
 #: ``200109`` 的退避档位（秒）。上游只说「几小时」，没有给具体时长，所以取
 #: 4h 起步（「几小时」的下沿），连续命中翻倍到 24h。比 200108 短是因为它的
 #: 文案明确限定在「几小时」，而 200108 的实测中位数就有 6.5h。
@@ -290,6 +304,22 @@ def is_client_blocked(code: int, error_code: str = "", message: str = "") -> boo
         return True
     text = message or ""
     return CODE_CLIENT_BLOCKED in text or "非官方客户端" in text
+
+
+def is_content_rejected(code: int, error_code: str = "", message: str = "") -> bool:
+    """是否上游按**内容安全**拒绝了这次请求（``400 + 100041``）。
+
+    判据刻意收得很窄：必须是 400 且错误码命中，或文案里出现上游那句原文。
+    不能只凭「400」判定——400 也可能是参数/模型名错误，那些换了号同样没用，
+    但错误的成因不同，混进来会让日志失去区分度。
+
+    这个判定**只影响冷却与换号**（见 ``provider.forward`` 的调用点），不改
+    任何重试/计费逻辑。
+    """
+    if str(error_code) == CODE_CONTENT_REJECTED:
+        return True
+    # 文案兜底：上游偶尔把码放进 message 里而 error_code 抠不出来。
+    return "inappropriate input/output" in (message or "").lower()
 
 
 def is_credit_exhausted(code: int, error_code: str = "", message: str = "") -> bool:
