@@ -206,8 +206,9 @@ MODEL_MAP: dict[str, str] = {
     # 而 OpenAI 生态习惯全小写；小写请求若不在此映射，会落回默认 CodeBuddy 通道
     # （报错表现为 CodeBuddy 上游的安全审核/路由错误，而非 Trae 响应）
     # 对外模型 ID 一律小写；这里仅把上游要求大小写敏感的 config_name 转回原样。
-    # 反例警示：不是所有上游名都要转大写——step-5-preview 上游只认全小写
-    # （2026-10-07 实测，大写 4001），收录新模型前先 probe 原样名能不能通。
+    # 反例警示：不是所有上游名都要转大写——2026-10-07 实测 step-5-preview
+    # 只认全小写（大写 4001），收录新模型前先 probe 原样名能不能通。
+    # 2026-12-04 复测：上游已直接接受 step-5，那条小写要求随之作废。
     "deepseek-v4-pro": "DeepSeek-V4-Pro",
     "doubao-seed-evolving": "Doubao-Seed-Evolving",
     "doubao-seed-2.1-pro": "Doubao-Seed-2.1-Pro",
@@ -218,10 +219,13 @@ MODEL_MAP: dict[str, str] = {
     # deepseek-v4-flash 的裸名撞车（后者不在目录里，但客户端可能照写）。
     "deepseek-v4-flash-official": "DeepSeek-V4-Flash-Official",
     "deepseek-v4-pro-official": "DeepSeek-V4-Pro-Official",
-    # 2026-12-01 客户端已把 Step-5-Preview 展示为 Step-5，但个人账号的
-    # get_detail_param 与直连实测仍只认小写 step-5-preview（新名 4001）。
-    # 因此对外提供 step-5 别名，转发时落回已核实的旧 config_name；旧名保留兼容。
-    "step-5": "step-5-preview",
+    # 2026-12-04 删掉 ``"step-5": "step-5-preview"``：上游已直接接受
+    # ``step-5``（native chat_v3 与 solo_work_lite 两条链路实测都出流，
+    # ``provider_model_name`` 同为 ep-20261130222440-s2fjg，自述阶跃星辰
+    # Step），别名机制没有存在理由。留着它会让 /v1/models 多一条
+    # "Trae 别名 -> step-5-preview" 条目，客户端看着像被引流到旧名。
+    # 2026-10-07 那次「新名 4001」是上游当时的状态，不是永久结论——
+    # 改前请重新 probe，别照这条注释以为 step-5 一定通。
 }
 
 # 国内 Trae Work 模型目录，按原目录展示顺序平铺。
@@ -260,7 +264,7 @@ MODEL_IDS: list[str] = [
     "deepseek-v4.1-flash", "doubao-seed-evolving", "kimi-k3",
     "doubao-seed-2.1-pro", "deepseek-v4-pro", "qwen3.8-max",
     "doubao-seed-2.1-turbo", "minimax-m3", "kimi-k2.6", "glm-5.1",
-    "step-5-preview", "doubao-seed-code",
+    "step-5", "doubao-seed-code",
     # 2026-10-12 probe 实测收录（见下注）
     "mimo-v2.6-flash", "mimo-v2.6-pro", "qwen-3.7-plus",
     "kimi-k2.8-preview", "qwen3.8-flash",
@@ -293,6 +297,25 @@ MODEL_IDS: list[str] = [
     "minimax-m4",
 ]
 
+#: 上游目录里**已不再对外展示**的旧 config_name -> 当前对外 id。
+#:
+#: 2026-12-04：上游目录里 Step-5 那条的 ``config_name`` 仍是
+#: ``step-5-preview``，只有 ``display_name`` 改成了 ``Step-5``——而
+#: ``refresh_models`` 的 ``known`` 只认 :data:`MODEL_IDS` 里的名字。step-5
+#: 进了底表、step-5-preview 不在，就会被当成「未知新名字」走
+#: ``_verify_candidates`` 探测后收进 ``_discovered``，于是 /v1/models 里冒出
+#: 第二条 ``step-5-preview``（还带着 ``name: "Step-5"``）。用户点一次「刷新
+#: 目录」就复现，正是「被引流到 preview」那个症状。
+#:
+#: 这张表让刷新侧把旧 config_name 归一到当前对外 id：**不进** ``_discovered``。
+#: 判定按上游 config_name（小写归一）而非展示名——展示名客户端随时会改。
+#:
+#: ⚠ 只登记「对外已改名、旧名不再展示」的条目。别把正常模型塞进来：那会让
+#: 它永远拿不到目录下发的倍率与上下文元数据，退化成静态底表值。
+CATALOG_SUPERSEDED: dict[str, str] = {
+    "step-5-preview": "step-5",
+}
+
 # 模型积分倍率：整理自知识库《模型及成本整理-workbuddy-trae-含选用建议》
 # （2026-09-05 版，WorkBuddy 定价截图）。别名（如 deepseek-v4-flash）由
 # models() 按 MODEL_MAP 解析到内部名后取同一倍率。
@@ -309,13 +332,16 @@ MODEL_IDS: list[str] = [
 # 截图为准再跟。面板里 Seed-2.1-Pro 显示为「Seed-2.1-Pro-0915」（带日期
 # 后缀的版本名）；转发 config_name 维持实测通过的 Doubao-Seed-2.1-Pro，
 # 若哪天上游只认带后缀的新名（4001）再实测补映射，**勿凭截图改名**。
-# Step-5-Preview(x0.48)：用户确认上游新上架，同批收录（倍率同图）。
+# Step-5(x0.48)：用户确认上游新上架，同批收录（倍率同图）。
 # 2026-10-07 probe 补实测：config_name 是**全小写 step-5-preview**（原样透传、
 # 无 MODEL_MAP 映射）——大写 Step-5-Preview / Step5-Preview / Step-5.5-Preview
 # 全部 4001 "param is invalid"（收录当天只进了倍率表、聊天没实测，首次转发即
 # 4001 就是这么来的）。与 deepseek-v4.1-flash 同款「上游精确匹配小写字面量」，
-# **不得**凭面板显示名加大写映射——那会把能用的名字改死。面板显示的
-# "Step-5-Preview" 只是展示名。
+# **不得**凭面板显示名加大写映射——那会把能用的名字改死。
+# 2026-12-04 复测推翻上面这段：上游已直接接受 ``step-5``（native + work 两路
+# 出流，同一份权重 ep-20261130222440-s2fjg），对外名随之改成 step-5、
+# step-5-preview 从目录移除。小写那段的**结论**（别照面板显示名加大写映射）
+# 仍然成立——现在 step-5 也是全小写才通。
 # 2026-10-12 面板更新后 probe 补实测收录 5 个：mimo-v2.6-flash / mimo-v2.6-pro /
 # qwen-3.7-plus（**带连字符**——qwen3.7-plus 精确匹配 4001，上游只认连字符名）
 # 三个 solo_work_lite 直通；kimi-k2.8-preview / qwen3.8-flash 两个 solo_work_lite
@@ -350,7 +376,7 @@ MODEL_CREDITS: dict[str, str] = {
     # 「会员 2.5 折」徽章，两个账号档位一致，不再像上次那样分叉）。
     "doubao-seed-2.1-turbo": "x0.10",
     "doubao-seed-code": "x0.03",
-    "step-5-preview": "x0.48",
+    "step-5": "x0.48",
     "glm-5.3-flash": "x0.08",
     "glm-5.3-flashx": "x0.31",
     "glm-5.3": "x0.78",

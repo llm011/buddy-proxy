@@ -10,7 +10,9 @@ class CatalogMixin:
         # 按区域取模型表：CN 与海外是两套几乎不重叠的目录（GLM/Doubao/Qwen vs
         # Claude/GPT/Gemini 系），必须各用各的——见 config.model_tables。
         from . import provider as hooks
+        from .config import CATALOG_SUPERSEDED
         model_map, model_ids, _, supports_images = hooks.model_tables(self._region.key)
+        superseded = {k.lower() for k in CATALOG_SUPERSEDED}
         result = []
         seen = set()
         # Max 模式全局开关现读一次：管理页热改后下一次 /v1/models 即生效。
@@ -62,11 +64,17 @@ class CatalogMixin:
                 result.append(_entry(external, maps_to=internal,
                                      description=f"Trae 别名 -> {internal}"))
         # 目录发现的新名字排在底表之后（同 traeintl）：底表已有同名条目时
-        # 上面的 _entry 已经带上了它的展示名/上下文/读图能力
+        # 上面的 _entry 已经带上了它的展示名/上下文/读图能力。
+        #
+        # 过滤 CATALOG_SUPERSEDED：refresh_models 里的归一只能保证**下次刷新**
+        # 起不再收进旧名；本进程里此前刷新留下的 _discovered 快照仍含旧
+        # config_name，不过滤就会在这里再列一遍，用户看到的还是「被引流到
+        # preview」。models() 是 /v1/models 的唯一出口，必须自己兜住。
         for name in sorted(self._discovered):
-            if name not in seen:
-                seen.add(name)
-                result.append(_entry(name, description="Trae 模型（目录发现）"))
+            if name in seen or name.lower() in superseded:
+                continue
+            seen.add(name)
+            result.append(_entry(name, description="Trae 模型（目录发现）"))
         # 代际收敛（与海外通道同一个函数）：同家族更高代际在场时旧代不再列出。
         # 静态底表是**人工确认可用**的清单，但没有理由把 glm-5.2 摆在新一代
         # 旁边（用户 2026-10-25 点名 glm-5.1 / glm-5.2 / qwen-3.7-plus /
@@ -97,6 +105,7 @@ class CatalogMixin:
         4. **合并**：新名字进 ``self._discovered``（展示名/上下文/读图能力）。
         ``force`` 保留兼容通用刷新接口（本实现恒强拉）。"""
         from . import provider as hooks
+        from .config import CATALOG_SUPERSEDED
         from .config import DISCOVERED_CREDITS
         from .credentials import ensure_account_token
 
@@ -132,6 +141,17 @@ class CatalogMixin:
         known = {m.lower() for m in model_ids} | set(self._discovered)
         # 上游真名 -> 对外 id（转发时由 map_model_for 还原大小写，见 MODEL_MAP）
         upstream_by_id = {e["id"]: e["name"] for e in union.values() if e.get("id")}
+
+        # 已改名的旧 config_name 归一到当前对外 id（见 config.CATALOG_SUPERSEDED）：
+        # 不归一的话，旧名会因不在 ``known`` 里被当成「未知新名字」探测后收进
+        # ``_discovered``，/v1/models 冒出第二条同名模型。step-5 就是这么复现的。
+        if CATALOG_SUPERSEDED:
+            for e in union.values():
+                new_id = CATALOG_SUPERSEDED.get(str(e.get("id") or "").lower())
+                if new_id:
+                    e["id"] = new_id
+            upstream_by_id = {e["id"]: e["name"] for e in union.values() if e.get("id")}
+
         verified = await self._verify_candidates(
             [e["id"] for e in union.values() if e.get("id") not in known])
 

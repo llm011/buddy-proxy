@@ -81,7 +81,7 @@ MAX_MODE_TABLES: dict[str, dict[str, tuple[int, int]]] = {
         "qwen3.8-flash": (200000, 1000000),
         "qwen3.8-max": (200000, 1000000),
         "qwen4-max": (200000, 1000000),
-        "step-5-preview": (116000, 1000000),
+        "step-5": (116000, 1000000),
     },
     "global": {
         "deepseek-v4-flash-0731": (200000, 1000000),
