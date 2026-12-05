@@ -159,6 +159,52 @@ def test_raccoon_stops_when_older_than_window(monkeypatch):
     assert pages["n"] == 1, "整页都在窗口外就该停"
 
 
+def test_raccoon_stops_when_items_are_unparseable(monkeypatch):
+    """解析不出 ts 的条目不能被当成「还在窗口内」——那会翻满 200 页。
+
+    边界判断原先用 ``(r.get("ts") or 0) < lo``：ts 缺失时得到 0、恒小于 lo，
+    反而不停；``created_at`` 格式不对时 ``_iso_to_epoch`` 回 None，一整页都
+    是 None → 不看时间、一路翻到 200 页上限才停。
+    """
+    pages = {"n": 0}
+
+    class Resp:
+        status_code = 200
+
+        def json(self):
+            pages["n"] += 1
+            # 第 1 页正常落在窗口内，第 2 页起全是解析不出时间的条目：
+            # 只有这里守住，「更早 ≤ 200 页」才不会变成真的打 200 次上游。
+            if pages["n"] == 1:
+                return {"data": {"items": [
+                    {"points": -3, "created_at": "2026-12-01T10:00:00+08:00",
+                     "bill_id": "in", "event_name": "x"}],
+                    "has_more": True, "next_cursor": "c1"}}
+            return {"data": {"items": [
+                {"points": -3, "created_at": "not-a-date",
+                 "bill_id": "x", "event_name": "x"}],
+                "has_more": True, "next_cursor": "c2"}}
+
+    class Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, *a, **k):
+            return Resp()
+
+    monkeypatch.setattr("buddy_proxy.core.net.client", lambda **k: Client())
+    monkeypatch.setattr("buddy_proxy.raccoon.credentials.ensure_account_token",
+                        lambda aid: ("tok", {}))
+    monkeypatch.setattr("buddy_proxy.raccoon.devices.client_id_for", lambda aid: "dev")
+    out = credit_sources.fetch_raccoon("acc", "2026-12-01", "2026-12-02")
+    assert [r["id"] for r in out] == ["in"]
+    # 第 2 页起整页 ts 缺失时视为「已翻到底」，停在 2 页，不能翻到 200 页上限。
+    assert pages["n"] == 2, "整页 ts 缺失时必须停，不能一路翻到 200 页上限"
+
+
 # ---------------------------------------------------------------------------
 # 接口契约
 # ---------------------------------------------------------------------------

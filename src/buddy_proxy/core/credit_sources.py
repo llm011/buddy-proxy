@@ -75,7 +75,11 @@ def fetch_raccoon(account: str, start: str, end: str,
             pages += 1
             progress(pages, pages + (1 if has_more else 0))
             # 窗口是按时间倒序给的：翻到比窗口起点更早就可以停，省掉无谓翻页。
-            if rows and all((r.get("ts") or 0) < lo for r in rows):
+            # 本页没有任何一行落在窗口内（包括 ts 全部解析失败 → None）就停。
+            # 不能写 ``(r.get("ts") or 0) < lo``：ts 缺失时得到 0，反而不停，
+            # 一路翻到 200 页上限。
+            if rows and not any(isinstance(r.get("ts"), (int, float))
+                                and r["ts"] >= lo for r in rows):
                 break
             if not has_more or not next_cursor or pages >= 200:
                 break
