@@ -11,8 +11,10 @@ import os
 import pathlib
 import threading
 import time
+import uuid
 from typing import Any, Optional
 
+from . import reconciliation
 from .metrics_protocol import (
     _TAIL_BYTES, ACCOUNT_META, KEEP_DAYS, MAX_RECENT, RECENT_LATENCY_N,
     SSEErrorExtractor, SSEUsageExtractor, _credit_field, _date_str,
@@ -179,6 +181,8 @@ class MetricsCollector:
     ) -> None:
         ts = time.time()
         rec = {
+            # 对账覆盖层的稳定坐标；原始行只追加，不回写这个值。
+            "log_id": uuid.uuid4().hex,
             "ts": round(ts, 3),
             "provider": provider or "codebuddy",
             "model": model or "(unknown)",
@@ -562,7 +566,9 @@ class MetricsCollector:
         """
         if self.log_path is None:
             with self._lock:
-                return list(reversed(self._recent))
+                rows = list(reversed(self._recent))
+                reconciliation.apply(rows, None)
+                return rows
         # 当前文件的日期 + 所有归档日期，取落在 [start, end] 的文件整读
         today = _date_str(time.time())
         files: list[pathlib.Path] = [self.log_path]
@@ -582,6 +588,7 @@ class MetricsCollector:
         for path in files:
             rows.extend(self._read_all(path))
         rows.sort(key=lambda r: r.get("ts", 0), reverse=True)
+        reconciliation.apply(rows, self.log_path)
         return rows
 
     def query_logs(
