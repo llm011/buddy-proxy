@@ -464,6 +464,25 @@ class RaccoonProvider(BaseProvider):
                         acct.id, upstream_model,
                         retry_after=resp.headers.get("retry-after"),
                         reason=f"模型限流: {detail}")
+                elif failover.is_content_rejected(resp.status_code, code, detail):
+                    # 上游按内容安全拒了这段内容：换哪个账号都是同一个答案。
+                    #
+                    # 所以这里**既不打冷却也不换号**——直接把 400 抛给客户端。
+                    # 落进下面的兜底冷却会出两个问题（2026-12-06 实测）：
+                    #   1. 9 个账号被同一个 prompt 依次撞成「冷却 1 分钟」，
+                    #      用户看到「所有账号都可用却不让我用」；
+                    #   2. 最终折成 502 bad_gateway，错误语义从「内容被拒」
+                    #      变成「通道故障」，排查方向直接跑偏。
+                    await _drain(resp)
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"error": {
+                            "message": ("raccoon 上游内容安全拦截（100041）："
+                                        "这段请求内容被上游拒绝，换账号也不会通过；"
+                                        "请修改内容后重试。原始错误：" + detail),
+                            "type": "content_rejected",
+                        }},
+                    ) from None
                 else:
                     failover.mark_cooldown(
                         acct.id, retry_after=resp.headers.get("retry-after"),
@@ -506,6 +525,22 @@ class RaccoonProvider(BaseProvider):
                     failover.mark_model_cooldown(
                         acct.id, upstream_model,
                         reason=f"模型限流: {gate.error_message}")
+                elif failover.is_content_rejected(gate.error_code, code,
+                                                  gate.error_message):
+                    # 带内形式的内容拒绝（200 里塞了 error）：与上面非 2xx 的
+                    # 那条同一个道理——不冷却、不换号、如实上抛。
+                    #
+                    # 这里**不调 _drain(gate.resp)**：闸门已经把整条响应读完了
+                    # （它要解析 JSON），再 drain 是在已关闭的响应上重复读。
+                    raise HTTPException(
+                        status_code=400,
+                        detail={"error": {
+                            "message": ("raccoon 上游内容安全拦截（100041）："
+                                        "这段请求内容被上游拒绝，换账号也不会通过；"
+                                        "请修改内容后重试。原始错误：" + gate.error_message),
+                            "type": "content_rejected",
+                        }},
+                    ) from None
                 else:
                     failover.mark_cooldown(
                         acct.id, reason=f"HTTP {gate.error_code}: {gate.error_message}")

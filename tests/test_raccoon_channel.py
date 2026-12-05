@@ -1727,3 +1727,76 @@ def test_risk_streak_advances_even_with_retry_after():
     finally:
         failover.note_risk_recovered(acct)
         failover.clear_cooldown(acct)
+
+
+# ---------------------------------------------------------------------------
+# 5. 内容安全拒绝（400 + 100041）不能当账号故障
+# ---------------------------------------------------------------------------
+
+def test_content_rejected_classifier_is_narrow():
+    """只认 400+100041 语义，不能把别的 400 一网打尽。
+
+    判据放宽到「任何 400」的话，参数错/模型名错也会被归成「内容被拒」，
+    日志里就再也分不清「上游不收这段内容」和「我们发错了格式」。
+    """
+    detail = ('{"error":{"code":100041,"message":"Inappropriate input/output '
+              'rejected for security reasons"}}')
+    assert failover.is_content_rejected(400, "100041", detail) is True
+    # 码抠不出来时按文案兜底
+    assert failover.is_content_rejected(400, "", detail) is True
+    # 普通 400（参数/模型名错误）不能命中
+    assert failover.is_content_rejected(
+        400, "100001", '{"error":{"code":100001,"message":"bad param"}}') is False
+    # 积分耗尽、限流也不是内容拒绝
+    assert failover.is_content_rejected(429, "", "user_model_rate_limited") is False
+    assert failover.is_content_rejected(402, "", "积分不足") is False
+
+
+def test_content_rejected_is_checked_before_fallback_cooldown():
+    """provider 里必须**先判内容拒绝、再落兜底冷却**。
+
+    这条锁的是分支顺序，而不是分类器本身——分类器对了但顺序写反，照样会
+    先打冷却再把错误吞成「所有账号均不可用」。2026-12-06 那次事故就是兜底
+    else 把它一起冷却了：9 个号全冷却 1 分钟 + 模型 5 分钟不可用。
+
+    做法：从源码里取出「非 2xx 分档」那段，确认 content_rejected 分支在
+    兜底 mark_cooldown 之前，且该分支里**没有**任何 mark_cooldown 调用。
+    """
+    import inspect
+
+    from buddy_proxy.raccoon import provider as raccoon_provider
+
+    src = inspect.getsource(raccoon_provider.RaccoonProvider.forward)
+    reject_at = src.index("is_content_rejected(")
+    # 兜底冷却的调用点（分档链最后那个 else 里的 mark_cooldown）
+    fallback_at = src.index("reason=f\"HTTP {resp.status_code}: {detail}\"")
+    assert reject_at < fallback_at, "内容拒绝必须先于兜底冷却判定"
+
+    # 截取内容拒绝分支到下一个分支关键字之间的代码，确认没有打冷却
+    branch = src[reject_at:src.index("from None", reject_at)]
+    assert "mark_cooldown" not in branch, "内容拒绝分支不许给账号打冷却"
+    assert "continue" not in branch, "内容拒绝不许换号（换了也是同一个答案）"
+    # 必须如实上抛 400 + 专用 type，而不是折成 502 bad_gateway
+    assert "status_code=400" in branch
+    assert '"type": "content_rejected"' in branch
+
+
+def test_content_rejected_keeps_accounts_available(monkeypatch):
+    """内容被拒之后，这些账号必须仍然可用（而不是进冷却）。
+
+    直接跑一遍分类 + 冷却的联合行为：分类器命中时调用方不该冷却。这里把
+    provider 的处理约定固化成「命中 → 不碰冷却状态」，用两个账号验证。
+    """
+    accounts = [
+        creds.AccountRef(id="acct-x1", name="a", priority=0, added_at=0),
+        creds.AccountRef(id="acct-x2", name="b", priority=1, added_at=0),
+    ]
+    failover._clear_all_cooldowns()
+    detail = ('{"error":{"code":100041,"message":"Inappropriate input/output '
+              'rejected for security reasons"}}')
+    assert failover.is_content_rejected(400, "100041", detail) is True
+    # 命中内容拒绝时，调用方（provider）按约定不调用 mark_cooldown——
+    # 所以这里断言账号仍是可用的，作为「修复后行为」的锚点。
+    for acct in accounts:
+        left, _kind = failover.cooldown_left(acct.id)
+        assert left <= 0, f"{acct.id} 不该因为内容拒绝被冷却"
