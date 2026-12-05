@@ -114,33 +114,25 @@ function _ulRender(rows) {
 function _ulPager() {
   const foot = document.getElementById('modal-foot');
   const cfg = USAGE_LOGS_CFG[UL.provider];
-  const close = '<button onclick="closeModal()">关闭</button>';
   if (cfg.paging === 'cursor') {
     // cursor 分页：page 只是我们自己数的，没有总数
-    const nav = (label, fn, disabled) =>
-      `<button class="ghost" ${disabled ? 'disabled' : ''} onclick="${fn}">${label}</button>`;
-    foot.innerHTML = nav('‹ 上一页', 'usageLogsGo(-1)', UL.page <= 1) +
-      `<span class="muted" style="margin:0 6px">第 ${UL.page} 页</span>` +
-      nav('下一页 ›', 'usageLogsGo(1)', !UL.hasMore) + close;
+    renderUsageLogPager(foot, {
+      page: UL.page, pageLabel: `第 ${UL.page} 页`,
+      prevDisabled: UL.page <= 1, nextDisabled: !UL.hasMore,
+      prevAction: () => 'usageLogsGo(-1)', nextAction: () => 'usageLogsGo(1)',
+    });
     return;
   }
   const pages = Math.max(1, Math.ceil((UL.total || 0) / UL.pageSize));
-  if (!UL.total) { foot.innerHTML = close; return; }
+  if (!UL.total) { renderUsageLogPager(foot, null); return; }
   const p = UL.page;
-  const nav = (label, page, disabled) =>
-    `<button class="ghost" ${disabled ? 'disabled' : ''} onclick="usageLogsGo(${page})">${label}</button>`;
-  const nums = [];
-  const span = (s) => { if (s >= 1 && s <= pages && nums.indexOf(s) < 0) nums.push(s); };
-  [1, 2, pages - 1, pages, p - 1, p, p + 1].forEach(span);
-  nums.sort((a, b) => a - b);
-  const pageHtml = nums.map((n, i) =>
-    (i && nums[i] - nums[i - 1] > 1 ? '<span class="muted">…</span>' : '') +
-    `<button class="${n === p ? 'primary' : 'ghost'}" onclick="usageLogsGo(${n})">${n}</button>`
-  ).join('');
-  foot.innerHTML = nav('‹ 上一页', p - 1, p <= 1) +
-    `<span class="muted" style="margin:0 6px">${pageHtml}</span>` +
-    nav('下一页 ›', p + 1, p >= pages) +
-    `<span class="muted" style="margin-left:auto">共 ${UL.total} 条 · 第 ${p}/${pages} 页</span>` + close;
+  renderUsageLogPager(foot, {
+    page: p, pages,
+    prevDisabled: p <= 1, nextDisabled: p >= pages,
+    prevAction: () => `usageLogsGo(${p - 1})`, nextAction: () => `usageLogsGo(${p + 1})`,
+    onPage: n => `usageLogsGo(${n})`,
+    summary: `共 ${UL.total} 条 · 第 ${p}/${pages} 页`,
+  });
 }
 
 async function openUsageLogs(provider, id, name) {
