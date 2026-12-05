@@ -165,6 +165,10 @@ def test_log_header_is_removed_and_toolbar_buttons_are_unified():
     toolbar = html[html.index('<div class="log-toolbar">'):html.index('<div class="log-filters"')]
     assert 'id="global-refresh"' in toolbar and 'id="log-toolbar-aside"' in toolbar
     assert 'class="rb-btn"' in toolbar
+    row = toolbar[toolbar.index('<div class="toolbar-row">'):toolbar.index('</div>', toolbar.index('id="log-toolbar-aside"'))]
+    assert row.index('id="global-refresh"') < row.index('id="log-toolbar-aside"'), (
+        "刷新必须留在动态旁槽外，避免 innerHTML 重渲丢掉倒计时重置 listener")
+    assert 'title="TTFT = 首个 token 延迟（流式请求）"' in html
     assert "recent-sub" not in js, "移除标题后不能再更新不存在的副标题节点"
     assert ".log-toolbar .rb-btn { min-height: 28px;" in css
     assert ".toolbar-row { display: flex; align-items: center; flex-wrap: wrap;" in css

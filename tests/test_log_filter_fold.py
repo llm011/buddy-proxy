@@ -121,12 +121,11 @@ def test_single_row_at_real_height_28_is_not_clipped():
     assert out["moreHidden"] is True, "没被裁就不该露「更多筛选」按钮"
 
 
-def test_filter_rerender_keeps_refresh_button_in_date_row():
-    """筛选重渲只更新旁槽内容，不能把常驻刷新按钮一起抹掉。"""
+def test_filter_rerender_does_not_replace_refresh_node():
+    """刷新按钮必须留在动态旁槽外，避免重渲时丢掉倒计时重置 listener。"""
     out = _run("renderLogFilters();")
-    assert 'id="global-refresh"' in out["aside"]
+    assert 'id="global-refresh"' not in out["aside"]
     assert "data-only-error" in out["aside"]
-    assert out["aside"].index('id="global-refresh"') < out["aside"].index("data-only-error")
 
 
 def test_toggle_expands_then_collapses():
