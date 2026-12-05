@@ -414,6 +414,12 @@ async function renderRecent() {
     // 放在这一列没有意义——同一模型每一行都一样，还容易被误读成「这次花了
     // 0.11 积分」。现在拿不到真实消耗就留空（—），倍率只在「模型顺序」页展示。
     const creditTxt = r.credit != null ? fmtCredit(r.credit) : null;
+    // 对账回来的值分两种可信度：唯一对应（time 上只挨着一笔）和「同秒多笔、
+    // 按积分挑的那笔」。后端已经写了 reconcile_guessed，这里必须显示出来——
+    // 全部渲染成同一种「实扣」，等于把猜测当实测展示。
+    const reconTitle = r.reconcile_guessed
+      ? `按时间戳把官方逐笔消耗认领到本行（±5s）；同一秒有多笔候选，按积分大小挑的最接近一笔，≠ 严格一一对应`
+      : `按时间戳把官方逐笔消耗认领到本行（±5s，双向唯一）`;
     // 「≈」的解释必须**按通道说它真实的算法**。
     //
     // 原先只有一段写死给 trae/zcode 的文案；2026-11-24 起 raccoon / qwenpc 的
@@ -455,8 +461,8 @@ async function renderRecent() {
       <td class="num mono">${creditTxt == null ? '<span class="muted" title="该上游未提供单次积分消耗">—</span>'
         : r.credit_estimated
           ? `<b style="color:var(--ok)" title="${esc(estTitle)}">≈${creditTxt}</b>`
-          : r.credit_source === 'dumate_usage_records'
-          ? `<b style="color:var(--ok)" title="账号真实消耗流水：dumate 的 chat 响应不带单次积分，这里按时间戳把账号逐笔消耗账单（records/usage）认领到本行（最近邻 ≤5s）——是真实扣减、不是估算；时间戳对不上的行显示 —">${creditTxt}</b>`
+          : r.reconciled
+          ? `<b style="color:var(--ok)" title="${esc(reconTitle)}${r.reconcile_guessed ? '（按积分猜）' : ''}">${creditTxt}${r.reconcile_guessed ? '<span style="font-size:11px;margin-left:2px" title="按积分猜的那笔">?</span>' : ''}</b>`
           : `<b style="color:var(--ok)" title="上游实扣积分（原始值 ${esc(r.credit)}）">${creditTxt}</b>`}</td>
       <td>${bad ? `<span class="tag bad" title="${esc(r.error || '')}">${r.status || 'ERR'}</span>` : '<span class="tag ok">OK</span>'}</td>
     </tr>`;
