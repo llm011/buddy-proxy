@@ -23,6 +23,7 @@ from buddy_proxy.core.state import (
 )
 from buddy_proxy.core import load_balance as lb_mod
 from buddy_proxy.core import settings as settings_mod
+from buddy_proxy.codebuddy_provider.health import account_health as codebuddy_account_health
 from buddy_proxy.web.model_list import (
     dsh_capability_fields,
     load_models_from_local_config,
@@ -84,8 +85,8 @@ async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSON
 @app.get("/health")
 async def health():
     state = get_state()
-    auth = {} if state.mock_dir is not None else (state.client.session.get("auth") or {})
-    expires = int(auth.get("expiresAt") or 0)
+    cb_health = ({"authenticated": True, "token_valid": True}
+                 if state.mock_dir is not None else codebuddy_account_health("cn"))
     # 附加各 provider 的健康信息（兼容无 providers 属性的旧构造）。
     # 单个通道的 health() 抛异常只降级为该通道的 error 字段——2026-10-03
     # 排查「health 无响应」时发现探活方（curl -f）把 5xx 也当失败，任何
@@ -124,8 +125,8 @@ async def health():
         tools_health = {"error": f"{type(exc).__name__}: {exc}"}
     return {
         "status": "ok",
-        "authenticated": bool(auth.get("accessToken")),
-        "token_valid": not expires or expires > int(time.time() * 1000),
+        "authenticated": cb_health["authenticated"],
+        "token_valid": cb_health["token_valid"],
         "uptime_seconds": int(time.time() - state.started_at),
         "rss_mb": rss_mb,
         "open_fds": open_fds,

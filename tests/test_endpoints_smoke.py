@@ -71,6 +71,11 @@ def proxy_state(monkeypatch):
     acct = cbp.creds.AccountRef(id="uid-test", uid="uid-test", nickname="tester",
                                 priority=0, added_at=1)
     monkeypatch.setattr(cbp.failover, "list_accounts", lambda: [acct])
+    monkeypatch.setattr(cbp.creds, "list_accounts", lambda: [acct])
+    monkeypatch.setattr(cbp.creds, "load_account_cred", lambda aid: {
+        "token": "test-token", "refresh_token": "rt",
+        "expires_at_ms": int((time.time() + 3600) * 1000),
+    })
     cbp.failover._cooldowns.clear()
     monkeypatch.setattr(
         cbp.creds, "ensure_account_token",
@@ -103,14 +108,32 @@ def test_health_ok(client):
 
 
 def test_health_unauthenticated(monkeypatch):
-    """无 token 时 authenticated 应为 False。"""
+    """多账号 store 为空时，旧 legacy session 有 token 也不算已登录。"""
     state = _make_state()
-    state.client.session = {}  # 无 auth
     monkeypatch.setattr(st, "proxy_state", state)
+    monkeypatch.setattr(cbp.creds, "list_accounts", lambda: [])
     c = TestClient(m.app)
     body = c.get("/health").json()
     assert body["authenticated"] is False
-    # expires 为 0 时按「不过期」处理，故 token_valid 为 True
+    assert body["token_valid"] is False
+
+
+def test_health_uses_account_store_not_stale_legacy_session(monkeypatch):
+    """进程启动后导入的账号不在 legacy session 里，探活仍必须看到它们。"""
+    state = _make_state()
+    state.client.session = {}
+    monkeypatch.setattr(st, "proxy_state", state)
+    acct = cbp.creds.AccountRef(
+        id="uid-imported", uid="uid-imported", nickname="imported",
+        priority=0, added_at=1,
+    )
+    monkeypatch.setattr(cbp.creds, "list_accounts", lambda: [acct])
+    monkeypatch.setattr(cbp.creds, "load_account_cred", lambda aid: {
+        "token": "at", "refresh_token": "rt",
+        "expires_at_ms": int((time.time() - 3600) * 1000),
+    })
+    body = TestClient(m.app).get("/health").json()
+    assert body["authenticated"] is True
     assert body["token_valid"] is True
 
 

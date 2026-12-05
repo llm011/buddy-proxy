@@ -320,6 +320,66 @@ def test_models_grouped_by_provider(env):
     assert any(m["id"] == "fake-model" for m in by_id["fakeprov"]["models"])
 
 
+def test_codebuddy_model_health_uses_imported_accounts_not_legacy_session(env, monkeypatch):
+    """启动后导入的账号只在多账号 store，旧 session 为空也必须显示已登录。"""
+    from buddy_proxy.codebuddy_provider import credentials as cb_creds
+
+    env.state.client.session = {}
+    acct = cb_creds.AccountRef(
+        id="uid-imported", uid="uid-imported", nickname="imported",
+        priority=0, added_at=1,
+    )
+    monkeypatch.setattr(cb_creds, "list_accounts", lambda: [acct])
+    monkeypatch.setattr(cb_creds, "load_account_cred", lambda aid: {
+        "token": "at", "refresh_token": "rt",
+        "expires_at_ms": int((time.time() + 3600) * 1000),
+    })
+    group = next(g for g in env.client.get("/ui/api/models").json()["groups"]
+                 if g["id"] == "codebuddy")
+    assert group["health"]["authenticated"] is True
+    assert group["health"]["token_valid"] is True
+    assert group["health"]["accounts_total"] == 1
+    assert env.client.get("/ui/api/overview").json()["authenticated"] is True
+
+
+def test_codebuddy_model_health_distinguishes_missing_and_unusable_credentials(env, monkeypatch):
+    """有账号但既无有效 token 也无 refresh token，不能继续报「未登录」。"""
+    from buddy_proxy.codebuddy_provider import credentials as cb_creds
+
+    acct = cb_creds.AccountRef(
+        id="uid-expired", uid="uid-expired", nickname="expired",
+        priority=0, added_at=1,
+    )
+    monkeypatch.setattr(cb_creds, "list_accounts", lambda: [acct])
+    monkeypatch.setattr(cb_creds, "load_account_cred", lambda aid: {
+        "token": "expired", "refresh_token": "",
+        "expires_at_ms": int((time.time() - 3600) * 1000),
+    })
+    health = next(g for g in env.client.get("/ui/api/models").json()["groups"]
+                  if g["id"] == "codebuddy")["health"]
+    assert health["authenticated"] is True
+    assert health["token_valid"] is False
+    assert health["accounts_usable"] == 0
+
+
+def test_codebuddy_health_does_not_use_global_accounts(env, monkeypatch):
+    """海外账号不能把国内默认通道误标成已登录。"""
+    from buddy_proxy.codebuddy_provider import credentials as cb_creds
+
+    acct = cb_creds.AccountRef(
+        id="intl-u1", uid="u1", nickname="global", priority=0, added_at=1,
+        region="global",
+    )
+    monkeypatch.setattr(cb_creds, "list_accounts", lambda: [acct])
+    monkeypatch.setattr(cb_creds, "load_account_cred", lambda aid: {
+        "token": "at", "refresh_token": "rt",
+    })
+    health = next(g for g in env.client.get("/ui/api/models").json()["groups"]
+                  if g["id"] == "codebuddy")["health"]
+    assert health["authenticated"] is False
+    assert health["accounts_total"] == 0
+
+
 def test_disabled_providers_sink_to_bottom(env):
     """整通道停用的分组排到末尾（用户 2026-11-28 要求）。
 

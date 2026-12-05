@@ -113,10 +113,14 @@ function renderGroups() {
   }
   el.innerHTML = groups.map(g => {
     const h = g.health || {};
-    const okFlag = (g.id === 'codebuddy') ? (h.authenticated && h.token_valid !== false)
-                 : ('configured' in h ? h.configured !== false : (h.ready !== false && h.started !== false));
-    const healthTxt = g.id === 'codebuddy' ? (okFlag ? '已登录' : '未登录')
-                    : h.base_url ? esc(h.base_url.replace(/^https?:\/\//, '')) : (okFlag ? '正常' : '未就绪');
+    const okFlag = (g.id === 'codebuddy')
+      ? (h.authenticated && (h.token_valid !== false || h.accounts_usable > 0))
+      : ('configured' in h ? h.configured !== false : (h.ready !== false && h.started !== false));
+    const healthTxt = g.id === 'codebuddy'
+      ? (!h.authenticated ? '未登录'
+         : (h.accounts_usable === 0 ? '凭据失效'
+            : (h.accounts_total > 1 ? `已登录 ${h.accounts_total} 个账号` : '已登录')))
+      : h.base_url ? esc(h.base_url.replace(/^https?:\/\//, '')) : (okFlag ? '正常' : '未就绪');
     const rows = g.models.map(m => {
       const st = m.stats || {};
       const dis = !!m.disabled;
@@ -208,6 +212,8 @@ function renderGroups() {
           <input type="checkbox" ${gdis ? '' : 'checked'} ${isDefaultProv ? 'disabled' : ''} onchange='toggleProvider(${jsq(g.id)}, this.checked)'> 启用
         </label>
         <span class="spacer"></span>
+        ${(g.id === 'codebuddy' && h.accounts_total > 0)
+          ? `<button class="ghost" title="查看账号额度与登录状态" onclick='event.stopPropagation();switchTab(&quot;benefits&quot;)'>账号</button>` : ''}
         ${g.refreshable ? `<button class="ghost" title="从上游官方/逆向目录强制重新拉取，发现新增模型" onclick='event.stopPropagation();refreshProviderModels(${jsq(g.id)},this)'>↻ 重新拉取</button>` : ''}
         <span class="muted" style="font-size:12px">${g.models.length} 个模型</span>
         <span class="chev">▾</span>

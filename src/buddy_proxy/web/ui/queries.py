@@ -20,6 +20,7 @@ from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state, _get_state_or_none
 from buddy_proxy.web.model_list import load_models_from_local_config
 from buddy_proxy.benefits import BenefitsManager
+from buddy_proxy.codebuddy_provider.health import account_health as codebuddy_account_health
 
 from .common import _ensure_local
 
@@ -53,7 +54,8 @@ async def _run_ui_query(fn, *args, **kwargs):
 async def ui_overview(request: Request):
     _ensure_local(request)
     state = get_state()
-    auth = {} if state.mock_dir is not None else (state.client.session.get("auth") or {})
+    cb_health = ({"authenticated": True, "token_valid": True}
+                 if state.mock_dir is not None else codebuddy_account_health("cn"))
     providers_health = {pid: p.health() for pid, p in getattr(state, "providers", {}).items()}
 
     default_model = getattr(state, "default_model", None)
@@ -65,7 +67,7 @@ async def ui_overview(request: Request):
 
     return {
         "uptime_seconds": int(time.time() - state.started_at),
-        "authenticated": bool(auth.get("accessToken")),
+        "authenticated": cb_health["authenticated"],
         "providers": providers_health,
         "default_provider": getattr(state, "default_provider", "codebuddy"),
         "default_model": {"provider": provider, "model": model, "raw": default_model},

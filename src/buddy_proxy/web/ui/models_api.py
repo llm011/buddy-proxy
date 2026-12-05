@@ -18,6 +18,7 @@ from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state
 from buddy_proxy.web.model_list import load_models_from_local_config
 from buddy_proxy.codebuddy_provider import forward_chat
+from buddy_proxy.codebuddy_provider.health import account_health as codebuddy_account_health
 from buddy_proxy.codebuddy_provider.provider import _channel_block_remaining
 
 from .common import TEST_MAX_TOKENS, TEST_PROMPT, TEST_TIMEOUT_S, _ensure_local, _err_text, _ms
@@ -122,17 +123,16 @@ def _model_groups(state: Any, *, include_hidden: bool = False) -> list[dict[str,
     """
     groups: list[dict[str, Any]] = []
 
-    # 默认 CodeBuddy 通道（模型来自 models_config.json）
-    auth = {} if state.mock_dir is not None else (state.client.session.get("auth") or {})
-    expires = int(auth.get("expiresAt") or 0)
+    # 默认 CodeBuddy 通道（模型来自 models_config.json）。登录态必须读多账号
+    # store：legacy session 只在进程启动时加载，后续在管理页登录/导入的账号
+    # 不会同步进去，读它会把正常账号误报成「未登录」。mock 模式不依赖凭据。
+    cb_health = ({"authenticated": True, "token_valid": True}
+                 if state.mock_dir is not None else codebuddy_account_health("cn"))
     groups.append({
         "id": "codebuddy",
         "name": "CodeBuddy（默认通道）",
         "enabled": True,
-        "health": {
-            "authenticated": bool(auth.get("accessToken")),
-            "token_valid": not expires or expires > int(time.time() * 1000),
-        },
+        "health": cb_health,
         "refreshable": False,
         "models": _codebuddy_models(),
     })
