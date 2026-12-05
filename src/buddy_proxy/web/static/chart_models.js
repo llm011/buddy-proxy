@@ -5,6 +5,12 @@ try { COLLAPSED = new Set(JSON.parse(localStorage.getItem('bp-collapsed') || '[]
 function persistCollapsed() {
   try { localStorage.setItem('bp-collapsed', JSON.stringify([...COLLAPSED])); } catch (e) {}
 }
+// 行高亮只活在当前页面内存里：轮询/搜索重渲后保留，浏览器刷新后清空。
+// 用 provider + 裸模型 id 作键，避免不同通道的同名模型互相染色。
+let HIGHLIGHTED_MODELS = new Set();
+function modelHighlightKey(provider, model) {
+  return provider + '/' + bareModelId(model, provider);
+}
 // 搜索只改变视图，不改 COLLAPSED（含 localStorage 中的偏好）。
 let MODEL_QUERY = '';
 function filteredModelGroups(groups, query) {
@@ -38,6 +44,20 @@ document.getElementById('model-search').addEventListener('keydown', e => {
 document.getElementById('model-search-clear').addEventListener('click', clearModelSearch);
 document.getElementById('groups').addEventListener('click', e => {
   if (e.target.closest('[data-clear-model-search]')) clearModelSearch();
+});
+document.getElementById('groups').addEventListener('dblclick', e => {
+  // 双击只标记模型行；按钮、链接、输入框和菜单仍保留自己的正常交互。
+  if (e.target.closest('button, a, input, select, textarea, summary, .row-more-menu')) return;
+  const row = e.target.closest('#groups tbody tr');
+  if (!row) return;
+  const group = row.closest('.group');
+  if (!group) return;
+  const model = row.querySelector('.mono');
+  if (!model) return;
+  const key = modelHighlightKey(group.dataset.gid, model.textContent.trim());
+  if (HIGHLIGHTED_MODELS.has(key)) HIGHLIGHTED_MODELS.delete(key);
+  else HIGHLIGHTED_MODELS.add(key);
+  row.classList.toggle('highlighted', HIGHLIGHTED_MODELS.has(key));
 });
 function toggleGroup(gid) {
   if (MODEL_QUERY) return;

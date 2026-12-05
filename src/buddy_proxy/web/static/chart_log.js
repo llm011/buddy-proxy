@@ -165,8 +165,9 @@ function renderGroups() {
         ? `<span class="tag ${ownMark ? 'bad' : 'ok'}" title="${esc(ordTitle)}">⇄ ${ord.targets.length}${ownMark ? ' · 本通道模型冷却' : ''}${otherMarks.length ? ' · 候选冷却：' + esc(otherMarks.map(k => k.target).join('、')) : ''}</span>`
           + ordBlocks.map(k => `<span class="tag bad" title="${esc('渠道封禁：' + markDetail(k) + '；独立于模型冷却，清候选冷却不会解除')}" >⛔ ${k.target === g.id + '/*' ? '本通道渠道封禁' : '候选渠道封禁：' + esc(k.target)}</span>`).join('')
         : '';
-      return `<tr>
-        <td${dim}><span class="mono">${esc(bareModelId(m.id, g.id))}</span>
+      const highlighted = HIGHLIGHTED_MODELS.has(modelHighlightKey(g.id, m.id));
+      return `<tr${highlighted ? ' class="highlighted"' : ''}>
+        <td${dim} data-model-key="${esc(modelHighlightKey(g.id, m.id))}"><span class="mono">${esc(bareModelId(m.id, g.id))}</span>
             ${_copyBtnHtml(g.id, bareModelId(m.id, g.id))}
             ${m.is_default ? '<span class="badge-default">✦ 默认</span>' : ''}
             ${dis ? '<span class="tag bad">已停用</span>' : ''}
