@@ -26,6 +26,17 @@ const renderers = appState.slice(
         slot.appendChild(document.getElementById('rangebar'));
         document.getElementById('rangebar').classList.add('show');
       });
+      const headerLayout = await page.evaluate(() => {
+        const page = document.getElementById('page-log');
+        return {
+          hasRecentHeading: !!page.querySelector('h1, h2, h3, .sec-head'),
+          firstElement: page.firstElementChild?.className,
+          hasRecentTitle: page.textContent.includes('最近请求'),
+        };
+      });
+      if (headerLayout.hasRecentHeading || headerLayout.firstElement !== 'log-toolbar' || headerLayout.hasRecentTitle) {
+        throw new Error(`log header was not removed: ${JSON.stringify(headerLayout)}`);
+      }
       await page.addScriptTag({content: `
         const RANGE_MODELS = [{provider: 'trae', model: 'step-5'}, {provider: 'raccoon', model: 'glm-5'}];
         const RANGE_CLIENTS = ['Claude Code', 'Codex'];

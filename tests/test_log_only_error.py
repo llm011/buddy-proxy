@@ -151,12 +151,15 @@ def test_error_toggle_renders_into_the_date_row_not_a_standalone_line():
         "异常按钮又被拼回 #log-filters 的 innerHTML 里了"
 
 
-def test_log_header_drops_subtitle_and_unifies_toolbar_buttons():
+def test_log_header_is_removed_and_toolbar_buttons_are_unified():
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     css = (STATIC / "style.css").read_text(encoding="utf-8")
     js = (STATIC / "chart_log.js").read_text(encoding="utf-8")
-    head = html[html.index('<section class="page" id="page-log">'):html.index('<div class="log-toolbar">')]
-    assert "最近请求" in head
+    page_start = html.index('<section class="page" id="page-log">')
+    toolbar_start = html.index('<div class="log-toolbar">', page_start)
+    head = html[page_start:toolbar_start]
+    assert "最近请求" not in head, "用户要求去掉整行标题，不能只删副标题"
+    assert 'class="sec-head"' not in head, "日志页不能残留独立标题行"
     assert "recent-sub" not in head
     assert "global-refresh" not in head, "刷新应移到日期/筛选工具条"
     toolbar = html[html.index('<div class="log-toolbar">'):html.index('<div class="log-filters"')]
