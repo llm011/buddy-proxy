@@ -86,7 +86,26 @@
   .overview-shares i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 2px; }
   .overview-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
   .overview-summary b { color: var(--text); }
-  .overview-fold summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 6px 0; }
+  /* 流量折叠栏：与 mix-head 同层级，不再让原生 summary 默认的三角、
+     list-item 布局和 UA 焦点环单独决定整条标题的宽度与外观。 */
+  .overview-fold { margin-top: 10px; }
+  .overview-fold > summary { display: flex; align-items: center; gap: 10px;
+    width: 100%; min-height: 38px; padding: 8px 10px; cursor: pointer;
+    list-style: none; user-select: none; color: var(--text); font-size: 13px;
+    font-weight: 600; background: var(--card2); border: 1px solid var(--line);
+    border-radius: 9px; }
+  .overview-fold > summary::-webkit-details-marker { display: none; }
+  .overview-fold > summary::before { content: '▸'; flex: none; color: var(--muted);
+    font-size: 12px; transform-origin: center; transition: transform .15s; }
+  .overview-fold[open] > summary::before { transform: rotate(90deg); }
+  .overview-fold > summary:hover { border-color: var(--accent); }
+  .overview-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .overview-fold-range { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
+  .overview-fold > .chart-card { margin-top: 8px; }
+  .daily-legend { align-items: center; }
+  .daily-legend .legend-item { min-height: 26px; font-variant-numeric: tabular-nums; }
+  .daily-legend .legend-item[aria-disabled="true"] { opacity: .55; cursor: default; }
+  .daily-legend .legend-count { color: var(--muted); font-size: 11px; font-weight: 400; }
   .overview-trend-dialog { width: min(860px, calc(100vw - 40px)); max-height: 80vh; overflow: auto; background: var(--card); color: var(--text); border: 1px solid var(--line); border-radius: 12px; padding: 20px; }
   #chart-latency { overflow-x: auto; }
   .overview-trend-dialog::backdrop { background: rgba(0,0,0,.5); }
@@ -1308,13 +1327,13 @@
   background: var(--card2);
   border: 1px solid var(--line);
 }
-button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row) {
+button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item) {
   background: var(--card2);
   color: var(--gold);
   border-color: var(--line-soft);
   font-weight: 500;
 }
-button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):hover {
+button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item):hover {
   background: var(--gold-deep);
   border-color: var(--line);
 }
@@ -1329,12 +1348,12 @@ button.primary:hover {
   background: var(--gold-soft);
   border-color: var(--gold-soft);
 }
-[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row) {
+[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item) {
   background: #f3f4f6;
   color: #111827;
   border-color: #d1d5db;
 }
-[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):hover {
+[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item):hover {
   background: #e5e7eb;
   border-color: #9ca3af;
 }

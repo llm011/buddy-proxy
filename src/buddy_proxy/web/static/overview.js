@@ -1,5 +1,6 @@
 // 总览只显示当前范围的决策信息；趋势在用户打开后才计算。
 function renderTrafficTrend() {
+  renderDailyFoldSummary();
   if (document.getElementById('overview-daily').open) renderDaily();
 }
 function renderOverviewTraffic() {

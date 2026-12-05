@@ -3,11 +3,28 @@
 let DAILY_PROV = null;
 // 当前范围过滤后的 daily（供柱状图悬停 tooltip 读取，索引与图内一致）
 let DAILY_VIEW = [];
+function renderDailyFoldSummary() {
+  // 汇总不属于懒渲染：折叠着切日期时，标题也必须跟着范围走。
+  const foldRange = document.getElementById('daily-fold-range');
+  if (!foldRange) return;
+  const daily = (STATS.daily || []).filter(d => inRange(d.date));
+  const total = daily.reduce((sum, d) => sum + (d.total || 0), 0);
+  foldRange.textContent = `${rangeLabel()} · ${total} 次请求`;
+}
 function renderDaily() {
   const daily = (STATS.daily || []).filter(d => inRange(d.date));
   DAILY_VIEW = daily;
   const W = 520, H = 190, padL = 34, padB = 24, padT = 15;
-  const providers = [...new Set(daily.flatMap(d => Object.keys(d.by_provider)))];
+  const providerCounts = new Map();
+  for (const d of daily) {
+    for (const [p, n] of Object.entries(d.by_provider || {})) {
+      providerCounts.set(p, (providerCounts.get(p) || 0) + (Number(n) || 0));
+    }
+  }
+  // 图例按通道列出当前范围的合计数。零请求通道不再给一个可点却没有图的
+  // 空按钮（模型占比是另一个维度，不能拿它的“几个模型”来解释这里几个通道）。
+  const providers = [...providerCounts].filter(([, n]) => n > 0).map(([p]) => p)
+    .sort((a, b) => providerCounts.get(b) - providerCounts.get(a));
   const filt0 = DAILY_PROV;
   // 若所选通道已不在当前范围窗口内（数据/范围刷新后），自动退回“全部”
   if (filt0 && !providers.includes(filt0)) DAILY_PROV = null;
@@ -61,11 +78,12 @@ function renderDaily() {
   svg += '</svg>';
   document.getElementById('chart-daily').innerHTML = svg;
 
-  // 图例（可点选）：全部 + 各通道
-  const items = [`<span class="legend-item${filt ? '' : ' active'}" data-prov="" title="点击回到堆叠视图">全部</span>`]
+  // 图例（可点选）：全部 + 各通道。把合计数直接写出来，避免看到 3 个图例
+  // 却只有一段可见色柱时误以为漏画了——小额度堆叠段在总柱里本来就很窄。
+  const items = [`<button type="button" class="legend-item${filt ? '' : ' active'}" data-prov="" title="点击回到堆叠视图">全部</button>`]
     .concat(providers.map(p =>
-      `<span class="legend-item${filt === p ? ' active' : ''}" data-prov="${esc(p)}" title="只显示 ${esc(p)}">
-         <i style="background:${pcolor(p)}"></i>${esc(p)}</span>`));
+      `<button type="button" class="legend-item${filt === p ? ' active' : ''}" data-prov="${esc(p)}" title="只显示 ${esc(p)} · 当前范围 ${providerCounts.get(p)} 次">
+         <i style="background:${pcolor(p)}"></i>${esc(p)}<span class="legend-count">${providerCounts.get(p)} 次</span></button>`));
   document.getElementById('legend-daily').innerHTML = items.join('');
 
   // 副标题随过滤态更新。写的是总览页「流量」区的说明文字（traffic-sub）：
@@ -83,6 +101,7 @@ function renderDaily() {
       ? `${what} · 仅 ${filt} · ${rangeLabel()}`
       : `${what} · ${rangeLabel()}（点图例可只看某通道）`;
   }
+  renderDailyFoldSummary();
 }
 // 图例点选：选中某通道只展示其消耗；再点一次或点「全部」回到堆叠视图
 document.getElementById('legend-daily').addEventListener('click', e => {
