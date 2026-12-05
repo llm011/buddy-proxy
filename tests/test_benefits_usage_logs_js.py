@@ -56,7 +56,8 @@ globalThis.api = async (url, opts) => {
   return globalThis.__data;
 };
 """
-    full = stub + LOGS_JS.read_text(encoding="utf-8") + "\n(async () => {\n" + script + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
+    pager_js = (_STATIC / "usage_log_pager.js").read_text(encoding="utf-8")
+    full = stub + pager_js + LOGS_JS.read_text(encoding="utf-8") + "\n(async () => {\n" + script + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
     proc = subprocess.run(
         ["node", "-e", full], capture_output=True, text=True, timeout=30,
     )
@@ -170,7 +171,8 @@ console.log('@@' + JSON.stringify({calls: globalThis.__calls.length - before,
                                     foot: document.getElementById('modal-foot').innerHTML}));
 """)
     assert out["calls"] == 0, "has_more=false 时点下一页不该打上游"
-    assert "下一页 ›</button>" in out["foot"] and "disabled" in out["foot"]
+    assert 'aria-label="下一页" title="下一页"' in out["foot"]
+    assert ">›</button>" in out["foot"] and "disabled" in out["foot"]
 
 
 # -- 币种与空值 ---------------------------------------------------------------

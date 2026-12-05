@@ -161,23 +161,14 @@ function _loomyRenderRows(rows) {
 
 function _loomyPager() {
   const foot = document.getElementById('modal-foot');
-  const close = '<button onclick="closeModal()">关闭</button>';
   const pages = Math.max(1, Math.ceil((LUL.total || 0) / LUL.pageSize));
-  if (!LUL.total) { foot.innerHTML = close; return; }
+  if (!LUL.total) { renderUsageLogPager(foot, null); return; }
   const p = LUL.page;
-  const nav = (label, page, disabled) =>
-    `<button class="ghost" ${disabled ? 'disabled' : ''} onclick="loomyUsageGo(${page})">${label}</button>`;
-  const nums = [];
-  const span = s => { if (s >= 1 && s <= pages && nums.indexOf(s) < 0) nums.push(s); };
-  [1, 2, pages - 1, pages, p - 1, p, p + 1].forEach(span);
-  nums.sort((a, b) => a - b);
-  const pageHtml = nums.map((n, i) =>
-    (i && nums[i] - nums[i - 1] > 1 ? '<span class="muted">…</span>' : '') +
-    `<button class="${n === p ? 'primary' : 'ghost'}" onclick="loomyUsageGo(${n})">${n}</button>`
-  ).join('');
-  foot.innerHTML = nav('‹ 上一页', p - 1, p <= 1) +
-    `<span class="muted" style="margin:0 6px">${pageHtml}</span>` +
-    nav('下一页 ›', p + 1, p >= pages) +
-    `<span class="muted" style="margin-left:auto">共 ${LUL.total} 条 · 第 ${p}/${pages} 页</span>` +
-    close;
+  renderUsageLogPager(foot, {
+    page: p, pages,
+    prevDisabled: p <= 1, nextDisabled: p >= pages,
+    prevAction: () => `loomyUsageGo(${p - 1})`, nextAction: () => `loomyUsageGo(${p + 1})`,
+    onPage: n => `loomyUsageGo(${n})`,
+    summary: `共 ${LUL.total} 条 · 第 ${p}/${pages} 页`,
+  });
 }
