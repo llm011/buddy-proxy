@@ -46,10 +46,10 @@ def test_pages_own_their_sections():
     assert 'id="quota-list"' not in checkin, "签到页不该再渲染额度列表"
     assert 'id="quota-list"' in quota, "额度页要保留额度列表"
     assert 'id="checkin-rows"' not in quota, "额度页不该再有签到行"
-    assert checkin.index('class="ck-cal-card"') < checkin.index('class="ck-hero"'), \
-        "打卡日历在签到页最上面，今日概览随后"
-    assert checkin.index('class="ck-hero"') < checkin.index('id="checkin-rows"'), \
-        "通道卡片整体下移"
+    assert checkin.index('class="ck-hero"') < checkin.index('class="ck-cal-card"'), \
+        "今日签到概览在页首"
+    assert checkin.index('class="ck-cal-card"') < checkin.index('id="checkin-rows"'), \
+        "日历在概览后、通道卡片前"
 
 
 def test_both_tabs_share_the_same_dataset():

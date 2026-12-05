@@ -346,15 +346,12 @@ const CHECKIN_DETAIL_FOLD = { open: {} };
 const CHECKIN_UNKNOWN_FOLD = { open: {} };
 
 function checkinUnknownToggle(pid) {
-  const open = !CHECKIN_UNKNOWN_FOLD.open[pid];
-  CHECKIN_UNKNOWN_FOLD.open[pid] = open;
-  const body = document.getElementById('checkin-unknown-' + pid);
-  const btn = document.getElementById('checkin-unknown-toggle-' + pid);
-  if (body) body.hidden = !open;
-  if (btn) {
-    btn.setAttribute('aria-expanded', String(open));
-    btn.textContent = open ? '收起详情 ▴' : '查看详情 ▾';
-  }
+  CHECKIN_UNKNOWN_FOLD.open[pid] = !CHECKIN_UNKNOWN_FOLD.open[pid];
+  const card = document.getElementById('checkin-card-' + pid);
+  const head = document.getElementById('checkin-unknown-head-' + pid);
+  const open = !!CHECKIN_UNKNOWN_FOLD.open[pid];
+  if (card) card.classList.toggle('ck-unknown-open', open);
+  if (head) head.setAttribute('aria-expanded', String(open));
 }
 
 function checkinAccountState(a) {
@@ -682,17 +679,40 @@ function checkinCardHtml(p) {
   const showMessage = (state === 'progress' || unknown) && c.message
     ? `<div class="ck-message">${esc(c.message)}</div>` : '';
   const unknownOpen = unknown && !!CHECKIN_UNKNOWN_FOLD.open[p.id];
-  const unknownToggle = unknown
-    ? `<button class="ghost ck-unknown-toggle" id="checkin-unknown-toggle-${esc(p.id)}" ` +
-      `aria-expanded="${unknownOpen}" aria-controls="checkin-unknown-${esc(p.id)}" ` +
-      `onclick="checkinUnknownToggle('${esc(p.id)}')">${unknownOpen ? '收起详情 ▴' : '查看详情 ▾'}</button>`
-    : '';
-  const unknownDetails = unknown
-    ? `<div class="ck-unknown-details" id="checkin-unknown-${esc(p.id)}"${unknownOpen ? '' : ' hidden'}>` +
-      (showMessage || pills || details || '<div class="muted">暂时没有更多信息</div>') + '</div>'
-    : '';
+  const unknownBody = unknown ? `
+    <div class="ck-unknown-details">
+      ${showMessage}
+      ${pills ? `<div class="ck-card-accounts">${pills}</div>` : ''}
+      <div class="ck-card-foot">
+        ${nextTimeHtml(c) || '<span class="ck-next-empty">—</span>'}
+        <div class="ck-actions">
+          ${toggle}
+          <button class="ghost" onclick="refreshCheckin('${esc(p.id)}', this)"
+                  title="绕过缓存，真打上游重查该通道签到状态">刷新</button>
+          <button class="primary" disabled title="状态未知，先点「刷新」重查">已签</button>
+        </div>
+      </div>
+      ${details}
+    </div>` : '';
+  if (unknown) {
+    return `<article class="ck-card ck-unknown${unknownOpen ? ' ck-unknown-open' : ''}" id="checkin-card-${esc(p.id)}">
+      <div class="ck-card-top ck-unknown-head" id="checkin-unknown-head-${esc(p.id)}"
+           role="button" tabindex="0" aria-expanded="${unknownOpen}"
+           aria-controls="checkin-unknown-body-${esc(p.id)}"
+           onclick="checkinUnknownToggle('${esc(p.id)}')"
+           onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();checkinUnknownToggle('${esc(p.id)}')}">
+        <span class="ck-badge" style="--c:${pcolor(p.id)}">${esc((p.name || p.id).slice(0, 1).toUpperCase())}</span>
+        <div class="ck-card-title">
+          <h3>${esc(p.name || p.id)}</h3>
+          <div class="ck-card-meta">${reward ? `<span>${esc(reward)}</span>` : ''}${streak ? `<span>${esc(streak)}</span>` : ''}</div>
+        </div>
+        <span class="ck-status ck-${state}"${(c.error || c.message) ? ` title="${esc(c.error || c.message)}"` : ''}>${esc(label)}</span>
+        <span class="chev ck-unknown-chev" aria-hidden="true">▾</span>
+      </div>
+      <div class="ck-unknown-body" id="checkin-unknown-body-${esc(p.id)}">${unknownBody}</div>
+    </article>`;
+  }
   const disabled = unknown || pending === 0;
-  // 非未知状态的说明照原样显示；未知状态说明收进「查看详情」，避免整卡展开。
 
   return `<article class="ck-card ck-${state}">
     <div class="ck-card-top">
@@ -703,17 +723,16 @@ function checkinCardHtml(p) {
       </div>
       <span class="ck-status ck-${state}"${(c.error || c.message) ? ` title="${esc(c.error || c.message)}"` : ''}>${esc(label)}</span>
     </div>
-    ${unknownToggle}
-    ${unknown ? unknownDetails : showMessage + (pills ? `<div class="ck-card-accounts">${pills}</div>` : '')}
+    ${showMessage}
+    ${pills ? `<div class="ck-card-accounts">${pills}</div>` : ''}
     <div class="ck-card-foot">
       ${nextTimeHtml(c) || '<span class="ck-next-empty">—</span>'}
       <div class="ck-actions">
-        ${unknown ? '' : toggle}
+        ${toggle}
         <button class="ghost" onclick="refreshCheckin('${esc(p.id)}', this)"
                 title="绕过缓存，真打上游重查该通道签到状态">刷新</button>
         <button class="primary" ${disabled ? 'disabled' : ''}
-                onclick="claimNow('${esc(p.id)}', this)"
-                ${unknown ? 'title="状态未知，先点「刷新」重查"' : ''}>
+                onclick="claimNow('${esc(p.id)}', this)">
           ${pending > 0 ? `${c.record_only ? '领取' : '打卡'}${pending > 1 ? ` (${pending})` : ''}`
             : c.record_only ? '已尝试' : (state === 'progress' ? '未达标' : '已签')}</button>
       </div>

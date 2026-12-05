@@ -39,17 +39,39 @@ const snapshot = {
     const metrics = await page.evaluate(() => {
       window.eval('renderCheckin()');
       const card = document.querySelector('.ck-card.ck-unknown');
-      const btn = card.querySelector('.ck-unknown-toggle');
-      const before = card.querySelector('.ck-unknown-details').hidden;
-      btn.click();
-      const after = card.querySelector('.ck-unknown-details').hidden;
+      const head = card.querySelector('.ck-unknown-head');
+      const body = card.querySelector('.ck-unknown-body');
+      const before = {
+        height: card.getBoundingClientRect().height,
+        headHeight: head.getBoundingClientRect().height,
+        cardFrame: (() => {
+          const s = getComputedStyle(card);
+          return parseFloat(s.paddingTop) + parseFloat(s.paddingBottom) +
+            parseFloat(s.borderTopWidth) + parseFloat(s.borderBottomWidth);
+        })(),
+        bodyDisplay: getComputedStyle(body).display,
+        buttons: card.querySelectorAll('.ck-unknown-body button').length,
+      };
+      head.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+      const after = {
+        height: card.getBoundingClientRect().height,
+        bodyDisplay: getComputedStyle(body).display,
+      };
+      window.eval('renderCheckin()');
+      const redraw = {
+        bodyDisplay: getComputedStyle(document.querySelector('.ck-unknown-body')).display,
+        aria: document.querySelector('.ck-unknown-head').getAttribute('aria-expanded'),
+      };
       return {
         first: document.querySelector('#page-checkin').firstElementChild.className,
-        before, after, aria: btn.getAttribute('aria-expanded'),
+        before, after, redraw, aria: head.getAttribute('aria-expanded'),
         detail: document.querySelector('#cal-detail').textContent,
       };
     });
-    if (metrics.first !== 'ck-cal-card' || !metrics.before || metrics.after || metrics.aria !== 'true') {
+    if (metrics.first !== 'ck-hero' || metrics.before.bodyDisplay !== 'none' ||
+        metrics.after.bodyDisplay !== 'flex' || metrics.aria !== 'true' ||
+        metrics.redraw.bodyDisplay !== 'flex' || metrics.redraw.aria !== 'true' ||
+        metrics.after.height <= metrics.before.height) {
       throw new Error(JSON.stringify(metrics));
     }
     if (!metrics.detail.includes('+300') || metrics.detail.includes('+500')) {

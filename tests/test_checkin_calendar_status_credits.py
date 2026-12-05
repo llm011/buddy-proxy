@@ -82,6 +82,8 @@ def test_real_browser_checkin_layout_unknown_fold_and_status_credit():
     )
     assert result.returncode == 0, result.stdout + result.stderr
     metrics = json.loads(result.stdout)
-    assert metrics["first"] == "ck-cal-card"
-    assert metrics["before"] is True and metrics["after"] is False
+    assert metrics["first"] == "ck-hero"
+    assert metrics["before"]["height"] == metrics["before"]["headHeight"] + metrics["before"]["cardFrame"]
+    assert metrics["before"]["bodyDisplay"] == "none"
+    assert metrics["after"]["bodyDisplay"] == "flex"
     assert "+300" in metrics["detail"] and "+500" not in metrics["detail"]
