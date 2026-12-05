@@ -17,6 +17,7 @@ let RACCOON_IMPORTING = false;
 // 改密是破坏性操作：请求在飞时不许关弹窗，否则重登失败时唯一的新密码会随弹窗
 // 一起消失。closeModal 的临时包装同时覆盖遮罩、Escape 和页内关闭按钮。
 let RACCOON_PASSWORD_PENDING = false;
+let RACCOON_PASSWORD_CHANGED = false;
 let RACCOON_PASSWORD_FLOW = 0;
 let RACCOON_PASSWORD_ACCOUNT_ID = '';
 let RACCOON_PASSWORD_CLOSE_GUARD = null;
@@ -300,6 +301,21 @@ function _raccoonPasswordPending(pending) {
   if (cancel) cancel.disabled = pending;
 }
 
+function _raccoonPasswordMarkChanged() {
+  // 上游已确认改密、只有重登失败时，旧密码已经不能再用于改密。锁住当前
+  // flow 的编辑与提交，但保留取消/关闭，让用户先复制救号密码再退出。
+  RACCOON_PASSWORD_CHANGED = true;
+  const input = document.getElementById('raccoon-change-password-input');
+  const regenerate = document.getElementById('raccoon-change-password-regenerate');
+  const submit = document.getElementById('raccoon-change-password-submit');
+  if (input) input.disabled = true;
+  if (regenerate) regenerate.disabled = true;
+  if (submit) {
+    submit.disabled = true;
+    submit.textContent = '已改密';
+  }
+}
+
 function _raccoonPasswordRestoreClose(flow) {
   const guard = RACCOON_PASSWORD_CLOSE_GUARD;
   // 只有当前全局仍是自己装的包装时才还原，避免覆盖其它弹窗后来的包装。
@@ -331,7 +347,8 @@ function _raccoonPasswordGuardClose(flow) {
 }
 
 function _raccoonPasswordRegenerate(flow) {
-  if (RACCOON_PASSWORD_PENDING || flow !== RACCOON_PASSWORD_FLOW) return;
+  if (RACCOON_PASSWORD_PENDING || RACCOON_PASSWORD_CHANGED
+      || flow !== RACCOON_PASSWORD_FLOW) return;
   const input = document.getElementById('raccoon-change-password-input');
   if (!input) return;
   try {
@@ -363,6 +380,7 @@ function _raccoonPasswordRecoveryFromError(message) {
 function raccoonChangePassword(id) {
   if (RACCOON_PASSWORD_PENDING) return;
   const flow = ++RACCOON_PASSWORD_FLOW;
+  RACCOON_PASSWORD_CHANGED = false;
   RACCOON_PASSWORD_ACCOUNT_ID = id;
   const acct = (RACCOON_ACCTS || []).find(a => a.id === id);
   const shown = acct ? (acct.alias || acct.name || id) : id;
@@ -406,7 +424,7 @@ function raccoonChangePassword(id) {
 }
 
 async function raccoonChangePasswordSubmit() {
-  if (RACCOON_PASSWORD_PENDING) return;
+  if (RACCOON_PASSWORD_PENDING || RACCOON_PASSWORD_CHANGED) return;
   const input = document.getElementById('raccoon-change-password-input');
   const flow = RACCOON_PASSWORD_FLOW;
   if (!input || flow !== RACCOON_PASSWORD_FLOW) return;
@@ -448,8 +466,9 @@ async function raccoonChangePasswordSubmit() {
     if (flow !== RACCOON_PASSWORD_FLOW) return;
     _raccoonPasswordPending(false);
     const message = e.message || String(e);
-    _raccoonPasswordError(message);
     const recovery = _raccoonPasswordRecoveryFromError(message);
+    if (message.includes('密码已改为新值')) _raccoonPasswordMarkChanged();
+    _raccoonPasswordError(message);
     if (recovery) _raccoonPasswordShowRecovery(recovery);
   }
 }

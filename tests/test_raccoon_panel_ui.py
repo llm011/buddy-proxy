@@ -604,7 +604,8 @@ def test_change_password_failure_keeps_input_and_recovery_password():
     Object.defineProperty(globalThis, 'crypto', {value: globalThis.crypto, configurable: true, writable: true});
     window.crypto = {getRandomValues(bytes) { bytes.fill(66); return bytes; }};
     const recovery = 'XhRecovery<&123';
-    globalThis.api = async () => { throw new Error('密码已改为新值，但用新密码重登失败。请立刻保存新密码：' + recovery); };
+    let calls = 0;
+    globalThis.api = async () => { calls++; throw new Error('密码已改为新值，但用新密码重登失败。请立刻保存新密码：' + recovery); };
     const toasts = [];
     globalThis.toast = msg => toasts.push(msg);
     raccoonChangePassword('u1');
@@ -612,22 +613,49 @@ def test_change_password_failure_keeps_input_and_recovery_password():
     input.value = 'XhRecovery<&123';
     await raccoonChangePasswordSubmit();
     const box = document.getElementById('raccoon-change-password-recovery');
+    const recoveryPassword = document.getElementById('raccoon-change-password-recovery-password').textContent;
+    const changedBeforeReopen = RACCOON_PASSWORD_CHANGED;
+    const submit = document.getElementById('raccoon-change-password-submit');
+    const regenerate = document.getElementById('raccoon-change-password-regenerate');
+    // 上游已改密后，输入、换一个、确认和 Enter 都不能再发起请求。
+    input.value = 'AnotherPassword123';
+    _raccoonPasswordRegenerate(RACCOON_PASSWORD_FLOW);
+    await raccoonChangePasswordSubmit();
+    await input.listeners.keydown({key:'Enter', preventDefault(){}});
+    closeModal();
+    const closedAfterRecovery = globalThis.__CLOSED === 1;
+    const clearedAfterClose = document.getElementById('modal-body').innerHTML === '';
+    const callsBeforeReopen = calls;
+    raccoonChangePassword('u1');
+    await raccoonChangePasswordSubmit();
     console.log(JSON.stringify({
-      value: input.value,
-      shown: document.getElementById('overlay').classList.contains('show'),
-      error: document.getElementById('raccoon-change-password-error').textContent,
+      calls: callsBeforeReopen,
+      callsAfterReopen: calls,
+      value: recoveryPassword,
+      changedBeforeReopen,
+      disabled: input.disabled,
+      regenerateDisabled: regenerate.disabled,
+      submitDisabled: submit.disabled,
+      submitText: submit.textContent,
+      closedAfterRecovery,
+      clearedAfterClose,
       recoveryHidden: box.hidden,
-      recovery: document.getElementById('raccoon-change-password-recovery-password').textContent,
+      recovery: recoveryPassword,
       toasts,
     }));
     """)
     data = json.loads(out)
-    assert data["value"] == "XhRecovery<&123"
-    assert data["shown"], "失败后弹窗不能消失"
-    assert "密码已改为新值" in data["error"], "后端救号错误不能被截断"
+    assert data["value"] == "XhRecovery<&123", "锁定后不能改动原密码"
+    assert data["changedBeforeReopen"] is True
+    assert data["disabled"] and data["regenerateDisabled"] and data["submitDisabled"]
+    assert data["submitText"] == "已改密"
+    assert data["closedAfterRecovery"], "救号状态必须允许关闭弹窗"
+    assert data["clearedAfterClose"], "关闭后清空一次性密码 DOM"
     assert not data["recoveryHidden"], "重登失败要单独突出新密码"
     assert data["recovery"] == "XhRecovery<&123"
     assert data["toasts"] == [], "密码和原始错误不能进 toast"
+    assert data["calls"] == 1, "同一救号 flow 禁止二次提交"
+    assert data["callsAfterReopen"] == 2, "关闭重开后应重置锁定，允许新的改密流程"
 
 
 def test_change_password_success_escapes_once_only_result_and_clears_on_close():
