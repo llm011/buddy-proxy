@@ -53,6 +53,8 @@ const renderers = appState.slice(
         const refresh = document.getElementById('global-refresh');
         const error = toolbar.querySelector('[data-only-error]');
         const filter = toolbar.querySelector('.lf-row .rb-btn');
+        const more = toolbar.querySelector('.lf-more');
+        more.hidden = false;
         const style = el => {
           const s = getComputedStyle(el);
           return {height: el.getBoundingClientRect().height, radius: s.borderRadius,
@@ -64,7 +66,7 @@ const renderers = appState.slice(
           viewport: innerWidth,
           toolbarClientWidth: toolbar.clientWidth,
           toolbarScrollWidth: toolbar.scrollWidth,
-          refresh: style(refresh), error: style(error), filter: style(filter),
+          refresh: style(refresh), error: style(error), filter: style(filter), more: style(more),
           sameRow: Math.abs(rr.top - er.top) < 1,
           refreshInside: rr.left >= toolbar.getBoundingClientRect().left && rr.right <= toolbar.getBoundingClientRect().right,
         };
@@ -72,11 +74,14 @@ const renderers = appState.slice(
       results.push(metrics);
       if (metrics.toolbarScrollWidth > metrics.toolbarClientWidth) throw new Error(`toolbar overflow: ${JSON.stringify(metrics)}`);
       if (!metrics.sameRow || !metrics.refreshInside) throw new Error(`refresh placement: ${JSON.stringify(metrics)}`);
-      if (metrics.refresh.height !== metrics.error.height || metrics.refresh.height !== metrics.filter.height) {
+      if (metrics.refresh.height !== metrics.error.height || metrics.refresh.height !== metrics.filter.height || metrics.refresh.height !== metrics.more.height) {
         throw new Error(`button heights differ: ${JSON.stringify(metrics)}`);
       }
       if (metrics.refresh.radius !== metrics.error.radius || metrics.refresh.padding !== metrics.error.padding || metrics.refresh.fontSize !== metrics.error.fontSize) {
         throw new Error(`button styles differ: ${JSON.stringify(metrics)}`);
+      }
+      if (metrics.refresh.radius !== metrics.more.radius || metrics.refresh.padding !== metrics.more.padding || metrics.refresh.fontSize !== metrics.more.fontSize) {
+        throw new Error(`more-filter style differs: ${JSON.stringify(metrics)}`);
       }
       await page.close();
     }

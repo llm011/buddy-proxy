@@ -185,7 +185,7 @@ def test_real_browser_log_toolbar_buttons_match_and_do_not_overflow():
     for item in measured:
         assert item["sameRow"] and item["refreshInside"]
         assert item["toolbarScrollWidth"] <= item["toolbarClientWidth"]
-        assert item["refresh"] == item["error"] == item["filter"]
+        assert item["refresh"] == item["error"] == item["filter"] == item["more"]
         assert item["refresh"]["height"] == 28
         assert item["refresh"]["radius"] == "999px"
 

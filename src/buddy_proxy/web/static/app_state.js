@@ -165,7 +165,7 @@ function renderLogFilters() {
         row('客户端', clients.map(c => btn('client', c, esc(c)))) +
       `</div>` +
     `</div>` +
-    `<button type="button" class="lf-more" data-lffold="log" onclick="toggleLogFilterFold()" hidden></button>`;
+    `<button type="button" class="rb-btn lf-more" data-lffold="log" onclick="toggleLogFilterFold()" hidden></button>`;
   // 「只看异常」写进日期行的右侧旁槽（#log-toolbar-aside，在 index.html 里，
   // 与 .range-slot 同一行）。**不是**写进 #log-filters 内部：那样它会坐进
   // 折叠区、或者又独占一行——两种都被用户否掉了（2026-11-29）。
