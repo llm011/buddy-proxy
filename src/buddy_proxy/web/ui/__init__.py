@@ -19,9 +19,11 @@
 - ``models_api``  模型目录与停用/限时/顺序管理 + 一键测试
 - ``settings_api`` settings.json 读写
 - ``release_api``  版本检测（右下角「有新版本」提示）
+- ``reconciliation_api`` 请求日志「对账」（按通道+账号逐笔认领官方流水）
 - ``page``        页面与前端静态文件 serve
 """
 
 from . import (  # noqa: F401
-    channels, models_api, page, queries, release_api, settings_api,
+    channels, models_api, page, queries, reconciliation_api, release_api,
+    settings_api,
 )
