@@ -962,7 +962,7 @@ curl -s http://127.0.0.1:8787/v1/tools/fetch \
   多账号通道（qoder / kimi / antigravity / trae / traepat）的明细会在通道名后
   用括号标注实际服务的账号（failover 后是最终成功的那个）。
   每次请求完成追加一行到 `logs/metrics.jsonl`，重启后自动回读恢复历史（保留 30 天）
-- **通道健康** — 各 provider 的登录/配置状态一目了然（CodeBuddy 是否登录、zcode key 是否配置等）
+- **通道健康** — 各 provider 的登录/配置状态一目了然。CodeBuddy 读取多账号凭据库而非进程启动时的旧 session，显示 CN 账号数并区分「未登录」与「凭据失效」；access token 过期但可刷新时仍算可用，海外账号不污染国内默认通道。
 
 管理页里还可以切换**兜底通道**（请求未命中任何模型时的默认路由），设置持久化在同一文件。
 

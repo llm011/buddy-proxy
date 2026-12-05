@@ -150,6 +150,32 @@ console.log(JSON.stringify({{
 """)
 
 
+@pytest.mark.parametrize("health, expected", [
+    ({"authenticated": True, "token_valid": True, "accounts_total": 10,
+      "accounts_usable": 10}, "已登录 10 个账号"),
+    ({"authenticated": True, "token_valid": True, "accounts_total": 1,
+      "accounts_usable": 1}, "已登录"),
+    ({"authenticated": True, "token_valid": False, "accounts_total": 1,
+      "accounts_usable": 0}, "凭据失效"),
+    ({"authenticated": False, "token_valid": False, "accounts_total": 0,
+      "accounts_usable": 0}, "未登录"),
+])
+def test_codebuddy_badge_distinguishes_account_count_and_bad_credentials(health, expected):
+    result = _run_search_js(f"""
+    MODELS.groups = [{{id: 'codebuddy', name: 'CodeBuddy', health: {json.dumps(health)},
+      models: [{{id: 'glm-5.3', name: 'GLM'}}]}}];
+    renderGroups();
+    const html = getEl('groups').innerHTML;
+    console.log(JSON.stringify({{
+      html,
+      hasAccountLink: html.includes('switchTab(&quot;benefits&quot;)')
+    }}));
+    """)
+    assert f'>{expected}</span>' in result["html"]
+    assert ('class="provider-health ok"' in result["html"]) == (expected.startswith("已登录"))
+    assert result["hasAccountLink"] == (health["accounts_total"] > 0)
+
+
 def test_other_candidate_cooldown_does_not_mark_pat_model():
     result = _render_cooldown_row([{"target": "codex/gpt-6.1-sol", "cooldown_s": 123}])
     html = result["html"]

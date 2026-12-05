@@ -796,6 +796,11 @@ class CodeBuddyProvider(BaseProvider):
         # 此处返回空（不参与 provider 路由的模型合并，避免重复）。
         return []
 
+    def health(self) -> dict[str, Any]:
+        from .health import account_health
+
+        return {"id": self.id, "name": self.name, **account_health(self._region)}
+
     def ensure_auth(self) -> None:
         state = get_state()
         state.ensure_auth()
