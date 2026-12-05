@@ -96,6 +96,32 @@ def test_tied_credit_does_not_guess():
     assert unmatched
 
 
+def test_second_candidate_in_window_is_not_exact_match():
+    """距离不并列也是有歧义：窗口内有两笔可选，就不能自称「双向唯一」。
+
+    踩过：判据原来写成「与最近那笔**等距**才算歧义」，于是这种形态被判成
+    精确匹配——最近的一笔差 0.2s（100 积分），真正对应的那笔差 3s（1 积分），
+    结果把 1 积分的请求记成 100 积分，还标 ``guessed=False`` 冒充实测。
+    时间上分得出远近 ≠ 窗口内只有一种解释。
+    """
+    rows = [_row(1000.0, credit=1.0)]
+    recs = [_rec(1000.2, 100.0), _rec(1003.0, 1.0)]
+    matches, _unmatched = credit_claim.claim(rows, recs, provider="trae")
+    assert len(matches) == 1
+    _row_out, credit, _ts, _src, guessed = matches[0]
+    assert credit == 1.0, "应按积分认领真正对应的那笔，不能只看时间最近"
+    assert guessed is True, "窗口内有两个候选就是猜的，必须标出来"
+
+
+def test_single_candidate_stays_exact_even_if_far():
+    """窗口内只有一笔时，哪怕差满 5 秒也仍是精确匹配——别把这条改回去。"""
+    rows = [_row(1000.0, credit=1.0)]
+    recs = [_rec(1005.0, 100.0)]
+    matches, _ = credit_claim.claim(rows, recs, provider="trae")
+    assert len(matches) == 1
+    assert matches[0][4] is False
+
+
 def test_guessed_match_is_persisted_as_guessed(tmp_path):
     log_path = tmp_path / "metrics.jsonl"
     row = _row(1000.0, credit=50.0)

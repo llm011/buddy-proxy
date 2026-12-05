@@ -66,10 +66,17 @@ def claim(
 
     1. 失败请求不参与——它不产生官方扣减，认领一笔就是凭空多记消费。
     2. 候选 = 时间差在 ``tolerance`` 内的 (行, 流水) 对。
-    3. 双向唯一（该行唯一最近、该流水也只认这一行）→ 直接采用。
-    4. 双向唯一不成立时（同秒两笔都够近）→ 用 ``expected`` 给的期望积分挑最
-      接近的那笔，并标 ``guessed=True``。``expected`` 为空或算不出期望值时
-       不猜，留给用户看原因。
+    3. 双向唯一（**该行在窗口内只有一个候选**、且该流水也只认这一行）→ 直接
+       采用，标 ``guessed=False``。
+    4. 不唯一时（窗口内有两笔以上可选）→ 用期望积分挑最接近的那笔，并标
+       ``guessed=True``。算不出期望值就留原因给用户。
+
+       **判据是「窗口内还有没有第二个候选」，不是「距离是否并列」**。踩过：
+       原来只把「与最近那笔等距（1e-6 内）」当歧义，于是「流水 A 差 0.2 秒、
+       流水 B 差 3 秒」被判成唯一匹配——两笔都在 ±5 秒窗口内、积分可能差
+       两个数量级（期望 1 积分认到 100 积分那笔），却被标成「双向唯一」。
+       时间上不并列 ≠ 没有歧义：只要窗口内不止一笔，就没有理由认定最近那
+       笔就是它。
     5. 一行一笔、一笔一行，认领过的不会再被别的行拿去。
     """
     pending = [r for r in rows
@@ -108,15 +115,14 @@ def claim(
         if not options:
             continue
         options.sort()
-        best_distance = options[0][0]
-        # 与最近那笔只差 1e-6 的算并列：时间上分不出来。
-        tied = [oi for d, oi in options if abs(d - best_distance) <= 1e-6]
         # 该流水更想跟别的行走（别的行离它更近）→ 这行拿不走它。
-        usable = [oi for oi in tied
-                  if nearest(oi, False) >= best_distance - 1e-9]
+        usable = [oi for d, oi in options
+                  if nearest(oi, False) >= d - 1e-9]
         if not usable:
             continue
-        if len(usable) == 1 and len(tied) == 1:
+        # 只有「窗口内别无候选」才算精确匹配。剩下多少笔可选就是多少种解释，
+        # 哪怕时间上分得出远近（见 docstring 第 4 条的踩坑记录）。
+        if len(usable) == 1:
             oi = usable[0]
             matches.append((row, abs(float(official[oi]["credit"])),
                             float(official[oi]["ts"]), source, False))
