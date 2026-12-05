@@ -1327,13 +1327,13 @@
   background: var(--card2);
   border: 1px solid var(--line);
 }
-button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row) {
+button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item) {
   background: var(--card2);
   color: var(--gold);
   border-color: var(--line-soft);
   font-weight: 500;
 }
-button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):hover {
+button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item):hover {
   background: var(--gold-deep);
   border-color: var(--line);
 }
@@ -1348,12 +1348,12 @@ button.primary:hover {
   background: var(--gold-soft);
   border-color: var(--gold-soft);
 }
-[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row) {
+[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item) {
   background: #f3f4f6;
   color: #111827;
   border-color: #d1d5db;
 }
-[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):hover {
+[data-theme="light"] button:not(.ghost):not(.tab):not(.rb-btn):not(.mix-row):not(.legend-item):hover {
   background: #e5e7eb;
   border-color: #9ca3af;
 }

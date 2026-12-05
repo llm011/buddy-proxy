@@ -43,6 +43,17 @@ assert.equal(await page.locator('#legend-daily [data-prov="zero"]').count(),0);
 assert.equal(await page.locator('#legend-daily [data-prov="z"]').count(),0);
 assert((await page.locator('#legend-daily [data-prov="p"]').textContent()).includes('6 次'));
 assert.equal(await page.locator('#daily-fold-range').textContent(),'今天 · 10 次请求');
+// 折叠时只更新轻量汇总，不计算 SVG；切范围后标题不能残留旧数字。
+await page.evaluate(()=>{document.getElementById('overview-daily').open=false;});
+await page.evaluate(()=>{window.inRange=d=>d==='2026-12-03';window.rangeLabel=()=> '昨天';renderTrafficTrend();});
+assert.equal(await page.locator('#daily-fold-range').textContent(),'昨天 · 1 次请求');
+assert.equal(await page.locator('#chart-daily svg').count(),1,'折叠时不得重算 SVG');
+// 图例按钮不能命中文件末尾的全局金色按钮皮肤；active 样式必须可辨识。
+await page.evaluate(()=>{window.inRange=d=>d==='2026-12-04';window.rangeLabel=()=> '今天';document.getElementById('overview-daily').open=true;renderTrafficTrend();});
+const legendStyle=await page.locator('#legend-daily [data-prov="p"]').evaluate(e=>{const s=getComputedStyle(e);return {color:s.color,background:s.backgroundColor,border:s.borderTopColor,fontWeight:s.fontWeight};});
+const allStyle=await page.locator('#legend-daily [data-prov=""]').evaluate(e=>{const s=getComputedStyle(e);return {color:s.color,background:s.backgroundColor,border:s.borderTopColor,fontWeight:s.fontWeight};});
+assert.notDeepEqual(legendStyle,allStyle,'active 与普通图例必须有不同的计算样式');
+assert.equal(legendStyle.fontWeight,'400');
 await page.locator('#legend-daily [data-prov="p"]').click();
 assert.equal(await page.evaluate(()=>DAILY_PROV),'p');
 assert.equal(await page.locator('#chart-daily rect:not(.hitzone)').count(),1);

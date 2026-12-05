@@ -3,6 +3,14 @@
 let DAILY_PROV = null;
 // 当前范围过滤后的 daily（供柱状图悬停 tooltip 读取，索引与图内一致）
 let DAILY_VIEW = [];
+function renderDailyFoldSummary() {
+  // 汇总不属于懒渲染：折叠着切日期时，标题也必须跟着范围走。
+  const foldRange = document.getElementById('daily-fold-range');
+  if (!foldRange) return;
+  const daily = (STATS.daily || []).filter(d => inRange(d.date));
+  const total = daily.reduce((sum, d) => sum + (d.total || 0), 0);
+  foldRange.textContent = `${rangeLabel()} · ${total} 次请求`;
+}
 function renderDaily() {
   const daily = (STATS.daily || []).filter(d => inRange(d.date));
   DAILY_VIEW = daily;
@@ -93,10 +101,7 @@ function renderDaily() {
       ? `${what} · 仅 ${filt} · ${rangeLabel()}`
       : `${what} · ${rangeLabel()}（点图例可只看某通道）`;
   }
-  const foldRange = document.getElementById('daily-fold-range');
-  if (foldRange) {
-    foldRange.textContent = `${rangeLabel()} · ${daily.reduce((sum, d) => sum + (d.total || 0), 0)} 次请求`;
-  }
+  renderDailyFoldSummary();
 }
 // 图例点选：选中某通道只展示其消耗；再点一次或点「全部」回到堆叠视图
 document.getElementById('legend-daily').addEventListener('click', e => {
