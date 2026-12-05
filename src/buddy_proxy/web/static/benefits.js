@@ -341,6 +341,21 @@ function renderExpiryBanner() {
 // 非静默路径下 fill<X>Accounts 会整卡重渲（与渲染同一份快照，按钮组不会叠第二份）；
 // 静默才只回填。
 const CHECKIN_DETAIL_FOLD = { open: {} };
+// 「状态未知」默认只露卡片第一行。与账号明细折叠分开存：同一通道可以
+// 先展开错误说明，再单独展开逐账号状态，两个开关不能互相覆盖。
+const CHECKIN_UNKNOWN_FOLD = { open: {} };
+
+function checkinUnknownToggle(pid) {
+  const open = !CHECKIN_UNKNOWN_FOLD.open[pid];
+  CHECKIN_UNKNOWN_FOLD.open[pid] = open;
+  const body = document.getElementById('checkin-unknown-' + pid);
+  const btn = document.getElementById('checkin-unknown-toggle-' + pid);
+  if (body) body.hidden = !open;
+  if (btn) {
+    btn.setAttribute('aria-expanded', String(open));
+    btn.textContent = open ? '收起详情 ▴' : '查看详情 ▾';
+  }
+}
 
 function checkinAccountState(a) {
   const cls = a.error ? 'bad'
@@ -569,13 +584,14 @@ function renderCalDetail() {
   }
   const providers = d.providers || [];
   const credits = d.credits || {};
-  // 合计只累加**真实存在的**金额。`credits` 为空 / 缺某个通道时不能当 0 算：
-  // 上游签到历史合并进来的日子根本没有本地领取记录，显示「+0」会让人以为当天
-  // 真的只领到 0（与上面那些 `—` 行自相矛盾）。一个金额都没有时合计也显示 `—`。
+  const statusCredits = d.status_credits || {};
+  const todayStatus = date === todayStr;
+  // 今天优先按「已签状态 + 确定积分」汇总；历史日期只使用本机领取记录。
   let total = 0;
   let hasAmount = false;
   for (const pid of providers) {
-    const raw = credits[pid];
+    const raw = todayStatus && statusCredits[pid] != null
+      ? statusCredits[pid] : credits[pid];
     if (raw == null) continue;
     const v = Number(raw);
     if (!Number.isFinite(v)) continue;
@@ -588,19 +604,24 @@ function renderCalDetail() {
     return;
   }
   const rows = providers.map(pid => {
-    const credit = fmtCredit(credits[pid]);
+    const fromStatus = todayStatus && statusCredits[pid] != null;
+    const credit = fmtCredit(fromStatus ? statusCredits[pid] : credits[pid]);
     return `<div class="ck-cal-d-row">
       <span class="ck-cal-d-name"><i style="background:${pcolor(pid)}"></i>${esc(pid)}</span>
       <span class="mono ${credit != null ? '' : 'muted'}"
-            ${credit != null ? '' : 'title="上游签到历史合并进来的日子没有本地领取金额记录"'}>${credit != null ? '+' + esc(credit) : '—'}</span>
+            ${fromStatus ? 'title="按今日已签账号的确定积分汇总，包含在其他机器/客户端完成的签到"'
+              : credit == null ? 'title="上游签到历史合并进来的日子没有本地领取金额记录"' : 'title="本机实际领取记录"'}>${credit != null ? '+' + esc(credit) : '—'}</span>
     </div>`;
   }).join('');
   const totalTxt = hasAmount
     ? `<b class="mono">+${esc(fmtCredit(total))}</b>`
     : `<b class="mono muted" title="当天有签到记录，但没有本地领取金额（上游历史合并进来的日子）">—</b>`;
+  const totalTitle = todayStatus && hasAmount
+    ? 'title="按已签账号的确定积分汇总，不等同于本机实际领取"'
+    : '';
   box.innerHTML = head + `<div class="ck-cal-d-list">${rows}</div>` +
     `<div class="ck-cal-d-foot"><span class="muted">${providers.length} 个通道</span>` +
-    `<span class="grow"></span><span>当日合计 ${totalTxt}</span></div>`;
+    `<span class="grow"></span><span${totalTitle}>${todayStatus ? '已签积分' : '当日合计'} ${totalTxt}</span></div>`;
 }
 
 /** 点日历格子：锁定选中日期并刷新右侧明细（tooltip 仍可悬停速览）。 */
@@ -658,12 +679,20 @@ function checkinCardHtml(p) {
       checkinAccountDetails(c) + '</div>' : '';
 
   const unknown = state === 'unknown';
-  const disabled = unknown || pending === 0;
-  // message 以前只挂在 title（悬停才看得到）。Loomy 的「今日档位分 0，距
-  // tier_1（60）还差 60」这种关键进展就藏在那里——用户反馈「不知道到底有没有
-  // 成功」正是因为这个。进度/未知两种状态把它摆到正文。
   const showMessage = (state === 'progress' || unknown) && c.message
     ? `<div class="ck-message">${esc(c.message)}</div>` : '';
+  const unknownOpen = unknown && !!CHECKIN_UNKNOWN_FOLD.open[p.id];
+  const unknownToggle = unknown
+    ? `<button class="ghost ck-unknown-toggle" id="checkin-unknown-toggle-${esc(p.id)}" ` +
+      `aria-expanded="${unknownOpen}" aria-controls="checkin-unknown-${esc(p.id)}" ` +
+      `onclick="checkinUnknownToggle('${esc(p.id)}')">${unknownOpen ? '收起详情 ▴' : '查看详情 ▾'}</button>`
+    : '';
+  const unknownDetails = unknown
+    ? `<div class="ck-unknown-details" id="checkin-unknown-${esc(p.id)}"${unknownOpen ? '' : ' hidden'}>` +
+      (showMessage || pills || details || '<div class="muted">暂时没有更多信息</div>') + '</div>'
+    : '';
+  const disabled = unknown || pending === 0;
+  // 非未知状态的说明照原样显示；未知状态说明收进「查看详情」，避免整卡展开。
 
   return `<article class="ck-card ck-${state}">
     <div class="ck-card-top">
@@ -674,12 +703,12 @@ function checkinCardHtml(p) {
       </div>
       <span class="ck-status ck-${state}"${(c.error || c.message) ? ` title="${esc(c.error || c.message)}"` : ''}>${esc(label)}</span>
     </div>
-    ${showMessage}
-    ${pills ? `<div class="ck-card-accounts">${pills}</div>` : ''}
+    ${unknownToggle}
+    ${unknown ? unknownDetails : showMessage + (pills ? `<div class="ck-card-accounts">${pills}</div>` : '')}
     <div class="ck-card-foot">
       ${nextTimeHtml(c) || '<span class="ck-next-empty">—</span>'}
       <div class="ck-actions">
-        ${toggle}
+        ${unknown ? '' : toggle}
         <button class="ghost" onclick="refreshCheckin('${esc(p.id)}', this)"
                 title="绕过缓存，真打上游重查该通道签到状态">刷新</button>
         <button class="primary" ${disabled ? 'disabled' : ''}

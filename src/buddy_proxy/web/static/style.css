@@ -1286,6 +1286,8 @@
               padding: 6px 9px; border-radius: 8px;
               background: color-mix(in srgb, var(--muted) 8%, transparent); }
 
+.ck-unknown-toggle { padding: 2px 8px; font-size: 11.5px; color: var(--muted); }
+.ck-unknown-details[hidden] { display: none !important; }
 .ck-card-accounts { display: flex; flex-wrap: wrap; gap: 6px; min-width: 0; }
 .ck-card-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
                 margin-top: auto; padding-top: 2px; }

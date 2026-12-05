@@ -607,6 +607,36 @@ class CheckinHistory:
         return out
 
 
+def _signed_credit_sum(checkin: dict[str, Any]) -> float | None:
+    """已签账号的确定签到积分；拿不到确定值时返回 None，不编造 0。
+
+    多账号按已签账号逐项求和，查询失败/未签/无活动不参与。单账号沿用
+    已签状态的 daily_credit；没有账号明细时 done_today 也可确认已签。
+    """
+    if checkin.get("error") or checkin.get("query_failed"):
+        return None
+    accounts = checkin.get("accounts")
+    if isinstance(accounts, list) and accounts:
+        total = 0.0
+        found = False
+        for acct in accounts:
+            if not isinstance(acct, dict):
+                continue
+            if not acct.get("checked_in") or acct.get("claimable") or acct.get("error"):
+                continue
+            credit = _as_num(acct.get("daily_credit"))
+            if credit is not None and credit > 0:
+                total += credit
+                found = True
+        return total if found else None
+    confirmed = checkin.get("checked_in") or (
+        checkin.get("done_today") and not checkin.get("claimable"))
+    if not confirmed:
+        return None
+    credit = _as_num(checkin.get("daily_credit"))
+    return credit if credit is not None and credit > 0 else None
+
+
 def _feed_load_balance(provider_id: str, provider: Any, quota: Any) -> None:
     """把一轮额度结果喂给负载均衡的权重表（「账号 id → 剩余」）。
 
@@ -712,14 +742,16 @@ class BenefitsManager:
             *(self._provider_entry(pid, p, disabled, done, today, fast_only=fast_only)
               for pid, p in self._providers().items())
         ))
-        # 上游直接给出的签到历史（如 CodeBuddy checkin_dates）合并进日历，
-        # 这样代理没记录过的历史打卡天也能展示（无本地领取积分记录）
+        # credits 保留「本机实际领取记录」。今天另外按上游已签状态补一份
+        # status_credits：别的机器/客户端签到时本机没有 claim 金额，不该把
+        # 已签账号的确定积分显示成「—」。只有状态可确认的账号参与求和。
         day_map: dict[str, dict[str, Any]] = {}
         day_order: list[str] = []
         for d in self.history.calendar(35):
             day_map[d["date"]] = {
                 "providers": set(d["providers"]),
                 "credits": dict(d.get("credits") or {}),
+                "status_credits": {},
             }
             day_order.append(d["date"])
         for entry in provider_entries:
@@ -727,10 +759,17 @@ class BenefitsManager:
             for ds in entry["checkin"].get("checkin_dates") or []:
                 if ds in day_map and pid not in day_map[ds]["providers"]:
                     day_map[ds]["providers"].add(pid)
+        for entry in provider_entries:
+            pid = entry["id"]
+            c = entry.get("checkin") or {}
+            signed = _signed_credit_sum(c)
+            if signed is not None:
+                day_map[today]["status_credits"][pid] = signed
         calendar_out = [
             {"date": d,
              "providers": sorted(day_map[d]["providers"]),
-             "credits": day_map[d]["credits"]}
+             "credits": day_map[d]["credits"],
+             "status_credits": day_map[d]["status_credits"]}
             for d in day_order
         ]
 
