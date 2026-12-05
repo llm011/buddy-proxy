@@ -84,8 +84,8 @@
       <h2>流量 <span class="sub" id="traffic-sub">请求量随时间的变化，以及花在哪些模型上</span></h2>
       <div id="overview-traffic-summary" class="overview-summary"></div>
       <details id="overview-daily" class="overview-fold" ontoggle="renderTrafficTrend()">
-        <summary>按天请求趋势</summary>
-        <div class="chart-card"><div id="chart-daily"></div><div class="legend" id="legend-daily"></div></div>
+        <summary><span>按天请求趋势</span><span class="overview-fold-range" id="daily-fold-range"></span></summary>
+        <div class="chart-card"><div id="chart-daily"></div><div class="legend daily-legend" id="legend-daily" aria-label="按通道筛选请求趋势"></div></div>
       </details>
       <div id="chart-models" hidden></div>
       <!-- 各模型使用占比：从请求日志页搬来。它与上面「模型 Top10」是同一套

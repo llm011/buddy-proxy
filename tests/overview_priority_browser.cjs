@@ -4,10 +4,12 @@ const fs=require('fs'),path=require('path'),assert=require('node:assert/strict')
 const root=path.join(__dirname,'../src/buddy_proxy/web/static');
 (async()=>{const browser=await chromium.launch({executablePath:process.env.BUDDY_CHROME_PATH,headless:true});try{
 const page=await browser.newPage({viewport:{width:1100,height:900}});
-await page.setContent('<div id="chart-credits-providers"></div><dialog id="credits-trend-dialog"><div id="chart-credits-daily"></div></dialog><details id="overview-daily"><summary>趋势</summary><div id="chart-daily"></div></details><div id="legend-daily"></div><div id="traffic-sub"></div><div id="chart-latency"></div><div id="legend-latency"></div><div id="latency-sub"></div><div id="chart-routing"></div><div id="overview-traffic-summary"></div><div id="chart-tip"></div>');
+await page.setContent('<div id="chart-credits-providers"></div><dialog id="credits-trend-dialog"><div id="chart-credits-daily"></div></dialog><details id="overview-daily" class="overview-fold"><summary><span>按天请求趋势</span><span class="overview-fold-range" id="daily-fold-range"></span></summary><div id="chart-daily"></div></details><div id="legend-daily"></div><div id="traffic-sub"></div><div id="chart-latency"></div><div id="legend-latency"></div><div id="latency-sub"></div><div id="chart-routing"></div><div id="overview-traffic-summary"></div><div id="chart-tip"></div>');
 await page.addStyleTag({content:fs.readFileSync(path.join(root,'style.css'),'utf8')});
 await page.evaluate(()=>{
- window.STATS={daily:[{date:'2026-12-04',total:10,errors:1,by_provider:{p:6,q:4}}],model_daily:[
+ window.STATS={daily:[
+  {date:'2026-12-03',total:1,errors:0,by_provider:{z:1}},
+  {date:'2026-12-04',total:10,errors:1,by_provider:{p:6,q:4,zero:0}}],model_daily:[
   {date:'2026-12-04',provider:'p',model:'a',credit_sum:2,credit_est_sum:1},
   {date:'2026-12-04',provider:'p',model:'b',credit_sum:4},
   {date:'2026-12-04',provider:'dumate',model:'',credit_sum:3}]};
@@ -33,6 +35,17 @@ await page.keyboard.press('Escape');
 await page.waitForTimeout(50);
 assert.equal(await page.locator('body > #chart-tip').count(),1);
 await page.evaluate(()=>{document.getElementById('overview-daily').open=true;renderTrafficTrend();});assert.equal(await page.locator('#chart-daily svg').count(),1);
+// 标题栏必须有确定的布局与焦点样式，不能把 UA 的 summary 默认外观漏出来。
+const summaryStyle=await page.locator('#overview-daily summary').evaluate(e=>{const s=getComputedStyle(e);return {display:s.display,border:s.borderTopWidth,outlineStyle:s.outlineStyle};});
+assert.equal(summaryStyle.display,'flex');assert.equal(summaryStyle.border,'1px');assert.equal(summaryStyle.outlineStyle,'none');
+// 图例是通道维度：零请求通道不出现，非零通道带当前范围的合计数。
+assert.equal(await page.locator('#legend-daily [data-prov="zero"]').count(),0);
+assert.equal(await page.locator('#legend-daily [data-prov="z"]').count(),0);
+assert((await page.locator('#legend-daily [data-prov="p"]').textContent()).includes('6 次'));
+assert.equal(await page.locator('#daily-fold-range').textContent(),'今天 · 10 次请求');
+await page.locator('#legend-daily [data-prov="p"]').click();
+assert.equal(await page.evaluate(()=>DAILY_PROV),'p');
+assert.equal(await page.locator('#chart-daily rect:not(.hitzone)').count(),1);
 const heights=await page.locator('#chart-latency rect[fill="#5b8def"]').evaluateAll(es=>es.map(e=>+e.getAttribute('height')));
 assert.equal(heights.length,2);assert(heights[0]>20 && heights[1]>heights[0],'outlier must not flatten second-level bar');
 await page.evaluate(()=>{
