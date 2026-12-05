@@ -148,9 +148,15 @@ function showReconcileJob(job) {
       '<button onclick="openReconcile()">重试</button><button onclick="closeModal()">关闭</button>';
   }
   if (done) {
-    // 对账值已在查询时合并；这里必须重取，否则看到的是缓存下的旧估算值。
-    invalidateRecent();
-    renderRecent();
+    // 对账值只在**下一次查询**里合并进来，当前表还是旧估算值。必须作废去重
+    // 标记后重取，否则 renderRecent() 会因 qs 相同直接跳过、看起来「对完没变」。
+    //
+    // 走 loadAll(true) 而不是先 renderRecent() 再 loadAll：那个顺序会让
+    // renderRecent() 先发一个「还没作废 /ui/api/stats」的 loadData，它的 seq
+    // 更小，等它回来时已被 loadAll 的 seq 取代，于是 render 被跳过——结果是
+    // 日志表停在旧数据上，用户得手动再刷一次才看得到对账结果。
+    // loadAll(true) 内部先 invalidateRecent() 再取数、最后统一 render()。
+    loadAll(true);
   }
   if (running && job.job_id) {
     clearTimeout(RECONCILE_POLL);
@@ -171,8 +177,10 @@ async function pollReconcile() {
   const overlay = document.getElementById('overlay');
   if (!overlay.classList.contains('show')
       || document.getElementById('modal-title').textContent !== '对账') {
+    // 弹窗已关：后台跑完也要把日志表更新成对账后的值（同 showReconcileJob 的
+    // 说明，走 loadAll(true) 而不是先 renderRecent()）。
     clearTimeout(RECONCILE_POLL);
-    if (job.status === 'done') { invalidateRecent(); renderRecent(); }
+    if (job.status === 'done' && currentTab() === 'log') loadAll(true);
     return;
   }
   showReconcileJob(job);

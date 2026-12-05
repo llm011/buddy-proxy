@@ -218,5 +218,10 @@ def test_reconcile_js_reports_reasons_instead_of_guessing():
     # 原因与数字都来自后端；前端不得自己算积分或猜匹配结果
     assert "r.reason" in js
     assert "/ui/api/reconciliation/jobs/" in js
-    # 完成后必须重取日志，否则看到的仍是缓存下的旧估算值
-    assert "invalidateRecent()" in js and "renderRecent()" in js
+    # 完成后必须重取日志，否则看到的仍是缓存下的旧估算值。
+    #
+    # 具体走 loadAll(true)：它内部先 invalidateRecent() 再取数、最后统一
+    # render()。若在这里直接调 invalidateRecent() + renderRecent()，会先发
+    # 一个 seq 更小的 loadData，回来时已被取代、render 被跳过——表停在旧数据，
+    # 用户以为「对完没变」。
+    assert js.count("loadAll(true)") >= 2, "完成与关闭弹窗两条路径都要重取"

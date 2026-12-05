@@ -20,6 +20,10 @@ from .common import _ensure_local
 
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="buddy-reconcile")
+#: DuMate 消耗流水只精确到秒，页面认领用 5s（实测中位差 1.2s）；对账要把
+#: 「刚好超一点」的行也纳入候选，再靠双向唯一性挡掉误认——容差本身放宽容
+#: 不会制造错认，只会让本来能对上的行多一个候选。
+_DUMATE_TOLERANCE_S = 5.0
 _JOB_LOCK = threading.Lock()
 _RUNNING: set[str] = set()
 
@@ -102,7 +106,11 @@ def _dumate_records(start: str, end: str, progress=None) -> list[dict[str, Any]]
                 if data is None:
                     raise RuntimeError("DuMate 官方消耗明细查询失败，请稍后重试")
                 out.extend(data["records"])
-                if not data["records"] or page * 2000 >= data["total_count"]:
+                # 必须按「这一页返回条数」判断是否翻完，不能用 page*2000 去比
+                # totalCount：上限是上游允许的最大 limit，不是本页真实条数，
+                # 页面小了会提前 break、静默漏账（漏掉的流水只会让本该对上的
+                # 行继续显示估算，看不出是漏拉）。
+                if len(data["records"]) < 2000:
                     break
                 page += 1
             if progress:
@@ -164,7 +172,7 @@ def _claim_unique(rows: list[dict[str, Any]], records: list[dict[str, Any]],
                 for oi, r in enumerate(official)
                 if abs(float(row["ts"]) - float(r["ts"])) <= tolerance]
         if not near:
-            reason = "±5 秒内没有可对应的官方单笔消耗"
+            reason = f"±{_DUMATE_TOLERANCE_S:.0f} 秒内没有可对应的官方单笔消耗"
         elif any(oi in used_official for _, oi in near):
             reason = "官方流水已匹配其它请求，无法唯一对应"
         else:
@@ -203,7 +211,7 @@ def _run_job(log_path, job: dict[str, Any], start: str, end: str,
             if account != _dumate_account()["id"]:
                 raise RuntimeError("官方账单对应当前 DuMate 登录账号，不能对账其它账号")
             records = _dumate_records(start, end, lambda: None)
-            matches, rest = _claim_unique(selected, records, 5.0)
+            matches, rest = _claim_unique(selected, records, _DUMATE_TOLERANCE_S)
             reconciliation.save_matches(log_path, matches)
             matched += len(matches)
             unmatched.extend(rest)
