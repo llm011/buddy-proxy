@@ -300,6 +300,11 @@ class RaccoonProvider(BaseProvider):
             )
 
         meta = ACCOUNT_META.get()
+        # 单账号模式下 ACCOUNT_META 是 None（只在多账号 traepat 埋点），但积分
+        # 结算要往里写余额差——不能因此把 raccoon 的积分列打成空。
+        if meta is None:
+            meta = {}
+            ACCOUNT_META.set(meta)
         client = await self._get_client()
         started = time.monotonic()
         tried = 0
@@ -486,7 +491,7 @@ class RaccoonProvider(BaseProvider):
                 else:
                     failover.mark_cooldown(
                         acct.id, retry_after=resp.headers.get("retry-after"),
-                        reason=f"HTTP {resp.status_code}: {detail}")
+                        reason=f"账号 {acct.id} HTTP {resp.status_code}: {detail}")
                 await _drain(resp)
                 continue
 
@@ -542,8 +547,12 @@ class RaccoonProvider(BaseProvider):
                         }},
                     ) from None
                 else:
+                    # 落进兜底分档说明这条错误没人认领：带上账号与错误码，
+                    # 否则「所有账号均不可用」时只能看到最后一句话，不知道是
+                    # 哪个号、什么码（2026-12-06 排查 100041 时就卡在这里）。
                     failover.mark_cooldown(
-                        acct.id, reason=f"HTTP {gate.error_code}: {gate.error_message}")
+                        acct.id,
+                        reason=f"账号 {acct.id} HTTP {gate.error_code}: {gate.error_message}")
                 await _drain(gate.resp)
                 continue
             if gate.model_mismatch:
