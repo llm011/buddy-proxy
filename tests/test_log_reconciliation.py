@@ -46,7 +46,8 @@ def test_fingerprint_survives_overlay_fields(tmp_path):
     """已对账的行再参与识别时不能生成新指纹（否则第二轮永远认不回自己）。"""
     log_path = tmp_path / "metrics.jsonl"
     row = _legacy(2000.0)
-    reconciliation.save_matches(log_path, [(row, 9.5, 2000.0, "dumate_records")])
+    reconciliation.save_matches(
+        log_path, [(row, 9.5, 2000.0, "dumate_records", False)])
     assert reconciliation.apply([row], log_path) is None  # 就地合并，返回 None
     assert row["credit"] == 9.5 and row["credit_estimated"] is False
     assert row["reconciled"] is True
@@ -80,7 +81,8 @@ def test_query_logs_merges_overlay_before_totals(tmp_path):
     metrics = MetricsCollector(log_path)
     today = time.strftime("%Y-%m-%d", time.localtime(now))
     rows = metrics._logs_in_range(today, today)
-    reconciliation.save_matches(log_path, [(rows[0], 2.5, now, "dumate_records")])
+    reconciliation.save_matches(
+        log_path, [(rows[0], 2.5, now, "dumate_records", False)])
 
     fresh = MetricsCollector(log_path)
     out = fresh.query_logs(start=today, end=today)
@@ -99,25 +101,47 @@ def _row(ts: float) -> dict:
             "model": "kimi-k3", "credit": 1.0, "credit_estimated": True}
 
 
+def _claim(rows, records):
+    from buddy_proxy.core import credit_claim
+    return credit_claim.claim(rows, records, provider="dumate")
+
+
 def test_unique_nearest_pair_is_matched():
-    matches, unmatched = reconciliation_api._claim_unique(
-        [_row(1000.0)], [{"ts": 1001.0, "points": -9.0}], 5.0)
-    assert [(r["ts"], credit) for r, credit, _ts, _src in matches] == [(1000.0, 9.0)]
+    matches, unmatched = _claim([_row(1000.0)], [{"ts": 1001.0, "credit": -9.0}])
+    assert [(r["ts"], credit, guessed) for r, credit, _ts, _src, guessed in matches] \
+        == [(1000.0, 9.0, False)]
     assert unmatched == []
 
 
-def test_tied_official_record_is_not_claimed():
-    """两笔等距官方流水：挑谁都是编，必须都留估算并给出原因。"""
-    matches, unmatched = reconciliation_api._claim_unique(
-        [_row(1000.0)], [{"ts": 999.0, "points": -3.0},
-                         {"ts": 1001.0, "points": -4.0}], 5.0)
+def test_tied_official_record_is_claimed_by_closest_credit():
+    """两笔等距官方流水：按积分挑最近那笔，并如实标成「猜的」。
+
+    用户定的策略是「按积分大小猜」——但猜出来的行必须能被区分（guessed=True，
+    前端据此给不同解释），否则和唯一对应长得一样，等于在日志里撒谎。
+    """
+    matches, unmatched = _claim([_row(1000.0)],
+                                [{"ts": 999.0, "credit": -3.0},
+                                 {"ts": 1001.0, "credit": -1.0}])
+    assert len(matches) == 1
+    row, credit, _ts, _src, guessed = matches[0]
+    assert row["ts"] == 1000.0
+    assert credit == 1.0, "应该挑积分最接近期望值(1.0)的那笔"
+    assert guessed is True
+    assert unmatched == []
+
+
+def test_tied_and_credit_also_tied_is_left_with_reason():
+    """时间并列、积分并列 = 怎么挑都是拍脑袋，必须留给用户看原因。"""
+    matches, unmatched = _claim([_row(1000.0)],
+                                [{"ts": 999.0, "credit": -3.0},
+                                 {"ts": 1001.0, "credit": -3.0}])
     assert matches == []
-    assert len(unmatched) == 1 and "无法唯一对应" in unmatched[0]["reason"]
+    assert len(unmatched) == 1
+    assert "无法唯一对应" in unmatched[0]["reason"]
 
 
 def test_no_record_in_tolerance_keeps_estimate():
-    matches, unmatched = reconciliation_api._claim_unique(
-        [_row(1000.0)], [{"ts": 1200.0, "points": -3.0}], 5.0)
+    matches, unmatched = _claim([_row(1000.0)], [{"ts": 1200.0, "credit": -3.0}])
     assert matches == []
     assert "没有可对应的官方单笔消耗" in unmatched[0]["reason"]
 
@@ -125,9 +149,17 @@ def test_no_record_in_tolerance_keeps_estimate():
 def test_failed_rows_are_never_reconciled():
     """失败请求不会产生官方扣减；给它认领一笔会凭空多记消费。"""
     failed = {**_row(1000.0), "status": 500}
-    matches, unmatched = reconciliation_api._claim_unique(
-        [failed], [{"ts": 1000.0, "points": -9.0}], 5.0)
+    matches, unmatched = _claim([failed], [{"ts": 1000.0, "credit": -9.0}])
     assert matches == [] and unmatched == []
+
+
+def test_official_record_cannot_be_claimed_twice():
+    """一行一笔：同一笔官方流水不能被两个日志行同时认领。"""
+    matches, unmatched = _claim(
+        [_row(1000.0), {**_row(1000.2), "log_id": "r2"}],
+        [{"ts": 1000.1, "credit": -1.0}])
+    assert len(matches) == 1
+    assert len(unmatched) == 1
 
 
 # ---------------------------------------------------------------------------
@@ -141,31 +173,33 @@ def api_client(tmp_path, monkeypatch):
     # 会被 _logs_in_range 直接丢掉。
     now = time.time() - 60
     log_path = tmp_path / "metrics.jsonl"
-    log_path.write_text("\n".join(json.dumps(_legacy(now + i))
-                                  for i in range(4)) + "\n", encoding="utf-8")
+    log_path.write_text("\n".join(
+        json.dumps(_legacy(now + i, account="acct-dumate-1"))
+        for i in range(4)) + "\n", encoding="utf-8")
     state = SimpleNamespace(metrics=MetricsCollector(log_path), providers={})
     monkeypatch.setattr(st, "proxy_state", state)
-    monkeypatch.setattr(reconciliation_api, "_dumate_account",
-                        lambda: {"id": "bce-user-1", "name": "小明"})
+    monkeypatch.setattr(reconciliation_api, "_current_accounts",
+                        lambda provider: {"acct-dumate-1"} if provider == "dumate" else set())
     today = time.strftime("%Y-%m-%d", time.localtime(now))
     return SimpleNamespace(client=TestClient(m.app), log_path=log_path, today=today)
 
 
-def test_groups_only_lists_channel_level_eligible(api_client):
-    # 旧行没有 account → 不能指望官方账单对应到它
+def test_groups_lists_accountable_channel_with_current_account(api_client):
+    """raccoon/trae/dumate 三家都能逐笔对账，账号当前可用就给 eligible。"""
     res = api_client.client.get(
         f"/ui/api/reconciliation/groups?start={api_client.today}&end={api_client.today}")
     assert res.status_code == 200
-    groups = res.json()["groups"]
-    assert [g["provider"] for g in groups] == ["dumate"]
-    assert groups[0]["eligible"] is False
-    assert "官方账单" in groups[0]["reason"] or "未登录" in groups[0]["reason"]
+    body = res.json()
+    assert [g["provider"] for g in body["groups"]] == ["dumate"]
+    assert body["groups"][0]["account"] == "acct-dumate-1"
+    assert body["groups"][0]["eligible"] is True
+    assert body["accountable"] == ["dumate", "raccoon", "trae"]
 
 
 def test_start_rejects_non_accountable_channels(api_client):
     res = api_client.client.post("/ui/api/reconciliation/start", json={
         "start": api_client.today, "end": api_client.today,
-        "groups": [{"provider": "raccoon", "account": "acc"}]})
+        "groups": [{"provider": "codearts", "account": "acc"}]})
     assert res.status_code == 400
     assert "严格逐笔" in res.json()["detail"]
 

@@ -36,9 +36,12 @@ async function openReconcile() {
   if (!groups.length) {
     document.getElementById('modal-body').innerHTML =
       `<div class="empty" style="padding:18px 0">所选范围内没有可用官方明细对账的通道记录` +
+      // 别在这里列「哪些通道能对账」：名单以后端 ACCOUNTABLE_PROVIDERS 为准，
+      // 前端写死过一次「Trae/Raccoon 是会话级」，后来查明它们的流水其实一条
+      // 请求一行，那句话直接把两家挡在了功能外。
       `<div class="muted" style="font-size:12px;margin-top:8px">` +
-      `CodeBuddy 本身就是官方实扣；Trae / Raccoon 的账单是会话/任务级，不按单条请求摊分——` +
-      `这两类都不会出现在这里。</div></div>`;
+      `CodeBuddy 本身就是官方实扣，不需要对账；其余通道（Raccoon / Trae / DuMate）` +
+      `只要账号当前可用、且该日期范围内有日志，就会出现在这里。</div></div>`;
     return;
   }
   document.getElementById('modal-body').innerHTML = `
