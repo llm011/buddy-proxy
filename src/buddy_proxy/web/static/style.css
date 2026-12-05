@@ -1012,6 +1012,28 @@
   .modal-foot > * { flex-shrink: 0; }
   .modal-foot button { white-space: nowrap; }
   .modal-foot:empty { display: none; }
+  /* 对账弹窗（log_reconcile.js）：分组勾选 + 进度条 + 未匹配清单。
+     勾选行用 grid 而不是 flex：账号名长短不一，flex 下「已对账 N」会被挤到
+     行尾参差不齐；定宽中列后三行左缘对齐，扫一眼就能看出哪组没勾。 */
+  .recon-list { display: flex; flex-direction: column; gap: 6px; }
+  .recon-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+                align-items: center; gap: 10px; padding: 8px 10px;
+                border: 1px solid var(--line); border-radius: 9px;
+                background: var(--card2); cursor: pointer; }
+  .recon-item.disabled { cursor: not-allowed; opacity: .6; }
+  .recon-item .recon-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
+                            min-width: 0; font-size: 12.5px; }
+  .recon-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+  /* 进度条自身要 border-box：width:100% + padding 在 content-box 下会顶出弹窗
+     （请求趋势折叠栏 2026-12-06 同款 overflow）。 */
+  .recon-bar { box-sizing: border-box; width: 100%; height: 8px; border-radius: 999px;
+               background: var(--card2); border: 1px solid var(--line); overflow: hidden; }
+  .recon-bar > span { display: block; height: 100%; background: var(--gold);
+                      transition: width .2s ease; }
+  .recon-unmatched { margin-top: 14px; }
+  .recon-sub { font-size: 12.5px; font-weight: 600; margin-bottom: 6px; }
+  .recon-unmatched ul { margin: 0; padding-left: 18px; max-height: 220px; overflow: auto;
+                        font-size: 12px; line-height: 1.7; }
   /* 官方消耗明细分页：按钮只缩视觉，不缩点击区域。摘要另起一行，
      页码组自身可换行，避免 11629 条 / 388 页时把 620px 弹窗撑破。 */
   .log-pager { width: 100%; }
