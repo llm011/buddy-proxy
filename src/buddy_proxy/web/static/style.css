@@ -90,13 +90,15 @@
      list-item 布局和 UA 焦点环单独决定整条标题的宽度与外观。 */
   .overview-fold { margin-top: 10px; }
   .overview-fold > summary { display: flex; align-items: center; gap: 10px;
-    width: 100%; min-height: 38px; padding: 8px 10px; cursor: pointer;
+    box-sizing: border-box; width: 100%; min-height: 38px; padding: 8px 10px; cursor: pointer;
     list-style: none; user-select: none; color: var(--text); font-size: 13px;
     font-weight: 600; background: var(--card2); border: 1px solid var(--line);
     border-radius: 9px; }
   .overview-fold > summary::-webkit-details-marker { display: none; }
-  .overview-fold > summary::before { content: '▸'; flex: none; color: var(--muted);
-    font-size: 12px; transform-origin: center; transition: transform .15s; }
+  .overview-fold > summary::before { content: ''; flex: none; color: var(--muted);
+    width: 0; height: 0; margin-right: 4px; border-left: 6px solid var(--muted);
+    border-top: 4px solid transparent; border-bottom: 4px solid transparent;
+    transform-origin: center; transition: transform .15s; }
   .overview-fold[open] > summary::before { transform: rotate(90deg); }
   .overview-fold > summary:hover { border-color: var(--accent); }
   .overview-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
