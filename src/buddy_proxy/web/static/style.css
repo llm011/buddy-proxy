@@ -362,14 +362,22 @@
   .order-card { margin-bottom: 10px; padding: 0; overflow: hidden; }
   /* 置顶卡片：左侧一道主题色竖线（2026-11-30 用户：不要绿色，用主题金色） */
   .order-card.order-pinned { border-left: 3px solid var(--gold); }
-  .order-pin { padding: 2px 8px; font-size: 11px; white-space: nowrap; }
   .order-pin.active { color: var(--gold); border-color: var(--gold); }
   .order-head { display: flex; align-items: center; gap: 9px;
                 padding: 7px 14px 7px 0; transition: background .15s; }
   .order-head-main { display: flex; align-items: center; gap: 9px; cursor: pointer;
                      padding: 4px 0 4px 14px; min-width: 0; flex: 1; overflow: hidden; }
   .order-head-main:hover { background: var(--card2); }
-  .order-test { flex: none; margin-right: 2px; }
+  /* 卡片头部的置顶 / 复制 / 测试是一组同级动作：同样的高度、圆角和
+     水平留白，只让当前置顶态保留主题色。别让「测试」单独长成实心大按钮。 */
+  .order-head > button { flex: none; min-width: 30px; height: 28px; padding: 2px 9px;
+                         font-size: 12px; line-height: 1; border-radius: 6px;
+                         display: inline-flex; align-items: center; justify-content: center; }
+  .order-head > button.copy-model { margin-left: 0; opacity: 1; }
+  .order-head > button.order-pin { padding: 2px 9px; font-size: 12px; }
+  .order-head > button.order-test { margin-right: 0; }
+  .order-head > button:hover { background: var(--gold-deep); border-color: var(--accent); }
+  [data-theme="light"] .order-head > button:hover { background: var(--line); border-color: var(--muted); }
   .order-title { font-weight: 600; font-size: 13px; }
   /* 归属通道做成标题后面的弱化小字，**不是徽标**：它是这张卡的身份，不是状态。
      早先写成 tag 时被读成「当前首选通道」，拖拽后它没变就以为出了 bug——换成
