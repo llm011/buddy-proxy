@@ -123,7 +123,7 @@
   <section class="page" id="page-log">
     <!-- 头部工具条：日期范围与筛选按钮紧贴表格上方，形成「表头工具区」。
          日期原来在页面最顶部，中间隔着占比图和标题，改一次范围要往回找。 -->
-    <div class="sec-head"><h2>最近请求 <span class="sub" id="recent-sub">最多 200 条（进程内滚动），分页展示；TTFT 为首 token 延迟（流式）</span></h2><span class="spacer"></span><button class="ghost" id="global-refresh" onclick="loadAll(true)">↻ 刷新</button></div>
+    <div class="sec-head"><h2>最近请求</h2></div>
     <div class="log-toolbar">
       <!-- 第一行 = 日期范围 + 右侧常显的「只看异常」。用一行 .toolbar-row 包住，
            不再让异常按钮单独占一行（2026-11-29 用户：「只看异常，为什么单独一行」）。
@@ -131,7 +131,9 @@
            app_state.js），这里只提供挂载位置。 -->
       <div class="toolbar-row">
         <div class="range-slot"></div>
-        <div class="toolbar-aside" id="log-toolbar-aside"></div>
+        <div class="toolbar-aside" id="log-toolbar-aside">
+          <button type="button" class="rb-btn" id="global-refresh" onclick="loadAll(true)">↻ 刷新</button>
+        </div>
       </div>
       <div class="log-filters" id="log-filters"></div>
     </div>

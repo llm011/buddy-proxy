@@ -35,7 +35,7 @@ FOLD_RE = re.compile(
 )
 
 
-def _run(body: str, *, scroll_height: int = 51, limit: str = "24px",
+def _run(body: str, *, scroll_height: int = 51, limit: str = "28px",
          range_models: str = "[]") -> dict:
     text = APP_JS.read_text(encoding="utf-8")
     m = FOLD_RE.search(text)
@@ -83,6 +83,7 @@ console.log(JSON.stringify({{
   moreText: more.textContent,
   openFlag: LOG_FILTERS_OPEN,
   html: filters.innerHTML,
+  aside: aside.innerHTML,
 }}));
 """
     r = subprocess.run(["node", "-e", script], capture_output=True, text=True)
@@ -113,13 +114,19 @@ def test_content_within_one_line_not_clipped():
     assert out["moreHidden"] is True
 
 
-def test_single_row_at_real_height_24_is_not_clipped():
-    """单行的**真实**高度恰是 24px（组名胶囊撑的，见 style.css 的 --lffold-max
-    注释），不能被判成「超过一行」而裁掉。这是回归钉：早先 limit 写成按钮的
-    22px，比真实单行矮 2px，于是单行也被裁、底下还多出一个点了没用的假按钮。"""
-    out = _run("renderLogFilters();", scroll_height=24)
-    assert out["clipped"] is False, "单行真实高度 24 不该被裁"
+def test_single_row_at_real_height_28_is_not_clipped():
+    """工具条按钮统一为 28px 高后，单行真实高度同步变成 28px。"""
+    out = _run("renderLogFilters();", scroll_height=28)
+    assert out["clipped"] is False, "单行真实高度 28 不该被裁"
     assert out["moreHidden"] is True, "没被裁就不该露「更多筛选」按钮"
+
+
+def test_filter_rerender_keeps_refresh_button_in_date_row():
+    """筛选重渲只更新旁槽内容，不能把常驻刷新按钮一起抹掉。"""
+    out = _run("renderLogFilters();")
+    assert 'id="global-refresh"' in out["aside"]
+    assert "data-only-error" in out["aside"]
+    assert out["aside"].index('id="global-refresh"') < out["aside"].index("data-only-error")
 
 
 def test_toggle_expands_then_collapses():

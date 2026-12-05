@@ -155,9 +155,12 @@
      一行」→「把这个按钮放到日期筛选的同一行后面」）。
      .rangebar 原本 width 撑满且 flex-wrap:wrap，这里让它可收缩（flex:1
      min-width:0），窄屏时它自己换行、按钮仍钉在右端。 */
-  .toolbar-row { display: flex; align-items: center; gap: 10px; }
+  .toolbar-row { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; }
   .toolbar-row .range-slot { flex: 1 1 auto; min-width: 0; }
-  .toolbar-aside { flex: none; display: flex; align-items: center; gap: 8px; }
+  .toolbar-aside { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  /* 日志工具条只保留颜色语义：日期、刷新、异常与筛选用同一套胶囊尺寸。 */
+  .log-toolbar .rb-btn { min-height: 28px; display: inline-flex; align-items: center;
+                         justify-content: center; white-space: nowrap; }
   /* 工具区里的日期条不再自带外框和底部间距：它现在坐在工具区里、紧贴筛选行，
      再画一圈卡片边框就成了「框中框」，和下面的筛选按钮视觉上分成两层。 */
   .log-toolbar .rangebar { margin-bottom: 0; border: none; background: transparent;
@@ -182,12 +185,8 @@
   /* 折叠：默认只露一行（--lffold-max ≈ 一行按钮高），溢出裁掉并在底下给
      「更多筛选 ▾」；点开铺满自然高度。用高度裁剪而非「超出 N 个就藏」——
      同一批按钮在窄屏/长模型名下高度不同，按条数裁会裁错。 */
-  /* 单行高 23.8px：一行里最高的不是按钮（.rb-btn 实测 22px = 3+3 padding +
-     1+1 边框 + ~14px 内容），而是组名胶囊 .lf-label——11.5px 字 × 1.55 行高
-     ≈ 17.8 + 2×2 padding + 1×2 边框 = 23.8，略高于按钮，才决定这一行的高度。
-     按按钮的 22px 裁会把第一行切掉 ~2px（被底部渐隐盖着不易察觉，差额再大就
-     露出半截字）。--lffold-max 是唯一数字来源，JS 读它判是否裁。 */
-  .lf-clip { --lffold-max: 24px; max-height: var(--lffold-max); overflow: hidden;
+  /* 工具条按钮统一为 28px 高后，折叠上限必须同步，否则第一行会被裁掉。 */
+  .lf-clip { --lffold-max: 28px; max-height: var(--lffold-max); overflow: hidden;
              position: relative; transition: max-height .15s; }
   .lf-clip.open { max-height: none; }
   /* 收起且被裁时，底部渐隐暗示「下面还有」。用 mask-image 而不是叠一层

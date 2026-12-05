@@ -315,8 +315,6 @@ async function renderRecent() {
   if (currentTab() !== 'log') return;
   const el = document.getElementById('recent');
   const pager = document.getElementById('recent-pager');
-  document.getElementById('recent-sub').textContent =
-    `${rangeLabel()} · 读磁盘日志（最多 30 天归档），服务端分页；TTFT 为首 token 延迟（流式）`;
   let qs = `start=${encodeURIComponent(RANGE.start)}&end=${encodeURIComponent(RANGE.end)}` +
            `&page=${RECENT_PAGE}&page_size=${RECENT_SIZE}`;
   if (LOG_FILTERS.provider.size)

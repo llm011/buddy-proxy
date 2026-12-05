@@ -22,8 +22,11 @@
 
 from __future__ import annotations
 
+import json
+import os
 import pathlib
 import re
+import subprocess
 
 import pytest
 
@@ -146,6 +149,42 @@ def test_error_toggle_renders_into_the_date_row_not_a_standalone_line():
     # 要么落进折叠区，两种都被用户否掉了）
     assert "`<div class=\"lf-errbar\">${errBtn}</div>` +\n    `<div class=\"lf-clip" not in body, \
         "异常按钮又被拼回 #log-filters 的 innerHTML 里了"
+
+
+def test_log_header_drops_subtitle_and_unifies_toolbar_buttons():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    js = (STATIC / "chart_log.js").read_text(encoding="utf-8")
+    head = html[html.index('<section class="page" id="page-log">'):html.index('<div class="log-toolbar">')]
+    assert "最近请求" in head
+    assert "recent-sub" not in head
+    assert "global-refresh" not in head, "刷新应移到日期/筛选工具条"
+    toolbar = html[html.index('<div class="log-toolbar">'):html.index('<div class="log-filters"')]
+    assert 'id="global-refresh"' in toolbar and 'id="log-toolbar-aside"' in toolbar
+    assert 'class="rb-btn"' in toolbar
+    assert "recent-sub" not in js, "移除标题后不能再更新不存在的副标题节点"
+    assert ".log-toolbar .rb-btn { min-height: 28px;" in css
+    assert ".toolbar-row { display: flex; align-items: center; flex-wrap: wrap;" in css
+
+
+def test_real_browser_log_toolbar_buttons_match_and_do_not_overflow():
+    module = os.environ.get("BUDDY_PLAYWRIGHT_MODULE")
+    chrome = os.environ.get("BUDDY_CHROME_PATH")
+    if not module or not chrome:
+        pytest.skip("set BUDDY_PLAYWRIGHT_MODULE and BUDDY_CHROME_PATH for offline Chrome checks")
+    result = subprocess.run(
+        ["node", str(ROOT / "tests/log_toolbar_browser.cjs")],
+        capture_output=True, text=True, timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    measured = json.loads(result.stdout)
+    assert [m["viewport"] for m in measured] == [1180, 375]
+    for item in measured:
+        assert item["sameRow"] and item["refreshInside"]
+        assert item["toolbarScrollWidth"] <= item["toolbarClientWidth"]
+        assert item["refresh"] == item["error"] == item["filter"]
+        assert item["refresh"]["height"] == 28
+        assert item["refresh"]["radius"] == "999px"
 
 
 def test_error_toggle_click_is_handled_before_generic_buttons():

@@ -172,8 +172,10 @@ function renderLogFilters() {
   // 旁槽可能不存在（老页面/裁剪过的 DOM），此时退回 #log-filters 内部，
   // 保证开关至少还能用，不至于「按钮凭空消失」。
   const aside = document.getElementById('log-toolbar-aside');
-  if (aside) aside.innerHTML = errBtn;
-  else el.insertAdjacentHTML('afterbegin', `<div class="lf-errbar">${errBtn}</div>`);
+  if (aside) {
+    // 刷新是常驻操作，筛选重渲不能把它从 innerHTML 里抹掉。
+    aside.innerHTML = `<button type="button" class="rb-btn" id="global-refresh" onclick="loadAll(true)">↻ 刷新</button>` + errBtn;
+  } else el.insertAdjacentHTML('afterbegin', `<div class="lf-errbar">${errBtn}</div>`);
   syncLogFilterFold();
 }
 
