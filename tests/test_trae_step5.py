@@ -65,6 +65,23 @@ def test_step5_no_alias_entry_in_catalog():
                    for m in entries.values())
 
 
+def test_stale_discovered_preview_is_filtered_from_catalog():
+    """旧 _discovered 快照里的 step-5-preview 不能在 /v1/models 再列一次。
+
+    ``refresh_models`` 的归一只影响**下一次刷新**：服务重启前的进程快照或
+    持久化缓存里仍可能留着旧 config_name。``models()`` 是 /v1/models 的唯一
+    出口，必须自己按 CATALOG_SUPERSEDED 过滤，否则用户点开模型列表照样看到
+    step-5-preview——正是本 PR 要修的症状。
+    """
+    provider = TraeProvider()
+    provider._discovered = {"step-5-preview": {"display_name": "Step-5"},
+                            "brand-new-model": {"display_name": "New"}}
+    ids = [m["id"] for m in provider.models()]
+    assert "step-5-preview" not in ids, "旧发现快照里的旧名必须被过滤"
+    assert "step-5" in ids
+    assert "brand-new-model" in ids, "过滤不能误伤普通目录发现项"
+
+
 def test_step5_does_not_touch_pat_channel():
     """个人通道改名不得波及 traepat：服务账号上游仍只认 step-5-preview。"""
     from buddy_proxy.trae.pat import PAT_MODELS
