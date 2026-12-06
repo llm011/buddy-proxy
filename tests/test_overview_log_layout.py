@@ -169,6 +169,24 @@ def test_every_overview_chart_is_inside_a_section():
             f"{chart_id} 落在了分区外面"
 
 
+def test_traffic_fold_is_separated_from_mix_card():
+    """「按天请求趋势」和「各模型使用占比」之间必须有实际间距。
+
+    2026-12-06 两次实报两块粘在一起：第一次加的是
+    ``.ov-sec > .overview-fold + .mix-card``，但 HTML 里两者之间还夹着一个
+    ``#chart-models[hidden]``，**相邻**兄弟选择器根本匹配不上。规则改成通用
+    兄弟（``~``）后才能真正生效，这里把选择器形状钉住。
+    """
+    css = _css()
+    rule = re.search(r"\.ov-sec\s*>\s*\.overview-fold\s*~\s*\.mix-card\s*\{([^}]*)\}", css)
+    assert rule, "缺少 .overview-fold ~ .mix-card 的间距规则（相邻兄弟 + 不会匹配）"
+    margin = re.search(r"margin-top:\s*([\d.]+)px", rule.group(1))
+    assert margin and float(margin.group(1)) >= 12, "间距太小，两块仍会读成一块"
+    # 相邻兄弟的写法已知不生效，别回退
+    assert not re.search(r"\.overview-fold\s*\+\s*\.mix-card", css), \
+        "相邻兄弟选择器匹配不到（中间有 hidden 的 #chart-models）"
+
+
 def test_section_divider_is_whitespace_not_line():
     """块间**不许**画分隔线（用户 2026-11-30：「不要有分隔线」）。
 

@@ -118,8 +118,11 @@
   .overview-fold > .chart-card { padding: 10px 16px 6px; }
   .overview-fold > .chart-card .legend { margin-top: 4px; margin-bottom: 6px; }
   /* 流量区里「按天请求趋势」和「各模型使用占比」是两张独立的卡，折叠栏
-     贴着下一张卡的头会把两块读成一块（用户 2026-12-06 实报）。 */
-  .ov-sec > .overview-fold + .mix-card { margin-top: 16px; }
+     贴着下一张卡的头会把两块读成一块（用户 2026-12-06 两次实报）。
+     中间还夹着一个 `#chart-models[hidden]`，所以相邻兄弟选择器抓不到——
+     用通用的「同区任意先后」选择器，收起和展开（details[open] 里面是另一张
+     .chart-card）两种情况都要吃到间距。 */
+  .ov-sec > .overview-fold ~ .mix-card { margin-top: 16px; }
   .daily-legend { align-items: center; }
   .daily-legend .legend-item { min-height: 26px; font-variant-numeric: tabular-nums; }
   .daily-legend .legend-item[aria-disabled="true"] { opacity: .55; cursor: default; }
