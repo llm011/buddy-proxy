@@ -87,8 +87,8 @@ def test_system_instruction_identity_and_scrub():
     payload = chat_to_antigravity_request(_chat_body(), project_id="p", model="m")
     parts = payload["request"]["systemInstruction"]["parts"]
     assert payload["request"]["systemInstruction"]["role"] == "user"
-    # systemInstruction 只保留官方身份；调用方指令进入首条 user content。
-    assert len(parts) == 2
+    # systemInstruction 只保留官方身份（[ignore] 包裹段会触发上游裸 429，已去掉）；调用方指令进入首条 user content。
+    assert len(parts) == 1
     user_parts = payload["request"]["contents"][0]["parts"]
     assert "<system-instructions>" in user_parts[0]["text"]
     assert "You are Claude Code" not in user_parts[0]["text"]
@@ -201,7 +201,7 @@ def test_chat_to_antigravity_request_preserves_agent_instructions_in_user_conten
         ],
     }
     req = chat_to_antigravity_request(body, project_id="p", model="m")["request"]
-    assert len(req["systemInstruction"]["parts"]) == 2
+    assert len(req["systemInstruction"]["parts"]) == 1
     injected = req["contents"][0]["parts"][0]["text"]
     assert "You are Claude Code" not in injected
     assert "You help users with software engineering tasks." in injected
@@ -290,7 +290,8 @@ def test_fingerprint_headers(monkeypatch):
     assert h["Authorization"] == "Bearer tok"
     assert h["User-Agent"].startswith("antigravity/hub/2.18.1 (aidev_client; ")
     assert " gemini-3.8-flash" not in h["User-Agent"]
-    assert set(h) == {"Authorization", "Content-Type", "User-Agent"}
+    assert set(h) == {"Authorization", "Content-Type", "User-Agent",
+                      "X-Client-Name", "X-Client-Version", "x-goog-api-client"}
 
     h2 = fp.auth_headers("tok", stream=False)
     assert h2 == h
@@ -365,7 +366,8 @@ def test_fallback_ua_clears_upstream_version_gate(monkeypatch):
         "antigravity/hub/2.36.0 (aidev_client; os_type="
     )
     h = fp.auth_headers("tok", stream=True)
-    assert "X-Client-Version" not in h
+    # 三个客户端标识头必须都在（上游对「有效 token 但不像客户端」的请求回裸 429）。
+    assert "X-Client-Version" in h
     assert h["User-Agent"].startswith("antigravity/hub/2.36.0 (aidev_client; ")
 
 

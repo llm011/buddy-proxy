@@ -184,6 +184,11 @@ def auth_headers(access_token: str, model: str = "", stream: bool = False) -> di
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
         "User-Agent": user_agent(model),
+        # 上游对「有效 token 但不像客户端」的请求会回裸 429（无 Retry-After），
+        # 这三个头是 Antigravity 官方客户端必带的标识，缺一就被风控挡。
+        "X-Client-Name": "antigravity",
+        "X-Client-Version": client_version(),
+        "x-goog-api-client": "gl-node/18.18.2 fire/0.8.6 grpc/1.10.x",
     }
 
 
