@@ -214,7 +214,7 @@ console.log(JSON.stringify({missing, html: element('chart-credits-providers').in
 """)
     assert data["missing"] == [{"provider": "raccoon", "count": 1205},
                                {"provider": "trae", "count": 3}]
-    assert "未上报单次积分" in data["html"]
+    assert "未上报（点击展开）" in data["html"]
     assert "raccoon" in data["html"] and "1205" in data["html"]
     # 已上报的通道不重复出现在「未上报」里
     assert data["html"].count(">qoder<") == 1
