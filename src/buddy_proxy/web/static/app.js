@@ -338,7 +338,8 @@ function render() {
     // 副标题 = 说明句 + 当前范围。原来只写范围（「14 天 · 上游实扣与本地估算
     // 分开显示…」），读者得自己猜这张图要回答什么；补上说明句，与另两区一致。
     document.getElementById('credits-sub').textContent =
-      `钱花在哪个通道 · ${rangeLabel()} · 实扣与本地估算分开显示；不含只报倍率的通道`;
+      `钱花在哪个通道 · ${rangeLabel()} · 实扣与本地估算分开显示；` +
+      '只报倍率/未上报单次积分的通道在底部单列';
   } else if (tab === 'models') {
     if (MODELS) renderGroups();
   } else if (tab === 'order') {

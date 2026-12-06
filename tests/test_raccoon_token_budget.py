@@ -64,13 +64,33 @@ def test_tpm_5min_window_boundary():
 
 def test_daily_window_boundary():
     """日窗口：DEFAULT_DAILY 放行，再多就拦。"""
-    assert DEFAULT_DAILY == 12_000_000
+    assert DEFAULT_DAILY == 10_000_000
     b = TokenBudget(tpm=0, tpm_5min=0, daily=DEFAULT_DAILY)
     now = 3000.0
     b.record("a", DEFAULT_DAILY - 1, now=now)
     assert b.has_capacity("a", now=now) is True
     b.record("a", 1, now=now)
-    assert b.has_capacity("a", now=now) is False, "12M/天到顶必须拦"
+    assert b.has_capacity("a", now=now) is False, "10M/天到顶必须拦"
+
+
+def test_daily_window_is_not_halved_by_cascade():
+    """级联/慢启动只收短短窗口，日额度保持原值。
+
+    2026-12-06 用户实报：面板显示「今日 6.3M/6.0M（池内有号被封，阈值减半）」，
+    池里一个号被封就把全池日额度砍半，等于把整个池子的恢复时间推到明天。日
+    额度是长期消耗护栏，不该跟着短窗降档。
+    """
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=1000)
+    now = 5000.0
+    b.note_client_blocked("bad", now=now)
+    b.record("other", 600, now=now)
+    assert b.has_capacity("other", now=now) is True, "级联期间日额度不得减半"
+    assert b.stop_reason("other", now=now) is None
+    b.record("other", 400, now=now)
+    r = b.stop_reason("other", now=now)
+    assert r["kind"] == "daily"
+    assert r["limit"]["daily"] == 1000, "面板显示的日额度必须是原值"
+    assert r["scale"] == 0.5, "短窗仍然受级联影响"
 
 
 def test_record_uses_full_prompt_not_uncached():
@@ -152,18 +172,15 @@ def test_cascade_expires():
 def test_cascade_extends_on_new_block():
     """级联期间又有一个号被封：刹车顺延，不是从第一次算起。
 
-    用日窗口验证（24h 不会在测试时间轴上出窗），否则 1 分钟窗口先出窗，
-    看不出级联到底有没有顺延。
+    日窗口不参与降档（见 ``test_daily_window_is_not_halved_by_cascade``），
+    所以直接看级联到期时刻，而不是借日窗口间接验证。
     """
-    b = TokenBudget(tpm=0, tpm_5min=0, daily=1000)
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0)
     now = 9000.0
     b.trigger_cascade(now=now)
     b.trigger_cascade(now=now + 100)
-    b.record("a", 600, now=now + 100)
-    # 从 now+100 起算 30 分钟，不是从 now：now+CASCADE_S+50 时级联还在
-    # （600 ≥ 500 仍拦），到 now+100+CASCADE_S 才解除
-    assert b.has_capacity("a", now=now + CASCADE_S + 50) is False
-    assert b.has_capacity("a", now=now + 100 + CASCADE_S + 1) is True
+    # 从 now+100 起算，不是从 now
+    assert abs(b._cascade_until - (now + 100 + CASCADE_S)) < 1e-9
 
 
 # ---------------------------------------------------------------------------
@@ -205,23 +222,17 @@ def test_slow_start_only_once_per_block():
     """慢启动只触发一次：解封后再次 note_unblocked 不会重新计时。
 
     ``available_accounts`` 每次选号都会对待探路的号调 ``note_unblocked``，
-    如果每次都续期，慢启动就永远结束不了。用日窗口验证（24h 不出窗）。
-
-    阈值降到 1/4（SLOW_START_SCALE=0.25）后，记录 600/1000=0.6 的用量：
-    - 慢启动中：阈值 = 1000 * 0.25 = 250，600 ≥ 250 拦
-    - 慢启动结束后（且级联也过了）：阈值 = 1000，600 < 1000 放
+    如果每次都续期，慢启动就永远结束不了。日窗口不参与降档，所以直接看
+    慢启动到期时刻。
     """
-    b = TokenBudget(tpm=0, tpm_5min=0, daily=1000)
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0)
     now = 12_000.0
     b.note_client_blocked("a", now=now)  # 同时触发级联
     b.note_unblocked("a", now=now)
+    first_until = b._slow_until["a"]
     # 慢启动快结束时又调一次（不应该续期）
     b.note_unblocked("a", now=now + SLOW_START_S - 5)
-    # 慢启动中：阈值 1000 * 0.25 = 250；写 600 已超
-    b.record("a", 600, now=now + 1)
-    assert b.has_capacity("a", now=now + 2) is False, "慢启动中 600 ≥ 250 拦"
-    # 慢启动和级联都过期后：阈值 1000，600 < 1000 放行——证明第二次 note_unblocked 没续期
-    assert b.has_capacity("a", now=now + SLOW_START_S + 1) is True
+    assert b._slow_until["a"] == first_until, "第二次 note_unblocked 不得续期"
 
 
 # ---------------------------------------------------------------------------

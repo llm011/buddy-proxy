@@ -28,8 +28,9 @@
 * ``DEFAULT_TPM`` / ``DEFAULT_TPM_5MIN``：被封的号 1 分钟峰值最低 1.16M，取 1M；
   5 分钟最低 2.0M（但那个号当天累计最高），取 4M。
 * ``DEFAULT_DAILY``：被封的号里日累计最低 ~5M（但它是级联里的第 6 个），中位
-  11M。取 12M——今天两台机器合计 88M/天，按 12M 要 8 个号，和现有 9 个号刚好
-  匹配；取 10M 就会天天撞线。
+  11M。2026-12-06 从 12M 调到 10M——按 9 个号算是 90M/天，覆盖两台机器合计
+  ~88M 的实际用量。日窗口**不参与**级联/慢启动降档：一个号被封就把全池日额度
+  砍半，会把整个池子的恢复时间推到明天，而 200109 没有证据是日总量触发的。
 * 级联刹车 ``CASCADE_S``：远端 16:00 那轮明显是级联——第一个号 50 条才倒，后面
   几个 24–31 条就倒。池子里有一个被盯上，其它的会更快被牵连，所以任一号吃
   200109 就把其它号的阈值砍半一段时间，而不是只冷却那一个。
@@ -57,7 +58,10 @@ DEFAULT_TPM = 1_000_000
 DEFAULT_TPM_5MIN = 4_000_000
 
 #: 单账号当日（滚动 24h）prompt token 上限。见模块 docstring。
-DEFAULT_DAILY = 12_000_000
+#: 2026-12-06 调低到 10M：9 个号 × 10M = 90M/天，覆盖当前两台机器合计 ~88M 的
+#: 实际用量，同时比 12M 更早把单个号从「已经打了很多」里拉出来。**这个值不参与
+#: 级联/慢启动降档**（见 ``_within``），否则池里一个号被封就把全池日额度砍半。
+DEFAULT_DAILY = 10_000_000
 
 #: 级联刹车持续时长：任一账号吃 200109 后，其它账号阈值减半这么久。
 #: 2026-12-03 那次实战：四个号横跨 33 分钟陆续被封，30min 的级联根本覆盖不到
@@ -217,7 +221,10 @@ class TokenBudget:
             return False
         if self._tpm_5min > 0 and s5 >= self._tpm_5min * scale:
             return False
-        if self._daily > 0 and sd >= self._daily * scale:
+        # 级联/再犯降档只收短短窗口。24h 预算是长期消耗护栏，不因「别的号
+        # 被封」减半：那会把整个池子的恢复时间推到明天，且没有证据表明
+        # 200109 由日总量触发。日累计仍保留，不是完全放开。
+        if self._daily > 0 and sd >= self._daily:
             return False
         return True
 
@@ -271,11 +278,11 @@ class TokenBudget:
                     if acc < self._tpm_5min * scale:
                         wait = max(wait, t + _WIN_5MIN_S - now)
                         break
-            if self._daily > 0 and sd >= self._daily * scale:
+            if self._daily > 0 and sd >= self._daily:
                 acc = sd
                 for t, tok in dq:
                     acc -= tok
-                    if acc < self._daily * scale:
+                    if acc < self._daily:
                         wait = max(wait, t + _WIN_DAY_S - now)
                         break
         return max(0.0, wait)
@@ -294,7 +301,7 @@ class TokenBudget:
             cascade = self._cascade_until > now
             slow = self._slow_until.get(account_id, 0.0) > now
         hit = None
-        if self._daily > 0 and sd >= self._daily * scale:
+        if self._daily > 0 and sd >= self._daily:
             hit = "daily"
         elif self._tpm_5min > 0 and s5 >= self._tpm_5min * scale:
             hit = "tpm_5min"
@@ -308,7 +315,7 @@ class TokenBudget:
             "limit": {
                 "tpm": int(self._tpm * scale),
                 "tpm_5min": int(self._tpm_5min * scale),
-                "daily": int(self._daily * scale),
+                "daily": int(self._daily),
             },
             "scale": scale,
             "cascade": cascade,
