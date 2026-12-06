@@ -22,8 +22,6 @@ import concurrent.futures
 import hashlib
 import json
 import logging
-import os
-import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, AsyncIterator, Awaitable, Callable, Sequence
@@ -41,6 +39,28 @@ from ..core.metrics import ACCOUNT_META
 from ..gemini.convert import gemini_response_to_chat
 from . import empty_health, failover
 from .convert import apply_effort_suffix, chat_to_antigravity_request
+from .quota_items import quota_items_from
+# 运行时被 quota_flow 引用（测试 patch 的就是这个模块属性）。
+import httpx  # noqa: F401
+from .credentials import ensure_account_token  # noqa: F401
+
+from . import quota_flow
+# 常量与线程池搬到了 quota_flow / 调用方共用；这里普通导入 re-export，
+# 测试与其它模块按旧路径（provider._TIMEOUT / provider._QUOTA_RPC_ENABLED …）取用。
+from .quota_flow import (  # noqa: F401
+    _CREDIT_PROBE_EVERY,
+    _CREDIT_PROBE_TIMEOUT_S,
+    _PROVIDER_ID,
+    _QUOTA_NOTE,
+    _QUOTA_ROUND_DEADLINE_S,
+    _QUOTA_RPC_ENABLED,
+    _TIMEOUT,
+    _TIMEOUT_NONSTREAM,
+    _TIMEOUT_STREAM,
+    ENDPOINTS,
+    _quota_executor,
+    _quota_failure_notice,
+)
 from .quota_pools import (  # noqa: F401  普通导入：测试按旧路径 import
     _ROLLING_5H_MAX_GAP_S,
     _WEEKLY_WINDOW_MIN_GAP_S,
@@ -85,53 +105,12 @@ from .model_catalog import (
 from .fingerprint import auth_headers as _auth_headers  # 供 _gate_with_empty_retry 模块级使用
 
 log = logging.getLogger(__name__)
+# 这几个名字要在本模块命名空间里“活着”，测试是按旧路径 patch 的：
+#   - _CREDIT_PROBE_EVERY：测试 monkeypatch 本模块属性，quota_flow 运行时再读；
+#   - httpx / ensure_account_token：测试 patch 本模块属性来拦截网络。
+_CREDIT_PROBE_EVERY = quota_flow._CREDIT_PROBE_EVERY
 
-#: 通道 id，同时是 ``settings.json`` 里 ``provider_proxy`` 的键。抽成常量是因为
-#: 多处出站客户端共用同一个 id，写字符串字面量迟早有一处拼错，而拼错的后果是
-#: 「代理配置静默不生效」——排查时完全看不出来。
-_PROVIDER_ID = "antigravity"
 
-ENDPOINTS = (
-    "https://daily-cloudcode-pa.googleapis.com",
-    "https://cloudcode-pa.googleapis.com",
-)
-#: 流式：read 是「相邻两次读」的上限——首事件前（闸门在等）与流中卡死都按它断。
-#: 实测（2026-10-03，266 条 gemini-3.8-flash）：首事件 p50 4.8s / p90 13s /
-#: p99 57s（额度风暴窗口上游排队的怪胎，dur=240s 只吐 7 个 chunk），90s
-#: 放过正常慢、掐掉排队怪胎换号重试。旧值 600s：一次挂死白等 10 分钟。
-_TIMEOUT_STREAM = httpx.Timeout(connect=15.0, read=90.0, write=60.0, pool=15.0)
-#: 非流式：一次 read 拿到全部响应 = 总时长上限。实测成功请求最长 16s，
-#: 120s 已 7 倍余量；客户端（claude code 的小工具调用）挂死时 504 换号
-#: 而不是干等 600s。
-_TIMEOUT_NONSTREAM = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15.0)
-#: 兼容旧名（health/一次性 client 等处仍引用）。
-_TIMEOUT = _TIMEOUT_NONSTREAM
-#: 单次请求积分估算的旁路探测（fetchAvailableModels）总超时。它在响应收尾处
-#: 跑，排在 metrics 落库之前但不挡客户端（流已吐完/JSON 已在内存），给 8s
-#: 足够一次 GET 级别的小请求；超时就当「读不到水位」，记 —。
-_CREDIT_PROBE_TIMEOUT_S = 8.0
-
-#: 积分探测的采样间隔：**每 N 条成功请求才探一次**（默认 5）。
-#:
-#: 为什么必须采样（2026-12-01 用户实报「加完周额度接口后 antigravity 不能用了」）：
-#: 原来的实现是**每条**成功请求都在收尾处再打一次 ``fetchAvailableModels``，于是
-#: 上游看到的调用量是真实用量的**两倍**，而且这个「聊一句、马上查一次额度」的
-#: 固定节奏本身就是一个 bot 特征（真人的额度查询不会跟每条消息贴身绑定）。用户
-#: 明确要求保留积分可见性、只降低探测频率，所以这里采样而不是关掉。
-#:
-#: 采样后水位落差覆盖的是**这 N 条**请求，不是当前这一条。归给谁有两种做法，
-#: 这里选了「全记在触发探测的那一条」而不是按条均摊：积分图是按 ``credit_sum``
-#: 累加日总量的（见 ``web/static/chart_credits.js``），分摊时其余 N-1 条都是
-#: None，日总量只有真实值的 1/N，会系统性少报；记在一条上总量仍然准确，代价
-#: 仅是单条粒度变粗。完整理由见 :meth:`AntigravityProvider._settle_frame`。
-#:
-#: 设成 1 = 回到「每条都探」的旧行为（排查时可以临时这么调，改完要重启）。
-#:
-#: 解析用 ``rate_limit._env_int`` 而不是裸 ``int()``：后者在模块级遇到
-#: ``ANTIGRAVITY_CREDIT_PROBE_EVERY=abc`` 会直接 ValueError，**整个 provider
-#: import 失败**——一个拼错的环境变量把通道彻底打死，而用户的意图多半只是
-#: 「调一下频率」。那个解析器失败时回落到默认值，同模块的限流参数一直这么用。
-_CREDIT_PROBE_EVERY = _env_int("ANTIGRAVITY_CREDIT_PROBE_EVERY", 5)
 
 #: failover 循环的**尝试期**总预算（从进循环到每次尝试开始前检查）：超时
 #: 换号后最坏 90s/账号，预算防 3 个账号串成 4 分半。只挡「还没开始试」的
@@ -153,57 +132,6 @@ def _load_models() -> list[dict[str, Any]]:
     return _load_catalog_models(_MODELS_JSON)
 
 
-_QUOTA_NOTE = ("两组模型各自共享 5 小时 + 每周两个额度池（Gemini 组 / Claude+GPT 组），"
-               "按 token 成本比例消耗。上游只在用量逼近池上限时才下调读数——"
-               "显示 100% 代表两组池都接近满额，不是「没有额度」")
-
-#: 是否允许本通道调用**新增 / 高频**的 Google 内部 RPC。**默认关**。
-#:
-#: 只管两件事：
-#:
-#: * ``retrieveUserQuotaSummary``：2026-12-01 才加的 5h/周摘要接口，面板每次刷新
-#:   对每个账号多打一次；
-#: * ``_credit_probe`` / ``_fetch_watermark``：每条（或每 N 条）请求收尾打一次
-#:   ``fetchAvailableModels`` 估积分，频率与请求数同阶。
-#:
-#: 2026-12-02 Google 对 T3 Code 表态：第三方调用 ``cloudcode-pa`` 的内部 RPC 会被
-#: 标记账号。是否与本通道的 429 有因果尚未证实，所以这两处先停掉观察。
-#:
-#: **不管** ``fetchAvailableModels`` 本身：它从 #66（10-02）起就是额度面板与模型
-#: 目录发现的数据源，官方 agy 客户端启动时也会调一次（agy 日志可见）。#451 曾把它
-#: 一并停掉，结果额度面板整页没有账号卡、目录无法手动刷新——停多了。面板走
-#: benefits 层 15 分钟缓存，每账号约每 15 分钟一次，量级与官方客户端相当。
-_QUOTA_RPC_ENABLED = os.environ.get("ANTIGRAVITY_QUOTA_RPC", "").strip() == "1"
-
-#: 多账号额度并发查询：整轮 deadline + 常驻线程池。
-#: 常驻（不是每轮新建）的理由见 trae/pat/quota.py：每轮新建 + shutdown(wait=False)
-#: 会让慢轮线程留在后台累积；常驻池上限封顶，慢轮占名额、后续轮次自然排队。
-_QUOTA_ROUND_DEADLINE_S = 8.0
-_QUOTA_WORKERS = 4
-_quota_pool: "concurrent.futures.ThreadPoolExecutor | None" = None
-_quota_pool_lock = threading.Lock()
-
-
-def _quota_executor() -> "concurrent.futures.ThreadPoolExecutor":
-    global _quota_pool
-    with _quota_pool_lock:
-        if _quota_pool is None:
-            _quota_pool = concurrent.futures.ThreadPoolExecutor(
-                max_workers=_QUOTA_WORKERS, thread_name_prefix="ag-quota")
-        return _quota_pool
-
-
-def _quota_failure_notice(failed: int, total: int) -> dict[str, Any]:
-    """部分账号额度查询失败时的说明条（UI 警告色展示；benefits 认 query_failed 走短缓存）。"""
-    return {
-        "label": "Antigravity 额度查询失败",
-        "used": None,
-        "total": None,
-        "remaining": f"{failed}/{total} 个账号查询失败（网络或凭据问题；其余账号数据照常展示）",
-        "percent": None,
-        "reset_ts": None,
-        "query_failed": True,
-    }
 
 
 def _run_sync(factory):
@@ -1127,66 +1055,7 @@ class AntigravityProvider(BaseProvider):
         }
 
     def quota(self) -> dict[str, Any] | None:
-        """免费额度：fetchAvailableModels 带各模型剩余比例（可画真进度条）。
-
-        同一组（gemini / claude-gpt）内模型共享 weekly + 5h 双池；上游把
-        ``quotaInfo.remainingFraction``（0~1，两池取当前的合成水位）记在
-        每个模型变体上（gemini 系按 effort 后缀分条）。这里按 upstream 名
-        前缀归模型、按组聚合，组内取最小值代表该组水位。展示约定与前端
-        ``quotaItemHtml`` 对齐：``percent`` 是**已用**百分比（进度条语义）、
-        ``remaining/total`` 用千分制（0.9987 → 998.7/1000，小数看着直观）。
-
-        多账号：并发查（常驻线程池 min(4,n) + 整轮 deadline 兜底），每账号
-        两条（Gemini 组 / Claude+GPT 组），label 带 ``AG #N · `` 前缀供前端
-        分组；个别账号失败不拖垮整页，插 ``query_failed`` 说明条（benefits
-        层认这个标记走短缓存，网络恢复后尽快自愈）。拿不到退化为静态说明，
-        不画假进度条。
-        """
-        accounts = list_accounts()
-        if not accounts:
-            return None
-        multi = len(accounts) > 1
-
-        if multi:
-            pool = _quota_executor()
-            futures = [pool.submit(self._quota_one, a, i + 1, multi=True)
-                       for i, a in enumerate(accounts)]
-            deadline = time.monotonic() + _QUOTA_ROUND_DEADLINE_S
-            items: list[dict[str, Any]] = []
-            failures = 0
-            for fut in futures:  # 按 failover 顺位收集，UI 顺序稳定
-                try:
-                    its, ok = fut.result(timeout=max(deadline - time.monotonic(), 0.05))
-                except Exception as exc:  # noqa: BLE001 - 超时/异常账号都算失败
-                    # 不能静默：2026-10-03 重启后「2/2 个账号查询失败」30s 自愈，
-                    # 日志里却一片空白（except 吞了），用户问起无从查起。
-                    log.warning("antigravity quota 账号采集失败: %s: %s",
-                                type(exc).__name__, exc)
-                    its, ok = [], False
-                if ok:
-                    items.extend(its)
-                else:
-                    failures += 1
-            if failures:
-                items.insert(0, _quota_failure_notice(failures, len(accounts)))
-        else:
-            its, ok = self._quota_one(accounts[0], 1, multi=False)
-            items = its if (ok and its) else [{
-                "label": _QUOTA_NOTE,
-                "used": None,
-                "total": None,
-                "remaining": None,
-                "percent": None,
-                "reset_ts": None,
-                "expire_ts": None,
-                "unit": None,
-            }]
-        cred = (load_account_cred(accounts[0].id) if accounts else None) or {}
-        return {
-            "items": items,
-            "level": str(cred.get("tier_name") or cred.get("tier") or "free-tier"),
-        }
-
+        return quota_flow.build_quota(self)
 
     def _quota_account_ids(self) -> dict[str, str]:
         """额度标签序号（``#N``，字符串）→ 账号 id，供负载均衡把权重落到人头上。
@@ -1261,369 +1130,29 @@ class AntigravityProvider(BaseProvider):
     # 根因排查见该常量处的注释）。采样后落差记在触发探测的那一条上，日总量仍准。
 
     def _pool_key(self, data: dict[str, Any], upstream_model: str) -> str:
-        """上游模型名 → 它所在的额度池键（同一 resetTime 聚类的池共用）。
+        return quota_flow.pool_key(self, data, upstream_model)
 
-        键形如 ``gemini|1731200000``（组 | 该池 resetTime 秒）。与面板
-        ``_quota_items_from`` 用同一套 ``_exact_pools`` 拆分，保证「面板上那一条」
-        和「估算用的那一池」是同口径。读不到该模型的水位时返回空串。
-        """
-        rows: dict[str, dict[str, tuple[float, float]]] = {}  # 组 → {模型名: (frac, reset)}
-        for m in self._models:
-            base = str(m.get("upstream") or m["id"])
-            group = str(m.get("group") or "gemini")
-            for key, q in (data.get("models") or {}).items():
-                if not (key == base or key.startswith(f"{base}-")):
-                    continue
-                if not isinstance(q, dict):
-                    continue
-                info = q.get("quotaInfo") or {}
-                frac = info.get("remainingFraction")
-                if not isinstance(frac, (int, float)):
-                    continue
-                rows.setdefault(group, {})[key] = (float(frac), _iso_to_epoch(info.get("resetTime")))
-        for group, by_name in rows.items():
-            # 调用方通常传上游真名（带 effort 后缀），但也容忍裸基名：同一基名的
-            # 各变体必在同一池里，取任一变体即可。
-            key = upstream_model
-            if key not in by_name:
-                key = next((n for n in by_name if n.startswith(f"{upstream_model}-")), "")
-            if not key:
-                continue
-            reset = by_name[key][1]
-            if not reset:
-                return f"{group}|{upstream_model}"  # 无 resetTime：退化成单模型键
-            fracs = [(f, r, n) for n, (f, r) in by_name.items()]
-            for pool in _exact_pools(fracs):
-                if key in {n for _, _, n in pool}:
-                    return f"{group}|{int(reset)}"
-        return ""
-
-    async def _settle_frame(
-        self, account_id: str, upstream_model: str,
-        frame: dict[str, Any] | None,
-        prompt_tokens: int | None, completion_tokens: int | None,
-    ) -> float | None:
-        """响应收尾的积分结算入口（流式/非流式共用）。
-
-        **采样**探一条：每 ``_CREDIT_PROBE_EVERY`` 条成功请求才查一次池水位
-        （固定连接），把「上次探测至今」的水位落差换成积分写进本帧的
-        ``ag_credit``，再由 observability 落库。没轮到的请求返回 None（面板记 —）。
-
-        为什么落差记在**最后一条**上、而不是按条数均摊：积分图按 ``credit_sum``
-        累加每天的总量（见 ``web/static/chart_credits.js``）。若把落差除以 N，
-        剩下 N-1 条都是 None，日总量就只有真实值的 1/N，图表会系统性少报——
-        比单条数字偶尔偏大严重得多。记在触发探测的那一条上，日/月合计仍然准确，
-        代价只有「单条粒度变粗」：每 N 条里第 N 条是区间均值级的数，其余是 —。
-
-        首次观测 / 连接刚重建 / 水位没动时返回 None（面板记 —），不拿 0 冒充
-        「免费」。
-        """
-        if not self._should_probe(account_id):
-            return None
-        total = int(prompt_tokens or 0) + int(completion_tokens or 0)
-        credit, _ = await self._credit_probe(
-            account_id, upstream_model, tokens=total)
-        if credit is not None and isinstance(frame, dict):
-            frame["ag_credit"] = credit
-        return credit
+    async def _settle_frame(self, frame: dict[str, Any] | None, *args, **kwargs):
+        return await quota_flow.settle_frame(self, frame, *args, **kwargs)
 
     def _should_probe(self, account_id: str) -> bool:
-        """本次收尾是否该真查水位（按账号计数的采样闸门）。
+        return quota_flow.should_probe(self, account_id)
 
-        计数放实例而不是模块级：provider 与主事件循环同生命周期，和
-        ``_probe_client`` 同一套前提（测试里也要能一个实例一份状态）。
-        读+写之间没有 await，协程切换不会插进来，不需要额外加锁。
-
-        ``_CREDIT_PROBE_EVERY=1`` 时恒真——排查「积分怎么不动了」时可以临时
-        调回逐条探测，不用改代码。
-        """
-        every = max(1, _CREDIT_PROBE_EVERY)
-        if every == 1:
-            return True
-        seen = self._probe_since.get(account_id, 0) + 1
-        if seen >= every:
-            self._probe_since[account_id] = 0
-            return True
-        self._probe_since[account_id] = seen
-        return False
-
-    async def _credit_probe(
-        self, account_id: str, upstream_model: str,
-        tokens: int = 0,
-    ) -> tuple[float | None, float | None]:
-        """查一次池水位，把「上次探测至今」的消耗结出来（由采样闸门调用）。
-
-        返回 ``(credit, observed_ts)``：
-
-        * ``credit``：估算积分；首次观测 / 读不到 / 水位没动（含刚换过连接）/
-          水位回落 / 落差小到 round(2) 归零 都为 None（面板显示 —，
-          不拿 0 冒充「免费」）。
-        * ``observed_ts``：本次观测时刻（epoch 秒），仅供诊断。
-
-        ``tokens`` 是触发本次探测那条请求的总 token（prompt + completion），
-        不参与换算。
-
-        注意这里的落差是**上次探测至今若干条请求**的合计（默认 5 条），不是
-        单独这一条的——按条均摊会让日总量少报，理由见 :meth:`_settle_frame`。
-
-        任何异常都吞掉：估算只是旁路，不能把已经成功的请求变成失败。
-        """
-        from ..core.credit_estimate import record_quota_mark
-
-        if not _QUOTA_RPC_ENABLED:
-            # 内部 RPC 默认关：估算依赖 fetchAvailableModels，宁可这一列显示「—」。
-            return None, None
-
-        try:
-            data = await asyncio.wait_for(
-                self._fetch_watermark(account_id),
-                timeout=_CREDIT_PROBE_TIMEOUT_S,
-            )
-            pool = self._pool_key(data, upstream_model) if data else ""
-            if not pool:
-                return None, None
-            after = None
-            q = (data.get("models") or {}).get(upstream_model)
-            if isinstance(q, dict):
-                frac = (q.get("quotaInfo") or {}).get("remainingFraction")
-                if isinstance(frac, (int, float)) and not isinstance(frac, bool):
-                    after = float(frac)
-            return record_quota_mark(account_id, pool, after, tokens=tokens)
-        except Exception as exc:  # noqa: BLE001 - 旁路，绝不影响主链路
-            log.debug("antigravity 积分估算失败（忽略）: %s: %s", type(exc).__name__, exc)
-            return None, None
+    async def _credit_probe(self, *args, **kwargs):
+        return await quota_flow.credit_probe(self, *args, **kwargs)
 
     def _quota_items_from(self, data: dict[str, Any], prefix: str) -> list[dict[str, Any]]:
-        """fetchAvailableModels 响应 → 按**额度池**聚合的额度条目（prefix 拼在 label 前）。
-
-        上游对同一池内每个模型变体回**同一个** ``remainingFraction`` + ``resetTime``
-        （满额时恒为 1，且只在逼近池上限时才下调），没有分池字段、也没有任何接口
-        能查到每周池的剩余（``retrieveUserQuota`` 返回同一份数据，
-        ``fetchUserStatus``/``fetchCredits``/``getUserQuota`` 均 404）。
-
-        **池的判据是 ``resetTime``**（按秒级字面值精确相等拆池）：
-
-        * 2026-11-15 实测：gemini-4-argon 三档的 ``resetTime`` 落在下周一，
-          与其余 Gemini（5 小时窗口）差整整一周，是独立的一池；
-        * **2026-11-25 复测：argon 与其余 Gemini 的 ``resetTime`` 已完全相同**
-          （都是同一个 5 小时刷新点），上游把它并回了主池。所以这里不能写死
-          「argon 是独立池」——它只是**可能**独立，判据始终是 resetTime 是否相等。
-
-        早先只按 ``group``（gemini / claude-gpt）聚合，把 argon 并进「Gemini 组」，
-        组内取 min 后 argon 的独立水位被 hydrogen 掩盖——界面上的「Gemini 组」其实
-        是两池混成一个数。这里在组内再按 ``resetTime`` **精确相等**拆池
-        （``_exact_pools``，与积分估算同一把尺子），每池一条：
-
-        * 组内**频次最高**的 resetTime 是主池（其余 Gemini / Claude+GPT 都是它）；
-        * **其余每个不同的 resetTime 各成一池**（argon 实测比主池晚整整一周，同池
-          内各变体的 resetTime 秒级字面值完全相等）；
-        * resetTime 缺失的并回主池——上游可以对个别变体省略 resetTime，不能让
-          界面碎成一堆单模型条目。
-
-        不设「差多少分钟才算另一池」的容差阈值：旧版 ``_QUOTA_SEPARATE_POOL_MIN_GAP_S``
-        会把只差几分钟的独立池并进主池，而实测差异要么是 0、要么是整周。
-
-        * 池内取**最紧水位**（min）作为该池读数，并把「谁最紧」记进 note；
-        * ``reset_ts`` 取池内任一**带 resetTime** 的模型的值（它只是该池下一次
-          滚动刷新点，不代表每周池重置）；
-        * ``used`` 由 ``1 - frac`` 反推成千分制，与 ``remaining/total`` 同量纲：
-          上游只给剩余，这是唯一诚实的「已用」口径。
-        """
-        upstream = data["models"]
-        # group -> [(frac, reset_epoch, upstream_model_name)]
-        by_group: dict[str, list[tuple[float, float, str]]] = {}
-        for m in self._models:
-            base = str(m.get("upstream") or m["id"])
-            for key, q in upstream.items():
-                if key != base and not key.startswith(f"{base}-"):
-                    continue  # 变体名（-low/-medium/-high/-tiered）也算这个模型的
-                if not isinstance(q, dict):
-                    continue
-                info = q.get("quotaInfo") or {}
-                frac = info.get("remainingFraction")
-                if not isinstance(frac, (int, float)):
-                    continue
-                reset = _iso_to_epoch(info.get("resetTime"))
-                by_group.setdefault(str(m.get("group") or "gemini"), []).append(
-                    (float(frac), reset, key))
-        # (group, 池序) -> fracs；池序 0 是主池，其余按 reset 升序。
-        # resetTime 不同的才是独立池（2026-11-15 实测 gemini-4-argon 是单列的
-        # 周池），用与积分估算同一把尺子 _exact_pools 拆，不靠聚类容差合并。
-        ordered: list[tuple[str, list[tuple[float, float, str]]]] = []
-        for group in sorted(by_group):
-            ordered.extend((group, pool) for pool in _exact_pools(by_group[group]))
-        # 每个 group 下有几个池：>1 时需要标签带池的区分后缀，否则沿用旧标签。
-        pools_per_group: dict[str, int] = {}
-        for group, _fracs in ordered:
-            pools_per_group[group] = pools_per_group.get(group, 0) + 1
-        items: list[dict[str, Any]] = []
-        seen_labels: set[str] = set()
-        for group, fracs in ordered:
-            pool_suffix = _quota_pool_suffix(group, fracs, multi_pool=pools_per_group[group] > 1)
-            label = ("Gemini 组" if group == "gemini" else "Claude/GPT 组") + pool_suffix
-            # 兜底：多池但两个池都落到同一个通用后缀（上游换了模型名 / 冒出新的独立池
-            # 模型，认不出是哪个池），标签会撞车，面板上两行分不清。撞车时改用该池的
-            # 下次重置时刻做区分，保证 label 唯一。
-            if label in seen_labels:
-                pool_reset = next((t for _, t, _ in fracs if t > 0), 0)
-                stamp = (time.strftime("%m-%d %H:%M", time.localtime(pool_reset))
-                         if pool_reset else "无重置时间")
-                label = f"{label}（{stamp} 重置）"
-            seen_labels.add(label)
-            worst_frac, worst_reset, worst_model = min(fracs, key=lambda t: t[0])
-            # worst_frac 钳到 [0,1]：上游理论上只发 0~1，但发过 >1（观察到的余量）
-            # 会让 remaining>total、used 为负、percent 负值，前端渲染成「剩 1,500 /
-            # 1,000 · 已用 -50%」。钳一下，让越界值退化成满额/用尽两端。
-            frac = min(max(worst_frac, 0.0), 1.0)
-            # 组内模型清单（upstream 变体名去 effort 后缀去重），供面板展示「这组管着谁」
-            names = sorted({_strip_effort_suffix(n) for _, _, n in fracs})
-            # 满额判定与展示口径**同源**：拿 round 后的 remaining 判，别拿原始 frac——
-            # 否则 0.99995 会一边显示「剩 1000 / 1000 · 已用 0%」一边说「组内最紧的是 X」，
-            # 同一行自相矛盾。比的是「看起来满没满」，所以按看起来的数判。
-            remaining = round(frac * 1000, 1)
-            full = remaining >= 1000
-            tightness = ("满额（组内各模型均为 100%）" if full
-                         else f"组内最紧的是 {worst_model}")
-            # resetTime 取**该组任意一个带 resetTime 的模型**的值，再退一步取组内
-            # 最紧模型的 resetTime，都没有才 None。
-            reset = next((t for _, t, _ in fracs if t > 0), 0) or worst_reset
-            # 这个池是「5 小时滚动」还是「周额度」——**看 resetTime 距今的跨度**，
-            # 不按 group 名写死。
-            #
-            # 2026-11-25 实测（3 个账号 + 历史日志逐分钟对账）：上游没有单独的
-            # 周池字段，周额度藏在 resetTime 的跨度里——
-            #   * Gemini 组：resetTime = 最近一次触达 + 5h（滚动窗口）；
-            #   * Claude/GPT 组：resetTime = **本窗口首次触达 + 7 天**。
-            #     证据：slayadmos 当前周首条 Claude 调用 11-19 03:30:03，上游
-            #     resetTime 是 11-26 03:30；ethanspiring 04:01:03 → 11-26 04:00。
-            #     两个账号都精确吻合。此后 6 天没用，水位停在 1.9% 不动。
-            # 所以此前把所有池都标成「下一个 5 小时窗口刷新点」是错的：Claude
-            # 那条其实是「周额度还剩 1.9%，周四 03:30 才回满」，用户看着
-            # 「5 小时后重置」以为等等就回来了。
-            #
-            # 用跨度而不是 group 名判断，是因为没用过 Claude 的账号（满额）
-            # resetTime 跟 Gemini 一样落在几小时后——那种情况标成 5 小时是对的
-            # （它确实还没进周窗口）。阈值取 24h：5h 窗口最远 5h，周窗口最远 7 天，
-            # 中间没有灰区。
-            window_kind, window_note = _quota_window_kind(reset)
-            items.append({
-                # 解释性文字不塞 label（曾把整句塞进来，面板窄卡里 label 挤得日期
-                # 换行、右侧「已用 0%」也断行——用户截图骂丑）。挪 note 字段给前端
-                # 渲染成说明行 / title。
-                "label": f"{prefix}{label}",
-                "note": (f"本池包含：{'、'.join(names)}。按 token 成本比例消耗；"
-                         f"上游只在逼近池上限时才下调读数，此处取池内最紧水位，{tightness}"),
-                "models_in_group": names,
-                "used": round((1 - frac) * 1000, 1),
-                "total": 1000,
-                "remaining": remaining,
-                "percent": round((1 - frac) * 100, 2),  # 前端 percent=已用
-                # weekly/5h 是周期重置，不是权益到期：不给 expire_ts，
-                # 否则「5 小时后重置」会被到期横幅误报成「5 小时后到期」
-                "reset_ts": reset or None,
-                # 说明「这个时间点到底是什么」，前端拼进 reset 文案的 title
-                "reset_note": window_note,
-                # 给前端/排序用的机器口径：``weekly`` / ``rolling_5h`` / ``unknown``
-                "window": window_kind,
-                "expire_ts": None,
-                "unit": "permille",
-            })
-        return items
+        return quota_items_from(data, prefix, local_models=lambda _u: self._models)
 
     async def _fetch_quota_summary_safe(self, account_id: str) -> dict[str, Any]:
-        """POST /v1internal:retrieveUserQuotaSummary（独立 5h/weekly 摘要，失败静默回退）。"""
-        from .fingerprint import auth_headers
-
-        if not _QUOTA_RPC_ENABLED:
-            return {}
-
-        try:
-            token, _cred = await asyncio.to_thread(ensure_account_token, account_id)
-            async with core_net.provider_async_client(_PROVIDER_ID, timeout=_TIMEOUT) as client:
-                resp = await self._send_with_fallback(
-                    client, "retrieveUserQuotaSummary", {}, auth_headers(token), stream=False
-                )
-                try:
-                    if resp.status_code >= 400:
-                        _warn_quota_summary_failure(account_id, resp.status_code)
-                        return {}
-                    data = resp.json()
-                    return data if isinstance(data, dict) else {}
-                finally:
-                    await resp.aclose()
-        except Exception as exc:  # noqa: BLE001 - 摘要接口失败时回退 fetchAvailableModels
-            # 网络层失败（超时/连接重置）也要可见：接口被上游「掐掉」未必是
-            # 4xx，异常路径静默的话，面板照常回退、日志却什么都没有。
-            _warn_quota_summary_failure(account_id, None, exc=exc)
-            return {}
+        return await quota_flow.fetch_quota_summary_safe(
+            self, account_id, warn=_warn_quota_summary_failure)
 
     async def _fetch_available_models(self, account_id: str) -> dict[str, Any]:
-        """POST /v1internal:fetchAvailableModels（带各模型配额剩余）。
-
-        用一次性 client：本方法经 ``_run_sync`` 在临时事件循环里跑（/ui 线程），
-        复用缓存的 ``self._client`` 会把连接池绑到这个短命 loop 上——loop 关闭
-        后主循环的转发请求复用它就 ``RuntimeError: Event loop is closed``
-        （未捕获 → internal error）。quota 是低频管理操作，新建开销可忽略。
-
-        只给**面板**用。积分探测必须走 :meth:`_fetch_watermark`：本方法每次新建
-        连接，而水位读数按连接缓存（见那里的实测），新建连接读到的快照会跳。
-        """
-        from .fingerprint import auth_headers
-
-        token, _cred = await asyncio.to_thread(ensure_account_token, account_id)
-        async with core_net.provider_async_client(_PROVIDER_ID, timeout=_TIMEOUT) as client:
-            resp = await self._send_with_fallback(
-                client, "fetchAvailableModels", {}, auth_headers(token), stream=False
-            )
-            try:
-                if resp.status_code >= 400:
-                    return {}
-                return resp.json()
-            finally:
-                await resp.aclose()
+        return await quota_flow.fetch_available_models(self, account_id)
 
     async def _fetch_watermark(self, account_id: str) -> dict[str, Any]:
-        """积分探测专用：**固定一条长连接**读 fetchAvailableModels。
-
-        为什么不能复用 :meth:`_fetch_available_models`（每次新建 client）——
-        2026-11-16 实测（同一账号、同一模型，打 daily 端点）：
-
-        * 每次新建连接读：``0.7551521 / 0.7562798 / 0.7592398`` 三者间**随机
-          跳动**，甚至会「回升」，8 次采样里三个值都出现过；
-        * 复用同一条连接连读 8 次：**恒为 0.7551521**，纹丝不动；
-        * 在这条固定连接上发 4 条请求，每条收尾再读：``0.7562798 → 0.75617707
-          → 0.7560655 → 0.7559592 → 0.7558411``，逐条**单调下降**，且每条落差
-          与该条请求的体量对得上（260~310 token → 约 0.0001）。
-
-        结论：水位是**按连接/接入节点缓存**的，换连接就换了一份快照。探测器若不
-        固定连接，读到的相邻两点来自不同快照，差值毫无意义（这正是早先「网关路径
-        水位在窄带里跳、同样代码直连却单调下降」的全部原因）。固定连接后，相邻两
-        次读数之间的落差就是这两次之间真实发生的消耗。
-
-        连接绑在本实例上（不是模块级）：provider 与主事件循环同生命周期，探测都在
-        主循环里跑，不存在 ``Event loop is closed`` 那类跨 loop 复用。连接断了
-        （``is_closed``）就换一条新的——新连接会重新铺基线，下一次读数不结算。
-        """
-        from .fingerprint import auth_headers
-
-        if not _QUOTA_RPC_ENABLED:
-            return {}
-
-        token, _cred = await asyncio.to_thread(ensure_account_token, account_id)
-        client = self._probe_client
-        if client is None or client.is_closed:
-            client = core_net.provider_async_client(_PROVIDER_ID, timeout=_TIMEOUT)
-            self._probe_client = client
-        resp = await self._send_with_fallback(
-            client, "fetchAvailableModels", {}, auth_headers(token), stream=False
-        )
-        try:
-            if resp.status_code >= 400:
-                return {}
-            return resp.json()
-        finally:
-            await resp.aclose()
-
+        return await quota_flow.fetch_watermark(self, account_id)
 
 def _usage_evidence(payload: Any) -> dict[str, Any]:
     inner = payload.get("response") if isinstance(payload, dict) and isinstance(
@@ -1732,3 +1261,7 @@ def _lb_state():
     """
     from ..core import state as _state
     return getattr(_state, "proxy_state", None)
+
+
+# 回填给 quota_flow：测试/旧代码按 ``quota_flow._run_sync`` 路径 patch 时有个落点。
+quota_flow._run_sync = _run_sync
