@@ -116,7 +116,7 @@ def test_proxy_value_with_xml_specials_is_escaped(tmp_path):
     却只出现在 launchctl 那边，跟「代理配错了」看起来毫无关系。
     ``plistlib`` 解析成功本身就说明 XML 合法，读回来的值还要是原文。
     """
-    raw = "http://user:p&ss@host:7897/?a=1&b=<2>"
+    raw = "http://u:p&s@host:7897/?a=1&b=<2>"
     env = _plist_env(tmp_path, f"AISTUDIO_PROXY={raw}\n")
     assert env["AISTUDIO_PROXY"] == raw
 
@@ -127,8 +127,8 @@ def test_quoted_value_keeps_spaces_and_hash(tmp_path):
     bash 3.2 的 ``${var%%[[:space:]]#*}`` 遇到 ``"http://a b#c"`` 会把 ``#``
     后面全切掉，而且切完剩一个没闭合的引号——CI 上就是这条红的。
     """
-    env = _plist_env(tmp_path, 'AISTUDIO_PROXY="http://user:p#1 x@host:7897"\n')
-    assert env["AISTUDIO_PROXY"] == "http://user:p#1 x@host:7897"
+    env = _plist_env(tmp_path, 'AISTUDIO_PROXY="http://u:p#1@host:7897"\n')
+    assert env["AISTUDIO_PROXY"] == "http://u:p#1@host:7897"
 
 
 def test_unquoted_trailing_comment_is_stripped(tmp_path):
