@@ -345,10 +345,10 @@ class GeminiApiProvider(BaseProvider):
         return out
 
     def accepts_model(self, model: str, aliases: bool = True) -> bool:
-        """只认带 ``aistudio/`` 前缀的名字，裸名一律不认。
+        """裸名照常返回 False（见 ``models()``：裸名归 antigravity / copilot）。
 
-        理由见 :meth:`models`：裸名归 antigravity / copilot，本通道去抢就是静默
-        改道。这里显式覆盖基类（基类会同时接受裸名与带前缀名）。
+        不在 ``models()`` 里给每个模型都补一条裸名别名：别名一登记，按裸名
+        路由就会先命中这里，正是要避开的那条路。
         """
         del aliases
         want = (model or "").strip()
@@ -566,10 +566,12 @@ class GeminiApiProvider(BaseProvider):
         事件语义），没做完之前明确 501，让客户端改走 openai 或 anthropic 入口，
         而不是返回一个语义不对的半成品。
         """
-        del stream
         return HTTPException(status_code=501, detail={"error": {
             "message": "aistudio 暂不支持 /v1/responses；请改用 "
                        "/v1/chat/completions（openai）或 /v1/messages（anthropic）",
+            # 流式请求在这里还没往上游发任何东西，开不开 stream 都一样是 JSON 501；
+            # 带上请求的 stream 值只是为了让客户端日志能对上它的原始请求。
+            "requested_stream": bool(stream),
             "type": "not_implemented",
         }})
 
