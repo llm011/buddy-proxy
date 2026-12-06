@@ -50,21 +50,34 @@ async function openReconcile() {
       只有官方明细能一一对应的行才会改成准确值；对不上或一对多的会保留估算，并在结果里列出原因。
     </p>
     <div class="recon-list">
-      ${groups.map((g, i) => `
-        <label class="recon-item${g.eligible ? '' : ' disabled'}">
-          <input type="checkbox" data-idx="${i}" ${g.eligible ? '' : 'disabled'}
-                 ${g.eligible && g.count > g.reconciled ? 'checked' : ''}>
+      ${groups.map((g, i) => {
+        // 「已全部对账」的组不再默认勾选、也不参与提交：重跑只会把同一批行
+        // 再认一遍，用户还得手动取消勾选。判据就是 count === reconciled，
+        // 不额外落一份「这组对过了」的状态——日志行上的 reconciled 标记本身
+        // 就是状态，再加一份迟早会和它对不上。
+        const done = g.eligible && g.count > 0 && g.reconciled >= g.count;
+        return `
+        <label class="recon-item${g.eligible && !done ? '' : ' disabled'}">
+          <input type="checkbox" data-idx="${i}"
+                 ${g.eligible && !done ? '' : 'disabled'}
+                 ${g.eligible && !done ? 'checked' : ''}>
           <span class="recon-main">
             <b>${esc(g.provider)}</b>
             <span class="muted mono">${esc(g.account_name || g.account || '(未知账号)')}</span>
-            <span class="muted">${g.count} 条${g.reconciled ? ` · 已对账 ${g.reconciled}` : ''}</span>
+            <span class="muted">${g.count} 条${g.reconciled ? ` · 已对账 ${g.reconciled}` : ''}${done ? ' · 已全部对账' : ''}</span>
           </span>
-          ${g.eligible ? '' : `<span class="muted" style="font-size:12px">${esc(g.reason)}</span>`}
-        </label>`).join('')}
+          ${done ? '<span class="muted" style="font-size:12px">已全部对账</span>'
+            : g.eligible ? '' : `<span class="muted" style="font-size:12px">${esc(g.reason)}</span>`}
+        </label>`;
+      }).join('')}
     </div>
     <div class="recon-actions">
-      <button class="primary" id="recon-start" onclick="startReconcile()">开始对账</button>
-      <span class="muted" style="font-size:12px" id="recon-hint"></span>
+      <button class="primary" id="recon-start" onclick="startReconcile()"
+              ${groups.some(g => g.eligible && g.count > 0 && g.reconciled < g.count) ? '' : 'disabled'}>开始对账</button>
+      <span class="muted" style="font-size:12px" id="recon-hint">${
+        groups.some(g => g.eligible && g.count > 0 && g.reconciled < g.count) ? ''
+          : '所有可用账号的记录都已完成对账'
+      }</span>
     </div>`;
   setModalFoot('');
   RECONCILE_JOB = null;
@@ -144,11 +157,11 @@ function showReconcileJob(job) {
              : `进度 ${Math.round(job.progress || 0)}%`}
     </div>`;
   // 读屏幕器与视觉都要能读到「还剩哪些原因」：原因由后端给，前端不猜。
-  document.getElementById('modal-foot').innerHTML =
-    (running ? '' : '<button onclick="closeModal()">关闭</button>');
+  // 关闭统一走右上角 ×，底部只留有意义的动作（失败时可重试）。
+  document.getElementById('modal-foot').innerHTML = '';
   if (job.status === 'failed') {
     document.getElementById('modal-foot').innerHTML =
-      '<button onclick="openReconcile()">重试</button><button onclick="closeModal()">关闭</button>';
+      '<button onclick="openReconcile()">重试</button>';
   }
   if (done) {
     // 对账值只在**下一次查询**里合并进来，当前表还是旧估算值。必须作废去重

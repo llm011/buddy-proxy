@@ -166,7 +166,8 @@ async function openInkstoneUsageLogs(accountId) {
   document.getElementById('modal-body').innerHTML =
     '<span class="spin"></span>拉取端砚积分流水…';
   setModalFoot('');
-  document.getElementById('overlay').classList.add('show');
+  // 翻页类弹窗：点遮罩不关（见 app_run_test.js 的点击处理器）
+  document.getElementById('overlay').classList.add('show', 'modal-no-dismiss');
   await inkstoneLogsFetch();
 }
 
@@ -199,7 +200,7 @@ async function inkstoneLogsFetch() {
     if (r.error) {
       body.innerHTML = _inkstoneKindTabs() +
         `<pre class="view" style="color:#ffb3b3">拉取失败：${esc(r.error)}</pre>`;
-      foot.innerHTML = '<button onclick="closeModal()">关闭</button>';
+      foot.innerHTML = '';  // 关闭统一走右上角 ×
       return;
     }
     IUL.total = r.total || 0;
@@ -209,7 +210,7 @@ async function inkstoneLogsFetch() {
     if (IUL && seq === IUL.seq) {
       body.innerHTML = _inkstoneKindTabs() +
         `<pre class="view" style="color:#ffb3b3">${esc(e.message || String(e))}</pre>`;
-      foot.innerHTML = '<button onclick="closeModal()">关闭</button>';
+      foot.innerHTML = '';  // 关闭统一走右上角 ×
     }
   } finally {
     if (IUL && seq === IUL.seq) IUL.fetching = false;
@@ -293,5 +294,6 @@ function _inkstonePager() {
     prevAction: () => `inkstoneLogsGo(${p - 1})`, nextAction: () => `inkstoneLogsGo(${p + 1})`,
     onPage: n => `inkstoneLogsGo(${n})`,
     summary: `共 ${IUL.total} 条 · 第 ${p}/${pages} 页`,
+    onRefresh: () => `inkstoneLogsFetch()`,
   });
 }

@@ -70,6 +70,12 @@ const STATIC = path.join(__dirname, '../src/buddy_proxy/web/static');
     assert(texts.includes('…'), `${pid}: missing menu`);
     assert(texts.every(x=>['▲','▼','…'].includes(x)), `${pid}: legacy visible controls ${texts}`);
     await toolbar.locator('.acct-more').click();
+    // 点开菜单后鼠标仍停在「…」上：如果按钮带 title，浏览器的原生提示会悬在菜单
+    // 上方挡住头两项。无障碍名字走 aria-label，不画黑条。
+    assert.equal(await toolbar.locator('.acct-more').getAttribute('title'), null,
+      `${pid}: acct-more must not have title (native tooltip covers the menu)`);
+    assert.equal(await toolbar.locator('.acct-more').getAttribute('aria-label'), '更多账号操作',
+      `${pid}: acct-more lost its accessible name`);
     const labels = await page.locator('.acct-menu [role=menuitem]').allTextContents();
     assert(labels.length, `${pid}: empty menu`);
     assert.equal(await page.locator('.acct-menu button').count(),0);

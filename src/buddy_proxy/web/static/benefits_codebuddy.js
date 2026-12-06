@@ -24,7 +24,10 @@ function _codebuddy_plan_badge(its) {
     return `<span class="tag ok" title="付费订阅${esc(expTxt)}">付费订阅${esc(expTxt)}</span>`;
   }
   // 资源包是额度来源，不是账号类型；未订阅的账号统一用用户能理解的身份标签。
-  return '<span class="tag">普通号</span>';
+  // no-nat：.acct-plan-heading > .tag 有 min-width（见 CSS），是为了让「付费订阅 ·
+  // 12-31 到期」这类长标签不被挤成省略号；但「普通号」只有三个字，留着那个下限
+  // 会撑出一块比文字宽得多的框（截图上就是名字后面挂个空心胶囊）。
+  return '<span class="tag no-nat">普通号</span>';
 }
 
 function _codebuddy_sub_html(a) {
@@ -155,7 +158,7 @@ function renderCodebuddyPanel() {
     const headSum = quotaHeadSum({items: its, sum_items: true});
     return `
     <div class="pat-pkg">
-      <div class="acct-plan-heading"><span class="pat-pkg-name"${m ? ` data-codebuddy-idx="${idx}"` : ''}>${esc(acct ? (acct.alias || acct.nickname || acct.id) : grp)}</span>${_codebuddy_plan_badge(its)}</div>
+      <div class="acct-plan-heading"><span class="pat-pkg-name"${m ? ` data-codebuddy-idx="${idx}"` : ''}>${esc(acct ? (typeof acctDisplayName === 'function' ? acctDisplayName(acct.id) : (acct.alias || acct.nickname || acct.id)) : grp)}</span>${_codebuddy_plan_badge(its)}</div>
       ${_codebuddy_sub_html(acct)}
       ${headSum ? `<div style="display:flex;align-items:center;margin:0 0 6px">${headSum}</div>` : ''}
       ${quotaItemsHtml(its, 'codebuddy:' + grp)}
@@ -256,7 +259,9 @@ function renderCodebuddyIntlPanel() {
     const inRegion = (CODEBUDDY_INTL_ACCTS || []);
     const acct = m ? inRegion.find(a => a && a.index === Number(m[1])) || null
       : (inRegion.length === 1 ? inRegion[0] : null);
-    const title = acct ? (acct.alias || acct.nickname || acct.id) : grp;
+    const title = acct
+      ? (typeof acctDisplayName === 'function' ? acctDisplayName(acct.id) : (acct.alias || acct.nickname || acct.id))
+      : grp;
     const headSum = quotaHeadSum({items: its, sum_items: true});
     return `<div class="pat-pkg"><div class="acct-plan-heading"><span class="pat-pkg-name"${m ? ` data-codebuddyintl-idx="${Number(m[1])}"` : ''}>${esc(title)}</span>${_codebuddy_plan_badge(its)}</div>` +
       `${acctSubHtml(acct, null, 'data-codebuddyintl-sub')}` +

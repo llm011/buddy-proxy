@@ -42,7 +42,8 @@ async function openLoomyUsageLogs() {
   document.getElementById('modal-body').innerHTML =
     '<span class="spin"></span>拉取 Loomy 官方积分记录…';
   setModalFoot('');
-  document.getElementById('overlay').classList.add('show');
+  // 翻页类弹窗：点遮罩不关（见 app_run_test.js 的点击处理器）
+  document.getElementById('overlay').classList.add('show', 'modal-no-dismiss');
   await loomyUsageFetch();
 }
 
@@ -75,7 +76,7 @@ async function loomyUsageFetch() {
     if (r.error) {
       body.innerHTML = _loomyViewTabs() +
         `<pre class="view" style="color:#ffb3b3">拉取失败：${esc(r.error)}</pre>`;
-      foot.innerHTML = '<button onclick="closeModal()">关闭</button>';
+      foot.innerHTML = '';  // 关闭统一走右上角 ×
       return;
     }
     LUL.total = r.total || 0;
@@ -85,7 +86,7 @@ async function loomyUsageFetch() {
     if (LUL && seq === LUL.seq) {
       body.innerHTML = _loomyViewTabs() +
         `<pre class="view" style="color:#ffb3b3">${esc(e.message || String(e))}</pre>`;
-      foot.innerHTML = '<button onclick="closeModal()">关闭</button>';
+      foot.innerHTML = '';  // 关闭统一走右上角 ×
     }
   } finally {
     if (LUL && seq === LUL.seq) LUL.fetching = false;
@@ -170,5 +171,6 @@ function _loomyPager() {
     prevAction: () => `loomyUsageGo(${p - 1})`, nextAction: () => `loomyUsageGo(${p + 1})`,
     onPage: n => `loomyUsageGo(${n})`,
     summary: `共 ${LUL.total} 条 · 第 ${p}/${pages} 页`,
+    onRefresh: () => `loomyUsageFetch()`,
   });
 }

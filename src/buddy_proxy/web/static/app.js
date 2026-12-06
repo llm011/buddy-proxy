@@ -376,6 +376,10 @@ const TABS = ['overview', 'log', 'models', 'order', 'checkin', 'benefits', 'runn
 function setTheme(theme) {
   document.documentElement.setAttribute('data-theme', theme);
   localStorage.setItem('bp_theme', theme);
+  // 界面设置里外观是开关 + 文字；开关只表达开/关，「现在是浅色还是深色」
+  // 得靠这行文字说清楚，否则用户看不出开关对应哪个值。
+  const label = document.getElementById('ui-theme-label');
+  if (label) label.textContent = theme === 'dark' ? '深色' : '浅色';
 }
 
 let showRunningHub = false;
@@ -408,12 +412,15 @@ async function openUiSettings() {
   const theme = document.documentElement.getAttribute('data-theme') || 'light';
   const providers = cfg.providers || [];
   document.getElementById('modal-body').innerHTML = `
-    <label style="display:flex;align-items:center;justify-content:space-between;gap:16px">
+    ${/* 外观只有两个值，下拉框要点两下才知道有哪些选项，用开关一步到位。
+        标签和开关挨着放（gap 10px），不要把它俩撑到弹窗两端。 */ ''}
+    <label class="ui-switch-row" style="margin-top:0">
       <span>外观</span>
-      <select id="ui-theme" onchange="setTheme(this.value)">
-        <option value="light" ${theme === 'light' ? 'selected' : ''}>浅色</option>
-        <option value="dark" ${theme === 'dark' ? 'selected' : ''}>深色</option>
-      </select>
+      <input type="checkbox" class="ui-switch" id="ui-theme"
+             ${theme === 'dark' ? 'checked' : ''}
+             onchange="setTheme(this.checked ? 'dark' : 'light')"
+             aria-label="深色模式">
+      <span class="muted" id="ui-theme-label">${theme === 'dark' ? '深色' : '浅色'}</span>
     </label>
     <label style="display:flex;align-items:center;gap:8px;margin-top:18px;cursor:pointer">
       <input type="checkbox" id="show-runninghub" ${showRunningHub ? 'checked' : ''}
