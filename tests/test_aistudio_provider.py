@@ -693,3 +693,24 @@ def test_explicit_flex_ignores_cooldown():
     asyncio.run(p.forward(req, "openai"))
     asyncio.run(p.forward(req, "openai"))
     assert seen == ["flex", "flex"]
+
+
+def test_env_direct_is_honored_not_falling_back_to_auto(monkeypatch):
+    """``AISTUDIO_PROXY=direct`` 必须真的直连。
+
+    ``proxy_unavailable`` 的文案就是让人「设 AISTUDIO_PROXY=direct 走全局
+    隧道」；若 direct 被归一成空串后回落到 ``auto``，用户照做却被静默忽略，
+    等于把人指进同一个坑（2026-12-06 review 逮到）。
+    """
+    monkeypatch.setenv("AISTUDIO_PROXY", "direct")
+    monkeypatch.setattr(
+        "buddy_proxy.aistudio.provider.core_net.provider_proxy", lambda _p: "auto")
+    p = GeminiApiProvider()
+    assert p._resolve_proxy_target() == "", "显式 direct 不能被 provider_proxy/auto 覆盖"
+
+
+@pytest.mark.parametrize("raw", ["direct", "none", "off", "0", "false", "no", "DIRECT"])
+def test_env_explicit_direct_variants(monkeypatch, raw):
+    monkeypatch.setenv("AISTUDIO_PROXY", raw)
+    p = GeminiApiProvider()
+    assert p._resolve_proxy_target() == ""

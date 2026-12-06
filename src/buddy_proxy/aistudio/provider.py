@@ -38,7 +38,9 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from ..core import net as core_net
 from ..core.credit_estimate import _estimate_aistudio as estimate_aistudio_cost
+from ..core.errors import is_connect_failure as _is_connect_failure
 from ..core.paths import state_file
 from ..providers.base import BaseProvider
 from ..providers.zcode import _load_secret_file_impl
@@ -362,6 +364,8 @@ class GeminiApiProvider(BaseProvider):
 
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
+        #: 当前生效的代理目标（``auto`` / ``env`` / URL / ``""``），供 health 展示。
+        self._proxy_mode: str = ""
         #: 最近一次请求实际使用的档位（flex 被拒回退 standard 时 != 请求档）。
         #: 并发请求下只是近似值——它只用于 usage 展示，不参与计费逻辑。
         self._last_tier_used: str | None = None
@@ -483,8 +487,25 @@ class GeminiApiProvider(BaseProvider):
                 "error": {"message": "aistudio upstream timeout", "type": "timeout"}}
             ) from exc
         except httpx.HTTPError as exc:
-            log.warning("aistudio upstream error (key=%s): %s",
-                        key_fingerprint(api_key), type(exc).__name__)
+            log.warning("aistudio upstream error (key=%s, proxy=%s): %s",
+                        key_fingerprint(api_key), self._proxy_mode, type(exc).__name__)
+            # 本地代理不可用是**机器级**故障：代理没起来/换了端口/加速器掉线。
+            # type 单独标出来（``proxy_unavailable``），换档层看到它会跳过冷却
+            # 标记（见 failover_rules._CHANNEL_UNAVAILABLE_TYPES），不会 3 次
+            # 连接被拒就升到 1 小时。同时丢掉缓存客户端，下次请求重新探测——
+            # 用户连上加速器后无需重启进程。
+            #
+            # 只认**建连类**失败：连上之后才出的读/写错误（流中途断开）归上游，
+            # 不能冒充「代理不可用」。
+            if self._proxy_mode and _is_connect_failure(exc):
+                self._client = None
+                raise HTTPException(status_code=502, detail={"error": {
+                    "message": ("aistudio 本地代理不可用"
+                                f"（当前代理模式={self._proxy_mode}）。"
+                                "请确认饿饭/Clash 已连接；若使用 TUN 模式，"
+                                "设 AISTUDIO_PROXY=direct 走全局隧道。"),
+                    "type": "proxy_unavailable",
+                }}) from exc
             raise HTTPException(status_code=502, detail={
                 "error": {"message": "aistudio upstream error", "type": "bad_gateway"}}
             ) from exc
@@ -734,15 +755,38 @@ class GeminiApiProvider(BaseProvider):
         # 目前只有 v1beta 提供 gemini-4-*；留成属性便于以后切换。
         return "v1beta"
 
+    def _resolve_proxy_target(self) -> str:
+        """本通道该用哪种代理：``auto`` / ``env`` / URL / ``""``（直连）。
+
+        优先级：``AISTUDIO_PROXY`` 环境变量 > ``settings.json`` 的
+        ``provider_proxy.aistudio`` > 默认 ``auto``。
+
+        默认 ``auto`` 是刻意的：加速器会换端口（7897→7890）、也可能跑 TUN
+        模式（根本没有本地端口），写死一个地址必然在某个形态下失效。``auto``
+        探测不到端口时退化为直连，TUN 模式正好走隧道。
+        """
+        raw = os.environ.get("AISTUDIO_PROXY", "").strip()
+        if raw:
+            normalized = core_net.normalize_proxy_url(raw)
+            if normalized:
+                return normalized
+            # ``direct`` / ``none`` / ``off`` / ``0`` 都被归一成空串，但在**环境
+            # 变量**里它是用户明确要求「直连」，不能当成「没配」再回落到 auto。
+            # ``proxy_unavailable`` 的文案就让人设 `AISTUDIO_PROXY=direct` 走
+            # TUN 隧道——照做却被静默忽略，等于把人指进同一个坑。
+            if raw.lower() in ("direct", "none", "off", "0", "false", "no"):
+                return ""
+        configured = core_net.provider_proxy("aistudio")
+        if configured:
+            return configured
+        return core_net._PROXY_AUTO
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            # trust_env=True 让 https_proxy 生效：本机直连 Google 超时，用户环境
-            # 里配了 Clash 之类才能通。AISTUDIO_PROXY 可显式钉死（优先于环境）。
-            proxy = os.environ.get("AISTUDIO_PROXY", "").strip() or None
+            self._proxy_mode = self._resolve_proxy_target()
             self._client = httpx.AsyncClient(
                 timeout=_TIMEOUT,
-                trust_env=True,
-                proxy=proxy,
+                **core_net.resolve_proxy_kwargs(self._proxy_mode),
             )
         return self._client
 
@@ -754,6 +798,7 @@ class GeminiApiProvider(BaseProvider):
             "configured": bool(key),
             "key_fingerprint": key_fingerprint(key),
             "base_url": self._base,
+            "proxy_mode": self._proxy_mode or self._resolve_proxy_target(),
             "service_tier": _resolve_service_tier({}) or "",
             # 仅用于 /ui/health 展示；隐式缓存无需开关，命中情况看 usage.cached_tokens
             "cheap_mode": {

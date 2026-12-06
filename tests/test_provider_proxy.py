@@ -216,6 +216,25 @@ def test_cli_lists_antigravity_and_preserves_direct(settings_file, monkeypatch, 
     assert net.provider_proxy("antigravity") == "env"
 
 
+def test_cli_stores_auto(settings_file, monkeypatch, capsys):
+    """``buddy proxy aistudio auto`` 要真的存成 ``auto``，不是被归一成直连。"""
+    from buddy_proxy.cli.__main__ import main
+
+    assert main(["proxy", "aistudio", "auto"]) == 0
+    capsys.readouterr()
+    assert json.loads(settings_file.read_text())["provider_proxy"]["aistudio"] == "auto"
+    assert net.provider_proxy("aistudio") == "auto"
+
+
+def test_describe_auto(capsys, settings_file):
+    from buddy_proxy.cli.__main__ import main
+
+    assert main(["proxy", "aistudio", "auto"]) == 0
+    capsys.readouterr()
+    assert main(["proxy"]) == 0
+    assert "auto（自动探测本地代理）" in capsys.readouterr().out
+
+
 # ---- antigravity 接线守卫 -------------------------------------------------
 
 #: 这条通道的上游在墙外，任何一处裸出站都会退回直连并超时。

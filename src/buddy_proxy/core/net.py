@@ -74,9 +74,19 @@ TTL 只有 60 秒，缓存几乎不命中，每次都要重新走那条慢路径
 2. ``BUDDY_UPSTREAM_USE_PROXY`` 打开 —— 走环境代理（旧行为）；
 3. 都没有 —— 直连。
 
-值支持三种写法：``http://host:port``（``socks5://`` 仅支持 httpx 路径）、
+值支持四种写法：``http://host:port``（``socks5://`` 仅支持 httpx 路径）、
 ``"direct"`` / ``""``（显式直连，用来覆盖「通道默认想走代理」的历史行为）、
-以及 ``"env"``（走环境代理）。表里没有该通道时按第 2/3 步处理。
+``"env"``（走环境代理）、以及 ``"auto"``（探测本地常见代理端口，探不到就直连）。
+表里没有该通道时按第 2/3 步处理。
+
+### ``auto``：本机代理端口会变，写死一个值必然过期
+
+「饿饭加速器」这类客户端有三种形态：系统代理模式（本地某端口在监听）、
+TUN 模式（**没有本地端口**，直连即走隧道）、未连接（端口全关）。写死
+``127.0.0.1:7890`` 只在第一种形态下正确，另外两种都表现为「连不上代理」
+——而换端口（7897 → 7890）也会让它静默失效。``auto`` 让通道在构造客户端时
+探测 :data:`_LOCAL_PROXY_PORTS`，探到就用、探不到就直连，并在失败时明确报
+「代理不可用」而不是傻等超时。
 
 为什么存在 settings 而不是环境变量：这个开关是**按通道**的，环境变量只能全局
 一个值；而且改完重启即生效，不用重新拼 ``buddy start`` 的命令行。
@@ -85,6 +95,8 @@ TTL 只有 60 秒，缓存几乎不命中，每次都要重新走那条慢路径
 from __future__ import annotations
 
 import os
+import socket
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -98,9 +110,20 @@ PROXY_ENV = "BUDDY_UPSTREAM_USE_PROXY"
 #: ``settings.json`` 里「通道 → 代理」映射的键名。
 PROVIDER_PROXY_KEY = "provider_proxy"
 
-#: 代理值的三个特殊标记：显式直连 / 走环境代理。
+#: 代理值的四个特殊标记：显式直连 / 走环境代理 / 自动探测本地端口。
 _PROXY_DIRECT = "direct"
 _PROXY_ENV_MARK = "env"
+_PROXY_AUTO = "auto"
+
+#: ``auto`` 模式探测的本地代理端口（按优先级）。Clash/mihomo 系在最前
+#: （7890 新默认、7897 旧默认），再 1080/10808（v2ray/SS）、8888（其它客户端）。
+#: 用 ``AISTUDIO_PROXY_PORTS=7890,1080`` 可覆盖。
+_LOCAL_PROXY_PORTS: tuple[int, ...] = (7890, 7897, 7891, 1080, 10808, 8888)
+
+#: ``auto`` 探测结果的缓存：``(expires_at, url)``。空结果也缓存——VPN 掉线时
+#: 每个请求都扫一遍端口毫无意义，5 秒足够「用户连上后下一次请求就恢复」。
+_PROBE_TTL_S = 5.0
+_PROBE_CACHE: tuple[float, str] | None = None
 
 
 def env_wants_proxy() -> bool:
@@ -167,6 +190,8 @@ def normalize_proxy_url(raw: Any) -> str:
         return ""
     if low in (_PROXY_ENV_MARK, "environment"):
         return _PROXY_ENV_MARK
+    if low in (_PROXY_AUTO, "probe"):
+        return _PROXY_AUTO
     if "://" not in value:
         value = f"http://{value}"
     try:
@@ -210,7 +235,8 @@ def provider_proxy_map() -> dict[str, str]:
 
 
 def provider_proxy(provider: str) -> str:
-    """该通道生效的代理：``""`` = 直连，``"env"`` = 走环境代理，否则是代理 URL。
+    """该通道生效的代理：``""`` = 直连，``"env"`` = 走环境代理，
+    ``"auto"`` = 自动探测本地端口，否则是代理 URL。
 
     优先级见模块 docstring：显式配置 > 环境开关 > 直连。
     """
@@ -222,14 +248,66 @@ def provider_proxy(provider: str) -> str:
     return _PROXY_ENV_MARK if env_wants_proxy() else ""
 
 
-def provider_client_kwargs(provider: str, **kwargs: Any) -> dict[str, Any]:
-    """给 ``httpx`` 的默认参数：按通道决定直连 / 指定代理 / 环境代理。
+def _candidate_ports() -> tuple[int, ...]:
+    """``AISTUDIO_PROXY_PORTS=7890,1080`` 覆盖默认端口表；非法项忽略。"""
+    raw = os.environ.get("AISTUDIO_PROXY_PORTS", "").strip()
+    if not raw:
+        return _LOCAL_PROXY_PORTS
+    ports: list[int] = []
+    for piece in raw.split(","):
+        piece = piece.strip()
+        if piece.isdigit() and 0 < int(piece) < 65536:
+            ports.append(int(piece))
+    return tuple(ports) or _LOCAL_PROXY_PORTS
 
-    ``proxy=`` 与 ``trust_env=True`` 是互斥的两种来源，所以这里显式把
-    ``trust_env`` 钉成 False——不钉的话 httpx 会把环境代理**叠加**在显式
-    ``proxy`` 之上（``NO_PROXY`` 之类的例外表也会参与判断），行为难以预测。
+
+def probe_local_proxy(ports: tuple[int, ...] | None = None) -> str:
+    """探测第一个可连的本地代理端口，返回 ``http://127.0.0.1:<port>`` 或 ``""``。
+
+    「可连」只看 TCP 能否建连，不验证它是不是真的 HTTP 代理：验证需要发一次
+    真实请求，成本与副作用都比「连一下」大得多，而候选表全是已知代理客户端
+    的默认端口，误判概率很低。真正不可用时上游会自己报错。
+
+    结果缓存 ``_PROBE_TTL_S`` 秒（**空结果也缓存**）：VPN 掉线时每个请求都扫
+    一遍端口纯属浪费；5 秒后重新探测，保证用户连上加速器后下一次请求就恢复，
+    不必重启进程。
     """
-    target = provider_proxy(provider)
+    global _PROBE_CACHE
+    now = time.time()
+    if _PROBE_CACHE is not None and now < _PROBE_CACHE[0]:
+        return _PROBE_CACHE[1]
+    for port in (ports if ports is not None else _candidate_ports()):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(0.15)
+                if sock.connect_ex(("127.0.0.1", port)) == 0:
+                    url = f"http://127.0.0.1:{port}"
+                    _PROBE_CACHE = (now + _PROBE_TTL_S, url)
+                    return url
+        except OSError:
+            continue
+    _PROBE_CACHE = (now + _PROBE_TTL_S, "")
+    return ""
+
+
+def resolve_proxy_kwargs(target: str, **kwargs: Any) -> dict[str, Any]:
+    """把「生效的代理值」翻成 ``httpx`` 参数，集中处理 ``auto``。
+
+    - ``"auto"``：探测到端口 → ``proxy=<url>, trust_env=False``；探测不到 →
+      直连（``trust_env=False``）。TUN 模式下**没有本地端口**，直连就是走隧道，
+      正是正确路径，不能因为「探测不到」就报错。
+    - ``"env"``：``trust_env=True``（旧行为）。
+    - URL：``proxy=<url>, trust_env=False``。
+    - ``""``：直连。
+
+    ``trust_env`` 与 ``proxy=`` 互斥（见 :func:`provider_client_kwargs` 的说明）。
+    """
+    if target == _PROXY_AUTO:
+        probed = probe_local_proxy()
+        if probed:
+            kwargs.setdefault("proxy", probed)
+        kwargs.setdefault("trust_env", False)
+        return kwargs
     if target == _PROXY_ENV_MARK:
         kwargs.setdefault("trust_env", True)
     elif target:
@@ -238,6 +316,16 @@ def provider_client_kwargs(provider: str, **kwargs: Any) -> dict[str, Any]:
     else:
         kwargs.setdefault("trust_env", False)
     return kwargs
+
+
+def provider_client_kwargs(provider: str, **kwargs: Any) -> dict[str, Any]:
+    """给 ``httpx`` 的默认参数：按通道决定直连 / 指定代理 / 环境代理 / 自动探测。
+
+    ``proxy=`` 与 ``trust_env=True`` 是互斥的两种来源，所以这里显式把
+    ``trust_env`` 钉成 False——不钉的话 httpx 会把环境代理**叠加**在显式
+    ``proxy`` 之上（``NO_PROXY`` 之类的例外表也会参与判断），行为难以预测。
+    """
+    return resolve_proxy_kwargs(provider_proxy(provider), **kwargs)
 
 
 def provider_client(provider: str, **kwargs: Any) -> httpx.Client:
