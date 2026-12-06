@@ -182,26 +182,30 @@ _SERVICE_TIERS = frozenset({"standard", "flex"})
 #: 是别把前缀打散（见 ``_PREFIX_HEADERS`` 注释）。
 DEFAULT_SERVICE_TIER = "flex"
 
-#: flex 被上游拒之后，这段窗口内**直接走 standard**，不再先撞一次 503。
+#: flex 连续被拒时的退避阶梯（秒）：3 → 6 → 10 → 20 → 30 → 60，之后一直按 60s。
 #:
-#: 为什么需要：flex 被拒是「这个模型现在在余量池里排不上」，不是一次性的抖动——
-#: 实测紧接着再发 flex 仍然 503。每次先撞一次 flex 要多付一次失败请求的往返，而且
-#: 那个 503 会被 ``forward_chat`` 记进冷却，把候选链打穿。所以记住「最近被拒」，
-#: 窗口内直接按 standard 发；窗口过了再试一次 flex（免得模型凉了还一直付全价）。
+#: 为什么需要退避：flex 被拒是「模型现在在余量池里排不上」，连着发 flex 仍然 503。
+#: 每次先撞一次要多付一个失败往返，那个 503 还会被 ``forward_chat`` 记进冷却、把
+#: 候选链打穿。所以被拒后先冷却一小段，窗口内直接按 standard 发。
 #:
-#: 默认 10 分钟：比上游的抖动周期长一截，又不至于让用户一整个会话都按全价跑。
-#: 环境变量 ``AISTUDIO_FLEX_COOLDOWN_S`` 可调，设 0 关闭这个记忆（每次仍先试 flex）。
-DEFAULT_FLEX_COOLDOWN_S = 600.0
+#: 递增而不是定长：偶发一次就 3s 后回来试半价；真的持续排不上时逐步拉长，别每隔
+#: 几秒就去敲一次注定失败的 flex，也别一下子把用户钉在全价上。任意一次 flex 成功
+#: 即复位到第一档。
+FLEX_BACKOFF_LADDER_S: tuple[float, ...] = (3.0, 6.0, 10.0, 20.0, 30.0, 60.0)
 
 
-def _flex_cooldown_s() -> float:
-    raw = os.environ.get("AISTUDIO_FLEX_COOLDOWN_S", "").strip()
+def _flex_backoff_scale() -> float:
+    """``AISTUDIO_FLEX_COOLDOWN_SCALE`` 整体缩放退避阶梯（测试/临时调参用）。
+
+    设 0 表示关闭退避记忆（每次都先试 flex）。
+    """
+    raw = os.environ.get("AISTUDIO_FLEX_COOLDOWN_SCALE", "").strip()
     if not raw:
-        return DEFAULT_FLEX_COOLDOWN_S
+        return 1.0
     try:
         return max(0.0, float(raw))
     except ValueError:
-        return DEFAULT_FLEX_COOLDOWN_S
+        return 1.0
 
 
 def _resolve_service_tier(body: dict[str, Any]) -> str | None:
@@ -361,8 +365,10 @@ class GeminiApiProvider(BaseProvider):
         #: 最近一次请求实际使用的档位（flex 被拒回退 standard 时 != 请求档）。
         #: 并发请求下只是近似值——它只用于 usage 展示，不参与计费逻辑。
         self._last_tier_used: str | None = None
-        #: 上次 flex 被拒的时间戳（time.monotonic）；回退窗口内直接走 standard。
-        self._flex_rejected_at: float | None = None
+        #: flex 连续被拒次数（决定退避阶梯档位）；flex 成功一次即清零。
+        self._flex_fail_streak = 0
+        #: 下次允许再试 flex 的时间点（time.monotonic）。
+        self._flex_retry_at: float | None = None
         self._models: list[dict[str, Any]] = [
             {"id": mid, **meta} for mid, meta in DEFAULT_MODELS.items()
         ]
@@ -671,25 +677,40 @@ class GeminiApiProvider(BaseProvider):
         resp = await _send(tier)
         if not _flex_rejected(resp, tier, explicit=explicit):
             self._last_tier_used = tier
+            if tier == "flex" and resp.status_code < 400:
+                self._note_flex_ok()
             return resp
         if stream:
             await resp.aread()
         await resp.aclose()
-        self._flex_rejected_at = time.monotonic()
+        window = self._note_flex_rejected()
         log.info(
-            "aistudio flex rejected (key=%s); retrying with standard, "
+            "aistudio flex rejected (key=%s, streak=%d); retrying with standard, "
             "flex paused for %.0fs",
-            key_fingerprint(api_key), _flex_cooldown_s(),
+            key_fingerprint(api_key), self._flex_fail_streak, window,
         )
         self._last_tier_used = "standard"
         return await _send("standard")
 
     def _flex_in_cooldown(self) -> bool:
-        """flex 是否还在「刚被拒」的窗口内。"""
-        window = _flex_cooldown_s()
-        if window <= 0 or self._flex_rejected_at is None:
+        """flex 是否还在退避窗口内（窗口内直接按 standard 发）。"""
+        if self._flex_retry_at is None:
             return False
-        return (time.monotonic() - self._flex_rejected_at) < window
+        return time.monotonic() < self._flex_retry_at
+
+    def _note_flex_rejected(self) -> float:
+        """记一次 flex 被拒，按阶梯推进冷却，返回本次冷却秒数。"""
+        streak = self._flex_fail_streak
+        base = FLEX_BACKOFF_LADDER_S[min(streak, len(FLEX_BACKOFF_LADDER_S) - 1)]
+        window = base * _flex_backoff_scale()
+        self._flex_fail_streak = streak + 1
+        self._flex_retry_at = time.monotonic() + window
+        return window
+
+    def _note_flex_ok(self) -> None:
+        """flex 成功：退避复位，下次立刻按半价走。"""
+        self._flex_fail_streak = 0
+        self._flex_retry_at = None
 
     def _responses_unsupported(self, *, stream: bool) -> HTTPException:
         """``/v1/responses`` 目前不支持：Gemini 上游没有 Responses 形状。

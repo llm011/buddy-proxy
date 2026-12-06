@@ -630,7 +630,31 @@ def test_usage_reports_actual_tier_after_fallback():
     )
 
 
-def test_flex_cooldown_skips_flex_after_a_rejection(monkeypatch):
+def _force_retry_due(p):
+    """把退避窗口推到「已过期」，用来模拟等待结束后的下一次请求。"""
+    p._flex_retry_at = None
+
+
+def test_flex_backoff_ladder_steps_up():
+    """连续被拒：3 → 6 → 10 → 20 → 30 → 60，之后钉在 60。"""
+    p = GeminiApiProvider()
+    got = []
+    for _ in range(8):
+        got.append(p._note_flex_rejected())
+    assert got == [3.0, 6.0, 10.0, 20.0, 30.0, 60.0, 60.0, 60.0]
+
+
+def test_flex_success_resets_backoff():
+    """flex 成功一次即复位——下次仍按半价试，不该一直背着一分钟的退避。"""
+    p = GeminiApiProvider()
+    p._note_flex_rejected()
+    p._note_flex_rejected()
+    assert p._flex_fail_streak == 2
+    p._note_flex_ok()
+    assert p._flex_fail_streak == 0 and p._flex_retry_at is None
+
+
+def test_flex_cooldown_skips_flex_after_a_rejection():
     """刚被拒过：窗口内直接走 standard，不再先撞一次 503。"""
     import asyncio
 
@@ -645,21 +669,21 @@ def test_flex_cooldown_skips_flex_after_a_rejection(monkeypatch):
     )
 
 
-def test_flex_cooldown_expires(monkeypatch):
-    """窗口过了要重新试 flex——模型凉下来后不该一直付全价。"""
+def test_flex_retried_after_cooldown_expires():
+    """退避窗口过了要重新试 flex——模型凉下来后不该一直付全价。"""
     import asyncio
 
-    monkeypatch.setenv("AISTUDIO_FLEX_COOLDOWN_S", "0")
     handler, seen = _tier_handler([(503, _FLEX_503), (200, _OK), (200, _OK)])
     p = _provider(handler)
     req = {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]}
     asyncio.run(p.forward(req, "openai"))
+    _force_retry_due(p)
     asyncio.run(p.forward(req, "openai"))
     assert seen == ["flex", "standard", "flex"]
 
 
-def test_explicit_flex_ignores_cooldown(monkeypatch):
-    """用户显式写 flex 时，冷却窗口不能把档位偷偷改掉。"""
+def test_explicit_flex_ignores_cooldown():
+    """用户显式写 flex 时，退避窗口不能把档位偷偷改掉。"""
     import asyncio
 
     handler, seen = _tier_handler([(503, _FLEX_503), (503, _FLEX_503)])
