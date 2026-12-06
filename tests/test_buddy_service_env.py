@@ -139,3 +139,15 @@ def test_quoted_value_keeps_spaces_and_hash(tmp_path):
 def test_unquoted_trailing_comment_is_stripped(tmp_path):
     env = _plist_env(tmp_path, "https_proxy=http://127.0.0.1:7897 # Clash\n")
     assert env["https_proxy"] == "http://127.0.0.1:7897"
+
+
+def test_xml_escaped_value_roundtrip(tmp_path):
+    """值里有 ``&`` ``<`` ``>`` 时，生成的文件必须是**合法 XML** 且读回原文。
+
+    单独一条：plistlib 解析失败会把 traceback 截断在 plistlib 里，看不到
+    到底是哪个变量把 XML 弄坏了；这里在失败时把原文打出来。
+    """
+    raw = "http://u:p&s@host:7897/?a=1&b=<2>"
+    data = _write_plist(tmp_path, f"AISTUDIO_PROXY={raw}\n")
+    assert data["EnvironmentVariables"]["AISTUDIO_PROXY"] == raw, \
+        (tmp_path / "out.plist").read_text(encoding="utf-8")
