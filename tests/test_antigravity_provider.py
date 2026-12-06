@@ -839,8 +839,13 @@ def test_probe_interval_env_is_honoured(monkeypatch):
     import buddy_proxy.antigravity.provider as prov
 
     monkeypatch.setenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", "1")
+    # 2026-12-06 常量拆到 quota_flow.py；provider 上是 re-export 的副本，
+    # reload provider 不会重新读环境变量，这里直接锁源头的解析结果。
+    from buddy_proxy.antigravity import quota_flow
+    reloaded_src = importlib.reload(quota_flow)
     reloaded = importlib.reload(prov)
     try:
+        assert reloaded_src._CREDIT_PROBE_EVERY == 1
         assert reloaded._CREDIT_PROBE_EVERY == 1
     finally:
         monkeypatch.delenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", raising=False)
@@ -1338,6 +1343,11 @@ def test_quota_panel_works_by_default_but_skips_summary_rpc(monkeypatch, provide
                         lambda: [SimpleNamespace(id="a@x", email="a@x")])
     monkeypatch.setattr(ag, "load_account_cred", lambda _aid: {})
     monkeypatch.setattr(ag, "_run_sync", lambda factory: ag.asyncio.run(factory()))
+    # 2026-12-06 quota 编排拆到 quota_flow.py 后，那边要延迟取 provider 模块
+    # 才能看到这些 patch（见 quota_flow._provider_mod 的注释）。
+    from buddy_proxy.antigravity import quota_flow
+    monkeypatch.setattr(quota_flow, "list_accounts", ag.list_accounts)
+    monkeypatch.setattr(quota_flow, "_run_sync", ag._run_sync)
 
     async def fake_models(account_id=None):
         return {"models": {
