@@ -6,7 +6,10 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from .credentials import Credential
 
 
 #: 专属资源包 ``status`` 枚举里明确表示「不占额度」的片段。活跃态实测是
@@ -99,3 +102,100 @@ def _used_percent(node: dict[str, Any], used: float, total: float) -> float:
         return max(0.0, min(100.0, float(pct)))
     return 0.0
 
+
+def account_info(cred: "Credential") -> dict[str, Any]:
+    return {
+        "uid": cred.uid,
+        "name": cred.name,
+        "email": cred.email,
+        "region": cred.region,
+        "plan": cred.plan,
+        "source": cred.source,
+        "expires_at_ms": cred.expires_at_ms,
+    }
+
+def format_quota(data: dict[str, Any], cred: "Credential",
+                  label_prefix: str = "") -> dict[str, Any]:
+    """上游额度 -> 管理页统一结构。"""
+    user_q = data.get("userQuota") or {}
+    addon_q = data.get("addOnQuota") or {}
+
+    def _total(node: dict) -> float:
+        try:
+            return float(node.get("total") or 0)
+        except (TypeError, ValueError):
+            return 0.0
+
+    # 个人版 userQuota 常为 0，真实额度在 addOnQuota；取有额度的那一侧。
+    primary, label = (addon_q, "加油包") if _total(addon_q) >= _total(user_q) else (user_q, "订阅额度")
+    total = _total(primary)
+    try:
+        used = float(primary.get("used") or 0)
+    except (TypeError, ValueError):
+        used = 0.0
+    try:
+        remaining = float(primary.get("remaining") or 0)
+    except (TypeError, ValueError):
+        remaining = max(total - used, 0.0)
+    percent = _used_percent(primary, used, total)
+
+    def _item(node: dict, name: str, expire_ts: int | None = None) -> dict[str, Any]:
+        total_v = _total(node)
+        try:
+            used_v = float(node.get("used") or 0)
+        except (TypeError, ValueError):
+            used_v = 0.0
+        try:
+            remain_v = float(node.get("remaining") or 0)
+        except (TypeError, ValueError):
+            remain_v = max(total_v - used_v, 0.0)
+        return {
+            "label": label_prefix + name,
+            "used": round(used_v, 4),
+            "total": round(total_v, 4),
+            "remaining": round(remain_v, 4),
+            "percent": round(_used_percent(node, used_v, total_v), 4),
+            # Qoder 的额度不会「周期性重置」，只会到期作废，故 reset_ts 恒
+            # None（前端据此不拼「重置」后缀）；到期时刻走 expire_ts。
+            # 专属包自带过期时间（比账号级的更早），不传则用账号级 expiresAt。
+            "reset_ts": None,
+            "expire_ts": expire_ts if expire_ts is not None else _expire_ts(data),
+            "unit": "credit",
+        }
+
+    # 有额度的一侧排前面（个人版 userQuota 常为 0，主力额度在 addOnQuota），
+    # 但另一侧只要非零就也展示——订阅额度与加油包可以并存。
+    items = [_item(primary, label)]
+    other_node, other_label = (user_q, "订阅额度") if label == "加油包" else (addon_q, "加油包")
+    if _total(other_node) > 0:
+        items.append(_item(other_node, other_label))
+
+    # 专属资源包（活动赠送，如「Qwen 专属积分」）：与订阅额度/加油包**并存**，
+    # 是账号总额度的一部分。漏掉它会让管理页显示的积分比实际少一截
+    # （实测 personal_professional 账号：userQuota 2000 + 专属包 2000，
+    # 只读前两个节点就只显示 2000，用户以为额度对不上）。
+    for pkg in data.get("dedicatedResourcePackages") or []:
+        if not isinstance(pkg, dict):
+            continue
+        if not _pkg_active(pkg):
+            continue  # 已失效/过期的包不占额度，不展示
+        items.append(_item(
+            pkg, _pkg_label(pkg), expire_ts=_expire_ts(pkg),
+        ))
+
+    return {
+        "level": data.get("userType") or cred.plan or None,
+        "usage_type": data.get("usageType") or "credits",
+        "quota_exceeded": bool(data.get("isQuotaExceeded")),
+        "total_percent": data.get("totalUsagePercentage"),
+        "upgrade_url": data.get("upgradeUrl"),
+        "region": cred.region,
+        "items": items,
+        # 上面三项（订阅额度 / 加油包 / 专属积分，各自又是列表里的一条）是
+        # **并存的份额**，加起来才是账号剩余总量——管理页标题行据此求和，
+        # 而不是只显示第一条（否则「剩 1621/2000」会漏掉加油包与专属积分，
+        # 用户看到的就是比实际少的数）。上游自己也这么算：实测三项合计
+        # 已用 37.5%，上游 totalUsagePercentage 正好是 0.38。
+        "sum_items": True,
+        "account": account_info(cred),
+    }

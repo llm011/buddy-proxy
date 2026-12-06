@@ -67,7 +67,21 @@ from .credentials import (
     load_account_cred,
 )
 from .errors import _last_user_text, _sse_error, _upstream_error
-from .quota import _expire_ts, _pkg_active, _pkg_label, _used_percent
+from .quota import _expire_ts, _pkg_active, _pkg_label, _used_percent, account_info, format_quota
+from .stream import (  # noqa: F401  普通导入：测试按旧路径 patch/import
+    _GATE_BUFFER_MAX_LINES,
+    _QUEUE_WAIT_MAX_ROUNDS,
+    _QUEUE_WAIT_MAX_S,
+    STREAM_TIMEOUT_S,
+    _Gate,
+    _ReplayStream,
+    _classify_frame,
+    _collect_inner,
+    _drain_and_close,
+    _gate_first_event,
+    _queue_wait_seconds,
+    _stream_inner,
+)
 from .umid import machine_identity
 
 log = logging.getLogger(__name__)
@@ -121,22 +135,12 @@ _PASSTHROUGH_FIELDS = (
 
 #: 流式：read 是「相邻两次读」的上限——首字节前（边缘收下不回应）与流中卡死都按它断。
 _TIMEOUT_STREAM = httpx.Timeout(connect=15.0, read=60.0, write=60.0, pool=15.0)
-#: 整轮流式上限（防止挂死连接长期占用）。
-STREAM_TIMEOUT_S = 600.0
 #: failover 循环的**尝试期**总预算（从进循环到每次尝试开始前检查）：只挡
 #: 「还没开始试」的尝试——已提交的流想跑多久跑多久（流中卡死由 read 超时管）。
 _ATTEMPT_DEADLINE_S = 300.0
 #: 流式首事件闸门的缓冲行上限（防异常上游无界攒内存）。
 _GATE_BUFFER_MAX_LINES = 256
 
-#: 10605（RESOURCE_LIMIT）是上游按 (账号, 模型) 的**周期性排队**，不是额度耗尽：
-#: 载荷自带 ``retryAfterSeconds``（实测 2s / 30s 两档）与 ``serviceAvailable``，
-#: 同账号等过这段时间就能出流（实测 15s、60s 后复现可用）。所以按它给的时长
-#: 原地等待后重放首事件闸门，**不冷却、不换号**——账号是好的，换号也躲不开
-#: （实测两个 CN 号同时被挡）。
-_QUEUE_WAIT_MAX_ROUNDS = 2
-#: 单次等待封顶（防上游给个离谱的大数把请求挂死）。
-_QUEUE_WAIT_MAX_S = 60.0
 
 #: 多账号额度并发查询：整轮 deadline + 常驻线程池（kimi 同款，理由见
 #: trae/pat/quota.py：每轮新建池会让慢轮线程后台累积；常驻池上限封顶自然排队）。
@@ -722,101 +726,11 @@ class QoderProvider(BaseProvider):
         return out["items"], True
 
     def _account_info(self, cred: Credential) -> dict[str, Any]:
-        return {
-            "uid": cred.uid,
-            "name": cred.name,
-            "email": cred.email,
-            "region": cred.region,
-            "plan": cred.plan,
-            "source": cred.source,
-            "expires_at_ms": cred.expires_at_ms,
-        }
+        return account_info(cred)
 
     def _format_quota(self, data: dict[str, Any], cred: Credential,
                       label_prefix: str = "") -> dict[str, Any]:
-        """上游额度 -> 管理页统一结构。"""
-        user_q = data.get("userQuota") or {}
-        addon_q = data.get("addOnQuota") or {}
-
-        def _total(node: dict) -> float:
-            try:
-                return float(node.get("total") or 0)
-            except (TypeError, ValueError):
-                return 0.0
-
-        # 个人版 userQuota 常为 0，真实额度在 addOnQuota；取有额度的那一侧。
-        primary, label = (addon_q, "加油包") if _total(addon_q) >= _total(user_q) else (user_q, "订阅额度")
-        total = _total(primary)
-        try:
-            used = float(primary.get("used") or 0)
-        except (TypeError, ValueError):
-            used = 0.0
-        try:
-            remaining = float(primary.get("remaining") or 0)
-        except (TypeError, ValueError):
-            remaining = max(total - used, 0.0)
-        percent = _used_percent(primary, used, total)
-
-        def _item(node: dict, name: str, expire_ts: int | None = None) -> dict[str, Any]:
-            total_v = _total(node)
-            try:
-                used_v = float(node.get("used") or 0)
-            except (TypeError, ValueError):
-                used_v = 0.0
-            try:
-                remain_v = float(node.get("remaining") or 0)
-            except (TypeError, ValueError):
-                remain_v = max(total_v - used_v, 0.0)
-            return {
-                "label": label_prefix + name,
-                "used": round(used_v, 4),
-                "total": round(total_v, 4),
-                "remaining": round(remain_v, 4),
-                "percent": round(_used_percent(node, used_v, total_v), 4),
-                # Qoder 的额度不会「周期性重置」，只会到期作废，故 reset_ts 恒
-                # None（前端据此不拼「重置」后缀）；到期时刻走 expire_ts。
-                # 专属包自带过期时间（比账号级的更早），不传则用账号级 expiresAt。
-                "reset_ts": None,
-                "expire_ts": expire_ts if expire_ts is not None else _expire_ts(data),
-                "unit": "credit",
-            }
-
-        # 有额度的一侧排前面（个人版 userQuota 常为 0，主力额度在 addOnQuota），
-        # 但另一侧只要非零就也展示——订阅额度与加油包可以并存。
-        items = [_item(primary, label)]
-        other_node, other_label = (user_q, "订阅额度") if label == "加油包" else (addon_q, "加油包")
-        if _total(other_node) > 0:
-            items.append(_item(other_node, other_label))
-
-        # 专属资源包（活动赠送，如「Qwen 专属积分」）：与订阅额度/加油包**并存**，
-        # 是账号总额度的一部分。漏掉它会让管理页显示的积分比实际少一截
-        # （实测 personal_professional 账号：userQuota 2000 + 专属包 2000，
-        # 只读前两个节点就只显示 2000，用户以为额度对不上）。
-        for pkg in data.get("dedicatedResourcePackages") or []:
-            if not isinstance(pkg, dict):
-                continue
-            if not _pkg_active(pkg):
-                continue  # 已失效/过期的包不占额度，不展示
-            items.append(_item(
-                pkg, _pkg_label(pkg), expire_ts=_expire_ts(pkg),
-            ))
-
-        return {
-            "level": data.get("userType") or cred.plan or None,
-            "usage_type": data.get("usageType") or "credits",
-            "quota_exceeded": bool(data.get("isQuotaExceeded")),
-            "total_percent": data.get("totalUsagePercentage"),
-            "upgrade_url": data.get("upgradeUrl"),
-            "region": cred.region,
-            "items": items,
-            # 上面三项（订阅额度 / 加油包 / 专属积分，各自又是列表里的一条）是
-            # **并存的份额**，加起来才是账号剩余总量——管理页标题行据此求和，
-            # 而不是只显示第一条（否则「剩 1621/2000」会漏掉加油包与专属积分，
-            # 用户看到的就是比实际少的数）。上游自己也这么算：实测三项合计
-            # 已用 37.5%，上游 totalUsagePercentage 正好是 0.38。
-            "sum_items": True,
-            "account": self._account_info(cred),
-        }
+        return format_quota(data, cred, label_prefix)
 
     # -- 健康 ---------------------------------------------------------------
 
@@ -1232,323 +1146,6 @@ class QoderProvider(BaseProvider):
             }
         )
         return upstream
-
-
-# ---------------------------------------------------------------------------
-# 首事件闸门 / 重放流 / 内层流拆解
-# ---------------------------------------------------------------------------
-
-@dataclass
-class _Gate:
-    """首事件闸门的判定结果（qoder 上游是 SSE 信封，闸门按**信封帧**消费）。"""
-    resp: httpx.Response
-    committed: bool = False
-    buffered: list[str] = field(default_factory=list)  # 闸门期间缓冲的原始 SSE 行
-    lines: Any = None  # 在途行迭代器（续跑/排空都用它，不重开 aiter_lines）
-    account_error: bool = False
-    code: int = 0
-    message: str = ""
-    eof: bool = False
-    #: 10605 排队：上游要求的等待秒数（>0 表示这不是真错误，等一下重试即可）。
-    queue_wait_s: float = 0.0
-
-
-def _queue_wait_seconds(error: str) -> float | None:
-    """从 10605 错误链里挖出上游要求的等待秒数；非 10605 返回 ``None``。
-
-    上游把真正的载荷埋了三层（信封 ``body`` → ``{"code":"10605","message":...}``
-    → 内层 JSON 才有 ``retryAfterSeconds``），而且 ``_unwrap`` 已把最外层拍平成
-    一行文本，所以这里顺着 ``message`` 逐层 ``json.loads`` 往下钻。挖不到就退
-    到 :data:`_QUEUE_WAIT_MAX_S`——既然认出了 10605，等一会儿总比立刻失败好。
-    """
-    if "10605" not in error:
-        return None
-    payload: Any = error
-    for _ in range(4):  # 层数有限，防环
-        if isinstance(payload, dict):
-            secs = payload.get("retryAfterSeconds")
-            if isinstance(secs, (int, float)):
-                return min(float(secs), _QUEUE_WAIT_MAX_S)
-            # 10605 内层给了 serviceAvailable=false 时上游确实在排空，
-            # 但仍按 retryAfterSeconds 走；这里只做兜底取值。
-            payload = payload.get("message")
-            continue
-        if not isinstance(payload, str):
-            break
-        text = payload.strip()
-        start = text.find("{")
-        if start < 0:
-            break
-        try:
-            payload = json.loads(text[start:])
-        except ValueError:
-            # 错误串后面常挂 ``| code=403`` 之类的尾巴（``_describe_upstream_error``
-            # 拼的），整体 json.loads 必失败——退到 raw_decode 只吃第一个对象。
-            try:
-                payload = json.JSONDecoder().raw_decode(text, start)[0]
-            except ValueError:
-                break
-    return _QUEUE_WAIT_MAX_S
-
-
-def _classify_frame(payload: str) -> str:
-    """单个上游信封帧定性：``account_error`` / ``queue_wait`` / ``semantic`` / ``wait``。
-
-    - 带内错误（:func:`_unwrap` 给出 error——含 envelope 顶层带 code 的权益门
-      帧）→ 挖 ``code``：112/429/401 是账号级（权益门/额度/token 失效）冷却换号；
-      **10605 是排队**，返回 ``queue_wait:<秒数>`` 交给闸门原地等待重放；
-      其余请求级错误原样透传。
-    - 内层 chunk 带 ``choices``/``usage`` → 语义已至（committed）。
-    - 尾帧/心跳（无 body 无 code）→ 继续等。
-    """
-    inner, error, _done = _unwrap(payload)
-    if error is not None:
-        wait = _queue_wait_seconds(error)
-        if wait is not None:
-            return f"queue_wait:{wait}"
-        code = 0
-        try:
-            frame = json.loads(payload)
-            code = int((frame or {}).get("code") or 0)
-            if not code and isinstance((frame or {}).get("body"), str):
-                # 线上 qoderintl 的 112 也会藏在 COSY body 内层：_unwrap 已认出
-                # 错误，但这里只看外层 code 就会漏判成 semantic，客户端收到 502
-                # 而不是冷却换号（2026-11-21 slay 零额度账号实测）。
-                chunk = json.loads(frame["body"])
-                code = int((chunk or {}).get("code") or 0)
-        except (ValueError, TypeError):
-            pass
-        if code in (112, 429, 401):
-            return f"account_error:{code}:{error}"
-        # 请求级错误：交给后续拆解当语义透传（转换器会发 error 事件收尾）
-        return "semantic"
-    if inner is not None:
-        return "semantic"
-    return "wait"
-
-
-async def _gate_first_event(resp: httpx.Response, stream: bool) -> _Gate:
-    """压住第一个上游事件再决定透传还是换号。
-
-    流式：缓冲原始 SSE 行直到第一条能定性的信封帧——内层 chunk（语义已至）
-    即 committed（缓冲行随透传补放）；带内错误帧按 code 分类；尾帧/心跳继续等；
-    语义事件前断流/EOF 按 eof 处理（换号，防「200 空流假成功」）。非流式：COSY
-    面恒为 SSE 信封，``stream=False`` 也走同一套行缓冲（由调用方聚合）。
-    """
-    buffered: list[str] = []
-    lines = resp.aiter_lines()
-    try:
-        async for line in lines:
-            buffered.append(line)
-            if len(buffered) > _GATE_BUFFER_MAX_LINES:
-                return _Gate(resp=resp, committed=True, buffered=buffered, lines=lines)
-            stripped = line.strip()
-            if not stripped.startswith("data:"):
-                continue
-            payload = stripped[5:].strip()
-            if not payload:
-                continue
-            verdict = _classify_frame(payload)
-            if verdict.startswith("queue_wait:"):
-                _, _, secs = verdict.partition("queue_wait:")
-                try:
-                    wait = float(secs)
-                except ValueError:
-                    wait = _QUEUE_WAIT_MAX_S
-                return _Gate(resp=resp, code=10605, queue_wait_s=wait, lines=lines)
-            if verdict.startswith("account_error:"):
-                _, _, rest = verdict.partition("account_error:")
-                code_s, _, message = rest.partition(":")
-                try:
-                    code = int(code_s)
-                except ValueError:
-                    code = 0
-                return _Gate(resp=resp, account_error=True, code=code,
-                             message=message, lines=lines)
-            if verdict == "semantic":
-                return _Gate(resp=resp, committed=True, buffered=buffered, lines=lines)
-            # 尾帧/心跳：继续等下一条
-    except httpx.TimeoutException:
-        return _Gate(resp=resp, eof=True, lines=lines)
-    except httpx.HTTPError:
-        return _Gate(resp=resp, eof=True, lines=lines)
-    return _Gate(resp=resp, eof=True, lines=lines)
-
-
-class _ReplayStream:
-    """闸门缓冲行 → 真实流的适配器（先补放缓冲，再接原流）。
-
-    下游只用 ``aiter_lines()``/``aclose()``。``lines`` 为闸门的在途迭代器：
-    续跑它而不是重开 ``resp.aiter_lines()``，否则会被 httpx 判为二次消费
-    （kimi #72 同坑：claude 流式因此完全空流）。
-    """
-
-    def __init__(self, resp: httpx.Response, buffered: list[str], lines: Any,
-                 client: httpx.AsyncClient) -> None:
-        self._resp = resp
-        self._buffered = list(buffered)
-        self._lines = lines
-        self._client = client
-
-    async def aiter_lines(self) -> AsyncIterator[str]:
-        for line in self._buffered:
-            yield line
-        if self._lines is not None:
-            async for line in self._lines:
-                yield line
-        else:  # pragma: no cover - 闸门路径必然带 lines
-            async for line in self._resp.aiter_lines():
-                yield line
-
-    async def aclose(self) -> None:
-        await self._resp.aclose()
-        await self._client.aclose()
-
-
-async def _drain_and_close(resp: httpx.Response, client: httpx.AsyncClient,
-                           lines: Any = None) -> None:
-    """读完丢弃响应体并关闭（换号前必须回收连接，别挂着半开流）。"""
-    try:
-        if lines is not None:
-            try:
-                async for _ in lines:
-                    pass
-            except (httpx.HTTPError, httpx.StreamError):
-                pass
-        elif not resp.is_stream_consumed:
-            await resp.aread()
-    finally:
-        await resp.aclose()
-        await client.aclose()
-
-
-async def _stream_inner(replay: _ReplayStream, model: str) -> AsyncIterator[bytes]:
-    """拆 COSY 信封，把内层 OpenAI chunk 原样下游（带内错误转 OpenAI error 帧）。"""
-    started = time.time()
-    try:
-        async for line in replay.aiter_lines():
-            if time.time() - started > STREAM_TIMEOUT_S:
-                log.warning("qoder 流超时（%.0fs），中止", STREAM_TIMEOUT_S)
-                break
-            raw = line.strip()
-            if not raw or raw.startswith("event:"):
-                continue
-            if not raw.startswith("data:"):
-                continue
-            payload = raw[5:].strip()
-            inner, error, done = _unwrap(payload)
-            if error is not None:
-                log.warning("qoder 上游带内错误 (%s): %s", model, error)
-                yield _sse_error(error)
-                yield b"data: [DONE]\n\n"
-                return
-            if done:
-                yield b"data: [DONE]\n\n"
-                return
-            if inner is not None:
-                yield f"data: {inner}\n\n".encode()
-    except httpx.HTTPError as exc:
-        log.warning("qoder 流中断: %s", exc)
-        yield _sse_error(f"上游流中断: {exc}")
-        yield b"data: [DONE]\n\n"
-    finally:
-        await replay.aclose()
-
-
-async def _collect_inner(resp: httpx.Response, client: httpx.AsyncClient,
-                         lines: Any, buffered: list[str],
-                         model: str) -> dict[str, Any] | None:
-    """非流式：聚合内层 chunk 成一个 ``chat.completion``。"""
-    created = int(time.time())
-    content: list[str] = []
-    reasoning: list[str] = []
-    finish_reason: str | None = None
-    usage: dict[str, Any] | None = None
-    tool_calls: dict[int, dict[str, Any]] = {}
-    error: str | None = None
-
-    async def _lines() -> AsyncIterator[str]:
-        for line in buffered:
-            yield line
-        if lines is not None:
-            async for line in lines:
-                yield line
-        else:  # pragma: no cover
-            async for line in resp.aiter_lines():
-                yield line
-
-    try:
-        async for line in _lines():
-            raw = line.strip()
-            if not raw.startswith("data:"):
-                continue
-            inner, err, done = _unwrap(raw[5:].strip())
-            if err is not None:
-                error = err
-                break
-            if done:
-                break
-            if inner is None:
-                continue
-            try:
-                chunk = json.loads(inner)
-            except ValueError:
-                continue
-            choices = chunk.get("choices") or []
-            if choices:
-                choice = choices[0] or {}
-                delta = choice.get("delta") or {}
-                if delta.get("content"):
-                    content.append(str(delta["content"]))
-                if delta.get("reasoning_content"):
-                    reasoning.append(str(delta["reasoning_content"]))
-                for call in delta.get("tool_calls") or []:
-                    idx = int(call.get("index") or 0)
-                    slot = tool_calls.setdefault(
-                        idx, {"id": "", "type": "function",
-                              "function": {"name": "", "arguments": ""}}
-                    )
-                    if call.get("id"):
-                        slot["id"] = call["id"]
-                    fn = call.get("function") or {}
-                    if fn.get("name"):
-                        slot["function"]["name"] = fn["name"]
-                    if fn.get("arguments"):
-                        slot["function"]["arguments"] += str(fn["arguments"])
-                if choice.get("finish_reason"):
-                    finish_reason = choice["finish_reason"]
-            if chunk.get("usage"):
-                usage = chunk["usage"]
-    except httpx.HTTPError as exc:
-        error = f"上游流中断: {exc}"
-    finally:
-        await resp.aclose()
-        await client.aclose()
-
-    if error is not None:
-        raise _upstream_error(error)
-
-    message: dict[str, Any] = {"role": "assistant", "content": "".join(content) or None}
-    if tool_calls:
-        message["tool_calls"] = [tool_calls[i] for i in sorted(tool_calls)]
-    if reasoning:
-        message["reasoning_content"] = "".join(reasoning)
-
-    return {
-        "id": f"chatcmpl-{uuid.uuid4().hex[:24]}",
-        "object": "chat.completion",
-        "created": created,
-        "model": model,
-        "choices": [
-            {
-                "index": 0,
-                "message": message,
-                "finish_reason": finish_reason or "stop",
-            }
-        ],
-        "usage": usage
-        or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
-    }
 
 
 # ---------------------------------------------------------------------------
