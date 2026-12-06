@@ -103,6 +103,14 @@ _DECLARED_COUPLING: dict[tuple[str, str, str], str] = {
         "通道缺席时退回基准倍率，因此不能变成 core 的模块级硬依赖。",
     ("core/credit_estimate.py", "buddy_proxy.providers.zcode", "lazy"):
         "同上：读 zcode 的抵扣系数与时段折扣函数，缺失时按无折扣处理。",
+    ("core/credit_sources.py", "buddy_proxy.trae", "lazy"):
+        "对账要按账号拉 Trae 的逐笔 usage 流水，必然要借通道自己的客户端与登录态；"
+        "放函数内是因为各通道 provider 反向 import core，模块级会互锁。"
+        "仍由 reconciliation_api 的 _current_accounts 先确认账号归属，不拿别人的账。",
+    ("core/credit_sources.py", "buddy_proxy.dumate.checkin", "lazy"):
+        "同上：DuMate 的使用流水接口在 checkin 模块里（历史上签到和用量抓的是同一套协议）。",
+    ("core/credit_sources.py", "buddy_proxy.dumate.cookies", "lazy"):
+        "同上：流水的请求要带本地 DuMate 客户端登录 cookie。",
 }
 
 

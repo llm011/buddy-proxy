@@ -25,7 +25,7 @@ _LOCK = threading.Lock()
 _LOG_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _OVERLAY_FIELDS = frozenset({
     "log_id", "credit", "credit_estimated", "credit_source",
-    "reconciled", "reconciled_at", "reconcile_official_ts",
+    "reconciled", "reconciled_at", "reconcile_official_ts", "reconcile_guessed",
 })
 
 
@@ -94,24 +94,30 @@ def apply(rows: list[dict[str, Any]], log_path: pathlib.Path | None) -> None:
             "credit": float(value), "credit_estimated": False,
             "credit_source": str(match.get("source") or "official_usage_record"),
             "reconciled": True, "reconciled_at": match.get("reconciled_at"),
+            # 同秒多笔时按积分挑的那笔不是实测匹配，前端要能区分出来。
+            "reconcile_guessed": bool(match.get("guessed")),
             "reconcile_official_ts": float(official_ts),
         })
 
 
 def save_matches(log_path: pathlib.Path,
-                 matches: list[tuple[dict[str, Any], float, float, str]]) -> int:
-    """原子保存本轮严格匹配；本轮没碰到的旧结果保留（不误删历史对账）。"""
+                 matches: list[tuple[dict[str, Any], float, float, str, bool]]) -> int:
+    """原子保存本轮匹配；本轮没碰到的旧结果保留（不误删历史对账）。
+
+    匹配项带 ``guessed`` 标记（同秒多笔时按积分挑的），必须一起落盘：界面上
+    「精确匹配」和「猜的」是两种可信度，丢掉这个标记就等于把猜测当实测。
+    """
     import time
 
     path = overlay_path(log_path)
     with _LOCK, FileLock(path.with_suffix(".lock")):
         rows = load(log_path)
         now = time.time()
-        for row, credit, official_ts, source in matches:
+        for row, credit, official_ts, source, guessed in matches:
             identify([row])
             rows[str(row["log_id"])] = {
                 "credit": float(credit), "official_ts": float(official_ts),
-                "source": source, "reconciled_at": now,
+                "source": source, "guessed": bool(guessed), "reconciled_at": now,
             }
         atomic_write_json(path, {"version": 1, "rows": rows})
     return len(matches)
