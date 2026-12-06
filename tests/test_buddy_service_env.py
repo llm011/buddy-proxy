@@ -66,7 +66,7 @@ def _write_plist(tmp_path: pathlib.Path, env_text: str | None) -> dict:
            "BUDDY_HOME": str(home)}
     proc = subprocess.run(["bash", str(lib)], capture_output=True, text=True,
                           timeout=30, env=env)
-    assert proc.returncode == 0, proc.stderr
+    assert proc.returncode == 0, proc.stderr + "\n--- lib.sh ---\n" + lib.read_text()
     if not (tmp_path / "out.plist").exists():
         # 抽函数体是按锚点切的；锚点改名后这里会变成「空跑成功」，下面的
         # 断言只会说「没有 PYTHONPATH」，看不出是抽取本身坏了。
