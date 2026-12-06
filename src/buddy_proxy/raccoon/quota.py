@@ -141,6 +141,7 @@ def quota(state) -> dict[str, Any] | None:
             "level": None}
     return {"items": its, "level": None}
 
+
 def _quota_one(state, acct: Any, index: int, *, multi: bool
                ) -> tuple[list[dict[str, Any]], bool]:
     """单账号积分查询：成功返回 (items, True)，失败 ([], False)。"""
