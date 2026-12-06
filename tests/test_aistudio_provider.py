@@ -503,3 +503,18 @@ def test_responses_protocol_is_501_without_calling_upstream():
     assert calls == [], "501 之前不得向上游发任何请求（按次计费）"
     msg = json.dumps(exc.value.detail, ensure_ascii=False)
     assert "openai" in msg and "anthropic" in msg
+
+
+def test_models_register_no_bare_aliases():
+    """``models()`` 不能登记裸名别名——否则 UI 点前缀名也会被路由到裸名路径。
+
+    2026-12-06 实报：UI 测试 ``aistudio/gemini-4-hydrogen`` 返回 503
+    「high demand」。``BaseProvider.models()`` 默认给每条塞 ``aliases: [id]``，
+    而 ``_resolve_auto`` 比别名时用的是**裸名**；其它声明同名的通道这次没启用时，
+    前缀请求照样走裸名认领，模型名对不上／被上游限流就 503。
+    """
+    for entry in GeminiApiProvider().models():
+        assert entry.get("aliases") == [], (
+            f"{entry['id']} 登记了别名 {entry.get('aliases')!r}；"
+            "别名会让 _resolve_auto 按裸名认领，前缀路由被绕过"
+        )

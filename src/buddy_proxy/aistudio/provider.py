@@ -326,6 +326,13 @@ class GeminiApiProvider(BaseProvider):
         前缀不是装饰：``gemini-4-hydrogen`` 同时被 antigravity / copilot 声明，
         裸名会先被它们认领（antigravity 走免费额度）。带上前缀，``forward_chat``
         走显式前缀路径，请求才真的落到这条计费通道上。去掉前缀等于静默改道。
+
+        **显式给 ``aliases: []``**：``BaseProvider.models()`` 默认会塞一条裸名
+        别名 ``aliases: [m["id"]]``，而 ``_resolve_auto`` 的精确轮除了比 id，
+        也会比 ``model in m["aliases"]``。于是裸名 ``gemini-4-hydrogen`` 在**别的
+        通道没启用**时会被这里认走——UI 上点 ``aistudio/gemini-4-hydrogen`` 测试，
+        请求却打到裸名路径、被上游判成「high demand」503。别名一登记，前缀就
+        形同虚设；这里必须清空。
         """
         out: list[dict[str, Any]] = []
         for m in self._models:
@@ -336,6 +343,7 @@ class GeminiApiProvider(BaseProvider):
                 "owned_by": self.id,
                 "name": m.get("name") or m["id"],
                 "description": m.get("description") or m["id"],
+                "aliases": [],
             }
             for field in ("context_window", "max_input", "max_output",
                           "tool_call", "reasoning", "thinking", "input_modalities"):
@@ -349,6 +357,12 @@ class GeminiApiProvider(BaseProvider):
 
         理由见 :meth:`models`：裸名归 antigravity / copilot，本通道去抢就是静默
         改道。这里显式覆盖基类（基类会同时接受裸名与带前缀名）。
+
+        另一个坑（2026-12-06 UI 测试 ``aistudio/gemini-4-hydrogen`` 报 503
+        「high demand」）：``models()`` 给每条都登记了裸名别名 ``aliases: [id]``，
+        而 ``_resolve_auto`` 的**精确轮**会比对 ``model in m["aliases"]``——
+        别名列表里的裸名把带前缀的对外名也拖下了水，重名时被先认领走。
+        所以 ``models()`` 里不能再带别名，见那边的注释。
         """
         del aliases
         want = (model or "").strip()
