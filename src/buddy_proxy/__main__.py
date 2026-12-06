@@ -34,6 +34,8 @@ import json
 import logging
 import os
 import pathlib
+import sys
+import time
 
 import uvicorn
 from fastapi import HTTPException
@@ -452,6 +454,12 @@ def main():
                              "它们只认同一把 key，网关一启动就在（见 README「API 端点」）。"
                              "裸名与已有目录撞车时仍归原本那条通道（不会改道到付费官方），"
                              "显式走官方用 deepseek/<模型>")
+    parser.add_argument("--aistudio", action="store_true", default=os.getenv("AISTUDIO_ENABLED", "") == "1",
+                        help="启用 Google AI Studio provider（Gemini 官方 API key，按次计费；"
+                             "openai/anthropic 两协议可用，/v1/responses 暂返回 501）。"
+                             "模型对外名带 aistudio/ 前缀（裸名 gemini-4-* 归 antigravity/copilot）。"
+                             "凭据取 GEMINI_API_KEY / ~/.buddy-proxy/aistudio_key；"
+                             "本机需能访问 Google（走 https_proxy，或设 AISTUDIO_PROXY）")
     parser.add_argument("--yuntoken", action="store_true", default=os.getenv("YUNTOKEN_ENABLED", "") == "1",
                         help="启用 yuntoken 网关 provider（自建 OpenAI 兼容聚合网关，"
                              "openai/anthropic 两协议直通、模型目录来自上游；凭据取 "
@@ -836,6 +844,26 @@ def main():
     else:
         print("[DeepSeek] Disabled (pass --deepseek or DEEPSEEK_ENABLED=1 to enable)")
 
+    # Google AI Studio：API key 计费通道，与 deepseek 同款「缺配置只告警不阻断」。
+    if args.aistudio:
+        from buddy_proxy.aistudio.provider import GeminiApiProvider
+
+        aistudio = GeminiApiProvider()
+        try:
+            if not provider_disabled(aistudio.id):
+                aistudio.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("aistudio provider 认证未就绪: %s", exc.detail)
+        providers[aistudio.id] = aistudio
+        _gapi = aistudio.health()
+        logger.info("Gemini API provider enabled (%s, key=%s, models=%s)",
+                    _gapi.get("base_url"), _gapi.get("key_fingerprint"),
+                    ",".join(_gapi.get("models") or []))
+        print(f"[Gemini API] Enabled (AI Studio, {len(_gapi.get('models') or [])} 个模型; "
+              f"key {_gapi.get('key_fingerprint') or '未配置'})")
+    else:
+        print("[Gemini API] Disabled (pass --aistudio or AISTUDIO_ENABLED=1 to enable)")
+
     # yuntoken 网关：与 deepseek 同款直通型通道，缺配置只告警不阻断启动——
     # 用户可能刚装好、还没来得及填 key/基址，转发时 ensure_auth 会再报一次
     # 可操作的 401。模型表来自上游，启动阶段不拉（拉失败不该拖慢启动）。
@@ -1151,6 +1179,17 @@ def main():
               f"{', '.join(sorted(model_order))}")
 
     metrics = MetricsCollector(args.log_file.parent / "metrics.jsonl")
+    if "raccoon" in providers:
+        # 风控窗口按 24h 滑动，不能只记本进程生命周期；重启时从同一份请求
+        # 日志恢复，否则每天重启一次就把日预算清零。启动一次，不在热路径扫盘。
+        from .raccoon import failover as raccoon_failover
+
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+        until = time.strftime("%Y-%m-%d", time.localtime())
+        try:
+            raccoon_failover.restore_usage(metrics._logs_in_range(since, until))
+        except Exception:  # noqa: BLE001 — 回灌失败不能拦启动
+            print("[raccoon] 用量回灌失败，本次按空预算启动", file=sys.stderr)
 
     _state.proxy_state = ProxyState(
         client=client,

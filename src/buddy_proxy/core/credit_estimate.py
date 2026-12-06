@@ -245,6 +245,53 @@ def record_quota_mark(account: str, quota_key: str,
     return (credits if credits > 0 else None), prev[1]
 
 
+#: Google AI Studio 官方单价（USD / 1M token）：``模型 → (输入单价, 输出单价)``。
+#:
+#: **故意留空。** 我查了 2026-12 的公开价目页，没拿到 gemini-4-* 的确切数字，
+#: 而凭印象填一个单价会让面板显示一个「看起来精确、其实是编的」花费——比显示
+#: ``—`` 更糟。要开估算，把官方价目填进来即可，格式：
+#:
+#:     AISTUDIO_RATES = {"gemini-4-hydrogen": (1.50, 7.50), ...}
+#:
+#: 留空时 ``_estimate_aistudio`` 返回 None，请求日志的 Credit 列记 ``—``，
+#: 与 deepseek（没有积分口径）的表现一致。
+AISTUDIO_RATES: dict[str, tuple[float, float]] = {}
+#: Flex（弹性半价档）对输入输出都打 5 折——这是官方文档写明的机制，与单价无关。
+AISTUDIO_FLEX_RATIO = 0.5
+#: 缓存命中输入按约 0.5 折计（官方隐式缓存口径）。
+AISTUDIO_CACHE_READ_RATIO = 0.05
+
+
+def _estimate_aistudio(
+    model: str,
+    prompt_tokens: int | None,
+    completion_tokens: int | None,
+    cached_tokens: int | None,
+    *,
+    service_tier: str = "",
+) -> float | None:
+    """AI Studio 单次请求花费（USD）= 单价 × 缓存折扣 × flex 折扣。
+
+    没有单价（:data:`AISTUDIO_RATES` 为空）就返回 None——不猜。
+    折扣机制本身是确定的：隐式缓存命中按 0.5 折、flex 整单再 5 折，两者叠乘。
+    """
+    rates = AISTUDIO_RATES.get(model)
+    if rates is None:
+        return None
+    in_rate, out_rate = rates
+    prompt = max(0, int(prompt_tokens or 0))
+    completion = max(0, int(completion_tokens or 0))
+    if prompt == 0 and completion == 0:
+        return None
+    cached = min(prompt, max(0, int(cached_tokens or 0)))
+    miss = prompt - cached
+    usd = (in_rate * miss + in_rate * AISTUDIO_CACHE_READ_RATIO * cached
+           + out_rate * completion) / 1e6
+    if (service_tier or "").strip().lower() == "flex":
+        usd *= AISTUDIO_FLEX_RATIO
+    return round(usd, 6)
+
+
 def estimate_credit(
     provider: str,
     model: str,
@@ -252,6 +299,7 @@ def estimate_credit(
     completion_tokens: int | None,
     cached_tokens: int | None = 0,
     account: str = "",
+    service_tier: str = "",
 ) -> float | None:
     """按 token 估算单次积分消耗；无系数/倍率表或无 token 数据时返回 None。
 
@@ -273,6 +321,9 @@ def estimate_credit(
     """
     if provider == "antigravity":
         return None  # 消耗按池水位落差结算，见 record_quota_mark
+    if provider == "aistudio":
+        return _estimate_aistudio(model, prompt_tokens, completion_tokens,
+                                  cached_tokens, service_tier=service_tier)
     if provider in ("zcode", "glm"):
         # glm 是 zcode 的子类通道（同上游同套餐计价），官方系数原样复用；
         # 漏掉它 glm 请求的 Credit 列会掉进倍率粗估并因无倍率表返回 None。

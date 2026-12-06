@@ -292,6 +292,10 @@ class RaccoonProvider(BaseProvider):
         # 负载均衡（额度页开关）：只改「先试谁」，不改「谁能试」。
         accounts = lb_mod.reorder(_lb_state(), self.id, accounts,
                                   model=upstream_model)
+        # raccoon 的风控按账号累计，通用「额度加权」或优先级主备会把同一批
+        # 长会话持续压在少数号上。健康过滤后强制按最久未使用轮转；软封和
+        # 待探路账号已被 available_accounts 排除，不会被轮转重新捞回来。
+        accounts = failover.spread_accounts(accounts)
         if not accounts:
             report = failover.cooldown_report()
             model_report = failover.model_cooldown_report(upstream_model)
@@ -410,6 +414,7 @@ class RaccoonProvider(BaseProvider):
             # 登记进滑动窗口：放在 send 之前、所有可能 continue 的检查之后，
             # 只统计真正发出去的请求（见 AccountRateWindow.record 的说明）。
             rate_win.record(acct.id)
+            failover.note_request_sent(acct.id)
             try:
                 req = client.build_request(
                     "POST", url, json=upstream_body, headers=headers,

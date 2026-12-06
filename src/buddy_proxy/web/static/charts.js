@@ -14,7 +14,12 @@ function renderDailyFoldSummary() {
 function renderDaily() {
   const daily = (STATS.daily || []).filter(d => inRange(d.date));
   DAILY_VIEW = daily;
-  const W = 520, H = 190, padL = 34, padB = 24, padT = 15;
+  const padL = 38, padB = 22, padT = 20, padR = 6;
+  // 用容器实测宽度画图：固定 viewBox 撑满会被等比放大，窄图里的 10px 字
+  // 到了 900px 宽的卡片上变成 24px（用户 2026-12-06 实报「字太大」）。
+  const box = document.getElementById('chart-daily');
+  const W = Math.max(360, Math.min(900, Math.round(box.clientWidth || 520)));
+  const H = 190;
   const providerCounts = new Map();
   for (const d of daily) {
     for (const [p, n] of Object.entries(d.by_provider || {})) {
@@ -33,28 +38,31 @@ function renderDaily() {
   const valOf = d => filt ? (d.by_provider[filt] || 0) : (d.total || 0);
   const max = Math.max(1, ...daily.map(valOf));
   const base = H - padB;
-  const slot = daily.length ? (W - padL - 8) / daily.length : 1;
-  const bw = Math.min(30, slot - 8);
+  const slot = daily.length ? (W - padL - padR) / daily.length : 1;
+  const bw = Math.max(12, Math.min(56, slot * 0.55));
   const scale = (base - padT) / max; // 每单位像素高度
 
-  let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto">`;
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="${W}" height="${H}"
+    style="display:block;width:100%;max-width:${W}px;height:auto;overflow:visible"
+    role="img" aria-label="按天请求趋势">`;
   // 横格线
   for (let i = 0; i <= 4; i++) {
     const y = base - (base - padT) * i / 4;
     const v = max * i / 4;
     const lbl = (Number.isInteger(v) && v < 10) || v >= 10 ? Math.round(v) : v.toFixed(1);
-    svg += `<line x1="${padL}" y1="${y}" x2="${W-4}" y2="${y}" stroke="var(--line)" stroke-width="1"/>` +
-           `<text x="${padL-6}" y="${y+4}" fill="var(--muted)" font-size="10" text-anchor="end">${lbl}</text>`;
+    svg += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="var(--line)" stroke-width="1"/>` +
+           `<text x="${padL - 6}" y="${y + 3.5}" fill="var(--muted)" font-size="10" text-anchor="end">${lbl}</text>`;
   }
   daily.forEach((d, i) => {
     const x = padL + i * slot + (slot - bw) / 2;
+    const cx = x + bw / 2;
     if (filt) {
       const n = valOf(d);
       if (n) {
-        const h = n * scale;
+        const h = Math.max(1, n * scale);
         const y = base - h;
         svg += `<rect x="${x}" y="${y}" width="${bw}" height="${h}" fill="${pcolor(filt)}" rx="2"/>` +
-               `<text x="${x + bw/2}" y="${Math.max(10, y - 4)}" fill="var(--text)" font-size="10" font-weight="600" text-anchor="middle">${n}</text>`;
+               `<text x="${cx}" y="${Math.max(9, y - 5)}" fill="var(--text)" font-size="10.5" font-weight="600" text-anchor="middle">${n}</text>`;
       }
     } else {
       // 堆叠：自下而上逐通道画段
@@ -66,17 +74,17 @@ function renderDaily() {
         svg += `<rect x="${x}" y="${y}" width="${bw}" height="${h}" fill="${pcolor(p)}" rx="2"/>`;
       }
       if (d.total) {
-        svg += `<text x="${x + bw/2}" y="${Math.max(10, y - 4)}" fill="var(--text)" font-size="10" font-weight="600" text-anchor="middle">${d.total}</text>`;
+        svg += `<text x="${cx}" y="${Math.max(9, y - 5)}" fill="var(--text)" font-size="10.5" font-weight="600" text-anchor="middle">${d.total}</text>`;
       }
     }
-    if (valOf(d)) svg += `<text x="${x + bw/2}" y="${H - 6}" fill="var(--muted)" font-size="9.5" text-anchor="middle">${d.date.slice(5)}</text>`;
+    if (valOf(d)) svg += `<text x="${cx}" y="${H - 5}" fill="var(--muted)" font-size="10" text-anchor="middle">${d.date.slice(5)}</text>`;
   });
   // 整列悬停热区：移入即显示当日明细（CSS hover 加高亮底色）
   daily.forEach((d, i) => {
     svg += `<rect class="hitzone" data-i="${i}" x="${padL + i * slot}" y="${padT}" width="${slot}" height="${base - padT}" fill="transparent"/>`;
   });
   svg += '</svg>';
-  document.getElementById('chart-daily').innerHTML = svg;
+  box.innerHTML = svg;
 
   // 图例（可点选）：全部 + 各通道。把合计数直接写出来，避免看到 3 个图例
   // 却只有一段可见色柱时误以为漏画了——小额度堆叠段在总柱里本来就很窄。

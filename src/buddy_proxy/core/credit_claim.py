@@ -33,6 +33,17 @@ from typing import Any, Callable
 #: 时间 vs 服务端记账时间」的偏差；实测中位差 1~3 秒，5 秒足够且不至于跨条误认。
 TOLERANCE_S = 5.0
 
+#: 精确匹配的判据：某行候选里最近那一笔的**时间优势**。次近的时间差必须
+#: 超过最近那笔 ``AMBIGUITY_SLACK_S`` 秒以上，才认为时间上足以区分。
+#: 两家都只到秒、客户端记的收尾时间和服务端记账时间本来就有 0–1 秒抖动，
+#: 所以留 1 秒余量。
+#:
+#: 为什么不再叠加「倍数」条件：加上 ``d1 ≥ 1.5 × d0`` 之后，贴近的形态
+#: （差 0.2s 的那笔 100 积分 vs 差 3s 的那笔 1 积分，该行估算就是 1）会被
+#: 判成精确匹配、记成 100 积分——时间更近不等于就是它，实测踩过。现在只要
+#: 不是**明显**更近，就交给积分判断；积分也分不出来才留空。
+AMBIGUITY_SLACK_S = 1.0
+
 #: 认领来源标识（写进日志行的 credit_source，前端据此给不同的解释文案）。
 SOURCE_LABEL = {
     "raccoon": "raccoon_expense_bills_reconciled",
@@ -66,18 +77,15 @@ def claim(
 
     1. 失败请求不参与——它不产生官方扣减，认领一笔就是凭空多记消费。
     2. 候选 = 时间差在 ``tolerance`` 内的 (行, 流水) 对。
-    3. 双向唯一（**该行在窗口内只有一个候选**、且该流水也只认这一行）→ 直接
-       采用，标 ``guessed=False``。
-    4. 不唯一时（窗口内有两笔以上可选）→ 用期望积分挑最接近的那笔，并标
-       ``guessed=True``。算不出期望值就留原因给用户。
-
-       **判据是「窗口内还有没有第二个候选」，不是「距离是否并列」**。踩过：
-       原来只把「与最近那笔等距（1e-6 内）」当歧义，于是「流水 A 差 0.2 秒、
-       流水 B 差 3 秒」被判成唯一匹配——两笔都在 ±5 秒窗口内、积分可能差
-       两个数量级（期望 1 积分认到 100 积分那笔），却被标成「双向唯一」。
-       时间上不并列 ≠ 没有歧义：只要窗口内不止一笔，就没有理由认定最近那
-       笔就是它。
-    5. 一行一笔、一笔一行，认领过的不会再被别的行拿去。
+    3. 一行一笔、一笔一行：先按时间距离**全局**贪心（最近的先认领），消去
+       已认领的行和流水，再取下一对。不按日志顺序认领——那样前一行可以抢走
+       后一行唯一最接近的流水，随后两者都剩成「歧义」。
+    4. 精确匹配：某行的候选里**有一笔明显更近**（次近的时间差比最近那笔多出
+       ``AMBIGUITY_SLACK_S`` 秒以上），直接采用，标 ``guessed=False``。
+       窗口里还有第二笔但差好几秒不算歧义——连续请求和逐笔流水本来就密集，
+       过严会把整批留成空白。
+    5. 时间上分不出来时，用期望积分挑最接近的那笔，标 ``guessed=True``。
+       没有估算值、积分也并列时保留原因，不编造对应关系。
     """
     pending = [r for r in rows
                if not r.get("reconciled")
@@ -88,69 +96,77 @@ def claim(
                 and isinstance(x.get("credit"), (int, float))
                 and not isinstance(x.get("credit"), bool)
                 and x["credit"]]
-    candidates: list[tuple[float, int, int]] = []
+
+    by_row: dict[int, list[tuple[float, int]]] = {}
+    by_record: dict[int, list[tuple[float, int]]] = {}
     for ri, row in enumerate(pending):
         for oi, record in enumerate(official):
-            if abs(float(row["ts"]) - float(record["ts"])) <= tolerance:
-                candidates.append((abs(float(row["ts"]) - float(record["ts"])), ri, oi))
-
-    def nearest(index: int, by_row: bool) -> float:
-        return min((c[0] for c in candidates if (c[1] if by_row else c[2]) == index),
-                   default=float("inf"))
+            d = abs(float(row["ts"]) - float(record["ts"]))
+            if d <= tolerance:
+                by_row.setdefault(ri, []).append((d, oi))
+                by_record.setdefault(oi, []).append((d, ri))
+    for lst in by_row.values():
+        lst.sort()
+    for lst in by_record.values():
+        lst.sort()
 
     matches: list[tuple[dict[str, Any], float, float, str, bool]] = []
-    used_rows: set[int] = set()
-    used_official: set[int] = set()
+    taken_rows: set[int] = set()
+    taken_records: set[int] = set()
     source = SOURCE_LABEL.get(provider, f"{provider}_reconciled")
 
-    # 歧义必须逐行判：只看「时间最近的这一对」，判不出某行是否同时挨着多笔
-    # （另一笔可能只比最近那笔远 0.01 秒，同样是解释得通的候选）。所以每行先
-    # 收全候选，再决定这是唯一解还是需要按积分猜。
-    for ri in range(len(pending)):
-        if ri in used_rows:
+    # 全局最近的候选对优先：两行抢同一笔流水时，离得明显近的那行先拿，
+    # 另一行再去试它自己的次近候选。
+    pairs = sorted((d, ri, oi) for ri, lst in by_row.items() for d, oi in lst)
+    for d, ri, oi in pairs:
+        if ri in taken_rows or oi in taken_records:
             continue
-        row = pending[ri]
-        options = [(d, oi) for d, cri, oi in candidates
-                   if cri == ri and oi not in used_official]
-        if not options:
+        row_opts = [(q, o) for q, o in by_row[ri] if o not in taken_records]
+        rec_opts = [(q, r) for q, r in by_record[oi] if r not in taken_rows]
+        if not row_opts or not rec_opts:
             continue
-        options.sort()
-        # 该流水更想跟别的行走（别的行离它更近）→ 这行拿不走它。
-        usable = [oi for d, oi in options
-                  if nearest(oi, False) >= d - 1e-9]
-        if not usable:
-            continue
-        # 只有「窗口内别无候选」才算精确匹配。剩下多少笔可选就是多少种解释，
-        # 哪怕时间上分得出远近（见 docstring 第 4 条的踩坑记录）。
-        if len(usable) == 1:
-            oi = usable[0]
-            matches.append((row, abs(float(official[oi]["credit"])),
-                            float(official[oi]["ts"]), source, False))
-            used_rows.add(ri)
-            used_official.add(oi)
-            continue
-        # 歧义：按期望积分挑最接近的一笔，并如实标成猜的。
-        picked = _pick_by_credit(row, official, usable)
-        if picked is None:
-            continue
-        matches.append((row, abs(float(official[picked]["credit"])),
-                        float(official[picked]["ts"]), source, True))
-        used_rows.add(ri)
-        used_official.add(picked)
+        row_d, row_o = row_opts[0]
+        rec_d, rec_r = rec_opts[0]
+        if row_o != oi or rec_r != ri:
+            continue  # 不是双方各自最近的一笔，留给更确定的配对先处理
+        guessed = False
+        if _ambiguous(row_opts) or _ambiguous(rec_opts):
+            picked = _pick_by_credit(pending[ri], official, [o for _, o in row_opts])
+            if picked is None:
+                continue  # 时间分不出来、积分也分不出来：不硬认
+            oi = picked
+            guessed = True
+        matches.append((pending[ri], abs(float(official[oi]["credit"])),
+                        float(official[oi]["ts"]), source, guessed))
+        taken_rows.add(ri)
+        taken_records.add(oi)
 
     unmatched: list[dict[str, Any]] = []
     for ri, row in enumerate(pending):
-        if ri in used_rows:
+        if ri in taken_rows:
             continue
-        near = [(c[2], c[0]) for c in candidates if c[1] == ri]
-        if not near:
+        opts = by_row.get(ri)
+        if not opts:
             reason = f"±{tolerance:.0f} 秒内没有可对应的官方单笔消耗"
-        elif any(oi in used_official for oi, _ in near):
+        elif any(oi in taken_records for _, oi in opts):
             reason = "官方流水已匹配其它请求，无法唯一对应"
         else:
             reason = "多笔记录时间接近，无法唯一对应"
         unmatched.append({**_summary(row), "reason": reason})
     return matches, unmatched
+
+
+def _ambiguous(opts: list[tuple[float, int]]) -> bool:
+    """时间上分不出主次：最近两笔的时间差足够接近，就有两种合理解释。
+
+    ``opts`` 已按距离升序。第二笔要比第一笔再远 ``AMBIGUITY_SLACK_S`` 秒以上，
+    才算「明显更近」。为什么不用「窗口里只有一笔」当精确匹配的判据：实测
+    连续请求下每行通常有 2–4 笔候选，那样会把整批留成空白（用户 2026-12-06
+    实报「raccoon 还有很多积分都是空的」）。
+    """
+    if len(opts) < 2:
+        return False
+    return opts[1][0] - opts[0][0] <= AMBIGUITY_SLACK_S
 
 
 def _pick_by_credit(

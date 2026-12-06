@@ -493,6 +493,71 @@ def _last_risk_hit(account_id: str) -> float:
         return _risk_last_hit.get(account_id, 0.0)
 
 
+#: 普通流量按「最久未使用」轮转，而不是稳定主备。2026-12-06 实测旧策略在
+#: 12:49 重启后把前三个号各打到 50 次并相继 200109，池内其它号只用了几次。
+#: 用实际发送时间排序：被封/到阈值的账号从候选剔除后自然换下一个健康号，
+#: 不会像固定计数器那样把跳过和新增账号的顺序弄乱。进程重启后从日志回填。
+_last_used: dict[str, float] = {}
+_last_used_lock = threading.Lock()
+
+
+def _reset_spread() -> None:
+    """清空公平轮转历史（服务重载/测试隔离；不清限流与冷却）。"""
+    with _last_used_lock:
+        _last_used.clear()
+
+
+def spread_accounts(accounts: list[AccountRef]) -> list[AccountRef]:
+    """最久未使用的健康账号排前面；同秒未用过的保持账号配置顺序。"""
+    with _last_used_lock:
+        return sorted(accounts, key=lambda a: _last_used.get(a.id, 0.0))
+
+
+def note_request_sent(account_id: str, *, now: float | None = None) -> None:
+    """真正发出请求时记录选号时间（失败也记录：上游同样看到了这次请求）。"""
+    with _last_used_lock:
+        _last_used[account_id] = time.time() if now is None else float(now)
+
+
+def restore_usage(rows: list[dict[str, Any]], *, now: float | None = None) -> None:
+    """从已有请求日志恢复轮转位置及本地限流窗口（只补，不重复累计）。
+
+    预算原来只在内存里，重启后 24h 累计归零，防护形同虚设；这里以日志的
+    wall-clock ts 对齐到单调时钟，只恢复仍在 24h 内的 raccoon 成功请求。
+    启动时调用一次；运行中新增请求仍走各窗口自己的 record，不能每轮重灌。
+    """
+    import time as _time
+
+    wall_now = _time.time()
+    mono_now = _time.monotonic()
+    now_mono = mono_now if now is None else float(now)
+    recent = [r for r in rows
+              if r.get("provider") == "raccoon"
+              and isinstance(r.get("ts"), (int, float))
+              and 0 < wall_now - float(r["ts"]) <= token_budget._WIN_DAY_S
+              and not r.get("error") and int(r.get("status") or 0) < 400]
+    # 只认已结算且带 prompt 量的行：和运行时 record 的口径一致，不能把失败
+    # 请求当消耗，也不能凭空猜 usage 缺失的行。
+    recent.sort(key=lambda r: float(r["ts"]))
+    # 先整体记完、再翻轮转位：24h 累计是重灌无妨的幂等护栏，可「最久未用」
+    # 必须保持原始先后——中途重灌会把 window/budget 推后，但 _last_used 只跟
+    # 日志时间走。
+    for row in recent:
+        aid = str(row.get("account") or "")
+        if not aid:
+            continue
+        mono = now_mono - (wall_now - float(row["ts"]))
+        rate_limit.window().record(aid, now=mono)
+        prompt = row.get("prompt_tokens")
+        if isinstance(prompt, (int, float)) and not isinstance(prompt, bool):
+            token_budget.budget().record(aid, int(prompt), now=mono)
+    with _last_used_lock:
+        for row in recent:
+            aid = str(row.get("account") or "")
+            if aid:
+                _last_used[aid] = float(row["ts"])
+
+
 def available_accounts(model: str = "") -> list[AccountRef]:
     """当前可用的账号（按 failover 顺位）：剔除冷却中的。
 
@@ -523,7 +588,7 @@ def available_accounts(model: str = "") -> list[AccountRef]:
             continue
         out.append(a)
     diagnose_available('raccoon', _tracker, accts, out, log=log)
-    return out
+    return spread_accounts(out)
 
 
 def cooldown_report() -> str:
