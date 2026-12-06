@@ -226,6 +226,59 @@ def auth_headers(api_key: str) -> dict[str, str]:
     }
 
 
+async def _openai_chunks_to_anthropic(chunks, model: str):
+    """openai chunk 流 → Anthropic 事件流（与 gemini-cli 同款，但接的是任意 chunk 流）。
+
+    ``gemini.provider._to_anthropic_stream`` 直接吃 httpx 响应；这里要在中间插一层
+    花费结算，所以改成吃已生成的 chunk 流，其余逻辑原样复刻。
+    """
+    from ..gemini.provider import _sse_event
+    from ..protocols.anthropic_adapter import AnthropicStreamConverter
+
+    converter = AnthropicStreamConverter(model)
+
+    def _abort(msg: str) -> list[str]:
+        out: list[str] = []
+        try:
+            out = [_sse_event(n, p) for n, p in converter.close_open_blocks()]
+        except Exception:  # noqa: BLE001
+            pass
+        out.append(_sse_event("error", {"type": "error",
+                                        "error": {"type": "api_error", "message": msg}}))
+        return out
+
+    try:
+        async for line in chunks:
+            line = line.strip()
+            if not line.startswith("data:"):
+                continue
+            data = line[5:].strip()
+            if data == "[DONE]":
+                break
+            try:
+                chunk = json.loads(data)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(chunk, dict):
+                continue
+            if chunk.get("error"):
+                err = chunk["error"]
+                msg = str(err.get("message", err)) if isinstance(err, dict) else str(err)
+                for event in _abort(msg):
+                    yield event
+                return
+            for name, payload in converter.feed_chunk(chunk):
+                yield _sse_event(name, payload)
+        for name, payload in converter.finish():
+            yield _sse_event(name, payload)
+    except Exception as exc:  # noqa: BLE001
+        log.warning("aistudio anthropic stream aborted: %s: %s", type(exc).__name__, exc)
+        for event in _abort(f"{type(exc).__name__}: {exc}"):
+            yield event
+        return
+    yield "data: [DONE]\n\n"
+
+
 def upstream_error_response(resp: httpx.Response) -> JSONResponse:
     """上游错误透传：状态码原样，错误体尽量按 JSON 回。
 
@@ -323,6 +376,11 @@ class GeminiApiProvider(BaseProvider):
         api_key = resolve_api_key()
         stream = bool(body.get("stream", False))
         upstream_model = self._upstream_model(body.get("model"))
+        # responses 在**发请求之前**就拒：这条通道按次计费，等打完上游再 501
+        # 等于每次白花一笔。放在这里而不是分支里，是为了 future 改分支时不会再
+        # 把「白花的钱」带回来说走。
+        if protocol == "responses":
+            raise self._responses_unsupported(stream=stream)
 
         # 复用 gemini-cli 的转换层：它返回的是 v1internal 包装体，
         # ``request`` 才是 AI Studio ``generateContent`` 要的那一份。
@@ -379,16 +437,22 @@ class GeminiApiProvider(BaseProvider):
             # 出口复用 gemini-cli 的 SSE 转换器：它已经处理 thought / functionCall /
             # inlineData / usage，且把上游每个 payload 直接当 response 解（AI Studio
             # 的 SSE 正是这个形状，没有 v1internal 的 response 包层）。
+            #
+            # 花费结算**必须在流里做**：流式是 Agent 客户端的主路径，只在非流式
+            # 记账的话，面板上这条通道的花费长期是 0，用户会以为「没花钱」。
+            # 两条出口都以 openai chunk 为底座（anthropic 那条内部也是喂
+            # ``_to_openai_stream``），所以在 chunk 层截 usage 一次就够。
+            inner = self._cost_tracking_stream(
+                _to_openai_stream(resp, upstream_model), upstream_model, body
+            )
             if protocol == "anthropic":
                 return StreamingResponse(
-                    _to_anthropic_stream(resp, upstream_model),
+                    _openai_chunks_to_anthropic(inner, upstream_model),
                     media_type="text/event-stream",
                     headers=_SSE_HEADERS,
                 )
-            if protocol == "responses":
-                raise self._responses_unsupported(stream=True)
             return StreamingResponse(
-                _to_openai_stream(resp, upstream_model),
+                inner,
                 media_type="text/event-stream",
                 headers=_SSE_HEADERS,
             )
@@ -412,11 +476,40 @@ class GeminiApiProvider(BaseProvider):
 
             chat = chat_completion_to_anthropic_message(chat, original)
             return JSONResponse(content=chat)
-        if protocol == "responses":
-            raise self._responses_unsupported(stream=False)
         return JSONResponse(content=chat)
 
     # ---- 内部 ----
+
+    async def _cost_tracking_stream(self, chunks, model: str, body: dict[str, Any]):
+        """包住 openai chunk 流：把 usage 补上 ``service_tier`` / ``cost_usd`` 并记账。
+
+        ``_to_openai_stream`` 在最后一帧带上 usage；在这里改那一帧、再算花费，
+        客户端看到的 usage 与非流式一致，本地累计也不会漏掉流式请求。
+
+        **只改数据帧、不改控制流**：解析失败/没有 usage 就原样透传，绝不因为记账
+        把一条已经成功的流变成错误流。
+        """
+        tier = _resolve_service_tier(body)
+        async for line in chunks:
+            if line.startswith("data:") and "[DONE]" not in line:
+                try:
+                    chunk = json.loads(line[5:].strip())
+                except json.JSONDecodeError:
+                    chunk = None
+                usage = chunk.get("usage") if isinstance(chunk, dict) else None
+                if isinstance(usage, dict):
+                    if tier:
+                        usage["service_tier"] = tier
+                    usd = estimate_aistudio_cost(
+                        model, usage.get("prompt_tokens"), usage.get("completion_tokens"),
+                        (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+                        service_tier=tier or "",
+                    )
+                    if usd is not None:
+                        usage["cost_usd"] = usd
+                        _record_spend(usd)
+                    line = f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n"
+            yield line
 
     def _annotate_cost(self, chat: dict[str, Any], model: str,
                        body: dict[str, Any]) -> None:
@@ -447,7 +540,12 @@ class GeminiApiProvider(BaseProvider):
             _record_spend(usd)
 
     def _upstream_model(self, model: Any) -> str:
-        """对外名 → 上游真名。只接受带前缀的名字，裸名报错而不是猜。"""
+        """对外名 → 上游真名。
+
+        **前缀路径进来时 ``model`` 已经是裸名了**：``forward_chat`` 在
+        ``if prefix in providers`` 分支里会先 ``strip`` 掉 ``aistudio/`` 再派发。
+        所以这里两种都收——带前缀（直接调用 / 测试）和不带（正常路由）。
+        裸名命中 ``known`` 才放行，不猜。"""
         raw = str(model or "").strip()
         prefix = f"{self.id}/"
         if raw.startswith(prefix):

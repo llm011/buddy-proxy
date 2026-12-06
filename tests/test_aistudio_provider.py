@@ -431,6 +431,38 @@ def test_stream_openai_chunks():
     assert text.rstrip().endswith("[DONE]")
 
 
+def test_stream_usage_carries_service_tier_and_records_cost(monkeypatch):
+    """流式也要记 service_tier 和花费。
+
+    Agent 客户端几乎都走流式；只在非流式记账，面板上这条通道的花费会长期是 0，
+    用户以为没花钱。这条测试就是防这个退化。
+    """
+    monkeypatch.setattr(gp, "estimate_aistudio_cost", lambda *a, **kw: 0.0005)
+    events = _sse(
+        {"candidates": [{"content": {"parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
+         "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1,
+                           "totalTokenCount": 4}},
+    )
+    handler, _ = _capture(None, stream_lines=events)
+    p = _provider(handler)
+    import asyncio
+
+    async def run():
+        resp = await p.forward({"model": "aistudio/gemini-4-carbon", "stream": True,
+                                "messages": [{"role": "user", "content": "hi"}],
+                                "reasoning_effort": "none"}, "openai")
+        return [c if isinstance(c, str) else c.decode() async for c in resp.body_iterator]
+
+    text = "".join(asyncio.run(run()))
+    usage_chunks = [json.loads(l[5:]) for l in text.splitlines()
+                    if l.startswith("data:") and '"usage"' in l]
+    assert usage_chunks, "流式最后一帧应带 usage"
+    usage = usage_chunks[-1]["usage"]
+    assert usage["service_tier"] == "flex"
+    assert usage["cost_usd"] == 0.0005
+    assert "$0.0005" in p.quota()["items"][0]["remaining"]
+
+
 def test_stream_anthropic_emits_message_events():
     events = _sse(
         {"candidates": [{"content": {"parts": [{"text": "hi"}]},
@@ -458,8 +490,9 @@ def test_stream_anthropic_emits_message_events():
 # responses 协议
 # ---------------------------------------------------------------------------
 
-def test_responses_protocol_is_501_with_actionable_message():
-    handler, _ = _capture(_RESP_JSON)
+def test_responses_protocol_is_501_without_calling_upstream():
+    """responses 必须在**发请求之前**就拒——发完再 501 等于白花一笔钱。"""
+    handler, calls = _capture(_RESP_JSON)
     p = _provider(handler)
     import asyncio
     with pytest.raises(HTTPException) as exc:
@@ -467,5 +500,6 @@ def test_responses_protocol_is_501_with_actionable_message():
                                "messages": [{"role": "user", "content": "hi"}],
                                "reasoning_effort": "none"}, "responses"))
     assert exc.value.status_code == 501
+    assert calls == [], "501 之前不得向上游发任何请求（按次计费）"
     msg = json.dumps(exc.value.detail, ensure_ascii=False)
     assert "openai" in msg and "anthropic" in msg
