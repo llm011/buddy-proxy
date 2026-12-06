@@ -1,0 +1,597 @@
+"""Google AI Studio（Gemini API key）provider —— ``aistudio`` 渠道。
+
+上游是 Gemini 官方生成接口：
+
+- 非流式 ``POST /v1beta/models/{model}:generateContent``
+- 流式   ``POST /v1beta/models/{model}:streamGenerateContent?alt=sse``
+- 认证头 ``x-goog-api-key``（不是 Bearer）
+
+请求/响应都是 Gemini 原生形状（``contents`` / ``candidates``），与仓库里的
+``gemini-cli`` 通道同构，所以转换层直接复用 :mod:`buddy_proxy.gemini.convert`：
+``chat_to_gemini_request`` 把 OpenAI chat 折成 ``contents`` + ``systemInstruction``
++ ``functionDeclarations``，``gemini_response_to_chat`` / ``_to_openai_stream`` /
+``_to_anthropic_stream`` 把响应折回来。
+
+**与 ``gemini-cli`` 的差别只有三处**：基址、认证头、模型目录。协议转换一行没改——
+``convert`` 里 ``chat_to_gemini_request`` 返回值外面那层 ``{model, project,
+user_prompt_id, request}`` 是 v1internal（cloudcode-pa）专用的包装，AI Studio 的
+``generateContent`` 只要里面的 ``request``，所以这里取 ``["request"]`` 再发。
+
+**模型对外名带 ``aistudio/`` 前缀**（见包 docstring）：裸名 ``gemini-4-hydrogen``
+被 antigravity / copilot 占着，前缀路径才能保证请求真的打到这条计费通道上。
+
+代理：本机直连 Google 超时，必须走 ``https_proxy``（Clash 7890/7897 之类）。
+客户端用 ``trust_env=True`` 读环境变量，另支持 ``AISTUDIO_PROXY`` 显式覆盖。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import time
+from pathlib import Path
+from typing import Any, Sequence
+
+import httpx
+from fastapi import HTTPException
+from fastapi.responses import JSONResponse, StreamingResponse
+
+from ..core.credit_estimate import _estimate_aistudio as estimate_aistudio_cost
+from ..core.paths import state_file
+from ..providers.base import BaseProvider
+from ..providers.zcode import _load_secret_file_impl
+from ..gemini.convert import chat_to_gemini_request, gemini_response_to_chat
+from ..gemini.provider import _to_anthropic_stream, _to_openai_stream
+
+log = logging.getLogger(__name__)
+
+#: 官方基址；``AISTUDIO_BASE_URL`` 可整体覆盖（自建反代/网关时用）。
+DEFAULT_BASE_URL = "https://generativelanguage.googleapis.com"
+
+#: 流式首 token 前 thinking 模型会有一段静默，read 给足。
+_TIMEOUT = httpx.Timeout(connect=20.0, read=600.0, write=60.0, pool=15.0)
+
+_SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "close"}
+
+#: 兜底模型表。数值取自 2026-12-06 ``GET /v1beta/models`` 实测。
+#:
+#: 只放**本通道要暴露**的三个模型（用户指定 Hydrogen + Carbon + Neon）。
+#: ``id`` 是上游真名（不带 ``aistudio/`` 前缀），对外名在 ``models()`` 里拼；
+#: 内部转发一律用真名——前缀只是路由用的，上游不认识它。
+DEFAULT_MODELS: dict[str, dict[str, Any]] = {
+    "gemini-4-hydrogen": {
+        "name": "Gemini 4 Hydrogen",
+        "description": "Gemini 4 Hydrogen (thinking, 1M ctx)",
+        "context_window": 1048576,
+        "max_input": 1048576,
+        "max_output": 65536,
+        "tool_call": True,
+        "reasoning": True,
+        "thinking": True,
+        "input_modalities": ["text"],
+    },
+    "gemini-4-carbon": {
+        "name": "Gemini 4 Carbon",
+        "description": "Gemini 4 Carbon (thinking, 1M ctx)",
+        "context_window": 1048576,
+        "max_input": 1048576,
+        "max_output": 32768,
+        "tool_call": True,
+        "reasoning": True,
+        "thinking": True,
+        "input_modalities": ["text"],
+    },
+    "gemini-4-neon": {
+        "name": "Gemini 4 Neon",
+        "description": "Gemini 4 Neon (thinking, 1M ctx)",
+        "context_window": 1048576,
+        "max_input": 1048576,
+        "max_output": 65536,
+        "tool_call": True,
+        "reasoning": True,
+        "thinking": True,
+        "input_modalities": ["text"],
+    },
+}
+
+
+def secret_file_path() -> Path:
+    """本渠道自己的 key 文件：``~/.buddy-proxy/aistudio_key``。"""
+    return state_file("aistudio_key")
+
+
+def resolve_api_key() -> str:
+    """解析 API key：``GEMINI_API_KEY`` 环境变量 > ``aistudio_key`` 文件。
+
+    与 deepseek/glm 同一约定。注意 ``GEMINI_API_KEY`` 这个名字和 gemini CLI 的
+    环境变量重名——但那条通道用的是 OAuth 凭证文件，不读这个变量，互不干扰。
+    """
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if key:
+        return key
+    return _load_secret_file_impl(secret_file_path())
+
+
+def resolve_base_url() -> str:
+    """基址：``AISTUDIO_BASE_URL`` 优先，缺省官方域名（去掉尾部斜杠）。"""
+    return (os.environ.get("AISTUDIO_BASE_URL", "") or DEFAULT_BASE_URL).strip().rstrip("/")
+
+
+def spend_file_path() -> Path:
+    """本地累计花费文件：``~/.buddy-proxy/aistudio_spend.json``（0600）。"""
+    return state_file("aistudio_spend.json")
+
+
+def _load_spend_total() -> float | None:
+    """读本地累计花费（USD）。没有记录时返回 None，让卡片显示说明而不是 $0。"""
+    try:
+        data = json.loads(spend_file_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    total = data.get("total_usd") if isinstance(data, dict) else None
+    if isinstance(total, bool) or not isinstance(total, (int, float)):
+        return None
+    return float(total)
+
+
+def _record_spend(usd: float) -> None:
+    """累加一次花费到本地文件。
+
+    原子写 + 0600（与 core/account_store 同约定）。并发下可能丢一两次累加——
+    这是**展示用估算**，不值得为它上 flock；真实账单以控制台为准。
+    """
+    path = spend_file_path()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        current = _load_spend_total() or 0.0
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps({"total_usd": round(current + usd, 6),
+                                   "updated_at": int(time.time())}), encoding="utf-8")
+        os.chmod(tmp, 0o600)
+        tmp.replace(path)
+    except OSError as exc:
+        log.debug("aistudio 累计花费写入失败: %s", type(exc).__name__)
+
+
+def key_fingerprint(api_key: str) -> str:
+    """key 的 sha256 前 8 位，仅用于日志区分账号/排查，**绝不落原文**。"""
+    if not api_key:
+        return ""
+    return hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:8]
+
+
+#: 官方支持的两档服务级别。``flex`` 是半价档（高峰排队），``standard`` 是默认档。
+_SERVICE_TIERS = frozenset({"standard", "flex"})
+
+#: 本通道的默认档位。**默认 flex**：这条通道是用户自掏腰包按次计费，
+#: 半价的意义远大于「高峰期多等几秒」。用户想走全速可以在请求体里写
+#: ``service_tier: "standard"``，或设 ``AISTUDIO_SERVICE_TIER=standard``。
+#:
+#: **这只管服务档，不管缓存。** 官方降本有两条互不干扰的机制：
+#:
+#: 1. Service Tier（本常量）——**主动声明**，按整个请求打折（flex ≈ 5 折），
+#:    代价是高峰期排队。对输入输出都打折。
+#: 2. 隐式上下文缓存（implicit caching）——**上游自动判断**，命中缓存的输入
+#:    部分按约 0.5 折计费，前提是前缀（system + 历史）命中官方的最小可缓存
+#:    token 数且两轮之间前缀完全一致。对**输出不打折**，也不排队。
+#:
+#: 两者会叠加：flex 请求命中缓存时，缓存输入是在 flex 价上再打折。第 2 条
+#: 不需要我们发任何参数，客户端只要「前缀稳定」就能吃到；我们这边唯一要做的
+#: 是别把前缀打散（见 ``_PREFIX_HEADERS`` 注释）。
+DEFAULT_SERVICE_TIER = "flex"
+
+
+def _resolve_service_tier(body: dict[str, Any]) -> str | None:
+    """解析服务级别：请求体 > 环境变量 > 默认 flex；不在白名单里就不发。
+
+    ``serviceTier`` / ``service_tier`` 两种写法都认——不同 SDK 用的是不同名字，
+    只认一种会让「用户明明写了却还是全价」变成查不出来的静默失败。
+    """
+    explicit = body.get("service_tier")
+    if explicit is None:
+        explicit = body.get("serviceTier")
+    candidate = str(explicit).strip().lower() if explicit is not None else ""
+    if not candidate:
+        candidate = os.environ.get("AISTUDIO_SERVICE_TIER", "").strip().lower()
+    if not candidate:
+        candidate = DEFAULT_SERVICE_TIER
+    return candidate if candidate in _SERVICE_TIERS else None
+
+
+def _apply_default_reasoning(body: dict[str, Any]) -> dict[str, Any]:
+    """``AISTUDIO_DEFAULT_REASONING`` 给没写 ``reasoning_effort`` 的请求补一个档。
+
+    为什么这是降本项：转换层对**没写 effort** 的请求默认给 low 档 thinking，
+    而 thinking 的 token 按输出计费。设成 ``none`` 就是「不思考，直接答」——
+    对标题生成、分类、简单问答这类任务便宜很多；复杂任务留着默认即可。
+
+    默认**不设**（保持现状）：thinking 对代码任务是真的有用，为了省几分钱把
+    推理关掉、结果变差，不划算。只有用户显式设了才生效。
+    """
+    if body.get("reasoning_effort"):
+        return body
+    default_effort = os.environ.get("AISTUDIO_DEFAULT_REASONING", "").strip().lower()
+    if not default_effort:
+        return body
+    return {**body, "reasoning_effort": default_effort}
+
+
+def auth_headers(api_key: str) -> dict[str, str]:
+    """AI Studio 用 ``x-goog-api-key``，不是 ``Authorization: Bearer``。"""
+    return {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+
+
+def upstream_error_response(resp: httpx.Response) -> JSONResponse:
+    """上游错误透传：状态码原样，错误体尽量按 JSON 回。
+
+    Gemini 的错误体是 ``{"error": {"code", "message", "status"}}``；能解析就原样
+    回（客户端能看到真实原因），解析不了才包一层文本。**不打印整段 body**——
+    AGENTS.md 要求上游错误只落截断 + sha256（见 :func:`_record_upstream_error`）。
+    """
+    try:
+        payload = resp.json()
+    except Exception:
+        payload = {"error": {"message": resp.text[:500], "type": "upstream_error"}}
+    _record_upstream_error(resp)
+    return JSONResponse(status_code=resp.status_code, content=payload)
+
+
+def _record_upstream_error(resp: httpx.Response) -> None:
+    """落一条可排查但不泄漏的上游错误记录（截断 + sha256）。"""
+    try:
+        body = resp.text or ""
+    except Exception:
+        body = ""
+    log.warning(
+        "aistudio upstream %s: body_sha256=%s len=%d",
+        resp.status_code,
+        hashlib.sha256(body.encode("utf-8", "replace")).hexdigest()[:16],
+        len(body),
+    )
+
+
+class GeminiApiProvider(BaseProvider):
+    id = "aistudio"
+    name = "Google AI Studio (Gemini API key)"
+
+    def __init__(self) -> None:
+        self._client: httpx.AsyncClient | None = None
+        self._models: list[dict[str, Any]] = [
+            {"id": mid, **meta} for mid, meta in DEFAULT_MODELS.items()
+        ]
+
+    # ---- BaseProvider 接口 ----
+
+    def models(self) -> Sequence[dict[str, Any]]:
+        """对外模型名**一律带 ``aistudio/`` 前缀**。
+
+        前缀不是装饰：``gemini-4-hydrogen`` 同时被 antigravity / copilot 声明，
+        裸名会先被它们认领（antigravity 走免费额度）。带上前缀，``forward_chat``
+        走显式前缀路径，请求才真的落到这条计费通道上。去掉前缀等于静默改道。
+        """
+        out: list[dict[str, Any]] = []
+        for m in self._models:
+            entry = {
+                "id": f"{self.id}/{m['id']}",
+                "object": "model",
+                "created": 0,
+                "owned_by": self.id,
+                "name": m.get("name") or m["id"],
+                "description": m.get("description") or m["id"],
+            }
+            for field in ("context_window", "max_input", "max_output",
+                          "tool_call", "reasoning", "thinking", "input_modalities"):
+                if field in m:
+                    entry[field] = m[field]
+            out.append(entry)
+        return out
+
+    def accepts_model(self, model: str, aliases: bool = True) -> bool:
+        """只认带 ``aistudio/`` 前缀的名字，裸名一律不认。
+
+        理由见 :meth:`models`：裸名归 antigravity / copilot，本通道去抢就是静默
+        改道。这里显式覆盖基类（基类会同时接受裸名与带前缀名）。
+        """
+        del aliases
+        want = (model or "").strip()
+        prefix = f"{self.id}/"
+        return want.startswith(prefix) and bool(want[len(prefix):])
+
+    def ensure_auth(self) -> None:
+        if not resolve_api_key():
+            raise HTTPException(
+                status_code=401,
+                detail={"error": {
+                    "message": "aistudio 未配置：请设置环境变量 GEMINI_API_KEY，"
+                               "或把 key 写到 ~/.buddy-proxy/aistudio_key（0600）",
+                    "type": "authentication_error",
+                }},
+            )
+
+    async def forward(
+        self,
+        body: dict[str, Any],
+        protocol: str,
+        original: dict[str, Any] | None = None,
+    ) -> StreamingResponse | JSONResponse:
+        self.ensure_auth()
+        api_key = resolve_api_key()
+        stream = bool(body.get("stream", False))
+        upstream_model = self._upstream_model(body.get("model"))
+
+        # 复用 gemini-cli 的转换层：它返回的是 v1internal 包装体，
+        # ``request`` 才是 AI Studio ``generateContent`` 要的那一份。
+        wrapped = chat_to_gemini_request(
+            _apply_default_reasoning(body), project_id="", model=upstream_model, stream=stream
+        )
+        upstream_body = dict(wrapped["request"])
+        # ``session_id`` 是 v1internal（cloudcode-pa）的会话标识，AI Studio 没有
+        # 这个字段。不剥的话上游可能 400「Unknown name session_id」，也可能被静默
+        # 忽略——前者暴露、后者是隐蔽的无效字段，一律不发。
+        upstream_body.pop("session_id", None)
+        # Gemini 的「服务等级」：``standard``（默认，最优先最贵）/ ``flex``（半价，
+        # 高峰期排队）。转换层只挑白名单字段，不会把它带出来，所以在这里补。
+        #
+        # 优先级：请求体显式给的 > 环境变量 AISTUDIO_SERVICE_TIER 设的默认。
+        # 客户端写 ``service_tier`` 还是 ``serviceTier`` 都认（不同 SDK 两种写法）。
+        # 值不在白名单里就不发——把拼错的档位原样甩给上游只会换来一次 400。
+        tier = _resolve_service_tier(body)
+        if tier:
+            upstream_body["service_tier"] = tier
+
+        method = "streamGenerateContent" if stream else "generateContent"
+        url = f"{self._base}/{self._api_version}/models/{upstream_model}:{method}"
+        if stream:
+            url += "?alt=sse"
+
+        client = await self._get_client()
+        req = client.build_request("POST", url, json=upstream_body, headers=auth_headers(api_key))
+        try:
+            resp = await client.send(req, stream=stream)
+        except httpx.TimeoutException as exc:
+            log.warning("aistudio upstream timeout (key=%s): %s",
+                        key_fingerprint(api_key), type(exc).__name__)
+            raise HTTPException(status_code=504, detail={
+                "error": {"message": "aistudio upstream timeout", "type": "timeout"}}
+            ) from exc
+        except httpx.HTTPError as exc:
+            log.warning("aistudio upstream error (key=%s): %s",
+                        key_fingerprint(api_key), type(exc).__name__)
+            raise HTTPException(status_code=502, detail={
+                "error": {"message": "aistudio upstream error", "type": "bad_gateway"}}
+            ) from exc
+
+        if resp.status_code >= 400:
+            # 先读完再关：aclose() 会丢掉未读 body，错误体就只剩空壳。
+            if stream:
+                await resp.aread()
+            try:
+                return upstream_error_response(resp)
+            finally:
+                await resp.aclose()
+
+        if stream:
+            # 出口复用 gemini-cli 的 SSE 转换器：它已经处理 thought / functionCall /
+            # inlineData / usage，且把上游每个 payload 直接当 response 解（AI Studio
+            # 的 SSE 正是这个形状，没有 v1internal 的 response 包层）。
+            if protocol == "anthropic":
+                return StreamingResponse(
+                    _to_anthropic_stream(resp, upstream_model),
+                    media_type="text/event-stream",
+                    headers=_SSE_HEADERS,
+                )
+            if protocol == "responses":
+                raise self._responses_unsupported(stream=True)
+            return StreamingResponse(
+                _to_openai_stream(resp, upstream_model),
+                media_type="text/event-stream",
+                headers=_SSE_HEADERS,
+            )
+
+        await resp.aread()
+        try:
+            payload = resp.json()
+        except Exception as exc:
+            await resp.aclose()
+            raise HTTPException(status_code=502, detail={
+                "error": {"message": "aistudio upstream returned non-JSON",
+                          "type": "bad_gateway"}}
+            ) from exc
+        finally:
+            await resp.aclose()
+
+        chat = gemini_response_to_chat(payload, model=upstream_model)
+        self._annotate_cost(chat, upstream_model, body)
+        if protocol == "anthropic":
+            from ..protocols.anthropic_adapter import chat_completion_to_anthropic_message
+
+            chat = chat_completion_to_anthropic_message(chat, original)
+            return JSONResponse(content=chat)
+        if protocol == "responses":
+            raise self._responses_unsupported(stream=False)
+        return JSONResponse(content=chat)
+
+    # ---- 内部 ----
+
+    def _annotate_cost(self, chat: dict[str, Any], model: str,
+                       body: dict[str, Any]) -> None:
+        """把本次花费写进 ``usage.cost_usd``（算得出才写）。
+
+        为什么由 provider 写而不是让 ``_instrument`` 算：``estimate_credit``
+        在 observability 层拿不到请求体，不知道这次走的是 flex 还是 standard，
+        半价就漏掉了。provider 这里是唯一知道 ``service_tier`` 的地方。
+
+        同时写 ``usage.service_tier``：面板据此显示「flex 半价」，用户能直接
+        确认自己省了钱，而不是只能从账单反推。
+        """
+        tier = _resolve_service_tier(body)
+        usage = chat.get("usage")
+        if not isinstance(usage, dict):
+            return
+        if tier:
+            usage["service_tier"] = tier
+        usd = estimate_aistudio_cost(
+            model,
+            usage.get("prompt_tokens"),
+            usage.get("completion_tokens"),
+            (usage.get("prompt_tokens_details") or {}).get("cached_tokens"),
+            service_tier=tier or "",
+        )
+        if usd is not None:
+            usage["cost_usd"] = usd
+            _record_spend(usd)
+
+    def _upstream_model(self, model: Any) -> str:
+        """对外名 → 上游真名。只接受带前缀的名字，裸名报错而不是猜。"""
+        raw = str(model or "").strip()
+        prefix = f"{self.id}/"
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+        known = {m["id"] for m in self._models}
+        if raw in known:
+            return raw
+        raise HTTPException(status_code=400, detail={"error": {
+            "message": f"aistudio 未知模型: {model}；可用: "
+                       + ", ".join(f"{self.id}/{m}" for m in sorted(known)),
+            "type": "invalid_request_error",
+        }})
+
+    def _responses_unsupported(self, *, stream: bool) -> HTTPException:
+        """``/v1/responses`` 目前不支持：Gemini 上游没有 Responses 形状。
+
+        折叠成 chat 再包回 Responses 需要额外实测（thought / functionCall 的
+        事件语义），没做完之前明确 501，让客户端改走 openai 或 anthropic 入口，
+        而不是返回一个语义不对的半成品。
+        """
+        del stream
+        return HTTPException(status_code=501, detail={"error": {
+            "message": "aistudio 暂不支持 /v1/responses；请改用 "
+                       "/v1/chat/completions（openai）或 /v1/messages（anthropic）",
+            "type": "not_implemented",
+        }})
+
+    @property
+    def _base(self) -> str:
+        return resolve_base_url()
+
+    @property
+    def _api_version(self) -> str:
+        # 目前只有 v1beta 提供 gemini-4-*；留成属性便于以后切换。
+        return "v1beta"
+
+    async def _get_client(self) -> httpx.AsyncClient:
+        if self._client is None or self._client.is_closed:
+            # trust_env=True 让 https_proxy 生效：本机直连 Google 超时，用户环境
+            # 里配了 Clash 之类才能通。AISTUDIO_PROXY 可显式钉死（优先于环境）。
+            proxy = os.environ.get("AISTUDIO_PROXY", "").strip() or None
+            self._client = httpx.AsyncClient(
+                timeout=_TIMEOUT,
+                trust_env=True,
+                proxy=proxy,
+            )
+        return self._client
+
+    def health(self) -> dict[str, Any]:
+        key = resolve_api_key()
+        return {
+            "id": self.id,
+            "name": self.name,
+            "configured": bool(key),
+            "key_fingerprint": key_fingerprint(key),
+            "base_url": self._base,
+            "service_tier": _resolve_service_tier({}) or "",
+            # 仅用于 /ui/health 展示；隐式缓存无需开关，命中情况看 usage.cached_tokens
+            "cheap_mode": {
+                "service_tier": _resolve_service_tier({}) or "",
+                "default_reasoning": os.environ.get("AISTUDIO_DEFAULT_REASONING", "").strip().lower(),
+            },
+            "models": [f"{self.id}/{m['id']}" for m in self._models],
+        }
+
+    def quota(self) -> dict[str, Any] | None:
+        """报**本地累计花费**——AI Studio 没有公开的余额查询接口。
+
+        为什么不是 None：``None`` 在 /ui 是「这个通道没有额度概念」，卡片会整个
+        消失，用户就完全看不到这条通道花了多少钱。而按次计费的通道，用户最关心
+        的恰恰是「花了多少」。
+
+        这里只能给**估算**，不是账单：
+        - 上游没有余额/流水 API（试过 countTokens 之外没有可查项）；
+        - 累计值来自本进程写下的 ``cost_usd`` 之和，重启归零、也不含其它客户端
+          直接用同一个 key 的花费。
+
+        所以文案里写明「本机累计（估算）」，**不给 remaining/total**——没有分母，
+        也不假装知道余额。用户要真实账单去 AI Studio 控制台看。
+        """
+        total = _load_spend_total()
+        if total is None:
+            return None
+        return {
+            "items": [{
+                "label": "本机累计花费（估算）",
+                "unit": "currency",
+                "remaining": f"${total:.4f}",
+                "note": "AI Studio 无余额接口；重启归零，不含其它客户端直连花费",
+            }],
+        }
+
+    async def refresh_models(self, force: bool = False) -> list[dict[str, Any]]:
+        """从 ``GET /v1beta/models`` 刷新目录，只保留 ``gemini-4-*`` 且可生成文本的。
+
+        刷新失败抛 ``RuntimeError`` 并保留旧表——管理页会把它转成可读错误，
+        不会把目录清空成空表（deepseek 同款约定）。
+        """
+        del force
+        self.ensure_auth()
+        client = await self._get_client()
+        try:
+            resp = await client.get(
+                f"{self._base}/{self._api_version}/models",
+                params={"pageSize": 200},
+                headers=auth_headers(resolve_api_key()),
+            )
+        except httpx.HTTPError as exc:
+            raise RuntimeError(f"aistudio 模型目录请求失败: {type(exc).__name__}") from exc
+        if resp.status_code >= 400:
+            await resp.aread()
+            raise RuntimeError(f"aistudio 模型目录 HTTP {resp.status_code}")
+        payload = resp.json()
+        entries = payload.get("models") if isinstance(payload, dict) else None
+        if not isinstance(entries, list) or not entries:
+            raise RuntimeError("aistudio 模型目录响应为空")
+
+        found: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "")
+            mid = name.removeprefix("models/")
+            if not mid.startswith("gemini-4-"):
+                continue
+            methods = entry.get("supportedGenerationMethods") or []
+            if "generateContent" not in methods:
+                continue
+            found.append({
+                "id": mid,
+                "name": entry.get("displayName") or mid,
+                "description": entry.get("description") or mid,
+                "context_window": entry.get("inputTokenLimit"),
+                "max_input": entry.get("inputTokenLimit"),
+                "max_output": entry.get("outputTokenLimit"),
+                "tool_call": True,
+                "reasoning": bool(entry.get("thinking")),
+                "thinking": bool(entry.get("thinking")),
+                "input_modalities": ["text"],
+            })
+        if not found:
+            raise RuntimeError("aistudio 模型目录里没有 gemini-4-* 可用条目")
+        # 用户指定的三个排前面，其余按上游顺序追加。
+        priority = {mid: i for i, mid in enumerate(DEFAULT_MODELS)}
+        found.sort(key=lambda m: priority.get(m["id"], len(priority)))
+        self._models = found
+        return [f"{self.id}/{m['id']}" for m in found]
