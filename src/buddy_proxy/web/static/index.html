@@ -304,6 +304,10 @@
   <div class="rel-body"></div>
   <div class="rel-status"></div>
   <div class="rel-foot">
+    <label class="rel-force" style="display:none;align-items:center;gap:4px;font-size:12px;cursor:pointer;"
+           title="工作树有未提交改动时也可更新：先 git stash -u 收起改动，更新后用 git stash pop 找回">
+      <input type="checkbox" id="rel-force-chk"> 强制更新
+    </label>
     <button class="rel-mute" onclick="releaseMuteCurrent()">不再提示</button>
     <button class="rel-ok" onclick="releaseRunUpdate(this)">更新</button>
   </div>

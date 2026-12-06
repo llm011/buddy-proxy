@@ -375,7 +375,7 @@ _update_started_at = 0.0
 _UPDATE_COOLDOWN_S = 120.0
 
 
-def start_update() -> tuple[bool, int, dict[str, Any]]:
+def start_update(force: bool = False) -> tuple[bool, int, dict[str, Any]]:
     """拉起一次真实更新，**立刻返回**（不等待更新完成）。
 
     返回 ``(ok, http_status, payload)``：``ok=False`` 时页面按 ``http_status``
@@ -408,7 +408,7 @@ def start_update() -> tuple[bool, int, dict[str, Any]]:
         dirty = _run_git("status", "--porcelain", "--untracked-files=no").strip()
     except RuntimeError as exc:
         return False, 409, {"message": f"无法检查工作树状态: {exc}"}
-    if dirty:
+    if dirty and not force:
         lines = dirty.splitlines()
         shown = "\n".join(lines[:10])
         more = f"\n…另有 {len(lines) - 10} 项" if len(lines) > 10 else ""
@@ -431,6 +431,8 @@ def start_update() -> tuple[bool, int, dict[str, Any]]:
         return False, 500, {"message": f"无法写更新日志 {log_path}: {exc}"}
 
     env = {**os.environ, _NO_OPEN_UI_ENV: "1"}
+    if force:
+        env["BUDDY_UPDATE_FORCE_STASH"] = "1"
     try:
         # 用 bash 显式解释：脚本本身有 shebang，但 PATH 里没有 `buddy` 时
         # 相对路径调用会 ENOENT。显式给解释器更稳。

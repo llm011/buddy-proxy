@@ -152,16 +152,21 @@ async function releaseRunUpdate(btn) {
   } catch (e) { /* 记不到就不刷新，靠超时提示 */ }
 
   let started = false;
+  const force = !!(document.getElementById('rel-force-chk') || {}).checked;
   try {
-    const r = await api('/ui/api/release/update', { method: 'POST' });
+    const r = await api('/ui/api/release/update' + (force ? '?force=1' : ''), { method: 'POST' });
     started = !!(r && r.started);
     RELEASE_LOG = (r && r.log) || '';
-    releaseSetFoot('正在更新，完成后页面会自动刷新…', 'git pull → uv sync → 重启');
+    releaseSetFoot('正在更新，完成后页面会自动刷新…',
+      force ? 'git stash -u → git pull → uv sync → 重启' : 'git pull → uv sync → 重启');
   } catch (e) {
     // 409 = 工作树脏。后端把 `git status --short` 原文带回来了，原样展示，
     // 用户才知道该处理哪几个文件（这条信息比「更新失败」有用得多）。
+    // 同时亮出「强制更新」勾选框：勾上再点更新就 stash 后继续。
     releaseSetStatus('<div class="rel-error">更新未开始：<br>' +
       releaseEsc(e.message).replace(/\n/g, '<br>') + '</div>');
+    const forceWrap = document.querySelector('#release-toast .rel-force');
+    if (forceWrap) forceWrap.style.display = 'flex';
     if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = old; }
     RELEASE_UPDATING = false;
     return;
