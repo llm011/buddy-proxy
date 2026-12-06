@@ -107,3 +107,15 @@ def test_unrelated_keys_and_secrets_stay_out(tmp_path):
 def test_missing_env_file_still_produces_valid_plist(tmp_path):
     env = _plist_env(tmp_path, None)
     assert set(env) == {"PYTHONPATH"}
+
+
+def test_proxy_value_with_xml_specials_is_escaped(tmp_path):
+    """代理 URL 里带 ``&`` 时 plist 必须仍是合法 XML。
+
+    裸 ``&`` 会让 ``launchctl bootstrap`` 拒绝整份 plist——服务起不来，报错
+    却只出现在 launchctl 那边，跟「代理配错了」看起来毫无关系。
+    ``plistlib`` 解析成功本身就说明 XML 合法，读回来的值还要是原文。
+    """
+    raw = "http://user:p&ss@host:7897/?a=1&b=<2>"
+    env = _plist_env(tmp_path, f"AISTUDIO_PROXY={raw}\n")
+    assert env["AISTUDIO_PROXY"] == raw
