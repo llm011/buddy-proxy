@@ -19,7 +19,10 @@ function reconcileQuery() {
 // 一组「可提交」：账号可用、有记录、还没全部对账。已全部对账的组重跑没有
 // 意义，所以既不高亮也不算进渠道按钮的计数（和服务端 start 的兜底一致）。
 function reconcileUsable(g) {
-  return Boolean(g && g.eligible && g.count > 0 && g.reconciled < g.count);
+  // 「还可对账」= 还有非错误且未对账的行。错误行不参与（服务端 claim 里跳过），
+  // 算进剩余会让这组永远可勾选、点了又什么都没做。
+  const remaining = Math.max(0, (g.count || 0) - (g.errors || 0) - (g.reconciled || 0));
+  return Boolean(g && g.eligible && remaining > 0);
 }
 
 function reconcileBoxes() {
@@ -117,9 +120,13 @@ async function openReconcile() {
         // 就是状态，再加一份迟早会和它对不上。默认全选走 reconcileUsable()，
         // 和服务端 start 的兜底口径保持一致。
         const reconciled = g.reconciled || 0;
-        const remaining = Math.max(0, g.count - reconciled);
-        const pct = g.count > 0 ? Math.round((reconciled / g.count) * 100) : 0;
-        const done = g.eligible && g.count > 0 && reconciled >= g.count;
+        // 失败行（429/502 等）不产生官方扣减、不参与对账，不能算进「剩余」——
+        // 否则这组永远显示「剩余 N」，点对账又报「0 匹配 / 0 未匹配」。
+        const errors = g.errors || 0;
+        const accountable = Math.max(0, g.count - errors);
+        const remaining = Math.max(0, accountable - reconciled);
+        const pct = accountable > 0 ? Math.round((reconciled / accountable) * 100) : 100;
+        const done = g.eligible && remaining === 0;
         const usable = reconcileUsable(g);
         return `
         <label class="recon-item${usable ? '' : ' disabled'}">
@@ -130,7 +137,7 @@ async function openReconcile() {
           <span class="recon-main">
             <b>${esc(g.provider)}</b>
             <span class="muted mono">${esc(g.account_name || g.account || '(未知账号)')}</span>
-            <span class="muted">${g.count} 条 · 已对账 ${reconciled} (${pct}%) · 剩余 ${remaining}${done ? ' · 已全部对账' : ''}</span>
+            <span class="muted">${g.count} 条 · 已对账 ${reconciled} (${pct}%) · 剩余 ${remaining}${errors ? ` · ${errors} 条失败不计入` : ''}</span>
           </span>
           ${done ? '<span class="muted" style="font-size:12px">已全部对账</span>'
             : g.eligible ? '' : `<span class="muted" style="font-size:12px">${esc(g.reason)}</span>`}

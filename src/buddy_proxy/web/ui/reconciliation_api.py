@@ -193,11 +193,18 @@ async def ui_reconciliation_groups(request: Request, start: str = "", end: str =
     groups = []
     for (provider, account), selected in sorted(buckets.items()):
         available = account in _current_accounts(provider)
+        # 错误行（429/502 等）不产生官方扣减，claim 里也不参与匹配。所以「待对账」
+        # 的口径必须把它们排除——否则剩余 = 总数 - 已对账，错误行会永远挂在
+        # 「剩余」里，用户反复点对账却一直是「0 条匹配 / 0 条未匹配」，界面
+        # 和结果页自相矛盾（2026-12-06 实报：ethan2-0103 剩余 21 全是失败行）。
+        errors = sum(1 for r in selected if int(r.get("status") or 0) >= 400
+                     or r.get("error"))
         groups.append({
             "provider": provider, "account": account,
             "account_name": _account_name(provider, account) if available else account,
             "count": len(selected),
             "reconciled": sum(bool(r.get("reconciled")) for r in selected),
+            "errors": errors,
             "eligible": available,
             "reason": "" if available else "该账号当前不可用（未登录 / 已删除 / Token 失效）",
         })
@@ -236,13 +243,17 @@ async def ui_reconciliation_start(request: Request):
     rows = await asyncio.to_thread(metrics._logs_in_range, start, end)
     # 过滤掉「已全部对账」的组：前端已禁选，这里兜底防止用户手动构造请求。
     # 重跑只会把同一批行再认一遍，没有意义。
+    # 口径与 groups 接口一致：错误行不产生扣减、不参与匹配，不算待对账。
+    # 否则「全失败」的组会绕过这道过滤，跑出一个「0 匹配 0 未匹配」的空结果。
     filtered: list[dict[str, str]] = []
     for group in groups:
         selected_rows = [r for r in rows
                          if str(r.get("provider") or "") == group["provider"]
                          and str(r.get("account") or "") == group["account"]]
-        reconciled = sum(bool(r.get("reconciled")) for r in selected_rows)
-        if selected_rows and reconciled >= len(selected_rows):
+        accountable = [r for r in selected_rows
+                       if not (int(r.get("status") or 0) >= 400 or r.get("error"))]
+        reconciled = sum(bool(r.get("reconciled")) for r in accountable)
+        if not accountable or reconciled >= len(accountable):
             continue
         filtered.append(group)
     groups = filtered

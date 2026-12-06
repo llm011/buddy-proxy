@@ -398,3 +398,42 @@ def test_start_rejects_fully_reconciled_group(api):
         "groups": [{"provider": "raccoon", "account": "acc-1"}]})
     assert res.status_code == 400
     assert "全部对账" in res.json()["detail"]
+
+
+def test_groups_exclude_failed_rows_from_remaining(api):
+    """错误行（status≥400 / 带 error）不产生官方扣减，不该算进「待对账」。
+
+    2026-12-06 实报：ethan2-0103 有 21 条全是失败行，界面显示「剩余 21」，
+    点对账却是「成功 0 / 未匹配 0」——用户以为数据错了，其实界面口径不一致。
+    """
+    now = time.time() - 120
+    with api.log_path.open("a", encoding="utf-8") as f:
+        for i in range(2):
+            f.write(json.dumps({
+                "ts": now + i, "provider": "raccoon", "account": "acc-1",
+                "model": "sn-kimi-k3-1-pro", "status": 502,
+                "error": "upstream error", "credit": None}) + "\n")
+    res = api.client.get(
+        f"/ui/api/reconciliation/groups?start={api.today}&end={api.today}")
+    group = res.json()["groups"][0]
+    assert group["count"] == 5, "count 仍是总条数"
+    assert group["errors"] == 2, "错误行必须单独计数"
+    assert group["reconciled"] == 0
+    # 可对账 = 5 - 2 = 3，剩余 3
+    assert group["count"] - group["errors"] - group["reconciled"] == 3
+
+
+def test_start_skips_group_that_only_has_failed_rows(api):
+    """整组全是失败行时，不该启动一个「0 匹配 0 未匹配」的空任务。"""
+    now = time.time() - 120
+    with api.log_path.open("w", encoding="utf-8") as f:
+        for i in range(3):
+            f.write(json.dumps({
+                "ts": now + i, "provider": "raccoon", "account": "acc-1",
+                "model": "m", "status": 502, "error": "upstream",
+                "credit": None}) + "\n")
+    res = api.client.post("/ui/api/reconciliation/start", json={
+        "start": api.today, "end": api.today,
+        "groups": [{"provider": "raccoon", "account": "acc-1"}]})
+    assert res.status_code == 400
+    assert "全部对账" in res.text or "无需重复对账" in res.text
