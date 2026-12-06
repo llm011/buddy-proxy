@@ -200,6 +200,29 @@ def _resolve_service_tier(body: dict[str, Any]) -> str | None:
     return candidate if candidate in _SERVICE_TIERS else None
 
 
+def _service_tier_explicit(body: dict[str, Any]) -> bool:
+    """客户端或环境是否**点名**了档位（不是我们自己的默认 flex）。"""
+    if body.get("service_tier") is not None or body.get("serviceTier") is not None:
+        return True
+    return bool(os.environ.get("AISTUDIO_SERVICE_TIER", "").strip())
+
+
+def _flex_rejected(resp: httpx.Response, tier: str | None, *, explicit: bool) -> bool:
+    """是否该把这次失败当成「flex 档被上游拒绝」并回退 standard。
+
+    只认 503：实测 flex 拒绝就是这个形状（``status: UNAVAILABLE`` + 文案含
+    ``high demand``）。429（配额/限流）与 504 不回退——那些换成 standard 也一样
+    失败，白花一次请求。
+    """
+    if explicit or tier != "flex" or resp.status_code != 503:
+        return False
+    try:
+        text = resp.text
+    except Exception:  # noqa: BLE001 - stream=True 且未读时 text 会抛
+        return True
+    return "high demand" in text or "UNAVAILABLE" in text
+
+
 def _apply_default_reasoning(body: dict[str, Any]) -> dict[str, Any]:
     """``AISTUDIO_DEFAULT_REASONING`` 给没写 ``reasoning_effort`` 的请求补一个档。
 
@@ -314,6 +337,9 @@ class GeminiApiProvider(BaseProvider):
 
     def __init__(self) -> None:
         self._client: httpx.AsyncClient | None = None
+        #: 最近一次请求实际使用的档位（flex 被拒回退 standard 时 != 请求档）。
+        #: 并发请求下只是近似值——它只用于 usage 展示，不参与计费逻辑。
+        self._last_tier_used: str | None = None
         self._models: list[dict[str, Any]] = [
             {"id": mid, **meta} for mid, meta in DEFAULT_MODELS.items()
         ]
@@ -412,19 +438,18 @@ class GeminiApiProvider(BaseProvider):
         # 优先级：请求体显式给的 > 环境变量 AISTUDIO_SERVICE_TIER 设的默认。
         # 客户端写 ``service_tier`` 还是 ``serviceTier`` 都认（不同 SDK 两种写法）。
         # 值不在白名单里就不发——把拼错的档位原样甩给上游只会换来一次 400。
-        tier = _resolve_service_tier(body)
-        if tier:
-            upstream_body["service_tier"] = tier
-
         method = "streamGenerateContent" if stream else "generateContent"
         url = f"{self._base}/{self._api_version}/models/{upstream_model}:{method}"
         if stream:
             url += "?alt=sse"
 
         client = await self._get_client()
-        req = client.build_request("POST", url, json=upstream_body, headers=auth_headers(api_key))
+        # 档位与自动回退都在 _send_with_tier_fallback 里：flex 被上游以 503
+        # 「high demand」拒绝时，未显式指定档位的请求自动改走 standard 重发一次。
         try:
-            resp = await client.send(req, stream=stream)
+            resp = await self._send_with_tier_fallback(
+                client, url, upstream_body, api_key, stream=stream, body=body,
+            )
         except httpx.TimeoutException as exc:
             log.warning("aistudio upstream timeout (key=%s): %s",
                         key_fingerprint(api_key), type(exc).__name__)
@@ -503,7 +528,7 @@ class GeminiApiProvider(BaseProvider):
         **只改数据帧、不改控制流**：解析失败/没有 usage 就原样透传，绝不因为记账
         把一条已经成功的流变成错误流。
         """
-        tier = _resolve_service_tier(body)
+        tier = getattr(self, "_last_tier_used", None) or _resolve_service_tier(body)
         async for line in chunks:
             if line.startswith("data:") and "[DONE]" not in line:
                 try:
@@ -536,7 +561,8 @@ class GeminiApiProvider(BaseProvider):
         同时写 ``usage.service_tier``：面板据此显示「flex 半价」，用户能直接
         确认自己省了钱，而不是只能从账单反推。
         """
-        tier = _resolve_service_tier(body)
+        # 回退发生过时，这一次实际按 standard 计费——照实写，别让面板显示 flex。
+        tier = getattr(self, "_last_tier_used", None) or _resolve_service_tier(body)
         usage = chat.get("usage")
         if not isinstance(usage, dict):
             return
@@ -572,6 +598,60 @@ class GeminiApiProvider(BaseProvider):
                        + ", ".join(f"{self.id}/{m}" for m in sorted(known)),
             "type": "invalid_request_error",
         }})
+
+    async def _send_with_tier_fallback(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        upstream_body: dict[str, Any],
+        api_key: str,
+        *,
+        stream: bool,
+        body: dict[str, Any],
+    ) -> httpx.Response:
+        """按 service_tier 发请求；flex 被拒 503 时回退 standard 再发一次。
+
+        **为什么必须有这一步**（2026-12-06 实测）：
+
+        - ``gemini-4-hydrogen`` 带 ``service_tier: "flex"`` 直接回
+          ``503 UNAVAILABLE / This model is currently experiencing high demand``；
+          同一时刻带 ``standard`` 是 200。
+        - flex 是「余量池」档：模型标准池吃紧时上游不排队，而是**直接拒绝** flex
+          请求。所以「半价默认」一旦模型热门就当机，而且长得像上游故障。
+        - 这个 503 还会被 ``forward_chat`` 记进冷却，把整条候选链打穿，客户端看到
+          的是「候选上游全部不可用」，完全指不到真因。
+
+        回退规则：**只有客户端/环境没显式点名档位时**才回退（默认 flex 是「我们
+        自己选的省钱姿势」，失败换贵档是合理解）；用户显式写 ``flex`` 的，说明他
+        接受排队/等待，原样报 503，不偷偷按全价扣钱。
+
+        回退只发生一次，且只在**还没向客户端发出任何字节**之前（401/503 都是
+        JSON 错误体），流式同样适用。
+        """
+        tier = _resolve_service_tier(body)
+        explicit = _service_tier_explicit(body)
+
+        async def _send(current_tier: str | None) -> httpx.Response:
+            payload = dict(upstream_body)
+            if current_tier:
+                payload["service_tier"] = current_tier
+            req = client.build_request(
+                "POST", url, json=payload, headers=auth_headers(api_key))
+            return await client.send(req, stream=stream)
+
+        resp = await _send(tier)
+        if not _flex_rejected(resp, tier, explicit=explicit):
+            self._last_tier_used = tier
+            return resp
+        if stream:
+            await resp.aread()
+        await resp.aclose()
+        log.info(
+            "aistudio flex rejected (key=%s); retrying with standard",
+            key_fingerprint(api_key),
+        )
+        self._last_tier_used = "standard"
+        return await _send("standard")
 
     def _responses_unsupported(self, *, stream: bool) -> HTTPException:
         """``/v1/responses`` 目前不支持：Gemini 上游没有 Responses 形状。
