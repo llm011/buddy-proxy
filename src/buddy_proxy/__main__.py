@@ -452,6 +452,12 @@ def main():
                              "它们只认同一把 key，网关一启动就在（见 README「API 端点」）。"
                              "裸名与已有目录撞车时仍归原本那条通道（不会改道到付费官方），"
                              "显式走官方用 deepseek/<模型>")
+    parser.add_argument("--aistudio", action="store_true", default=os.getenv("AISTUDIO_ENABLED", "") == "1",
+                        help="启用 Google AI Studio provider（Gemini 官方 API key，按次计费；"
+                             "openai/anthropic 两协议可用，/v1/responses 暂返回 501）。"
+                             "模型对外名带 aistudio/ 前缀（裸名 gemini-4-* 归 antigravity/copilot）。"
+                             "凭据取 GEMINI_API_KEY / ~/.buddy-proxy/aistudio_key；"
+                             "本机需能访问 Google（走 https_proxy，或设 AISTUDIO_PROXY）")
     parser.add_argument("--yuntoken", action="store_true", default=os.getenv("YUNTOKEN_ENABLED", "") == "1",
                         help="启用 yuntoken 网关 provider（自建 OpenAI 兼容聚合网关，"
                              "openai/anthropic 两协议直通、模型目录来自上游；凭据取 "
@@ -835,6 +841,26 @@ def main():
               f"余额可查)")
     else:
         print("[DeepSeek] Disabled (pass --deepseek or DEEPSEEK_ENABLED=1 to enable)")
+
+    # Google AI Studio：API key 计费通道，与 deepseek 同款「缺配置只告警不阻断」。
+    if args.aistudio:
+        from buddy_proxy.aistudio.provider import GeminiApiProvider
+
+        aistudio = GeminiApiProvider()
+        try:
+            if not provider_disabled(aistudio.id):
+                aistudio.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("aistudio provider 认证未就绪: %s", exc.detail)
+        providers[aistudio.id] = aistudio
+        _gapi = aistudio.health()
+        logger.info("Gemini API provider enabled (%s, key=%s, models=%s)",
+                    _gapi.get("base_url"), _gapi.get("key_fingerprint"),
+                    ",".join(_gapi.get("models") or []))
+        print(f"[Gemini API] Enabled (AI Studio, {len(_gapi.get('models') or [])} 个模型; "
+              f"key {_gapi.get('key_fingerprint') or '未配置'})")
+    else:
+        print("[Gemini API] Disabled (pass --aistudio or AISTUDIO_ENABLED=1 to enable)")
 
     # yuntoken 网关：与 deepseek 同款直通型通道，缺配置只告警不阻断启动——
     # 用户可能刚装好、还没来得及填 key/基址，转发时 ensure_auth 会再报一次

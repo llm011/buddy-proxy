@@ -45,7 +45,7 @@ PROXY_PORT="${PROXY_PORT:-8787}"
 # 加通道 flag 时两处一起改，否则 CI 红）。兜底通道用 codebuddy：它是唯一恒在的
 # 通道，不会因为某个 flag 被拿掉就失效——早先这里写 trae，与 proxy.sh 常年
 # 不一致，装成 launchd 服务后兜底通道和手跑脚本时是两个，排查极易被带偏。
-EXTRA_ARGS="${PROXY_EXTRA_ARGS:---desensitize --trae --doubao --dumate --comate --joycode --zcode --glm --ark --deepseek --yuntoken --zcode-start --mimo --qoder --antigravity --kimi --raccoon --codex --copilot --kiro --qwenpc --loomy --inkstone --codearts --default-provider codebuddy}"
+EXTRA_ARGS="${PROXY_EXTRA_ARGS:---desensitize --trae --doubao --dumate --comate --joycode --zcode --glm --ark --deepseek --aistudio --yuntoken --zcode-start --mimo --qoder --antigravity --kimi --raccoon --codex --copilot --kiro --qwenpc --loomy --inkstone --codearts --default-provider codebuddy}"
 
 # `buddy usage|logs|doctor` 走包内的只读 CLI（python -m buddy_proxy.cli）。
 # 用 PROXY_PORT 而不是写死 8787：proxy.sh 在非默认端口起实例时，

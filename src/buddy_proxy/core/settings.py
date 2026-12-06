@@ -234,7 +234,7 @@ KNOWN_PROVIDER_IDS = frozenset(
     {"codebuddy", "codebuddyintl", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
      "doubao", "dumate", "comate", "joycode", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
      "yuntoken", "copilot", "zcode-start", "gemini", "antigravity", "raccoon", "qwenpc",
-     "kiro", "runninghub", "loomy", "inkstone", "codearts"}
+     "kiro", "runninghub", "loomy", "inkstone", "codearts", "aistudio"}
 )
 
 DEFAULT_ENABLED_PROVIDERS = frozenset({"codebuddy", "trae", "comate"})

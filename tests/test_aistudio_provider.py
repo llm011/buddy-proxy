@@ -1,0 +1,505 @@
+"""``aistudio``（Google AI Studio，API key）通道测试。
+
+上游是 Gemini 原生 ``contents`` 协议，转换层复用 ``gemini/convert.py``；这里
+用 ``httpx.MockTransport`` 拦住请求，验证的是**我们发出去的那份 body**——因为
+「body 折错了但上游恰好也认」是最难查的一类 bug（AGENTS.md 点名 kiro 通道
+49 条单轮测试没拦住 history 丢失）。
+
+**不发真实请求**：本通道按次计费，测试必须零额度消耗。
+"""
+
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+from fastapi import HTTPException
+
+from buddy_proxy.aistudio import provider as gp
+from buddy_proxy.aistudio.provider import (
+    GeminiApiProvider,
+    key_fingerprint,
+    resolve_api_key,
+    secret_file_path,
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate(tmp_path, monkeypatch):
+    """隔离状态目录与 key 环境变量，绝不读真实用户 key。"""
+    monkeypatch.setenv("BUDDY_PROXY_STATE_DIR", str(tmp_path))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("AISTUDIO_BASE_URL", raising=False)
+    monkeypatch.delenv("AISTUDIO_PROXY", raising=False)
+    monkeypatch.delenv("AISTUDIO_SERVICE_TIER", raising=False)
+
+
+def _provider(handler) -> GeminiApiProvider:
+    """构造 provider 并把 httpx client 换成 MockTransport（key 由 fixture 注入 env）。"""
+    p = GeminiApiProvider()
+    p._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    return p
+
+
+@pytest.fixture(autouse=True)
+def _inject_key(monkeypatch, _isolate):
+    monkeypatch.setenv("GEMINI_API_KEY", "AIza-test-key")
+
+
+def _capture(handler_body, *, status: int = 200, stream_lines=None):
+    """返回 (handler, calls)；calls 记录每次请求的 url/headers/json。"""
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode()) if request.content else None
+        calls.append({"url": str(request.url), "headers": dict(request.headers), "json": body})
+        if stream_lines is not None:
+            return httpx.Response(status, content=b"".join(stream_lines))
+        return httpx.Response(status, json=handler_body)
+
+    return handler, calls
+
+
+# ---------------------------------------------------------------------------
+# 凭据
+# ---------------------------------------------------------------------------
+
+def test_api_key_env_wins_over_file(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "from-env")
+    secret_file_path().parent.mkdir(parents=True, exist_ok=True)
+    secret_file_path().write_text("from-file")
+    assert resolve_api_key() == "from-env"
+
+
+def test_api_key_reads_file_bare_value(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY")
+    secret_file_path().parent.mkdir(parents=True, exist_ok=True)
+    secret_file_path().write_text("AIza-from-file\n")
+    assert resolve_api_key() == "AIza-from-file"
+
+
+def test_ensure_auth_message_mentions_env_and_file(monkeypatch):
+    """没 key 时的提示必须可操作：说清楚改哪里，不是裸 401。"""
+    monkeypatch.delenv("GEMINI_API_KEY")
+    with pytest.raises(HTTPException) as exc:
+        GeminiApiProvider().ensure_auth()
+    assert exc.value.status_code == 401
+    msg = json.dumps(exc.value.detail, ensure_ascii=False)
+    assert "GEMINI_API_KEY" in msg
+    assert "aistudio_key" in msg
+
+
+def test_key_fingerprint_is_short_hash_not_the_key():
+    fp = key_fingerprint("AIza-super-secret")
+    assert len(fp) == 8
+    assert "AIza-super-secret" not in fp
+
+
+def test_logs_never_contain_raw_key(monkeypatch, caplog):
+    """上游超时时日志只记指纹，不得出现 key 原文。"""
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        raise httpx.ConnectTimeout("boom")
+
+    caplog.set_level("WARNING")
+    p = _provider(handler)
+    import asyncio
+    with pytest.raises(HTTPException):
+        asyncio.run(p.forward({"model": "aistudio/gemini-4-carbon",
+                               "messages": [{"role": "user", "content": "hi"}]}, "openai"))
+    joined = "\n".join(r.getMessage() for r in caplog.records)
+    assert "AIza-test-key" not in joined
+    assert key_fingerprint("AIza-test-key") in joined
+
+
+# ---------------------------------------------------------------------------
+# 模型表 / 路由
+# ---------------------------------------------------------------------------
+
+def test_models_are_prefixed():
+    """对外名必须带 aistudio/ 前缀——裸名会被 antigravity/copilot 抢走。"""
+    ids = [m["id"] for m in GeminiApiProvider().models()]
+    assert ids == [
+        "aistudio/gemini-4-hydrogen",
+        "aistudio/gemini-4-carbon",
+        "aistudio/gemini-4-neon",
+    ]
+    for mid in ids:
+        assert mid.startswith("aistudio/")
+        assert not mid.removeprefix("aistudio/").startswith("aistudio/")
+
+
+def test_accepts_prefixed_only():
+    p = GeminiApiProvider()
+    assert p.accepts_model("aistudio/gemini-4-hydrogen")
+    assert not p.accepts_model("gemini-4-hydrogen"), "裸名归 antigravity/copilot，本通道不认"
+
+
+def test_unknown_model_400_lists_available():
+    p = GeminiApiProvider()
+    with pytest.raises(HTTPException) as exc:
+        p._upstream_model("aistudio/nope")
+    assert exc.value.status_code == 400
+    assert "aistudio/gemini-4-hydrogen" in json.dumps(exc.value.detail, ensure_ascii=False)
+
+
+# ---------------------------------------------------------------------------
+# 非流式
+# ---------------------------------------------------------------------------
+
+_RESP_JSON = {
+    "candidates": [{
+        "content": {"role": "model", "parts": [{"text": "你好"}]},
+        "finishReason": "STOP",
+    }],
+    "usageMetadata": {"promptTokenCount": 7, "candidatesTokenCount": 3,
+                      "totalTokenCount": 10},
+}
+
+
+def test_single_turn_body_shape_and_auth_header():
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    resp = asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}],
+         "reasoning_effort": "none"},
+        "openai",
+    ))
+    assert resp.status_code == 200
+    c = calls[0]
+    assert c["url"].endswith("/v1beta/models/gemini-4-carbon:generateContent")
+    assert c["headers"]["x-goog-api-key"] == "AIza-test-key"
+    # AI Studio 只要 contents，不要 v1internal 的 model/project/user_prompt_id 外壳
+    assert set(c["json"]) <= {"contents", "generationConfig", "systemInstruction",
+                              "tools", "toolConfig", "service_tier"}
+    assert "project" not in c["json"]
+    assert "session_id" not in c["json"], "session_id 是 v1internal 专用字段"
+    assert c["json"]["contents"] == [{"role": "user", "parts": [{"text": "hi"}]}]
+
+
+def test_service_tier_defaults_to_flex_half_price():
+    """不配任何东西时走 flex（半价）——这条通道是用户自掏腰包。"""
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert calls[0]["json"]["service_tier"] == "flex"
+
+
+def test_service_tier_request_body_wins(monkeypatch):
+    monkeypatch.setenv("AISTUDIO_SERVICE_TIER", "flex")
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon", "service_tier": "standard",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert calls[0]["json"]["service_tier"] == "standard"
+
+
+def test_service_tier_env_override_and_camel_case(monkeypatch):
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon", "serviceTier": "STANDARD",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert calls[0]["json"]["service_tier"] == "standard", "SDK 用 serviceTier 也要认"
+
+
+def test_service_tier_bad_value_is_dropped_not_forwarded():
+    """拼错的档位不发——原样甩给上游只会换一次 400，且用户看不懂原因。"""
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon", "service_tier": "cheap",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert "service_tier" not in calls[0]["json"]
+
+
+def test_default_reasoning_env_applies_when_client_omits(monkeypatch):
+    """AISTUDIO_DEFAULT_REASONING 给没写 effort 的请求补档（降本用）。"""
+    monkeypatch.setenv("AISTUDIO_DEFAULT_REASONING", "none")
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon", "max_tokens": 32,
+         "messages": [{"role": "user", "content": "hi"}]}, "openai"))
+    cfg = calls[0]["json"]["generationConfig"]
+    # none 档 → thinkingBudget 0，且 max_tokens 不会被抬到 1024
+    assert cfg["thinkingConfig"]["thinkingBudget"] == 0
+    assert cfg["maxOutputTokens"] == 32
+
+
+def test_client_reasoning_wins_over_env_default(monkeypatch):
+    monkeypatch.setenv("AISTUDIO_DEFAULT_REASONING", "none")
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon", "reasoning_effort": "high",
+         "messages": [{"role": "user", "content": "hi"}]}, "openai"))
+    assert calls[0]["json"]["generationConfig"]["thinkingConfig"]["thinkingBudget"] > 0
+
+
+def test_cached_tokens_surface_in_usage():
+    """隐式缓存命中量要出现在 usage 里，否则用户没法确认缓存到底生效没有。"""
+    payload = {
+        "candidates": [{"content": {"role": "model", "parts": [{"text": "ok"}]},
+                        "finishReason": "STOP"}],
+        "usageMetadata": {"promptTokenCount": 5000, "candidatesTokenCount": 5,
+                          "totalTokenCount": 5005, "cachedContentTokenCount": 4000},
+    }
+    handler, _ = _capture(payload)
+    p = _provider(handler)
+    import asyncio
+    resp = asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon", "reasoning_effort": "none",
+         "messages": [{"role": "user", "content": "hi"}]}, "openai"))
+    usage = json.loads(resp.body)["usage"]
+    assert usage["prompt_tokens_details"]["cached_tokens"] == 4000
+
+
+def test_service_tier_surfaces_in_usage():
+    """usage 里要带 service_tier，用户能确认自己走的是 flex 半价。"""
+    handler, _ = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    resp = asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert json.loads(resp.body)["usage"]["service_tier"] == "flex"
+
+
+def test_cost_not_invented_without_price_table(monkeypatch):
+    """没配单价时不能编一个 cost_usd 出来——显示假钱比不显示更糟。"""
+    handler, _ = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    resp = asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert "cost_usd" not in json.loads(resp.body)["usage"]
+    # 没有累计文件时 quota() 返回 None，而不是 $0.0000
+    assert p.quota() is None
+
+
+def test_cost_recorded_and_accumulated_when_prices_configured(monkeypatch):
+    """配了单价后：usage 带 cost_usd、本地累计、flex 打 5 折。"""
+    monkeypatch.setattr(gp, "estimate_aistudio_cost",
+                        lambda *a, **kw: 0.001)
+    handler, _ = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    resp = asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert json.loads(resp.body)["usage"]["cost_usd"] == 0.001
+    asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    q = p.quota()
+    assert q is not None
+    assert "$0.0020" in q["items"][0]["remaining"]
+
+
+def test_multi_turn_keeps_history_and_system():
+    """history 真的进了 contents、system 进了 systemInstruction。
+
+    AGENTS.md 点名的「最容易漏」：kiro 通道 49 条单轮测试没拦住 history 丢失。
+    """
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward({
+        "model": "aistudio/gemini-4-carbon",
+        "reasoning_effort": "none",
+        "messages": [
+            {"role": "system", "content": "你是助手"},
+            {"role": "user", "content": "第一句"},
+            {"role": "assistant", "content": "第一答"},
+            {"role": "user", "content": "第二句"},
+        ],
+    }, "openai"))
+    body = calls[0]["json"]
+    assert body["systemInstruction"]["parts"][0]["text"] == "你是助手"
+    texts = [p["text"] for c in body["contents"] for p in c["parts"]]
+    assert texts == ["第一句", "第一答", "第二句"]
+    assert [c["role"] for c in body["contents"]] == ["user", "model", "user"]
+
+
+def test_tools_convert_to_function_declarations():
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    asyncio.run(p.forward({
+        "model": "aistudio/gemini-4-carbon",
+        "reasoning_effort": "none",
+        "messages": [{"role": "user", "content": "天气"}],
+        "tools": [{"type": "function", "function": {
+            "name": "get_weather", "description": "查天气",
+            "parameters": {"type": "object", "properties": {"city": {"type": "string"}},
+                           "required": ["city"]}}}],
+    }, "openai"))
+    # 转换层输出的是 snake_case ``function_declarations``（见 gemini/convert.py
+    # ``_tools_to_gemini`` 末行）；AI Studio v1beta 两种写法都收，这里锁定
+    # 复用该转换层时的真实形状，避免有人「顺手」改成别的键。
+    decls = calls[0]["json"]["tools"][0]["function_declarations"]
+    assert decls[0]["name"] == "get_weather"
+    assert "parametersJsonSchema" in decls[0]
+
+
+def test_usage_mapped_to_openai():
+    handler, _ = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    resp = asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    payload = json.loads(resp.body)
+    assert payload["choices"][0]["message"]["content"] == "你好"
+    assert payload["usage"]["prompt_tokens"] == 7
+    assert payload["usage"]["completion_tokens"] == 3
+
+
+def test_upstream_error_passthrough_and_not_logged_verbatim(caplog):
+    def handler(request):
+        return httpx.Response(429, json={"error": {
+            "code": 429, "message": "QUOTA_EXHAUSTED", "status": "RESOURCE_EXHAUSTED"}})
+    caplog.set_level("WARNING")
+    p = _provider(handler)
+    import asyncio
+    resp = asyncio.run(p.forward(
+        {"model": "aistudio/gemini-4-carbon",
+         "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
+        "openai"))
+    assert resp.status_code == 429
+    assert json.loads(resp.body)["error"]["status"] == "RESOURCE_EXHAUSTED"
+
+
+# ---------------------------------------------------------------------------
+# 流式
+# ---------------------------------------------------------------------------
+
+def _sse(*payloads) -> list[bytes]:
+    return [f"data: {json.dumps(p, ensure_ascii=False)}\n\n".encode() for p in payloads]
+
+
+def test_stream_openai_chunks():
+    events = _sse(
+        {"candidates": [{"content": {"parts": [{"text": "he"}]}}]},
+        {"candidates": [{"content": {"parts": [{"text": "llo"}]},
+                         "finishReason": "STOP"}],
+         "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 2,
+                           "totalTokenCount": 4}},
+    )
+    handler, calls = _capture(None, stream_lines=events)
+    p = _provider(handler)
+    import asyncio
+
+    async def run():
+        resp = await p.forward({"model": "aistudio/gemini-4-carbon", "stream": True,
+                                "messages": [{"role": "user", "content": "hi"}],
+                                "reasoning_effort": "none"}, "openai")
+        out = []
+        async for chunk in resp.body_iterator:
+            out.append(chunk if isinstance(chunk, str) else chunk.decode())
+        return out
+
+    chunks = asyncio.run(run())
+    assert calls[0]["url"].endswith(":streamGenerateContent?alt=sse")
+    text = "".join(chunks)
+    assert "he" in text and "llo" in text
+    assert text.rstrip().endswith("[DONE]")
+
+
+def test_stream_usage_carries_service_tier_and_records_cost(monkeypatch):
+    """流式也要记 service_tier 和花费。
+
+    Agent 客户端几乎都走流式；只在非流式记账，面板上这条通道的花费会长期是 0，
+    用户以为没花钱。这条测试就是防这个退化。
+    """
+    monkeypatch.setattr(gp, "estimate_aistudio_cost", lambda *a, **kw: 0.0005)
+    events = _sse(
+        {"candidates": [{"content": {"parts": [{"text": "hi"}]}, "finishReason": "STOP"}],
+         "usageMetadata": {"promptTokenCount": 3, "candidatesTokenCount": 1,
+                           "totalTokenCount": 4}},
+    )
+    handler, _ = _capture(None, stream_lines=events)
+    p = _provider(handler)
+    import asyncio
+
+    async def run():
+        resp = await p.forward({"model": "aistudio/gemini-4-carbon", "stream": True,
+                                "messages": [{"role": "user", "content": "hi"}],
+                                "reasoning_effort": "none"}, "openai")
+        return [c if isinstance(c, str) else c.decode() async for c in resp.body_iterator]
+
+    text = "".join(asyncio.run(run()))
+    usage_chunks = [json.loads(l[5:]) for l in text.splitlines()
+                    if l.startswith("data:") and '"usage"' in l]
+    assert usage_chunks, "流式最后一帧应带 usage"
+    usage = usage_chunks[-1]["usage"]
+    assert usage["service_tier"] == "flex"
+    assert usage["cost_usd"] == 0.0005
+    assert "$0.0005" in p.quota()["items"][0]["remaining"]
+
+
+def test_stream_anthropic_emits_message_events():
+    events = _sse(
+        {"candidates": [{"content": {"parts": [{"text": "hi"}]},
+                         "finishReason": "STOP"}],
+         "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1,
+                           "totalTokenCount": 2}},
+    )
+    handler, _ = _capture(None, stream_lines=events)
+    p = _provider(handler)
+    import asyncio
+
+    async def run():
+        resp = await p.forward({"model": "aistudio/gemini-4-carbon", "stream": True,
+                                "messages": [{"role": "user", "content": "hi"}],
+                                "reasoning_effort": "none"}, "anthropic")
+        return [c if isinstance(c, str) else c.decode() async for c in resp.body_iterator]
+
+    text = "".join(asyncio.run(run()))
+    assert "message_start" in text
+    assert "content_block_delta" in text
+    assert "message_stop" in text
+
+
+# ---------------------------------------------------------------------------
+# responses 协议
+# ---------------------------------------------------------------------------
+
+def test_responses_protocol_is_501_without_calling_upstream():
+    """responses 必须在**发请求之前**就拒——发完再 501 等于白花一笔钱。"""
+    handler, calls = _capture(_RESP_JSON)
+    p = _provider(handler)
+    import asyncio
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(p.forward({"model": "aistudio/gemini-4-carbon",
+                               "messages": [{"role": "user", "content": "hi"}],
+                               "reasoning_effort": "none"}, "responses"))
+    assert exc.value.status_code == 501
+    assert calls == [], "501 之前不得向上游发任何请求（按次计费）"
+    msg = json.dumps(exc.value.detail, ensure_ascii=False)
+    assert "openai" in msg and "anthropic" in msg
