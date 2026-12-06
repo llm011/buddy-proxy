@@ -518,3 +518,178 @@ def test_models_register_no_bare_aliases():
             f"{entry['id']} 登记了别名 {entry.get('aliases')!r}；"
             "别名会让 _resolve_auto 按裸名认领，前缀路由被绕过"
         )
+
+
+# ---------------------------------------------------------------------------
+# flex 档被拒 → 自动回退 standard
+#
+# 2026-12-06 实测：gemini-4-hydrogen 带 service_tier="flex" 回 503
+# "experiencing high demand"，同时刻 standard 是 200。默认档是 flex，
+# 于是 UI 一点测试就 503、还被记进冷却把候选链打穿。
+# ---------------------------------------------------------------------------
+
+_FLEX_503 = {
+    "error": {
+        "code": 503,
+        "message": "This model is currently experiencing high demand. "
+                   "Spikes in demand are usually temporary. Please try again later.",
+        "status": "UNAVAILABLE",
+    }
+}
+
+
+def _tier_handler(seq):
+    """按顺序逐个回放响应；记录每次请求体里的 service_tier。"""
+    seen: list[str | None] = []
+    it = iter(seq)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content.decode()) if request.content else {}
+        seen.append(body.get("service_tier"))
+        status, payload = next(it)
+        return httpx.Response(status, json=payload)
+
+    return handler, seen
+
+
+_OK = {
+    "candidates": [{"content": {"role": "model", "parts": [{"text": "hi there"}]},
+                    "finishReason": "STOP"}],
+    "usageMetadata": {"promptTokenCount": 5, "candidatesTokenCount": 2,
+                      "totalTokenCount": 7},
+}
+
+
+def test_flex_rejected_falls_back_to_standard():
+    """默认档(flex)被 503 拒 → 自动按 standard 重发一次，客户端拿到 200。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(503, _FLEX_503), (200, _OK)])
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]},
+        "openai"))
+    assert resp.status_code == 200
+    assert seen == ["flex", "standard"], "必须先 flex 再回退 standard，且只回退一次"
+
+
+def test_explicit_flex_is_not_silently_upgraded():
+    """用户显式写 flex：不偷偷按全价重发，原样把 503 报回去。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(503, _FLEX_503)])
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "gemini-4-carbon", "service_tier": "flex",
+         "messages": [{"role": "user", "content": "hi"}]},
+        "openai"))
+    assert resp.status_code == 503
+    assert seen == ["flex"]
+
+
+def test_429_is_not_retried_as_standard():
+    """429（配额/限流）换成 standard 也一样失败，不该白花一次请求。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(429, {"error": {"code": 429, "message": "quota"}})])
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]},
+        "openai"))
+    assert resp.status_code == 429
+    assert seen == ["flex"]
+
+
+def test_standard_request_that_fails_503_is_not_retried():
+    """本来就是 standard 的请求没必要再发一遍。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(503, _FLEX_503)])
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "gemini-4-carbon", "service_tier": "standard",
+         "messages": [{"role": "user", "content": "hi"}]},
+        "openai"))
+    assert resp.status_code == 503
+    assert seen == ["standard"]
+
+
+def test_usage_reports_actual_tier_after_fallback():
+    """回退后这一次实际按 standard 计费，usage 不能还写着 flex。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(503, _FLEX_503), (200, _OK)])
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]},
+        "openai"))
+    usage = json.loads(resp.body)["usage"]
+    assert seen == ["flex", "standard"]
+    assert usage["service_tier"] == "standard", (
+        f"实际走了 standard，usage 却写 {usage['service_tier']!r}——面板会少报花费"
+    )
+
+
+def _force_retry_due(p):
+    """把退避窗口推到「已过期」，用来模拟等待结束后的下一次请求。"""
+    p._flex_retry_at = None
+
+
+def test_flex_backoff_ladder_steps_up():
+    """连续被拒：3 → 6 → 10 → 20 → 30 → 60，之后钉在 60。"""
+    p = GeminiApiProvider()
+    got = []
+    for _ in range(8):
+        got.append(p._note_flex_rejected())
+    assert got == [3.0, 6.0, 10.0, 20.0, 30.0, 60.0, 60.0, 60.0]
+
+
+def test_flex_success_resets_backoff():
+    """flex 成功一次即复位——下次仍按半价试，不该一直背着一分钟的退避。"""
+    p = GeminiApiProvider()
+    p._note_flex_rejected()
+    p._note_flex_rejected()
+    assert p._flex_fail_streak == 2
+    p._note_flex_ok()
+    assert p._flex_fail_streak == 0 and p._flex_retry_at is None
+
+
+def test_flex_cooldown_skips_flex_after_a_rejection():
+    """刚被拒过：窗口内直接走 standard，不再先撞一次 503。"""
+    import asyncio
+
+    handler, seen = _tier_handler(
+        [(503, _FLEX_503), (200, _OK), (200, _OK)])
+    p = _provider(handler)
+    req = {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(p.forward(req, "openai"))
+    asyncio.run(p.forward(req, "openai"))
+    assert seen == ["flex", "standard", "standard"], (
+        "第二次不该再试 flex；每次先撞 503 既慢又会被记进冷却"
+    )
+
+
+def test_flex_retried_after_cooldown_expires():
+    """退避窗口过了要重新试 flex——模型凉下来后不该一直付全价。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(503, _FLEX_503), (200, _OK), (200, _OK)])
+    p = _provider(handler)
+    req = {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(p.forward(req, "openai"))
+    _force_retry_due(p)
+    asyncio.run(p.forward(req, "openai"))
+    assert seen == ["flex", "standard", "flex"]
+
+
+def test_explicit_flex_ignores_cooldown():
+    """用户显式写 flex 时，退避窗口不能把档位偷偷改掉。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(503, _FLEX_503), (503, _FLEX_503)])
+    p = _provider(handler)
+    req = {"model": "gemini-4-carbon", "service_tier": "flex",
+           "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(p.forward(req, "openai"))
+    asyncio.run(p.forward(req, "openai"))
+    assert seen == ["flex", "flex"]
