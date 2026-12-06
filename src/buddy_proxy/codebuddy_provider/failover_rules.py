@@ -285,6 +285,12 @@ _CHANNEL_UNAVAILABLE_TYPES = frozenset({
     "provider_disabled",     # 整通道被管理页停用
     "model_disabled",        # 该模型被停用
     "model_scheduled",       # 不在可用时段
+    # 本地代理不可用（aistudio 的 auto 探测失败 / 代理进程掉了）。与
+    # ``is_local_dns_failure`` 同一类：**机器级**状态，对所有走代理的通道同时
+    # 生效，不是这个上游的毛病。放进白名单后 ``forward.py`` 换下一档且跳过
+    # ``mark_failed``，否则 3 次连接被拒就升到 1 小时冷却——「代理晚起 10 秒，
+    # 整条通道锁死一小时」。
+    "proxy_unavailable",
 })
 
 

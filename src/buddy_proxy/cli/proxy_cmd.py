@@ -46,6 +46,8 @@ def _describe(value: str) -> str:
         return "direct（直连）"
     if value == "env":
         return "env（走环境变量代理）"
+    if value == "auto":
+        return "auto（自动探测本地代理）"
     return value
 
 
@@ -103,9 +105,11 @@ def run(args: Any) -> int:
         stored = "direct"
     elif raw in ("env", "environment"):
         stored = "env"
+    elif raw in ("auto", "probe"):
+        stored = "auto"
     elif not normalized:
         print(f"无法识别的代理地址: {value!r}（示例: 127.0.0.1:7890 / http://127.0.0.1:7890 / "
-              "direct / env）", file=sys.stderr)
+              "direct / env / auto）", file=sys.stderr)
         return 2
     else:
         stored = normalized
@@ -126,6 +130,6 @@ def build_parser(sub: Any) -> None:
     p.add_argument("provider", nargs="?", default="",
                    help="通道 id（如 antigravity）；省略则列出全部")
     p.add_argument("value", nargs="?", default=None,
-                   help="代理地址（127.0.0.1:7890）、direct（直连）或 env（环境变量）")
+                   help="代理地址（127.0.0.1:7890）、direct（直连）、env（环境变量）或 auto（自动探测）")
     p.add_argument("--unset", action="store_true", help="删除该通道的代理配置")
     p.add_argument("--json", action="store_true", help="输出 JSON")

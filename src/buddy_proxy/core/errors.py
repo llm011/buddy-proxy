@@ -18,6 +18,7 @@
 
 from __future__ import annotations
 
+import errno
 import socket
 
 #: 沿异常链下钻的最大层数。真实链路深度只有 3~4（见下），设上限纯属防御
@@ -61,6 +62,30 @@ def is_local_dns_failure(exc: BaseException | None) -> bool:
             return True
         # 兜底：某些包装层把 gaierror 压成普通 OSError，但 errno 还留着
         if isinstance(cur, OSError) and cur.errno == getattr(socket, "EAI_NONAME", -2):
+            return True
+    return False
+
+
+def is_connect_failure(exc: BaseException | None) -> bool:
+    """该异常是否为**建连阶段**失败（连接被拒 / 建连错误），而非读/写中途断开。
+
+    与 :func:`is_local_dns_failure` 同一套「沿链下钻」思路，但判定范围不同：
+
+    - 连接被拒（``ConnectionRefusedError`` / errno 61）几乎只发生在**代理端口
+      没人监听**时——这正是「本地代理没起来/换了端口」的典型形态；
+    - ``httpx.ConnectError`` / ``httpcore.ConnectError`` 是建连失败的通用包装，
+      包含被拒、不可达、TLS 握手失败等。
+
+    刻意**不含** ``ReadError`` / ``WriteError`` / ``RemoteProtocolError``：那些是
+    连上之后才出的问题（上游中途断开、协议错），归上游，不归本地代理。
+    """
+    for cur in _walk(exc):
+        if isinstance(cur, ConnectionRefusedError):
+            return True
+        if isinstance(cur, OSError) and cur.errno == errno.ECONNREFUSED:
+            return True
+        name = type(cur).__name__
+        if name in ("ConnectError", "ConnectTimeout"):
             return True
     return False
 
