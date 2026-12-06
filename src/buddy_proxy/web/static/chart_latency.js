@@ -56,6 +56,13 @@ function renderLatency() {
   const heightOf = ms => Math.log1p(Math.max(0, ms) / 1000) / Math.log1p(max / 1000) * (base - padT);
 
   let svg = `<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:${W > 1100 ? W : 600}px;height:auto">`;
+  // 先铺分组淡底色，再画横向网格线，避免底色把网格线遮断（有的有横线、有的没有）。
+  providers.forEach((p, i) => {
+    const x0 = padL + i * slot;
+    if (i % 2) {
+      svg += `<rect x="${x0 + 3}" y="${padT}" width="${Math.max(0, slot - 6)}" height="${base - padT}" fill="var(--card2)" fill-opacity="0.55" rx="6"/>`;
+    }
+  });
   for (let i = 0; i <= 4; i++) {
     const y = base - (base - padT) * i / 4;
     svg += `<line x1="${padL}" y1="${y}" x2="${W-4}" y2="${y}" stroke="var(--line)" stroke-width="1"/>` +
@@ -63,7 +70,6 @@ function renderLatency() {
   }
   providers.forEach((p, i) => {
     const x0 = padL + i * slot;
-    svg += `<rect x="${x0 + 3}" y="${padT}" width="${Math.max(0, slot - 6)}" height="${base - padT}" fill="${i % 2 ? 'var(--card2)' : 'transparent'}" rx="5"/>`;
     if (i) svg += `<line x1="${x0}" x2="${x0}" y1="${padT}" y2="${base}" stroke="var(--line-soft)" stroke-dasharray="3 4"/>`;
     const localNames = shown.filter(name => byModel.get(name).provs[p]);
     const n = localNames.length;
