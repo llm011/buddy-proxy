@@ -230,6 +230,21 @@ async def ui_reconciliation_start(request: Request):
         if group not in groups:
             groups.append(group)
     metrics = _metrics()
+    rows = await asyncio.to_thread(metrics._logs_in_range, start, end)
+    # 过滤掉「已全部对账」的组：前端已禁选，这里兜底防止用户手动构造请求。
+    # 重跑只会把同一批行再认一遍，没有意义。
+    filtered: list[dict[str, str]] = []
+    for group in groups:
+        selected_rows = [r for r in rows
+                         if str(r.get("provider") or "") == group["provider"]
+                         and str(r.get("account") or "") == group["account"]]
+        reconciled = sum(bool(r.get("reconciled")) for r in selected_rows)
+        if selected_rows and reconciled >= len(selected_rows):
+            continue
+        filtered.append(group)
+    groups = filtered
+    if not groups:
+        raise HTTPException(400, "所选分组均已全部对账，无需重复对账")
     job_path = reconciliation.job_path(metrics.log_path)
     current = _read_job(job_path)
     if current.get("status") == "running":

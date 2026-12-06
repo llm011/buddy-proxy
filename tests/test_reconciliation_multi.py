@@ -300,3 +300,23 @@ def test_start_rejects_unknown_account(api):
 def test_accountable_providers_match_fetchers():
     """登记表与拉取函数必须一一对应，否则列表里会出现点了就崩的通道。"""
     assert credit_claim.ACCOUNTABLE_PROVIDERS == set(credit_sources.FETCHERS)
+
+
+def test_start_rejects_fully_reconciled_group(api):
+    """已经全部对账的组不能再提交——前端禁选，后端也要兜底。"""
+    # 把 fixture 里那三行 raccoon 全部标成已对账；log_id 必须是真实 uuid
+    #（32 位 hex），否则 identify() 会重新生成指纹，存不进去。
+    import uuid
+    from buddy_proxy.core import reconciliation
+    rows = [{"ts": time.time() - 60 + i, "provider": "raccoon", "account": "acc-1",
+             "model": "m", "status": 200, "credit": 1.0, "credit_estimated": True,
+             "log_id": uuid.uuid4().hex} for i in range(3)]
+    # 先写进日志文件，让 _logs_in_range 能读到
+    api.log_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    reconciliation.save_matches(api.log_path,
+                                [(r, 1.0, r["ts"], "s", False) for r in rows])
+    res = api.client.post("/ui/api/reconciliation/start", json={
+        "start": api.today, "end": api.today,
+        "groups": [{"provider": "raccoon", "account": "acc-1"}]})
+    assert res.status_code == 400
+    assert "全部对账" in res.json()["detail"]
