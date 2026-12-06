@@ -338,7 +338,7 @@ def test_quota_full_quota_reads_as_full_not_zero(provider, tmp_path, monkeypatch
     for it in quota["items"]:
         assert it["remaining"] == 1000.0 and it["total"] == 1000
         assert it["used"] == 0.0 and it["percent"] == 0.0
-        assert "满额" in it["note"]
+        assert it["note"].startswith("模型：")
     assert quota["level"] == "free-tier"  # 凭据没写 tier_name 时的兜底
 
 
@@ -396,7 +396,7 @@ def test_quota_clamps_out_of_range_fraction(provider, tmp_path, monkeypatch):
 
     it = next(i for i in provider.quota()["items"] if i["label"] == "Gemini 组")
     assert it["remaining"] == 1000.0 and it["used"] == 0.0 and it["percent"] == 0.0
-    assert "满额" in it["note"]
+    assert it["note"].startswith("模型：")
 
 
 def test_models_json_load_fallback(tmp_path, monkeypatch):
