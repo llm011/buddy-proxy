@@ -102,32 +102,39 @@ function acctRenameButton(pid, acct) {
       `onclick="acctRenamePrompt('${ep}','${acct.id}')">✎</button>` : '';
 }
 
+/** 按账号 id 找显示名（备注名优先，其次昵称/邮箱，最后才退回裸 id）。
+ *
+ *  各通道的账号快照数组分散在不同文件里，且不是每个页面都会加载全部；
+ *  所以这里逐个 typeof 守卫地拼起来查。弹窗标题、明细弹窗都要用这个，
+ *  否则用户看到一串 pu-01a20304-… 根本认不出是哪个号。 */
+function acctDisplayName(id) {
+  if (!id) return '';
+  const snap = [].concat(
+    (typeof AG_ACCTS !== 'undefined' ? AG_ACCTS : []) || [],
+    (typeof QODER_ACCTS !== 'undefined' ? QODER_ACCTS : []) || [],
+    (typeof KIMI_ACCTS !== 'undefined' ? KIMI_ACCTS : []) || [],
+    (typeof CODEX_ACCTS !== 'undefined' ? CODEX_ACCTS : []) || [],
+    (typeof COPILOT_ACCTS !== 'undefined' ? COPILOT_ACCTS : []) || [],
+    (typeof TRAE_ACCTS !== 'undefined' ? TRAE_ACCTS : []) || [],
+    (typeof CODEBUDDY_ACCTS !== 'undefined' ? CODEBUDDY_ACCTS : []) || [],
+    (typeof CODEBUDDY_INTL_ACCTS !== 'undefined' ? CODEBUDDY_INTL_ACCTS : []) || [],
+    (typeof DUMATE_STATE !== 'undefined' && DUMATE_STATE ? DUMATE_STATE.accts : []) || [],
+    (typeof KIRO_ACCTS !== 'undefined' ? KIRO_ACCTS : []) || [],
+    (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : []) || [],
+    (typeof RACCOON_ACCTS !== 'undefined' ? RACCOON_ACCTS : []) || [],
+    (typeof LOOMY_ACCTS !== 'undefined' ? LOOMY_ACCTS : []) || [],
+    (typeof BENEFITS !== 'undefined' && BENEFITS.providers
+      ? BENEFITS.providers.flatMap(p => (p.checkin && p.checkin.accounts) || []) : []));
+  const a = snap.find(x => x && x.id === id);
+  return a ? (a.alias || a.name || a.email || a.nickname || a.id) : id;
+}
+
 /** 改名弹窗（四通道共用，复用 index.html 的 overlay/modal 骨架）。
  *  current 缺省时按 id 从快照数组现查；清空提交 = 恢复默认名（后端空串语义）。 */
 function acctRenamePrompt(pid, id, current) {
   if (current == null) {
-    // 预填从快照数组现查（typeof 守卫同上——数组可能声明在未加载的文件里）
-    const snap = [].concat(
-      (typeof AG_ACCTS !== 'undefined' ? AG_ACCTS : []) || [],
-      (typeof QODER_ACCTS !== 'undefined' ? QODER_ACCTS : []) || [],
-      (typeof KIMI_ACCTS !== 'undefined' ? KIMI_ACCTS : []) || [],
-      (typeof CODEX_ACCTS !== 'undefined' ? CODEX_ACCTS : []) || [],
-      (typeof COPILOT_ACCTS !== 'undefined' ? COPILOT_ACCTS : []) || [],
-      (typeof TRAE_ACCTS !== 'undefined' ? TRAE_ACCTS : []) || [],
-      (typeof CODEBUDDY_ACCTS !== 'undefined' ? CODEBUDDY_ACCTS : []) || [],
-      (typeof CODEBUDDY_INTL_ACCTS !== 'undefined' ? CODEBUDDY_INTL_ACCTS : []) || [],
-      (typeof DUMATE_STATE !== 'undefined' && DUMATE_STATE ? DUMATE_STATE.accts : []) || [],
-      (typeof KIRO_ACCTS !== 'undefined' ? KIRO_ACCTS : []) || [],
-      (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : []) || [],
-      // raccoon 的 id 是上游设备号（pu-01a1fc0d-…），卡片标题却是手机号/别名。
-      // 漏了它，弹窗会拿裸 id 当显示名，用户看不出在改哪个号。
-      (typeof RACCOON_ACCTS !== 'undefined' ? RACCOON_ACCTS : []) || [],
-      // 签到明细行（各通道 checkin.accounts[].name，后端按 alias 链下发）兜底——
-      // 快照数组未到位（首屏）时从这里也能拿到显示名
-      (typeof BENEFITS !== 'undefined' && BENEFITS.providers
-        ? BENEFITS.providers.flatMap(p => (p.checkin && p.checkin.accounts) || []) : []));
-    const a = snap.find(x => x && x.id === id);
-    current = a ? (a.alias || a.name || a.email || a.nickname || a.id) : id;
+    // 预填从快照数组现查（守卫逻辑收在 acctDisplayName 里）
+    current = acctDisplayName(id);
   }
   // 说明文字用和卡片标题一致的显示名；只有它和裸 id 不同时才把 id 作为
   // 灰色小字附在下面，既看得懂在改哪个号，又保留对账用的原始 id。
@@ -576,7 +583,10 @@ function acctEnhanceToolbar(toolbar) {
   if (menuButtons.length && ready) {
     const more = document.createElement('button');
     more.type = 'button'; more.className = 'ghost acct-tool acct-more'; more.textContent = '…';
-    more.title = '更多账号操作'; more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
+    // 用 aria-label 而不是 title：title 是浏览器原生悬停提示，点开菜单后鼠标还停在
+    // 这个按钮上，提示会悬在菜单上方挡住第一两项，几十秒才消失。aria-label 对读屏
+    // 一样有名字，但不会画出这块黑条。
+    more.setAttribute('aria-label', '更多账号操作'); more.setAttribute('aria-haspopup', 'menu'); more.setAttribute('aria-expanded', 'false');
     const open = () => {
       if (ACCT_MENU && ACCT_MENU.anchor === more) { acctMenuClose(true); return; }
       const items = [];

@@ -281,13 +281,15 @@
 
 <div class="overlay" id="overlay">
   <div class="modal">
+    <!-- 右上角常驻关闭：所有弹窗共用骨架，放这里就不用每个弹窗自己画一遍。
+         「取消/保存」类的操作按钮仍由各弹窗写进 .modal-foot。 -->
+    <button type="button" class="modal-x" aria-label="关闭" title="关闭" onclick="closeModal()">×</button>
     <h3 id="modal-title">测试</h3>
     <div id="modal-body"><span class="spin"></span>调用上游中…</div>
-    <!-- 底部按钮槽：各弹窗自己写「取消/保存」时把它清空，避免与固定的
-         「关闭」并排出现两个含义重叠的按钮（用户看到的是「取消」压着「关闭」）。 -->
-    <div class="modal-foot" id="modal-foot">
-      <button onclick="closeModal()">关闭</button>
-    </div>
+    <!-- 底部按钮槽：只放各弹窗自己的操作按钮（取消/保存/刷新等）。
+         关闭统一走右上角的 ×，底部不再放「关闭」——右下角离内容太远，还要
+         多扫一眼才找得到。 -->
+    <div class="modal-foot" id="modal-foot"></div>
   </div>
 </div>
 <div id="toast"></div>

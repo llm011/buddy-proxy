@@ -120,6 +120,7 @@ function _ulPager() {
       page: UL.page, pageLabel: `第 ${UL.page} 页`,
       prevDisabled: UL.page <= 1, nextDisabled: !UL.hasMore,
       prevAction: () => 'usageLogsGo(-1)', nextAction: () => 'usageLogsGo(1)',
+      onRefresh: () => 'usageLogsFetch()',
     });
     return;
   }
@@ -132,18 +133,23 @@ function _ulPager() {
     prevAction: () => `usageLogsGo(${p - 1})`, nextAction: () => `usageLogsGo(${p + 1})`,
     onPage: n => `usageLogsGo(${n})`,
     summary: `共 ${UL.total} 条 · 第 ${p}/${pages} 页`,
+    onRefresh: () => 'usageLogsFetch()',
   });
 }
 
 async function openUsageLogs(provider, id, name) {
   const cfg = USAGE_LOGS_CFG[provider];
   if (!cfg) return;
-  UL = {provider, id, name: name || id, page: 1, pageSize: 30, total: 0, hasMore: false,
+  // 标题用备注名：调用方只传 id（如 raccoon 的 pu-01a20304-…），直接显示 id
+  // 用户根本认不出是哪个号。acctDisplayName 按 id 查备注名，查不到才退回 id。
+  const shown = name || (typeof acctDisplayName === 'function' ? acctDisplayName(id) : '') || id;
+  UL = {provider, id, name: shown, page: 1, pageSize: 30, total: 0, hasMore: false,
         nextCursor: null, cursorStack: [], currency: 'credits', fetching: false, seq: (UL ? UL.seq : 0) + 1};
   document.getElementById('modal-title').textContent = `${cfg.title} · ${UL.name}`;
   document.getElementById('modal-body').innerHTML = '<span class="spin"></span>拉取最近 30 天的官方消耗记录…';
   setModalFoot('');
-  document.getElementById('overlay').classList.add('show');
+  // 翻页类弹窗：点遮罩不关（见 app_run_test.js 的点击处理器）
+  document.getElementById('overlay').classList.add('show', 'modal-no-dismiss');
   await usageLogsFetch();
 }
 
@@ -188,7 +194,7 @@ async function usageLogsFetch() {
     if (!UL || seq !== UL.seq) return;  // 用户已切到别的账号/通道
     if (r.error) {
       body.innerHTML = `<pre class="view" style="color:#ffb3b3">拉取失败：${esc(r.error)}</pre>`;
-      document.getElementById('modal-foot').innerHTML = '<button onclick="closeModal()">关闭</button>';
+      setModalFoot('');  // 关闭统一走右上角 ×
       return;
     }
     UL.total = r.total || 0;
@@ -202,7 +208,7 @@ async function usageLogsFetch() {
   } catch (e) {
     if (UL && seq === UL.seq) {
       body.innerHTML = `<pre class="view" style="color:#ffb3b3">${esc(e.message || String(e))}</pre>`;
-      document.getElementById('modal-foot').innerHTML = '<button onclick="closeModal()">关闭</button>';
+      setModalFoot('');  // 关闭统一走右上角 ×
     }
   } finally {
     if (UL && seq === UL.seq) UL.fetching = false;

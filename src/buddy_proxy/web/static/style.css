@@ -985,9 +985,33 @@
   .overlay { position: fixed; inset: 0; background: rgba(5,8,12,.62); display: none;
              align-items: center; justify-content: center; z-index: 50; }
   .overlay.show { display: flex; }
-  .modal { background: var(--card); border: 1px solid var(--line); border-radius: 14px;
+  .modal { position: relative; background: var(--card); border: 1px solid var(--line);
+           border-radius: 14px;
            width: min(620px, calc(100vw - 40px)); max-height: 80vh; overflow: auto; padding: 20px 22px; }
-  .modal h3 { margin: 0 0 12px; font-size: 15px; }
+  .modal h3 { margin: 0 0 12px; font-size: 15px; padding-right: 30px; }
+  /* 右上角关闭。绝对定位到弹窗内角，不占标题行的高度；padding-right 给标题让位，
+     避免长标题压到叉上。点击区域 28px 见方，比视觉上那点叉好点。 */
+  .modal .modal-x { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px;
+                    display: flex; align-items: center; justify-content: center;
+                    padding: 0; border: 1px solid transparent; border-radius: 8px;
+                    background: transparent; color: var(--muted); font-size: 18px;
+                    line-height: 1; cursor: pointer; }
+  .modal .modal-x:hover { color: var(--fg); background: var(--card2); border-color: var(--line); }
+  .modal .modal-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  /* 界面设置里的两态开关（外观：浅色/深色）。标签和开关挨着放，不拉满整行——
+     两个选项用下拉框要点开才知道有哪些值，开关一眼就是开/关。 */
+  .ui-switch-row { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; }
+  .ui-switch { appearance: none; -webkit-appearance: none; flex: none;
+               width: 38px; height: 22px; margin: 0; border-radius: 999px;
+               background: var(--card2); border: 1px solid var(--line);
+               position: relative; cursor: pointer; transition: background .15s ease; }
+  .ui-switch::after { content: ""; position: absolute; top: 2px; left: 2px;
+                      width: 16px; height: 16px; border-radius: 50%;
+                      background: var(--fg); opacity: .55;
+                      transition: transform .15s ease, opacity .15s ease; }
+  .ui-switch:checked { background: var(--accent); border-color: var(--accent); }
+  .ui-switch:checked::after { transform: translateX(16px); background: #fff; opacity: 1; }
+  .ui-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* 界面设置弹窗的「通道」开关区：两列固定 + 单行截断（用户 2026-11-30：
      「要不就分两列放，要不大多折行很丑」）。
      - 两列 1fr 1fr（每列 ≈280px）而不是 auto-fill：实测通道名中位宽 200px+，
@@ -1037,14 +1061,26 @@
   /* 官方消耗明细分页：按钮只缩视觉，不缩点击区域。摘要另起一行，
      页码组自身可换行，避免 11629 条 / 388 页时把 620px 弹窗撑破。 */
   .log-pager { width: 100%; }
-  .log-pager-nav { display: flex; flex-wrap: wrap; align-items: center;
-                   justify-content: center; gap: 4px; }
+  /* 一行三段：摘要 | 页码 | 关闭。页码用绝对定位居中，这样左右两段宽度不同
+     也不会把页码挤偏（flex 三栏做不到真正居中）。窄屏时摘要先收缩。 */
+  .log-pager-nav { display: flex; flex-wrap: nowrap; align-items: center;
+                   justify-content: center; gap: 4px;
+                   position: absolute; left: 50%; transform: translateX(-50%); }
   .log-pager-nav button { min-width: 30px; min-height: 30px; padding: 2px 7px;
                           font-size: 12px; line-height: 1.2; border-radius: 6px; }
   .log-pager-nav .log-pager-gap { padding: 0 2px; }
-  .log-pager-row { display: flex; flex-wrap: wrap; align-items: center;
-                   justify-content: flex-end; gap: 6px 10px; margin-top: 6px; }
-  .log-pager-summary { flex: 1 1 auto; min-width: 0; margin-right: auto;
+  .log-pager-row { display: flex; flex-wrap: nowrap; align-items: center;
+                   justify-content: space-between; gap: 6px 10px;
+                   position: relative; min-height: 30px; }
+  /* 窄到页码会和摘要/关闭重叠时，退回两行：摘要一行、页码+关闭一行 */
+  @media (max-width: 520px) {
+    .log-pager-nav { position: static; transform: none; order: 3; }
+    .log-pager-row { flex-wrap: wrap; }
+    .log-pager-summary { flex: 1 1 100%; order: 1; }
+    .log-pager-close { order: 4; }
+  }
+  .log-pager-summary { flex: 1 1 auto; min-width: 0; overflow: hidden;
+                       text-overflow: ellipsis; white-space: nowrap;
                        font-size: 11.5px; }
   .log-pager-row button { min-height: 30px; padding: 2px 10px; font-size: 12px; }
   .log-pager-close-only { display: flex; justify-content: flex-end; }
@@ -1594,9 +1630,14 @@ button.ghost {
 /* 名字与订阅标签必须同属标题格，否则共享网格会把标签铺成下一行。
    窄卡优先省略名字和日期，标签至少留四字身份与省略号；到期日可悬停看完整。 */
 .acct-plan-heading { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.acct-plan-heading > .pat-pkg-name { flex: 0 1 auto; }
-.acct-plan-heading > .tag { flex: 0 1 auto; min-width: calc(5em + 18px); overflow: hidden;
-  text-overflow: ellipsis; white-space: nowrap; }
+.acct-plan-heading > .pat-pkg-name { flex: 0 1 auto; min-width: 0; }
+/* 标签紧贴名字、不吃剩余宽度：flex:0 1 auto 会让它被拉宽到名字省略后空出来的
+   位置，出现「5259-6  普通号」中间一大段空隙的怪样。auto 表示「内容多宽就多宽」，
+   只有整行放不下时才收缩（靠 min-width 保底给省略号留位）。 */
+.acct-plan-heading > .tag { flex: 0 0 auto; max-width: 100%; min-width: calc(5em + 18px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* 短标签（普通号）：五字下限没有意义，把它缩成文字宽度 + 内边距。 */
+.acct-plan-heading > .tag.no-nat { min-width: 0; }
 .acct-toolbar.ag-move { position: static; display: inline-flex; align-items: start;
   gap: 4px; margin: 0; opacity: 1; }
 .acct-toolbar-visible { display: inline-flex; gap: 4px; }

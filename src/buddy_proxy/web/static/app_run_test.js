@@ -46,11 +46,17 @@ function setModalFoot(html) {
 function closeModal() {
   if (typeof resetUsageLogs === 'function') resetUsageLogs();
   if (typeof resetLoomyUsageLogs === 'function') resetLoomyUsageLogs();
-  document.getElementById('overlay').classList.remove('show');
+  // modal-no-dismiss 必须一起清：忘了清的话，关掉明细弹窗后下一个普通弹窗
+  // 会继承「点遮罩不关」的行为，用户会觉得坏了。
+  document.getElementById('overlay').classList.remove('show', 'modal-no-dismiss');
   setModalFoot('');  // 复位：下次直接打开「测试」弹窗时不会看到上个弹窗的按钮
 }
 document.getElementById('overlay').addEventListener('click', e => {
-  if (e.target === e.currentTarget) closeModal();
+  if (e.target !== e.currentTarget) return;
+  // 官方明细类弹窗不靠点遮罩关：里面是翻页数据，用户挪鼠标去选文字/滚动时
+  // 很容易点到旁边一片空白，一关就得重开重翻。这几个弹窗只用右上角 × 或 Esc。
+  if (document.getElementById('overlay').classList.contains('modal-no-dismiss')) return;
+  closeModal();
 });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 
