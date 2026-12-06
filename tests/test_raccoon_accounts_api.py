@@ -14,9 +14,10 @@ def client(monkeypatch):
 def test_clear_cooldown_refuses_when_upstream_still_blocked(monkeypatch):
     """上游仍判 200109 时不清冷却——清了会立刻重试，等于把封禁续上。"""
     from buddy_proxy.web.ui import channels as ch
+    from buddy_proxy.web.ui.channels import raccoon as _raccoon_mod
 
     monkeypatch.setattr(ch, "_ensure_local", lambda *a, **k: None)
-    monkeypatch.setattr(ch, "_raccoon_probe_state", lambda aid: "200109")
+    monkeypatch.setattr(_raccoon_mod, "_raccoon_probe_state", lambda aid: "200109")
 
     from buddy_proxy.raccoon import credentials as creds
     from buddy_proxy.raccoon import failover
@@ -50,13 +51,14 @@ def test_clear_cooldown_refuses_when_upstream_still_blocked(monkeypatch):
 def test_clear_cooldown_clears_when_upstream_ok(monkeypatch):
     """上游实测 200 时必须真的清掉——这才是用户要的功能。"""
     from buddy_proxy.web.ui import channels as ch
+    from buddy_proxy.web.ui.channels import raccoon as _raccoon_mod
     from buddy_proxy.raccoon import credentials as creds
     from buddy_proxy.raccoon import failover
     import asyncio, json
     from starlette.requests import Request
 
     monkeypatch.setattr(ch, "_ensure_local", lambda *a, **k: None)
-    monkeypatch.setattr(ch, "_raccoon_probe_state", lambda aid: "ok")
+    monkeypatch.setattr(_raccoon_mod, "_raccoon_probe_state", lambda aid: "ok")
 
     class _A:
         id = "acct-1"
@@ -81,6 +83,7 @@ def test_clear_cooldown_clears_when_upstream_ok(monkeypatch):
 def test_clear_cooldown_verify_false_skips_probe(monkeypatch):
     """verify=false 是排障逃生口：不探测，无条件清。"""
     from buddy_proxy.web.ui import channels as ch
+    from buddy_proxy.web.ui.channels import raccoon as _raccoon_mod
     from buddy_proxy.raccoon import credentials as creds
     from buddy_proxy.raccoon import failover
     import asyncio, json
@@ -91,7 +94,7 @@ def test_clear_cooldown_verify_false_skips_probe(monkeypatch):
     def _boom(aid):
         raise AssertionError("verify=false 时不应探测上游")
 
-    monkeypatch.setattr(ch, "_raccoon_probe_state", _boom)
+    monkeypatch.setattr(_raccoon_mod, "_raccoon_probe_state", _boom)
 
     class _A:
         id = "acct-1"
@@ -114,6 +117,7 @@ def test_clear_cooldown_verify_false_skips_probe(monkeypatch):
 def test_change_password_returns_new_password_once(monkeypatch):
     """改密成功必须带 password_changed.new_password——前端要展示一次给用户。"""
     from buddy_proxy.web.ui import channels as ch
+    from buddy_proxy.web.ui.channels import raccoon as _raccoon_mod
     from buddy_proxy.raccoon import login as raccoon_login
     from buddy_proxy.raccoon import failover
     import asyncio, json
@@ -137,6 +141,7 @@ def test_change_password_returns_new_password_once(monkeypatch):
 def test_change_password_auth_error_becomes_400(monkeypatch):
     """上游拒绝改密（旧密码不对等）时返回 400 + 明文，不要 500。"""
     from buddy_proxy.web.ui import channels as ch
+    from buddy_proxy.web.ui.channels import raccoon as _raccoon_mod
     from buddy_proxy.raccoon import login as raccoon_login
     import asyncio, json
     from starlette.requests import Request
