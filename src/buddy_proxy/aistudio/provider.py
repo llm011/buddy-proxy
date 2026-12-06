@@ -770,6 +770,12 @@ class GeminiApiProvider(BaseProvider):
             normalized = core_net.normalize_proxy_url(raw)
             if normalized:
                 return normalized
+            # ``direct`` / ``none`` / ``off`` / ``0`` 都被归一成空串，但在**环境
+            # 变量**里它是用户明确要求「直连」，不能当成「没配」再回落到 auto。
+            # ``proxy_unavailable`` 的文案就让人设 `AISTUDIO_PROXY=direct` 走
+            # TUN 隧道——照做却被静默忽略，等于把人指进同一个坑。
+            if raw.lower() in ("direct", "none", "off", "0", "false", "no"):
+                return ""
         configured = core_net.provider_proxy("aistudio")
         if configured:
             return configured
