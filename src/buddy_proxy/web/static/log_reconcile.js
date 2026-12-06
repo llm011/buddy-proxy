@@ -116,7 +116,10 @@ async function openReconcile() {
         // 不额外落一份「这组对过了」的状态——日志行上的 reconciled 标记本身
         // 就是状态，再加一份迟早会和它对不上。默认全选走 reconcileUsable()，
         // 和服务端 start 的兜底口径保持一致。
-        const done = g.eligible && g.count > 0 && g.reconciled >= g.count;
+        const reconciled = g.reconciled || 0;
+        const remaining = Math.max(0, g.count - reconciled);
+        const pct = g.count > 0 ? Math.round((reconciled / g.count) * 100) : 0;
+        const done = g.eligible && g.count > 0 && reconciled >= g.count;
         const usable = reconcileUsable(g);
         return `
         <label class="recon-item${usable ? '' : ' disabled'}">
@@ -127,7 +130,7 @@ async function openReconcile() {
           <span class="recon-main">
             <b>${esc(g.provider)}</b>
             <span class="muted mono">${esc(g.account_name || g.account || '(未知账号)')}</span>
-            <span class="muted">${g.count} 条${g.reconciled ? ` · 已对账 ${g.reconciled}` : ''}${done ? ' · 已全部对账' : ''}</span>
+            <span class="muted">${g.count} 条 · 已对账 ${reconciled} (${pct}%) · 剩余 ${remaining}${done ? ' · 已全部对账' : ''}</span>
           </span>
           ${done ? '<span class="muted" style="font-size:12px">已全部对账</span>'
             : g.eligible ? '' : `<span class="muted" style="font-size:12px">${esc(g.reason)}</span>`}
