@@ -113,6 +113,28 @@ def test_clearly_farther_second_candidate_is_still_exact_match():
     assert guessed is False, "时间差距够大就是精确匹配"
 
 
+def test_ambiguity_slack_boundary_is_pinned():
+    """钉住 AMBIGUITY_SLACK_S：差 0.9s 仍按积分猜，差 1.1s 就是精确匹配。
+
+    两家流水都只到秒，客户端和服务端记账抖 0–1 秒，所以这个常量是
+    「时间上到底分不分得出来」的唯一口径，往上往下各钉一个点。
+    """
+    assert credit_claim.AMBIGUITY_SLACK_S == 1.0
+    row = _row(1000.0, credit=1.0)
+    # 次近只远 0.9 秒 → 分不出来，按积分挑（这里只有一笔明显贴近估算）
+    tight = [_rec(1000.2, 100.0), _rec(1001.1, 1.0)]
+    matches, _ = credit_claim.claim([row], tight, provider="trae")
+    # 时间分不出主次 → 按积分挑（估算 1.0 与 1.1s 那笔差 0），并如实标 guessed
+    assert len(matches) == 1 and matches[0][4] is True
+    assert matches[0][1] == 1.0
+
+    # 次近远 1.1 秒 → 时间上够分，精确匹配最近那笔
+    loose = [_rec(1000.2, 100.0), _rec(1001.3, 1.0)]
+    matches2, _ = credit_claim.claim([_row(1000.0, credit=1.0)], loose, provider="trae")
+    assert len(matches2) == 1
+    assert matches2[0][1] == 100.0 and matches2[0][4] is False
+
+
 def test_single_candidate_stays_exact_even_if_far():
     """窗口内只有一笔时，哪怕差满 5 秒也仍是精确匹配——别把这条改回去。"""
     rows = [_row(1000.0, credit=1.0)]
