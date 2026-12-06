@@ -122,6 +122,47 @@ svc_stop() {
     svc_loaded && launchctl bootout "gui/$UID/$SERVICE_LABEL" || true
 }
 
+# plist 的 EnvironmentVariables 里塞哪些变量。
+#
+# 为什么不直接把 .env 整个塞进去：仓库根的 .env 是**手写、非 export** 的键值
+# 文件，proxy.sh / plist 都不读它（排查「设了 AISTUDIO_PROXY 为什么没生效」
+# 时踩过一次：写进 .env 等于没写）。这里只认 .env 里按行写死的
+# ``AISTUDIO_PROXY=`` / ``https_proxy=`` / ``HTTPS_PROXY=`` 三行，其余一概
+# 不碰——手跑的 proxy.sh 实例也不出这些变量，两边行为一致。
+#
+# 只挑代理/VPN 类变量的原因：这些是「本机网络出口」的设置，不是凭据。凭据
+# 仍走 ~/.buddy-proxy/*（0600）+ 环境变量，plist 里只写字面值、不做任何展开，
+# 免得把某条通道的 key 抄进一个全用户可读的 launchd 配置。
+#
+# 值必须做 XML 实体转义：代理 URL 里常见 ``&``（``?a=1&b=2`` 这类），直接把
+# 裸 ``&`` 插进 plist 就是非法 XML，``launchctl bootstrap`` 会拒绝整份文件——
+# 服务起不来，而错误只在 launchctl 的输出里，看起来跟代理配置毫无关系。
+svc_env_xml() {
+    local f="$BUDDY_HOME/.env" line key val
+    [[ -f "$f" ]] || return 0
+    while IFS= read -r line || [[ -n "$line" ]]; do
+        [[ "$line" =~ ^[[:space:]]*(AISTUDIO_PROXY|https_proxy|HTTPS_PROXY)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
+        key="${BASH_REMATCH[1]}"
+        val="${BASH_REMATCH[2]}"
+        # 有引号就整体取引号内（值里可以有空格和 #）；没引号才按「空格 + #」
+        # 截行尾注释。顺序不能反：先去注释会把带 # 的密码截断。
+        local quote="${val:0:1}"
+        if [[ ( "$quote" == '"' || "$quote" == "'" ) && "${val: -1}" == "$quote" && ${#val} -ge 2 ]]; then
+            val="${val:1:${#val}-2}"
+        else
+            val="${val%%[[:space:]]#*}"
+        fi
+        [[ -n "$val" ]] || continue
+        # 转义必须走 sed，不能用 ``${val//&/&amp;}``：bash 5.2 起替换串里
+        # 的 ``&`` 默认展开为「匹配到的文本」（shopt patsub_replacement），
+        # ``${val//</&lt;}`` 会变成 ``<<lt;``——本机 bash 3.2 没有这个行为，
+        # 只有 CI（bash 5.x）红，看起来像环境问题。``sed 's/&/\&amp;/g'``
+        # 的写法在 3.2 和 5.x 上一致。
+        val="$(printf '%s' "$val" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
+        printf '        <key>%s</key>\n        <string>%s</string>\n' "$key" "$val"
+    done < "$f"
+}
+
 svc_write_plist() {
     local py
     py="$(python_bin)"
@@ -153,7 +194,7 @@ $(for a in $EXTRA_ARGS; do printf '        <string>%s</string>\n' "$a"; done)
     <dict>
         <key>PYTHONPATH</key>
         <string>${BUDDY_HOME}/src</string>
-    </dict>
+$(svc_env_xml)    </dict>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

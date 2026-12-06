@@ -34,6 +34,8 @@ import json
 import logging
 import os
 import pathlib
+import sys
+import time
 
 import uvicorn
 from fastapi import HTTPException
@@ -1181,6 +1183,17 @@ def main():
               f"{', '.join(sorted(model_order))}")
 
     metrics = MetricsCollector(args.log_file.parent / "metrics.jsonl")
+    if "raccoon" in providers:
+        # 风控窗口按 24h 滑动，不能只记本进程生命周期；重启时从同一份请求
+        # 日志恢复，否则每天重启一次就把日预算清零。启动一次，不在热路径扫盘。
+        from .raccoon import failover as raccoon_failover
+
+        since = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))
+        until = time.strftime("%Y-%m-%d", time.localtime())
+        try:
+            raccoon_failover.restore_usage(metrics._logs_in_range(since, until))
+        except Exception:  # noqa: BLE001 — 回灌失败不能拦启动
+            print("[raccoon] 用量回灌失败，本次按空预算启动", file=sys.stderr)
 
     _state.proxy_state = ProxyState(
         client=client,

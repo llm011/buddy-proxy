@@ -435,6 +435,13 @@ def test_startup_warmup_loop_refreshes_then_sleeps(monkeypatch):
             raise asyncio.CancelledError()
 
     import buddy_proxy.qoder.catalog as cat
+    import buddy_proxy.core.state as state_mod
+
+    # 循环每轮先查 disabled_providers（get_state() 在未初始化时抛 503），
+    # 这里给个空状态的替身，否则测试还没走到 refresh_models 就 503 了。
+    monkeypatch.setattr(
+        state_mod, "proxy_state",
+        type("S", (), {"disabled_providers": set()})(), raising=False)
     monkeypatch.setattr("asyncio.sleep", fake_sleep)
     monkeypatch.setattr(cat, "CACHE_TTL_S", 0)
     with pytest.raises(asyncio.CancelledError):

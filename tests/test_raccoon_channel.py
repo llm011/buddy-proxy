@@ -749,16 +749,18 @@ def test_checkin_status_and_claim_carry_credits():
     """
     import inspect
 
+    from buddy_proxy.raccoon import quota
     from buddy_proxy.raccoon.provider import RaccoonProvider
 
     assert getattr(RaccoonProvider, "supports_checkin", False) is True
     # 单账号直通分支在 _checkin_for_account / _claim_for_account 里
+    # （实现已拆到 quota.py，provider 上是转发，看实现源码才有意义）
     assert '"credits": credits' in inspect.getsource(
-        RaccoonProvider._checkin_for_account)
+        quota._checkin_for_account)
     assert '"credits": credits' in inspect.getsource(
-        RaccoonProvider._claim_for_account)
+        quota._claim_for_account)
     # 多账号聚合分支：累加后写入
-    for fn in (RaccoonProvider.checkin_status, RaccoonProvider.checkin_claim):
+    for fn in (quota.checkin_status, quota.checkin_claim):
         src = inspect.getsource(fn)
         assert 'status["credits"] = total_credits' in src, \
             f"{fn.__name__} 的多账号分支要累加 credits（日历取这个值）"
@@ -773,18 +775,19 @@ def test_checkin_dates_feed_the_calendar():
     """
     import inspect
 
+    from buddy_proxy.raccoon import quota
     from buddy_proxy.raccoon.provider import (
         RaccoonProvider,
         _daily_grant_dates,
     )
 
-    # 单账号与多账号两条路都要带上
+    # 单账号与多账号两条路都要带上（实现已拆到 quota.py）
     assert '"checkin_dates"' in inspect.getsource(
-        RaccoonProvider._checkin_for_account)
+        quota._checkin_for_account)
     assert '"checkin_dates"' in inspect.getsource(
-        RaccoonProvider._claim_for_account)
+        quota._claim_for_account)
     assert '"checkin_dates": sorted(all_dates)' in inspect.getsource(
-        RaccoonProvider.checkin_status)
+        quota.checkin_status)
 
     # 反推口径：只认 daily_grant，按 +08:00 取日期，去重排序
     bills = [
@@ -1005,9 +1008,10 @@ def test_credit_not_marked_exact():
     """
     import inspect
 
-    from buddy_proxy.raccoon.provider import RaccoonProvider
+    from buddy_proxy.raccoon import quota
 
-    src = inspect.getsource(RaccoonProvider._settle_credit)
+    # 实现已拆到 quota.py，provider 上只剩转发
+    src = inspect.getsource(quota._settle_credit)
     assert 'frame["ag_credit"] = delta' in src
     assert 'frame["ag_credit_exact"] = True' not in src, (
         "余额差不是接口实扣，不能自标精确——否则面板上和 kiro/qoder 的真实字段长得一样")
@@ -1083,8 +1087,11 @@ def test_raccoon_never_uses_gemini_stream_converters():
     import inspect
 
     from buddy_proxy.raccoon import provider as raccoon_provider
+    from buddy_proxy.raccoon import synthesize as raccoon_synth
 
-    src = inspect.getsource(raccoon_provider)
+    # 2026-12-06 起出口合成器搬到 raccoon/synthesize.py，守卫整个包而不只是
+    # provider.py——搬走的那一半同样不能引 gemini 的流转换器。
+    src = inspect.getsource(raccoon_provider) + inspect.getsource(raccoon_synth)
     code_lines = [ln for ln in src.splitlines()
                   if not ln.lstrip().startswith("#")]
     offenders = [ln.strip() for ln in code_lines

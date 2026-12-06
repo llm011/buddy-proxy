@@ -150,6 +150,7 @@ def _patch_forward_env(monkeypatch, provider, accts, *, window, client):
     """把 forward() 依赖的外部全部换成假的：不发任何网络。"""
     from buddy_proxy.raccoon import failover, provider as prov_mod
 
+    monkeypatch.setattr(failover, "_last_used", {})
     monkeypatch.setattr(failover, "available_accounts", lambda model="": list(accts))
     monkeypatch.setattr(failover, "mark_cooldown", lambda *a, **k: 0.0)
     monkeypatch.setattr(failover, "mark_model_cooldown", lambda *a, **k: 0.0)

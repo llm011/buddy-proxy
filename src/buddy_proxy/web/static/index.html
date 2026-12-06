@@ -62,18 +62,18 @@
     <div class="cards" id="cards" hidden></div>
 
     <div class="ov-sec" id="overview-credits">
-      <div class="ov-section-head"><h2>积分消耗 <span class="sub" id="credits-sub">按渠道 · 点击展开模型明细</span></h2>
+      <div class="ov-section-head"><h2>积分消耗 <span class="sub" id="credits-sub">按渠道 · 点击展开模型明细 · 未上报单次积分的通道单列在底部</span></h2>
         <button class="ghost" onclick="openCreditsTrend()">查看趋势 ↗</button></div>
       <div class="chart-card"><div id="chart-credits-providers"></div></div>
     </div>
 
     <div class="ov-sec" id="overview-latency">
-      <h2>耗时 <span class="sub" id="latency-sub">按通道分组 · 极端耗时压缩显示，数值不变</span></h2>
+      <h2>耗时 <span class="sub" id="latency-sub">按通道分组 · 平均耗时从快到慢 · 极端耗时压缩显示，数值不变</span></h2>
       <div class="chart-card"><div id="chart-latency"></div><div class="legend" id="legend-latency"></div></div>
     </div>
 
     <div class="ov-sec" id="overview-routing">
-      <h2>模型调用 <span class="sub">按「模型顺序」的模型分组 · 看实际使用了哪些渠道</span></h2>
+      <h2>模型调用 <span class="sub">按调用次数从多到少 · 看实际使用了哪些渠道</span></h2>
       <div id="chart-routing" class="overview-routing"><div class="empty">加载中…</div></div>
     </div>
 

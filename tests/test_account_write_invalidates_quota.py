@@ -106,17 +106,23 @@ def test_every_account_write_endpoint_invalidates_quota():
     直到 15 分钟 TTL 过期。dumate/joycode 的 order 是 no-op、runninghub 没有
     quota，但统一调用无害（删 0 个键），不另开白名单。
     """
-    src = pathlib.Path(channels.__file__).read_text(encoding="utf-8")
+    # 2026-12-06 起 channels.py 按通道拆成了多个 channel_*.py，
+    # 扫描整个 ui 目录下的通道模块。
+    ui_dir = pathlib.Path(channels.__file__).parent
+    sources = [p.read_text(encoding="utf-8") for p in sorted(ui_dir.glob("*.py"))
+               if p.name not in ("__init__.py", "helpers.py")]
     route_re = re.compile(
         r'@app\.post\("/ui/api/([a-z]+)/accounts/(?:order|rename|delete)"\)\n'
         r'async def \w+\(request: Request\):\n'
         r'(?:\s*"""(?:[^"]|"(?!""))*"""\n)?'   # 可选 docstring
         r'(\s*)(\S.*)', re.S)
     missing = []
-    for m in route_re.finditer(src):
-        pid, first_stmt = m.group(1), m.group(3)
-        if "_invalidate_quota_cache(" not in first_stmt:
-            missing.append(pid)
-    routes = len(re.findall(r'/accounts/(?:order|rename|delete)"\)', src))
+    routes = 0
+    for src in sources:
+        for m in route_re.finditer(src):
+            pid, first_stmt = m.group(1), m.group(3)
+            if "_invalidate_quota_cache(" not in first_stmt:
+                missing.append(pid)
+        routes += len(re.findall(r'/accounts/(?:order|rename|delete)"\)', src))
     assert not missing, f"这些通道的写接口没作废额度缓存: {sorted(set(missing))}"
     assert routes >= 40, f"路由数异常（{routes}），正则可能没匹配上"
