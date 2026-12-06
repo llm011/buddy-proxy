@@ -160,10 +160,16 @@ def test_accepts_model_rejects_bare_and_unknown():
     assert not ai.accepts_model("aistudio/")
 
 
-def test_unknown_prefixed_model_is_400_not_silent_fallback():
-    """未知模型必须 400，不能掉进兜底通道被上游拒成别的东西。"""
+def test_unknown_prefixed_model_is_400_not_silent_fallback(monkeypatch, tmp_path):
+    """未知模型必须 400，不能掉进兜底通道被上游拒成别的东西。
+
+    要显式给 key：``forward`` 先 ``ensure_auth``，没 key 会先抛 401，这条就
+    测不到「未知模型 400」了（本机 shell 有 GEMINI_API_KEY 时能过，CI 没有）。
+    """
     from fastapi import HTTPException
 
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setenv("BUDDY_PROXY_SETTINGS", str(tmp_path / "settings.json"))
     ai = AIStudioProvider()
     with pytest.raises(HTTPException) as exc:
         asyncio.run(ai.forward({"model": "nope", "messages": []}, "openai"))
