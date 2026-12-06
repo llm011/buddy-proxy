@@ -408,19 +408,13 @@ class GeminiApiProvider(BaseProvider):
         return out
 
     def accepts_model(self, model: str, aliases: bool = True) -> bool:
-        """裸名照常返回 False（见 ``models()``：裸名归 antigravity / copilot）。
+        """只认带 ``aistudio/`` 前缀的名字，裸名一律不认。
 
-        理由见 :meth:`models`：裸名归 antigravity / copilot，本通道去抢就是静默
-        改道。这里显式覆盖基类（基类会同时接受裸名与带前缀名）。
-
-        另一个坑（2026-12-06 UI 测试 ``aistudio/gemini-4-hydrogen`` 报 503
-        「high demand」）：``models()`` 给每条都登记了裸名别名 ``aliases: [id]``，
-        而 ``_resolve_auto`` 的**精确轮**会比对 ``model in m["aliases"]``——
-        别名列表里的裸名把带前缀的对外名也拖下了水，重名时被先认领走。
-        所以 ``models()`` 里不能再带别名，见那边的注释。
-
-        不在 ``models()`` 里给每个模型都补一条裸名别名：别名一登记，按裸名
-        路由就会先命中这里，正是要避开的那条路。
+        裸名归 antigravity / copilot（免费额度），本通道去抢就是计费通道静默
+        改道。这里显式覆盖基类（基类会同时接受裸名与带前缀名），并且
+        ``models()`` 也不能登记裸名别名——别名一登记，``_resolve_auto`` 的
+        精确轮就会把裸名认过来，前缀形同虚设（2026-12-06 UI 测试
+        ``aistudio/gemini-4-hydrogen`` 报 503 那次）。
         """
         del aliases
         want = (model or "").strip()
