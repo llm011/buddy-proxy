@@ -1083,8 +1083,11 @@ def test_raccoon_never_uses_gemini_stream_converters():
     import inspect
 
     from buddy_proxy.raccoon import provider as raccoon_provider
+    from buddy_proxy.raccoon import synthesize as raccoon_synth
 
-    src = inspect.getsource(raccoon_provider)
+    # 2026-12-06 起出口合成器搬到 raccoon/synthesize.py，守卫整个包而不只是
+    # provider.py——搬走的那一半同样不能引 gemini 的流转换器。
+    src = inspect.getsource(raccoon_provider) + inspect.getsource(raccoon_synth)
     code_lines = [ln for ln in src.splitlines()
                   if not ln.lstrip().startswith("#")]
     offenders = [ln.strip() for ln in code_lines

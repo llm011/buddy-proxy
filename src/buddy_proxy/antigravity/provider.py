@@ -41,7 +41,23 @@ from ..core.metrics import ACCOUNT_META
 from ..gemini.convert import gemini_response_to_chat
 from . import empty_health, failover
 from .convert import apply_effort_suffix, chat_to_antigravity_request
+from .quota_pools import (  # noqa: F401  普通导入：测试按旧路径 import
+    _ROLLING_5H_MAX_GAP_S,
+    _WEEKLY_WINDOW_MIN_GAP_S,
+    _exact_pools,
+    _iso_to_epoch,
+    _quota_pool_suffix,
+    _quota_window_kind,
+    _summary_quota_items,
+)
 from .rate_limit import AccountLease, AccountRateLimiter, _env_int
+from .stream_support import (  # noqa: F401  普通导入：测试按旧路径 import
+    _Gate,
+    _ReplayStream,
+    _drain_and_close,
+    _error_detail,
+    _error_detail_with_extras,
+)
 from .credentials import (
     AuthError,
     ensure_account_token,
@@ -190,212 +206,6 @@ def _quota_failure_notice(failed: int, total: int) -> dict[str, Any]:
     }
 
 
-def _exact_pools(
-    fracs: list[tuple[float, float, str]]
-) -> list[list[tuple[float, float, str]]]:
-    """组内按 resetTime **精确**拆额度池：主池 + 其余每个不同 resetTime 一池。
-
-    2026-11-15 两账号复测：同一池内所有变体的 ``resetTime`` **一模一样**
-    （差 0 秒），不同池（gemini 的 5 小时池 vs ``gemini-4-argon`` 周池）差
-    整整一周。旧实现按「与主池相差 > 1 天」的容差聚类，会把上游对同池的
-    分钟级抖动并回主池——代价是「差几分钟的新池」也被并掉。既然同池严格
-    相等，就直接按 resetTime 分组，不再需要容差。
-
-    主池 = 组内出现次数最多的 resetTime（平票取更早的），其余按 resetTime
-    升序排在后面。缺失 resetTime（0）的变体并回主池：它不代表另一池，只说明
-    上游没给，单拎出来会碎成一行「无重置时间」的假池。
-    """
-    counts: dict[float, int] = {}
-    for _frac, reset, _name in fracs:
-        if reset:
-            counts[reset] = counts.get(reset, 0) + 1
-    if not counts:
-        return [list(fracs)] if fracs else []
-    main_reset = min(counts, key=lambda r: (-counts[r], r))
-    main: list[tuple[float, float, str]] = []
-    others: dict[float, list[tuple[float, float, str]]] = {}
-    for item in fracs:
-        reset = item[1]
-        if not reset or reset == main_reset:
-            main.append(item)
-        else:
-            others.setdefault(reset, []).append(item)
-    pools = [main] if main else []
-    pools.extend(others[r] for r in sorted(others))
-    return pools
-
-
-def _quota_pool_suffix(
-    group: str, fracs: list[tuple[float, float, str]], *, multi_pool: bool
-) -> str:
-    """池标签后缀：同组多池时才加，让用户一眼分清同组的两个池。
-
-    ``multi_pool`` 为假（该组只有一个池）时返回空串，标签维持「Gemini 组」/
-    「Claude/GPT 组」原样，避免既有 UI/文案/断言无谓变动。多池时按池内是否含
-    ``gemini-4-argon`` 命名——它是曾经单列成池的 Gemini 4 变体，名字好认；其余
-    池统称「其余 Gemini 模型」，不硬编码会随上游变化的周期措辞。
-
-    **这里不再写「5 小时池」**：2026-11-25 实测 Claude/GPT 组是周额度（见
-    :func:`_quota_window_kind`），早先后缀里的「Claude/GPT 5 小时池」是错的。
-    周期由每条额度条目自己的 ``window`` / ``reset_note`` 说，标签只管区分是哪个池。
-    """
-    if not multi_pool:
-        return ""
-    bases = {_strip_effort_suffix(name) for _, _, name in fracs}
-    if any("gemini-4-argon" in b for b in bases):
-        return "（Gemini 4 Argon）"
-    if group == "gemini":
-        return "（其余 Gemini 模型）"
-    # Claude/GPT 组拆成多池时（opus 与 sonnet/gpt-oss 的 resetTime 不同），
-    # 用池里的**模型名**区分。不能回成「（Claude/GPT）」——那与标签前缀重复，
-    # 两个池都会叫「Claude/GPT 组（Claude/GPT）」而撞车，最后落到时间戳兜底，
-    # 变成「Claude/GPT 组（Claude/GPT）（11-26 03:30 重置）」，又长又没信息。
-    names = sorted(bases)
-    shown = "、".join(names[:3]) + ("…" if len(names) > 3 else "")
-    return f"（{shown}）"
-
-
-#: 判为周额度的最小跨度。实测 5h 窗口最远 5h、周窗口最远 7 天，取 24h 落在中间。
-_WEEKLY_WINDOW_MIN_GAP_S = 24 * 3600.0
-
-#: 5 小时窗口「最远可能还有多久刷新」的上限。窗口本身是 5h，但上游 resetTime
-#: 与本地时钟有秒级偏差、且采集与判定之间有延迟，留 1h 余量。
-#: 落在 (_ROLLING_5H_MAX_GAP_S, _WEEKLY_WINDOW_MIN_GAP_S) 之间的跨度**两个已知
-#: 窗口都解释不了**，不能硬套任何一个——见 :func:`_quota_window_kind` 的
-#: 「中间地带」。这个区间 2026-11-25 的实测数据里**没有出现过**（5h 窗最大
-#: 约 5h，周窗 27h+），是自审 PR #335 时 reviewer 指出的盲区。
-_ROLLING_5H_MAX_GAP_S = 6 * 3600.0
-
-
-def _summary_quota_items(summary: dict[str, Any], prefix: str) -> list[dict[str, Any]]:
-    """把 retrieveUserQuotaSummary 的 groups/buckets 转成面板条目。"""
-    groups = summary.get("groups")
-    if not isinstance(groups, list):
-        return []
-    items: list[dict[str, Any]] = []
-    for grp in groups:
-        if not isinstance(grp, dict):
-            continue
-        display_name = str(grp.get("displayName") or "")
-        buckets = grp.get("buckets")
-        if not isinstance(buckets, list):
-            continue
-        group_label = "Claude/GPT 组" if "Claude" in display_name or "GPT" in display_name else (display_name or "配额组")
-        desc = str(grp.get("description") or "").strip()
-        for bucket in buckets:
-            if not isinstance(bucket, dict):
-                continue
-            frac_raw = bucket.get("remainingFraction")
-            if frac_raw is None:
-                continue
-            try:
-                frac = max(0.0, min(1.0, float(frac_raw)))
-            except (TypeError, ValueError):
-                continue
-            win_raw = str(bucket.get("window") or "").lower()
-            if win_raw == "weekly":
-                win_kind = "weekly"
-                win_suffix = "周额度"
-                reset_note = "每周额度窗口"
-            elif win_raw == "5h":
-                win_kind = "rolling_5h"
-                win_suffix = "5h 额度"
-                reset_note = "5 小时滚动窗口"
-            else:
-                win_kind = "unknown"
-                win_suffix = str(bucket.get("displayName") or win_raw or "额度")
-                reset_note = ""
-            used_frac = max(0.0, min(1.0, 1.0 - frac))
-            pct = round(used_frac * 100, 2)
-            reset_ts = _iso_to_epoch(bucket.get("resetTime")) or None
-            if win_kind == "weekly":
-                # 周额度上游只给比例、不给绝对总量，用 percent 口径只展示百分比，
-                # 避免和 5h 池一样显示「千分比总/剩余」造成误解。
-                item_numbers: dict[str, Any] = {
-                    "used": None,
-                    "total": 100,
-                    "remaining": None,
-                    "unit": "percent",
-                    "percent": pct,
-                }
-            else:
-                used_pm = round(used_frac * 1000, 1)
-                rem_pm = round(1000 - used_pm, 1)
-                item_numbers = {
-                    "used": used_pm,
-                    "total": 1000,
-                    "remaining": rem_pm,
-                    "unit": "permille",
-                    "percent": pct,
-                }
-            items.append({
-                "label": f"{prefix}{group_label} · {win_suffix}",
-                **item_numbers,
-                "expire_ts": None,
-                "reset_ts": reset_ts,
-                "reset_note": reset_note,
-                "window": win_kind,
-                "note": desc or f"{group_label} {win_suffix}",
-            })
-    return items
-
-
-def _quota_window_kind(reset_epoch: float, *, now: float | None = None
-                       ) -> tuple[str, str]:
-    """按 resetTime 距今的跨度判断这个池是「周额度」还是「5 小时滚动窗口」。
-
-    返回 ``(window, reset_note)``：前者是机器口径（``weekly`` / ``rolling_5h`` /
-    ``unknown``），后者是给人看的一句说明。
-
-    ## 为什么看跨度而不是看组名
-
-    上游没有「这是周池」的字段，周期信息只在 ``resetTime`` 里。2026-11-25
-    实测（3 个账号 + 历史日志逐分钟对账）：
-
-    * Gemini 组：``resetTime`` = 最近一次触达 + 5h，滚动窗口；
-    * Claude/GPT 组：``resetTime`` = **本窗口首次触达 + 7 天**。
-      slayadmos 当前周首条 Claude 调用 11-19 03:30:03 → resetTime 11-26 03:30；
-      ethanspiring 04:01:03 → 11-26 04:00。两个账号都精确吻合。
-
-    不能按组名写死「Claude 就是周额度」：**没在本周用过 Claude 的账号是满额的**，
-    这时上游给的 resetTime 跟 Gemini 一样落在几小时后（实测 lingyibin：
-    Claude 100%、resetTime 05:13）。那种情况它确实还没进周窗口，标「5 小时」
-    才对。所以只认跨度。
-
-    ## 中间地带：两个窗口都解释不了时，不硬套
-
-    跨度在 6h~24h 之间时，既超过 5 小时窗口的上限、又够不到周窗口，说明上游
-    出现了我们没见过的周期（加新档位、时钟漂移、或数据异常）。这时返回
-    ``unknown`` 并只陈述事实（「约 N 小时后刷新」）。
-
-    为什么不归到 rolling_5h：文案会是「5 小时滚动窗口，约 20 小时后刷新」——
-    一句话自相矛盾，而「文案与事实不符」正是本次要修的问题本身。
-    为什么不归到 weekly：没依据说它是 7 天窗口，可能 8 小时后就回满，让用户
-    白白省着用。认不出就说认不出，比编一个强。
-
-    ``reset_epoch`` 为 0（上游没给 resetTime）→ ``unknown``，不编周期。
-    """
-    if not reset_epoch or reset_epoch <= 0:
-        return "unknown", "上游未给出重置时间，无法判断额度周期"
-    now = time.time() if now is None else now
-    gap = reset_epoch - now
-    if gap >= _WEEKLY_WINDOW_MIN_GAP_S:
-        days = gap / 86400.0
-        when = (f"{days:.1f} 天" if days < 3 else f"{days:.0f} 天")
-        return ("weekly",
-                f"周额度：本窗口自首次使用起 7 天，约 {when}后回满"
-                "（不是 5 小时滚动窗口，等几小时不会回来）")
-    if gap > _ROLLING_5H_MAX_GAP_S:
-        # 两个已知窗口都解释不了：只陈述事实，不下结论
-        return ("unknown",
-                f"约 {gap / 3600.0:.0f} 小时后刷新（既不像 5 小时窗口、也够不到"
-                "周窗口，周期未知——可能是上游新增了档位）")
-    if gap > 0:
-        return ("rolling_5h",
-                f"5 小时滚动窗口，约 {gap / 3600.0:.0f} 小时后刷新（从最近一次使用起算）")
-    return ("rolling_5h", "5 小时滚动窗口，即将刷新")
-
-
 def _run_sync(factory):
     """协程工厂 → 独立事件循环执行（/ui 线程安全，见 mimo/provider._run_sync）。"""
     def _runner():
@@ -428,19 +238,6 @@ class _UpstreamUnavailable(RuntimeError):
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
-
-
-def _iso_to_epoch(value: Any) -> float:
-    """上游 ISO 时间（``2026-10-02T20:28:46Z``）→ epoch 秒；解析失败返回 0。"""
-    raw = str(value or "").strip()
-    if not raw:
-        return 0.0
-    try:
-        from datetime import datetime
-
-        return datetime.fromisoformat(raw.replace("Z", "+00:00")).timestamp()
-    except ValueError:
-        return 0.0
 
 
 class AntigravityProvider(BaseProvider):
@@ -1828,27 +1625,6 @@ class AntigravityProvider(BaseProvider):
             await resp.aclose()
 
 
-# ---------------------------------------------------------------------------
-# failover 支撑：token 错误转 HTTP / 闸门类型 / 流适配
-# ---------------------------------------------------------------------------
-
-def _primary_token() -> str:
-    """主账号 token（quota/health 这类管理面用，不走 failover）。"""
-    accounts = list_accounts()
-    if not accounts:
-        raise HTTPException(
-            status_code=401,
-            detail={"error": {"message": "antigravity 未登录", "type": "authentication_error"}},
-        )
-    try:
-        return ensure_account_token(accounts[0].id)[0]
-    except AuthError as exc:
-        raise HTTPException(
-            status_code=401,
-            detail={"error": {"message": str(exc), "type": "authentication_error"}},
-        ) from exc
-
-
 def _usage_evidence(payload: Any) -> dict[str, Any]:
     inner = payload.get("response") if isinstance(payload, dict) and isinstance(
         payload.get("response"), dict
@@ -1896,195 +1672,6 @@ def _gate_finish_reason(cands: list[dict[str, Any]]) -> str:
         if reason:
             return reason
     return ""
-
-
-@dataclass
-class _Gate:
-    """首事件闸门的判定结果。
-
-    ``lines`` 是闸门持有的**在途行迭代器**（流式判定时创建的那个
-    ``resp.aiter_lines()``）。httpx 响应流是一次性消费的：闸门读过之后
-    再调 ``resp.aiter_lines()`` 会抛 StreamConsumed，剩余流全丢——所以
-    后续「透传剩余流」（_ReplayStream）与「换号前排空」（_drain_and_close）
-    都必须续跑这同一个迭代器，不能重新打开。
-    """
-    resp: httpx.Response
-    committed: bool = False  # 已见语义事件：缓冲行必须透传，绝不重放
-    buffered: list[str] = field(default_factory=list)  # 闸门期间缓冲的原始 SSE 行
-    lines: AsyncIterator[str] | None = None  # 在途行迭代器（流式时非 None）
-    payload: dict[str, Any] | None = None  # 非流式：解析好的 JSON
-    account_error: bool = False  # 429/403 账号级错误：冷却换号
-    code: int = 0
-    message: str = ""
-    eof: bool = False  # 语义事件前断流/EOF：假成功，换号
-    timed_out: bool = False  # eof 的细分：读超时（区别于干净 EOF，调用方要短冷却）
-    # 上游只给了 thinking/空内容（message=finishReason）。流式时是 eof 的细分；
-    # 非流式没有 EOF 概念，复用同一字段表示「响应存在但无真负载」。
-    empty: bool = False
-    #: 空流/断流的**结构性证据**，只记形状不记正文（见 ``_empty_evidence``）。
-    #: 没有它时 ``finishReason=n/a`` 这一个标签下混着至少四种完全不同的成因，
-    #: 定位根因只能靠猜——2026-11-21 那次「重发一次仍空」就是因为看不出
-    #: 到底是复用坏连接、非 SSE 错误体、还是 promptFeedback 拦截。
-    evidence: dict[str, Any] = field(default_factory=dict)
-
-
-class _ReplayStream:
-    """闸门缓冲行 → 真实流的适配器（先补放缓冲，再接原流）。
-
-    gemini 转换器只用 ``aiter_lines()``/``aclose()``，实现这两个就够了，
-    转换器零改动。``lines`` 为闸门的在途迭代器（见 _Gate）：续跑它而不是
-    重开 ``resp.aiter_lines()``，否则缓冲行往后的整条流会被 httpx 判为
-    二次消费（#67 预存 bug：claude 流式因此完全空流）。
-    """
-
-    def __init__(self, resp: httpx.Response, buffered: list[str],
-                 lines: AsyncIterator[str] | None = None,
-                 on_close: Callable[[int | None, int | None],
-                                    Awaitable[float | None]] | None = None,
-                 lease: AccountLease | None = None) -> None:
-        self._resp = resp
-        self._buffered = list(buffered)
-        self._lines = lines
-        self._on_close = on_close
-        self._lease = lease
-        self._prompt: int | None = None
-        self._completion: int | None = None
-        self._probed = False
-
-    def _note_usage(self, line: str) -> None:
-        """从上游 SSE 行里挑 token 数（供结算估算判断「这条流真出了内容」）。
-
-        上游每帧都可能带 ``usageMetadata``（累计值），取最后见到的为准；
-        解析失败直接忽略——估算旁路不该因为半行 JSON 报错。
-        """
-        if "usageMetadata" not in line or not line.startswith("data:"):
-            return
-        try:
-            obj = json.loads(line[len("data:"):].strip())
-        except Exception:  # noqa: BLE001
-            return
-        meta = (obj.get("usageMetadata") if isinstance(obj, dict) else None) or {}
-        if not isinstance(meta, dict):
-            return
-        p, c = meta.get("promptTokenCount"), meta.get("candidatesTokenCount")
-        if isinstance(p, int) and not isinstance(p, bool):
-            self._prompt = p
-        if isinstance(c, int) and not isinstance(c, bool):
-            self._completion = c
-
-    async def aiter_lines(self) -> AsyncIterator[str]:
-        for line in self._buffered:
-            self._note_usage(line)
-            yield line
-        # 闸门流式路径必然带 lines（在途迭代器，续跑它而不是重开 resp）。
-        # 没带时原响应可能已被消费过，重开不安全，只能到此为止——缓冲行已经
-        # 全部放完，剩余部分不由本适配器兜底。
-        if self._lines is not None:
-            async for line in self._lines:
-                self._note_usage(line)
-                yield line
-
-    async def aclose(self) -> None:
-        try:
-            if self._on_close is not None and not self._probed:
-                self._probed = True
-                try:
-                    await self._on_close(self._prompt, self._completion)
-                except Exception as exc:  # noqa: BLE001 - 旁路，绝不影响收尾
-                    log.debug("antigravity 流式积分估算失败（忽略）: %s: %s",
-                              type(exc).__name__, exc)
-            await self._resp.aclose()
-        finally:
-            if self._lease is not None:
-                self._lease.release()
-
-
-async def _drain_and_close(resp: httpx.Response, stream: bool,
-                           lines: AsyncIterator[str] | None = None) -> None:
-    """读完丢弃响应体并关闭（换号前必须回收连接，别挂着半开流）。
-
-    ``lines`` 给出时（闸门已消费过响应）续跑迭代器排空；否则才 ``aread()``
-    ——对已消费的响应调 aread 会抛 StreamConsumed（异常在 finally 里 aclose
-    之前炸出，换号路径被它带崩）。
-    """
-    try:
-        if stream:
-            try:
-                if lines is not None:
-                    async for _ in lines:
-                        pass
-                elif not resp.is_stream_consumed:
-                    await resp.aread()
-            except (httpx.HTTPError, httpx.StreamError):
-                pass  # 反正是丢弃：排空途中断网不该把换号路径带崩
-    finally:
-        await resp.aclose()
-
-
-async def _error_detail(resp: httpx.Response, stream: bool) -> str:
-    """从错误响应体抽 ``error.message``（只用于日志/客户端报错文案）。"""
-    try:
-        if stream:
-            await resp.aread()
-        payload = resp.json()
-    except Exception:  # noqa: BLE001 - 文案而已，拿不到就空着
-        return ""
-    err = payload.get("error") if isinstance(payload, dict) else None
-    return str(err.get("message") or "") if isinstance(err, dict) else ""
-
-
-#: 429/403 的 ``error.details`` 里值得留的字段。上游把真正原因放这儿
-#: （quotaMetric 是哪一档配额、reason 是 RATE_LIMIT/QUOTA_EXHAUSTED…），
-#: 而 ``error.message`` 永远是同一句 "Resource has been exhausted"。
-_ERROR_DETAIL_KEYS = ("reason", "domain", "quotaMetric", "quotaId", "quotaValue")
-
-
-async def _error_detail_with_extras(
-    resp: httpx.Response, stream: bool,
-) -> tuple[str, str]:
-    """取 ``error.message`` 与 ``error.details`` 的紧凑摘要（429 诊断用）。
-
-    **为什么需要它**：2026-12-02 antigravity 全线 429（三个号同时、连 1 条消息
-    的请求也挂）时，日志里只有 "Resource has been exhausted (e.g. check
-    quota)."，分不清是额度真耗尽、模型下架，还是地区/资格限制——排查只能靠猜。
-    上游其实在 ``error.details`` 里给了结构化原因。
-
-    **为什么只留摘要**：日志纪律不允许整段落 body。这里每个 detail 只取
-    ``@type`` 与几个已知字段，整体截断 400 字符再附 sha256 前缀，既能对账
-    又不会把上游原文（可能含内部字段）整段写进日志。
-    """
-    try:
-        if stream:
-            await resp.aread()
-        payload = resp.json()
-    except Exception:  # noqa: BLE001 - 诊断而已，拿不到就空着
-        return "", ""
-    err = payload.get("error") if isinstance(payload, dict) else None
-    if not isinstance(err, dict):
-        return "", ""
-    message = str(err.get("message") or "")
-    details = err.get("details")
-    if not isinstance(details, list) or not details:
-        return message, ""
-    parts: list[str] = []
-    for item in details[:5]:
-        if not isinstance(item, dict):
-            continue
-        picked: dict[str, Any] = {
-            "@type": str(item.get("@type") or "")[-60:],
-        }
-        for key in _ERROR_DETAIL_KEYS:
-            if key in item:
-                picked[key] = item[key]
-        parts.append(json.dumps(picked, ensure_ascii=False))
-    joined = "; ".join(parts)
-    if not joined:
-        return message, ""
-    digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
-    # 截断要看得出来是截断：切在 JSON 中间会留下半截 `{"@type"…`，既难读也
-    # 容易被当成上游原始格式去对账。sha256 仍按**完整**串算，方便与上游对账。
-    shown = joined if len(joined) <= 400 else joined[:400] + "…"
-    return message, f"{shown} (sha256={digest})"
 
 
 #: retrieveUserQuotaSummary 失败的告警节流（账号 → 上次告警时刻）。
