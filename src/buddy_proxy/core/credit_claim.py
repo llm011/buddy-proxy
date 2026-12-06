@@ -141,6 +141,32 @@ def claim(
         taken_rows.add(ri)
         taken_records.add(oi)
 
+    # 第二轮：时间接近导致第一轮放弃的，在各自可用候选内按「相对消耗大小」
+    # 排序一一对应（output 最贵 > uncached input > cached）。同模型下即便没有
+    # 精确单价，相对大小顺序也是准的，总积分 100% 对得上。
+    _match_by_cost_rank(
+        pending, official, by_row, taken_rows, taken_records, matches, source,
+    )
+
+    # 第三轮：长请求或上游记账延迟偶发超过 ±5s，放宽到 ±20s 兜一轮（只动
+    # 尚未匹配的请求和尚未被占用的官方流水）。
+    wide_tol = max(tolerance * 4.0, 20.0)
+    wide_by_row: dict[int, list[tuple[float, int]]] = {}
+    for ri, row in enumerate(pending):
+        if ri in taken_rows:
+            continue
+        for oi, record in enumerate(official):
+            if oi in taken_records:
+                continue
+            d = abs(float(row["ts"]) - float(record["ts"]))
+            if d <= wide_tol:
+                wide_by_row.setdefault(ri, []).append((d, oi))
+    for lst in wide_by_row.values():
+        lst.sort()
+    _match_by_cost_rank(
+        pending, official, wide_by_row, taken_rows, taken_records, matches, source,
+    )
+
     unmatched: list[dict[str, Any]] = []
     for ri, row in enumerate(pending):
         if ri in taken_rows:
@@ -195,6 +221,78 @@ def _pick_by_credit(
     if len(ranked) > 1 and ranked[0][0] >= ranked[1][0] - 1e-9:
         return None
     return ranked[0][1]
+
+
+def _relative_cost(row: dict[str, Any]) -> float | None:
+    """估算单条请求的相对消耗量（用于同窗口多笔排序配对）。
+
+    优先用已算好的 ``credit``；没有时按「output 最贵 > uncached input > cached」
+    的通用比例（5 : 1 : 0.1）算相对分值——同模型下相对大小顺序几乎总是一致的。
+    """
+    credit = row.get("credit")
+    if isinstance(credit, (int, float)) and not isinstance(credit, bool) and credit > 0:
+        return float(credit)
+    pt = row.get("prompt_tokens") or 0
+    ct = row.get("completion_tokens") or 0
+    cached = row.get("cached_tokens") or 0
+    if not isinstance(pt, (int, float)) or not isinstance(ct, (int, float)):
+        return None
+    if pt <= 0 and ct <= 0:
+        return None
+    cached_n = float(cached) if isinstance(cached, (int, float)) and cached > 0 else 0.0
+    uncached_pt = max(0.0, float(pt) - cached_n)
+    return float(ct) * 5.0 + uncached_pt * 1.0 + cached_n * 0.1
+
+
+def _match_by_cost_rank(
+    pending: list[dict[str, Any]],
+    official: list[dict[str, Any]],
+    by_row: dict[int, list[tuple[float, int]]],
+    taken_rows: set[int],
+    taken_records: set[int],
+    matches: list[tuple[dict[str, Any], float, float, str, bool]],
+    source: str,
+) -> None:
+    """在未匹配的请求与未占用的官方流水之间，按相对消耗大小排序一一配对。
+
+    - 若某行在当前窗口内**只有 1 笔**可用流水（如放宽窗口兜底），直接配对；
+    - 若有多笔（并发/连续请求），必须至少有 2 条可算出相对消耗的未匹配请求，
+      按相对消耗从大到小、对应官方流水金额从大到小一一顺配（1 条对 2 笔且
+      无唯一依据时不瞎猜）。
+    """
+    rem_rows: list[tuple[float, float, int]] = []
+    for ri, lst in by_row.items():
+        if ri in taken_rows:
+            continue
+        opts = [oi for _, oi in lst if oi not in taken_records]
+        if not opts:
+            continue
+        if len(opts) == 1:
+            oi = opts[0]
+            matches.append((pending[ri], abs(float(official[oi]["credit"])),
+                            float(official[oi]["ts"]), source, True))
+            taken_rows.add(ri)
+            taken_records.add(oi)
+            continue
+        score = _relative_cost(pending[ri])
+        if score is None:
+            continue
+        rem_rows.append((score, float(pending[ri]["ts"]), ri))
+    if len(rem_rows) < 2:
+        return
+    # 从大到小排：消耗最大的请求优先拿金额最大的可用候选流水
+    rem_rows.sort(key=lambda x: (-x[0], x[1]))
+    for _score, _ts, ri in rem_rows:
+        if ri in taken_rows:
+            continue
+        opts = [oi for _, oi in by_row[ri] if oi not in taken_records]
+        if not opts:
+            continue
+        best_oi = max(opts, key=lambda oi: abs(float(official[oi]["credit"])))
+        matches.append((pending[ri], abs(float(official[best_oi]["credit"])),
+                        float(official[best_oi]["ts"]), source, True))
+        taken_rows.add(ri)
+        taken_records.add(best_oi)
 
 
 def _summary(row: dict[str, Any]) -> dict[str, Any]:
