@@ -198,7 +198,6 @@ def chat_to_antigravity_request(
         "role": "user",
         "parts": [
             {"text": _SYSTEM_IDENTITY},
-            {"text": _IGNORE_WRAP.format(text=_SYSTEM_IDENTITY)},
         ],
     }
     envelope = {
