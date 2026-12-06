@@ -182,6 +182,26 @@ console.log('@@' + JSON.stringify({title}));
     assert "pu-01a20304" not in out["title"]
 
 
+def test_pager_tail_holds_refresh_and_has_no_bottom_close():
+    """底部只有一个尾部槽位（刷新），关闭只在右上角。
+
+    以前 opts 为空时会画一个「关闭」，现在为空就整块留空；底部再出现第二个
+    关闭入口会和右上角 × 打架。CSS 里也不能残留 .log-pager-close 的规则——
+    类名已经没人画了，留着会让人以为还有这个按钮。
+    """
+    js = (_STATIC / "usage_log_pager.js").read_text(encoding="utf-8")
+    assert "log-pager-close" not in js
+    assert "log-pager-tail" in js
+    assert "onclick=\"closeModal()\"" not in js
+    # 没有 opts 时不能画任何东西
+    no_opts = js[js.index("if (!opts)"):js.index("const {page")]
+    assert "foot.innerHTML = ''" in no_opts
+
+    css = (_STATIC / "style.css").read_text(encoding="utf-8")
+    assert "log-pager-close" not in css
+    assert ".log-pager-tail" in css
+
+
 def test_account_plan_badge_hugs_its_text():
     """账号卡标题的标签不能比文字宽。
 
