@@ -64,13 +64,13 @@ def test_tpm_5min_window_boundary():
 
 def test_daily_window_boundary():
     """日窗口：DEFAULT_DAILY 放行，再多就拦。"""
-    assert DEFAULT_DAILY == 10_000_000
+    assert DEFAULT_DAILY == 20_000_000
     b = TokenBudget(tpm=0, tpm_5min=0, daily=DEFAULT_DAILY)
     now = 3000.0
     b.record("a", DEFAULT_DAILY - 1, now=now)
     assert b.has_capacity("a", now=now) is True
     b.record("a", 1, now=now)
-    assert b.has_capacity("a", now=now) is False, "10M/天到顶必须拦"
+    assert b.has_capacity("a", now=now) is False, "20M/天到顶必须拦"
 
 
 def test_daily_window_is_not_halved_by_cascade():
