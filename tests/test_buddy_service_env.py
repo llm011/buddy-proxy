@@ -83,14 +83,14 @@ def test_env_file_proxy_reaches_launchd(tmp_path):
     assert env["PYTHONPATH"].endswith("/src")
 
 
-def test_https_proxy_line_is_also_picked_up(tmp_path):
+def test_https_proxy_line_is_picked_up(tmp_path):
     """手跑 proxy.sh 时靠终端里的 https_proxy；装成服务也得一致。"""
     env = _plist_env(
         tmp_path,
-        "# 注释行\nhttps_proxy=\"http://127.0.0.1:7897\"\nHTTPS_PROXY=http://127.0.0.1:7897 # 尾注释\n",
+        "# 注释行\nhttps_proxy=\"http://127.0.0.1:7897\"\n",
     )
     assert env["https_proxy"] == "http://127.0.0.1:7897"
-    assert env["HTTPS_PROXY"] == "http://127.0.0.1:7897"
+    assert "HTTPS_PROXY" not in env   # 没写就不出，不是凭空补一个
 
 
 def test_unrelated_keys_and_secrets_stay_out(tmp_path):
@@ -119,3 +119,18 @@ def test_proxy_value_with_xml_specials_is_escaped(tmp_path):
     raw = "http://user:p&ss@host:7897/?a=1&b=<2>"
     env = _plist_env(tmp_path, f"AISTUDIO_PROXY={raw}\n")
     assert env["AISTUDIO_PROXY"] == raw
+
+
+def test_quoted_value_keeps_spaces_and_hash(tmp_path):
+    """带引号时整体取引号内：密码里有 ``#`` 不能被当成行尾注释截掉。
+
+    bash 3.2 的 ``${var%%[[:space:]]#*}`` 遇到 ``"http://a b#c"`` 会把 ``#``
+    后面全切掉，而且切完剩一个没闭合的引号——CI 上就是这条红的。
+    """
+    env = _plist_env(tmp_path, 'AISTUDIO_PROXY="http://user:p#1 x@host:7897"\n')
+    assert env["AISTUDIO_PROXY"] == "http://user:p#1 x@host:7897"
+
+
+def test_unquoted_trailing_comment_is_stripped(tmp_path):
+    env = _plist_env(tmp_path, "https_proxy=http://127.0.0.1:7897 # Clash\n")
+    assert env["https_proxy"] == "http://127.0.0.1:7897"

@@ -144,10 +144,14 @@ svc_env_xml() {
         [[ "$line" =~ ^[[:space:]]*(AISTUDIO_PROXY|https_proxy|HTTPS_PROXY)[[:space:]]*=[[:space:]]*(.*)$ ]] || continue
         key="${BASH_REMATCH[1]}"
         val="${BASH_REMATCH[2]}"
-        # 去掉可能的成对引号，以及行尾注释
-        val="${val%%[[:space:]]#*}"
-        val="${val%\"}"; val="${val#\"}"
-        val="${val%\'}"; val="${val#\'}"
+        # 有引号就整体取引号内（值里可以有空格和 #）；没引号才按「空格 + #」
+        # 截行尾注释。顺序不能反：先去注释会把带 # 的密码截断。
+        local quote="${val:0:1}"
+        if [[ ( "$quote" == '"' || "$quote" == "'" ) && "${val: -1}" == "$quote" && ${#val} -ge 2 ]]; then
+            val="${val:1:${#val}-2}"
+        else
+            val="${val%%[[:space:]]#*}"
+        fi
         [[ -n "$val" ]] || continue
         val="${val//&/&amp;}"
         val="${val//</&lt;}"
