@@ -628,3 +628,44 @@ def test_usage_reports_actual_tier_after_fallback():
     assert usage["service_tier"] == "standard", (
         f"实际走了 standard，usage 却写 {usage['service_tier']!r}——面板会少报花费"
     )
+
+
+def test_flex_cooldown_skips_flex_after_a_rejection(monkeypatch):
+    """刚被拒过：窗口内直接走 standard，不再先撞一次 503。"""
+    import asyncio
+
+    handler, seen = _tier_handler(
+        [(503, _FLEX_503), (200, _OK), (200, _OK)])
+    p = _provider(handler)
+    req = {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(p.forward(req, "openai"))
+    asyncio.run(p.forward(req, "openai"))
+    assert seen == ["flex", "standard", "standard"], (
+        "第二次不该再试 flex；每次先撞 503 既慢又会被记进冷却"
+    )
+
+
+def test_flex_cooldown_expires(monkeypatch):
+    """窗口过了要重新试 flex——模型凉下来后不该一直付全价。"""
+    import asyncio
+
+    monkeypatch.setenv("AISTUDIO_FLEX_COOLDOWN_S", "0")
+    handler, seen = _tier_handler([(503, _FLEX_503), (200, _OK), (200, _OK)])
+    p = _provider(handler)
+    req = {"model": "gemini-4-carbon", "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(p.forward(req, "openai"))
+    asyncio.run(p.forward(req, "openai"))
+    assert seen == ["flex", "standard", "flex"]
+
+
+def test_explicit_flex_ignores_cooldown(monkeypatch):
+    """用户显式写 flex 时，冷却窗口不能把档位偷偷改掉。"""
+    import asyncio
+
+    handler, seen = _tier_handler([(503, _FLEX_503), (503, _FLEX_503)])
+    p = _provider(handler)
+    req = {"model": "gemini-4-carbon", "service_tier": "flex",
+           "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(p.forward(req, "openai"))
+    asyncio.run(p.forward(req, "openai"))
+    assert seen == ["flex", "flex"]

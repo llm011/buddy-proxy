@@ -182,6 +182,27 @@ _SERVICE_TIERS = frozenset({"standard", "flex"})
 #: 是别把前缀打散（见 ``_PREFIX_HEADERS`` 注释）。
 DEFAULT_SERVICE_TIER = "flex"
 
+#: flex 被上游拒之后，这段窗口内**直接走 standard**，不再先撞一次 503。
+#:
+#: 为什么需要：flex 被拒是「这个模型现在在余量池里排不上」，不是一次性的抖动——
+#: 实测紧接着再发 flex 仍然 503。每次先撞一次 flex 要多付一次失败请求的往返，而且
+#: 那个 503 会被 ``forward_chat`` 记进冷却，把候选链打穿。所以记住「最近被拒」，
+#: 窗口内直接按 standard 发；窗口过了再试一次 flex（免得模型凉了还一直付全价）。
+#:
+#: 默认 10 分钟：比上游的抖动周期长一截，又不至于让用户一整个会话都按全价跑。
+#: 环境变量 ``AISTUDIO_FLEX_COOLDOWN_S`` 可调，设 0 关闭这个记忆（每次仍先试 flex）。
+DEFAULT_FLEX_COOLDOWN_S = 600.0
+
+
+def _flex_cooldown_s() -> float:
+    raw = os.environ.get("AISTUDIO_FLEX_COOLDOWN_S", "").strip()
+    if not raw:
+        return DEFAULT_FLEX_COOLDOWN_S
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return DEFAULT_FLEX_COOLDOWN_S
+
 
 def _resolve_service_tier(body: dict[str, Any]) -> str | None:
     """解析服务级别：请求体 > 环境变量 > 默认 flex；不在白名单里就不发。
@@ -340,6 +361,8 @@ class GeminiApiProvider(BaseProvider):
         #: 最近一次请求实际使用的档位（flex 被拒回退 standard 时 != 请求档）。
         #: 并发请求下只是近似值——它只用于 usage 展示，不参与计费逻辑。
         self._last_tier_used: str | None = None
+        #: 上次 flex 被拒的时间戳（time.monotonic）；回退窗口内直接走 standard。
+        self._flex_rejected_at: float | None = None
         self._models: list[dict[str, Any]] = [
             {"id": mid, **meta} for mid, meta in DEFAULT_MODELS.items()
         ]
@@ -631,6 +654,12 @@ class GeminiApiProvider(BaseProvider):
         tier = _resolve_service_tier(body)
         explicit = _service_tier_explicit(body)
 
+        # flex 刚被拒过：窗口内直接按 standard 发，省掉一次注定 503 的往返——
+        # 那个 503 还会被上层记进冷却。显式点名档位的用户不受影响。
+        if not explicit and tier == "flex" and self._flex_in_cooldown():
+            tier = "standard"
+            log.debug("aistudio flex cooling down; using standard directly")
+
         async def _send(current_tier: str | None) -> httpx.Response:
             payload = dict(upstream_body)
             if current_tier:
@@ -646,12 +675,21 @@ class GeminiApiProvider(BaseProvider):
         if stream:
             await resp.aread()
         await resp.aclose()
+        self._flex_rejected_at = time.monotonic()
         log.info(
-            "aistudio flex rejected (key=%s); retrying with standard",
-            key_fingerprint(api_key),
+            "aistudio flex rejected (key=%s); retrying with standard, "
+            "flex paused for %.0fs",
+            key_fingerprint(api_key), _flex_cooldown_s(),
         )
         self._last_tier_used = "standard"
         return await _send("standard")
+
+    def _flex_in_cooldown(self) -> bool:
+        """flex 是否还在「刚被拒」的窗口内。"""
+        window = _flex_cooldown_s()
+        if window <= 0 or self._flex_rejected_at is None:
+            return False
+        return (time.monotonic() - self._flex_rejected_at) < window
 
     def _responses_unsupported(self, *, stream: bool) -> HTTPException:
         """``/v1/responses`` 目前不支持：Gemini 上游没有 Responses 形状。
