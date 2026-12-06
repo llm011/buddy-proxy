@@ -1010,8 +1010,10 @@
   .overlay.show { display: flex; }
   .modal { position: relative; background: var(--card); border: 1px solid var(--line);
            border-radius: 14px;
-           width: min(620px, calc(100vw - 40px)); max-height: 80vh; overflow: auto; padding: 20px 22px; }
-  .modal h3 { margin: 0 0 12px; font-size: 15px; padding-right: 30px; }
+           width: min(620px, calc(100vw - 40px)); max-height: 80vh; padding: 20px 22px;
+           display: flex; flex-direction: column; overflow: hidden; }
+  .modal h3 { margin: 0 0 12px; font-size: 15px; padding-right: 30px; flex-shrink: 0; }
+  #modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
   /* 右上角关闭。绝对定位到弹窗内角，不占标题行的高度；padding-right 给标题让位，
      避免长标题压到叉上。点击区域 28px 见方，比视觉上那点叉好点。 */
   .modal .modal-x { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px;
@@ -1053,7 +1055,7 @@
     .prov-grid { grid-template-columns: 1fr; }
   }
   .modal-foot { margin-top: 16px; display: flex; flex-wrap: wrap; justify-content: flex-end;
-                 gap: 8px; align-items: center; }
+                 gap: 8px; align-items: center; flex-shrink: 0; }
   /* 分页条子项不允许被 flex 挤压、按钮文字不换行：否则 620px 弹窗里页码按钮被
      压成多行堆叠、「关闭」被压到一字宽竖排（消耗记录弹窗 11629 条时复现）。 */
   .modal-foot > * { flex-shrink: 0; }

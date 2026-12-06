@@ -133,15 +133,14 @@ async function openReconcile() {
             : g.eligible ? '' : `<span class="muted" style="font-size:12px">${esc(g.reason)}</span>`}
         </label>`;
       }).join('')}
-    </div>
-    <div class="recon-actions">
-      <button class="primary" id="recon-start" onclick="startReconcile()"
-              ${anyUsable ? '' : 'disabled'}>开始对账</button>
-      <span class="muted" style="font-size:12px" id="recon-hint">${
-        anyUsable ? '' : '所有可用账号的记录都已完成对账'
-      }</span>
     </div>`;
-  setModalFoot('');
+  setModalFoot(`
+    <span class="muted" style="font-size:12px;margin-right:auto" id="recon-hint">${
+      anyUsable ? '' : '所有可用账号的记录都已完成对账'
+    }</span>
+    <button class="primary" id="recon-start" onclick="startReconcile()"
+            ${anyUsable ? '' : 'disabled'}>开始对账</button>
+    <button onclick="closeModal()">关闭</button>`);
   RECONCILE_JOB = null;
   // 默认全选，渠道按钮初始就该是亮着的（否则要点一次才「同步」过来）。
   syncReconcileSelection();
