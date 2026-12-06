@@ -22,42 +22,6 @@ from .helpers import _invalidate_quota_cache, _local_str_to_epoch, _query_int, _
 log = logging.getLogger(__name__)
 
 
-def _raccoon_probe_state(account_id: str) -> str:
-    """用**一个极小请求**探该账号上游真实状态；返回 ``ok`` 或错误摘要。
-
-    刻意用 ``max_tokens=1`` + 最短 prompt：只为看状态码，尽量少花额度。
-    任何异常都当成「不确定」返回，调用方据此拒绝清冷却（宁可白等，也不
-    因为探测失败就把一个仍在封着的号放出来重打）。
-    """
-    try:
-        from ....raccoon.credentials import ensure_account_token
-        from ....raccoon.login import endpoint
-        from ....raccoon.upstream import CHAT_PATH, build_headers
-        from ....core import net as core_net
-        from ....raccoon import devices
-
-        token, _cred = ensure_account_token(account_id)
-        headers = build_headers(token, devices.client_id_for(account_id))
-        headers["Accept"] = "application/json"
-        payload = {
-            "model": "sn-deepseek-v4-1-flash-1017",
-            "stream": False,
-            "max_tokens": 1,
-            "messages": [{"role": "user", "content": "hi"}],
-        }
-        with core_net.client(timeout=30) as c:
-            resp = c.post(f"{endpoint()}{CHAT_PATH}", headers=headers, json=payload)
-        if resp.status_code == 200:
-            return "ok"
-        text = resp.text[:200]
-        for code in ("200109", "200108"):
-            if code in text:
-                return code
-        return f"HTTP {resp.status_code}"
-    except Exception as exc:  # noqa: BLE001 - 探不到就不清
-        return f"探测失败: {str(exc)[:80]}"
-
-
 @app.get("/ui/api/raccoon/usage-logs")
 async def ui_raccoon_usage_logs(request: Request):
     """拉取小浣熊官方积分消耗流水（``/api/web/points/v2/bills?type=expense``）。

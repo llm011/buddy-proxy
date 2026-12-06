@@ -28,6 +28,8 @@
 from buddy_proxy.core.state import app, get_state  # noqa: F401
 from ..common import _ensure_local  # noqa: F401  # 测试 monkeypatch channels._ensure_local
 
+# 注意：**不要**把 ``helpers._ensure_local``（转发壳）也导进来。它转发的目标
+# 就是 ``channels._ensure_local``；两边同名一导就自递归，每个 /ui 接口 500。
 from .helpers import (  # noqa: F401
     _invalidate_quota_cache,
     _local_str_to_epoch,
