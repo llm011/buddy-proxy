@@ -395,13 +395,22 @@ cmd_update() {
 
     # 有未提交改动就停下：下面要 pull，脏工作树轻则 pull 失败、重则把别人的
     # 在制品搅在一起。宁可不动，也不要「更新」成一半的状态。
+    # 例外：BUDDY_UPDATE_FORCE_STASH=1（UI「强制更新」勾选）时先 stash -u
+    # 把改动收起来再继续；stash 条目会留在栈里，更新完成后用户自己
+    # `git stash pop` 找回——不自动 pop，避免更新产生的冲突被静默吞掉。
     if tree_dirty; then
-        log "工作树有未提交改动，已中止更新（避免覆盖它们）："
-        git -C "$BUDDY_HOME" status --short --untracked-files=no | sed 's/^/  /'
-        # 这里只列出已跟踪文件的改动：未跟踪文件已由 tree_dirty 排除，
-        # 再劝用户 stash -u 或删掉它们纯属误导（它们根本不是本次拒绝的原因）。
-        log "处理完再试：git -C \"$BUDDY_HOME\" stash  或提交后重跑 buddy update"
-        exit 1
+        if [[ "${BUDDY_UPDATE_FORCE_STASH:-}" == "1" ]]; then
+            log "强制更新：先 stash 在途改动（git stash -u，含未跟踪文件）…"
+            git -C "$BUDDY_HOME" stash push -u -m "buddy update auto-stash $(date +%Y%m%d-%H%M%S)" \
+                || { log "git stash 失败，已中止更新（改动保持原样）"; exit 1; }
+        else
+            log "工作树有未提交改动，已中止更新（避免覆盖它们）："
+            git -C "$BUDDY_HOME" status --short --untracked-files=no | sed 's/^/  /'
+            # 这里只列出已跟踪文件的改动：未跟踪文件已由 tree_dirty 排除，
+            # 再劝用户 stash -u 或删掉它们纯属误导（它们根本不是本次拒绝的原因）。
+            log "处理完再试：git -C \"$BUDDY_HOME\" stash  或提交后重跑 buddy update"
+            exit 1
+        fi
     fi
 
     local branch before after

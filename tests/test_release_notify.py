@@ -409,6 +409,51 @@ def test_start_update_refuses_non_git_dir(monkeypatch, tmp_path):
     assert "git" in payload["message"].lower()
 
 
+def test_start_update_force_bypasses_dirty_tree(monkeypatch, tmp_path):
+    """force=True 时脏工作树不再 409，且给更新脚本传 stash 开关。
+
+    UI「强制更新」的契约：勾选后即使工作树脏也继续更新，由 ``buddy update``
+    先 ``git stash -u`` 收起改动。开关名字两边必须一致，否则前端勾了、
+    后端照旧 409，或者后端放行了、脚本没 stash 直接 pull——后者是数据丢失。
+    """
+    (tmp_path / ".git").mkdir()
+    (tmp_path / "buddy").write_text("#!/bin/bash\n", encoding="utf-8")
+    monkeypatch.setattr(rel, "_REPO_ROOT", tmp_path)
+    monkeypatch.setattr(rel, "_run_git", lambda *a: " M README.md\n")
+    monkeypatch.setattr(rel, "_update_started_at", 0.0)
+
+    captured = {}
+
+    class FakeProc:
+        pid = 1
+
+    def fake_popen(argv, **kwargs):
+        captured["argv"] = argv
+        captured.update(kwargs)
+        return FakeProc()
+
+    monkeypatch.setattr(rel.subprocess, "Popen", fake_popen)
+    ok, status, payload = rel.start_update(force=True)
+    assert ok is True and status == 202, f"force=True 仍被拒绝: {payload}"
+    assert captured["env"].get("BUDDY_UPDATE_FORCE_STASH") == "1"
+    # 脏树时冷却计时也要生效（force 不绕过防并发）
+    assert rel._update_started_at > 0
+
+
+def test_buddy_script_honors_force_stash_env():
+    """``buddy update`` 必须认 ``BUDDY_UPDATE_FORCE_STASH=1`` 并先 stash -u。
+
+    两边名字对不上时：UI 勾了强制更新 → 后端放行 → 脚本直接 pull，
+    在途改动被半截覆盖。名字一致 + stash 在 pull 之前，才成立。
+    """
+    script = (pathlib.Path(__file__).resolve().parents[1] / "buddy").read_text(
+        encoding="utf-8")
+    assert "BUDDY_UPDATE_FORCE_STASH:-" in script, "buddy 脚本没认强制更新开关"
+    stash_at = script.index('git -C "$BUDDY_HOME" stash push -u')
+    pull_at = script.index('git -C "$BUDDY_HOME" pull --ff-only')
+    assert stash_at < pull_at, "stash 必须发生在 pull 之前"
+
+
 def test_start_update_spawns_detached_process(monkeypatch, tmp_path):
     """更新进程必须脱离当前进程组。
 

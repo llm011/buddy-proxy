@@ -69,7 +69,9 @@ async def ui_release_update(request: Request):
     脏就 409 并把 ``git status --short`` 的原文回给页面，让用户自己决定。
     """
     _ensure_local(request)
-    ok, status, payload = release_mod.start_update()
+    # 「强制更新」：前端勾选后带 force=1，脏工作树不再 409，改为先 stash 再 pull。
+    force = request.query_params.get("force") in ("1", "true", "yes")
+    ok, status, payload = release_mod.start_update(force=force)
     if not ok:
         raise HTTPException(status_code=status,
                             detail={"error": {"message": payload.get("message", "")}})
