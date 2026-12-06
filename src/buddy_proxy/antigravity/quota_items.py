@@ -142,8 +142,7 @@ def quota_items_from(
             # 换行、右侧「已用 0%」也断行——用户截图骂丑）。挪 note 字段给前端
             # 渲染成说明行 / title。
             "label": f"{prefix}{label}",
-            "note": (f"本池包含：{'、'.join(names)}。按 token 成本比例消耗；"
-                     f"上游只在逼近池上限时才下调读数，此处取池内最紧水位，{tightness}"),
+            "note": f"模型：{'、'.join(names)}",
             "models_in_group": names,
             "used": round((1 - frac) * 1000, 1),
             "total": 1000,
