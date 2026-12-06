@@ -174,8 +174,6 @@ def _run_job(log_path, job: dict[str, Any], start: str, end: str,
         _update(path, job, status="failed", error=str(exc)[:300],
                 finished_at=time.time(), matched=matched, guessed=guessed,
                 unmatched=unmatched, by_source=by_source)
-    finally:
-        _RUNNING.discard(str(job["job_id"]))
 
 
 @app.get("/ui/api/reconciliation/groups")
@@ -262,8 +260,27 @@ async def ui_reconciliation_start(request: Request):
            "finished_at": None, "error": ""}
     _write_job(job_path, job)
     _RUNNING.add(job["job_id"])
-    _EXECUTOR.submit(_run_job, metrics.log_path, job, start, end, groups)
+    _EXECUTOR.submit(_run_job_guarded, metrics.log_path, job, start, end, groups,
+                     job_path)
     return job
+
+
+def _run_job_guarded(log_path, job: dict[str, Any], start: str, end: str,
+                     groups: list[dict[str, str]], job_path) -> None:
+    """在线程里跑任务，**任何**异常都落成任务状态而不是只进日志。
+
+    ``_EXECUTOR.submit`` 的 Future 被丢掉时，线程里的异常没有任何地方接；
+    任务文件就永远停在 ``running``，前端进度条转一圈、点「重跑」会拿到同一个
+    卡死的 job。所以这里兜底一次，保证任何异常都落到任务状态里。
+    """
+    try:
+        _run_job(log_path, job, start, end, groups)
+    except Exception as exc:  # noqa: BLE001 — 兜底，绝不能让任务卡在 running
+        _update(job_path, job, status="failed", progress=100.0,
+                error=str(exc)[:300] or exc.__class__.__name__,
+                finished_at=time.time())
+    finally:
+        _RUNNING.discard(job["job_id"])
 
 
 @app.get("/ui/api/reconciliation/jobs/{job_id}")

@@ -321,13 +321,43 @@ def test_job_reloads_rows_after_fetch_and_saves_new_requests(api, monkeypatch):
     assert rec.load(api.log_path)["a" * 32]["credit"] == 7.0
 
 
-def test_start_accepts_raccoon(api):
+def test_start_accepts_raccoon(api, monkeypatch):
+    """启动接口只负责受理，后台线程不能再偷偷跑真实的网络拉取。
+
+    CI 上曾偶发 ``failed``：后台线程真的去拉 raccoon 流水（没有测试桩），
+    拉取失败后任务落成 failed，「受理态」断言就红了。这里给 FETCHERS 打桩，
+    确认接口层面只返回 running，并把后台线程记下、断言它确实被排上。
+    """
+    started = []
+
+    def fake_fetch(account, start, end, progress):
+        started.append(account)
+        return []
+
+    monkeypatch.setitem(credit_sources.FETCHERS, "raccoon", fake_fetch)
     res = api.client.post("/ui/api/reconciliation/start", json={
         "start": api.today, "end": api.today,
         "groups": [{"provider": "raccoon", "account": "acc-1"}]})
     assert res.status_code == 202
     job = res.json()
     assert job["status"] == "running" and job["job_id"]
+    assert started == ["acc-1"]
+
+
+def test_background_job_failure_still_lands_in_job_state(api, monkeypatch):
+    """后台线程抛异常时任务必须变成 failed，不能永远卡在 running。"""
+    def boom(account, start, end, progress):
+        raise RuntimeError("上游挂了")
+
+    monkeypatch.setitem(credit_sources.FETCHERS, "raccoon", boom)
+    job = {"job_id": "c" * 32, "pid": 0, "status": "running"}
+    job_path = reconciliation.job_path(api.log_path)
+    reconciliation_api._write_job(job_path, job)
+    reconciliation_api._run_job_guarded(
+        api.log_path, job, api.today, api.today,
+        [{"provider": "raccoon", "account": "acc-1"}], job_path)
+    assert reconciliation_api._read_job(job_path)["status"] == "failed"
+    assert job["job_id"] not in reconciliation_api._RUNNING
 
 
 def test_start_rejects_non_accountable_provider(api):
