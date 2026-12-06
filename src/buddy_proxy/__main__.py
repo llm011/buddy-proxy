@@ -845,10 +845,14 @@ def main():
         print("[DeepSeek] Disabled (pass --deepseek or DEEPSEEK_ENABLED=1 to enable)")
 
     # Google AI Studio：API key 计费通道，与 deepseek 同款「缺配置只告警不阻断」。
+    #
+    # 注册的是 ``aistudio_proxy`` 那个壳（id 纯净的 ``aistudio``），不是
+    # ``aistudio`` 包里直接定义的那个类：前者与后者转发行为完全一致，但
+    # 包名不会让 ``_resolve_auto`` 把裸名 ``gemini-4-*`` 匹配过来。
     if args.aistudio:
-        from buddy_proxy.aistudio.provider import GeminiApiProvider
+        from buddy_proxy.aistudio_proxy import AIStudioProvider
 
-        aistudio = GeminiApiProvider()
+        aistudio = AIStudioProvider()
         try:
             if not provider_disabled(aistudio.id):
                 aistudio.ensure_auth()
