@@ -22,6 +22,24 @@ function creditsByProvider() {
   return [...per.entries()].map(([provider, e]) => ({ provider, ...e }))
     .sort((a, b) => (b.real + b.est) - (a.real + a.est));
 }
+
+// 已在本通道转过请求、但当前范围里没有任何一条 reported 积分消耗的通道。
+//
+// 用户 2026-12-06：「积分消耗现在看着不全」。原因不是数据丢了——raccoon 等
+// 通道的日志行只有 token，没有 ``credit``（未对账前连估算都没有），按上面的
+// 口径它们压根进不了图，看上去就像「这个通道没被统计」。所以这里把**有流量、
+// 没积分**的通道单列出来，标明「未上报」，而不是静默省略。
+function creditsUnreportedProviders() {
+  const have = new Set(creditsByProvider().map(r => r.provider));
+  const seen = new Map();  // provider -> 请求数
+  for (const m of (typeof RANGE_MODELS !== 'undefined' && RANGE_MODELS) || []) {
+    if (!m.count || have.has(m.provider)) continue;
+    seen.set(m.provider, (seen.get(m.provider) || 0) + m.count);
+  }
+  return [...seen.entries()]
+    .map(([provider, count]) => ({ provider, count }))
+    .sort((a, b) => b.count - a.count);
+}
 function renderCreditsBars() {
   const el = document.getElementById('chart-credits-providers');
   const rows = creditsByProvider();
@@ -30,8 +48,10 @@ function renderCreditsBars() {
     if (row.open) CREDITS_OPEN.add(row.dataset.creditProvider);
     else CREDITS_OPEN.delete(row.dataset.creditProvider);
   });
+  const missing = creditsUnreportedProviders();
   if (!rows.length) {
-    el.innerHTML = '<div class="empty">范围内暂无积分消耗数据（仅统计上报了单次消耗的通道）</div>';
+    el.innerHTML = '<div class="empty">范围内暂无积分消耗数据（仅统计上报了单次消耗的通道）</div>' +
+      creditsUnreportedHtml(missing);
     return;
   }
   const max = Math.max(1e-9, ...rows.map(r => r.real + r.est));
@@ -54,7 +74,16 @@ function renderCreditsBars() {
         .sort((a, b) => b[1].real + b[1].est - a[1].real - a[1].est)
         .map(([model, v]) => `<div><span class="mono">${esc(model)}</span><span>${text(v)}</span></div>`).join('')}</div>
       </details>`;
-  }).join('');
+  }).join('') + creditsUnreportedHtml(missing);
+}
+
+// 「有流量、无积分上报」的通道单列一行：不画成 0，也不静默省略。
+function creditsUnreportedHtml(missing) {
+  if (!missing || !missing.length) return '';
+  return `<div class="overview-credit-missing">未上报单次积分（不计入上图）：
+    ${missing.map(m => `<span class="overview-credit-missing-item">` +
+      `<i style="background:${pcolor(m.provider)}"></i>${esc(m.provider)} ` +
+      `<small>${fmtNum(m.count)} 次</small></span>`).join('')}</div>`;
 }
 
 function renderCreditsDaily() {

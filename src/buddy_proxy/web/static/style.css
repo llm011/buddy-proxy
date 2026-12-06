@@ -84,6 +84,16 @@
   .overview-share-bar { display: flex; height: 6px; border-radius: 4px; overflow: hidden; margin: 12px 0; }
   .overview-shares { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 12px; color: var(--muted); }
   .overview-shares i { display: inline-block; width: 7px; height: 7px; margin-right: 4px; border-radius: 2px; }
+  /* 积分消耗区：有流量但没上报单次积分的通道。用虚线框 + 降一档亮度，
+     和上面带数值的条形图明确区分——它们是「不知道」，不是「0」。 */
+  .overview-credit-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+    margin-top: 10px; padding-top: 9px; border-top: 1px dashed var(--line);
+    font-size: 12px; color: var(--muted); }
+  .overview-credit-missing-item { display: inline-flex; align-items: center; gap: 5px;
+    padding: 2px 9px; border-radius: 999px; border: 1px dashed var(--line); }
+  .overview-credit-missing-item i { display: inline-block; width: 7px; height: 7px;
+    border-radius: 2px; opacity: .7; }
+  .overview-credit-missing-item small { color: var(--muted); opacity: .8; }
   .overview-summary { display: flex; flex-wrap: wrap; gap: 12px 24px; margin-bottom: 12px; color: var(--muted); font-size: 13px; }
   .overview-summary b { color: var(--text); }
   /* 流量折叠栏：与 mix-head 同层级，不再让原生 summary 默认的三角、
@@ -104,6 +114,12 @@
   .overview-fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .overview-fold-range { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; }
   .overview-fold > .chart-card { margin-top: 8px; }
+  /* 折叠卡里的柱状图和图例是一张卡：图例别顶着卡片底边，也别和柱子贴住。 */
+  .overview-fold > .chart-card { padding: 10px 16px 6px; }
+  .overview-fold > .chart-card .legend { margin-top: 4px; margin-bottom: 6px; }
+  /* 流量区里「按天请求趋势」和「各模型使用占比」是两张独立的卡，折叠栏
+     贴着下一张卡的头会把两块读成一块（用户 2026-12-06 实报）。 */
+  .ov-sec > .overview-fold + .mix-card { margin-top: 16px; }
   .daily-legend { align-items: center; }
   .daily-legend .legend-item { min-height: 26px; font-variant-numeric: tabular-nums; }
   .daily-legend .legend-item[aria-disabled="true"] { opacity: .55; cursor: default; }
@@ -839,6 +855,10 @@
      （2026-11-01 用户报障「展开后收不回去」的成因不在这里——那是按钮被
      挤到已用完区块下面、点不到，见 benefits_quota.js 的 quotaItemsHtml。） */
   .qbody.open { max-height: calc(var(--qfold-max) * 2 + 30px); overflow-y: auto; }
+  /* 首帧（syncQuotaFold 还没跑）先按「收起」画，直到量过真实高度再加 .open。
+     否则一屏十几张卡在中间态全部 open，看起来就是「默认全展开」（用户
+     2026-12-06 实报）。.qbody 只在额度页出现，详情页不受影响。 */
+  .qbody[data-qfold]:not(.open) { max-height: var(--qfold-max); overflow: hidden; }
   /* 已用完的区块：默认藏在展开态后面（JS 切 hidden）。展开后沉到底部、
      与还在用的部分用一条分隔线断开，并降一档亮度——它们是历史，不是当前状态 */
   .qspent { margin-top: 10px; padding-top: 8px; border-top: 1px dashed var(--line); opacity: .72; }
@@ -1039,6 +1059,18 @@
   /* 对账弹窗（log_reconcile.js）：分组勾选 + 进度条 + 未匹配清单。
      勾选行用 grid 而不是 flex：账号名长短不一，flex 下「已对账 N」会被挤到
      行尾参差不齐；定宽中列后三行左缘对齐，扫一眼就能看出哪组没勾。 */
+  /* 渠道快捷勾选：一行胶囊，点一下把该渠道下所有账号一次性勾上/取消。
+     复用 .rb-btn 的选中态（.active 金底），和日志页筛选按钮同一手感。
+     只做批量勾选不做筛选——分组本来就短，藏起来得来回切。 */
+  .recon-provbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+                   margin: 0 0 10px; }
+  .recon-provbar > .muted { margin-right: 2px; }
+  .recon-prov { display: inline-flex; align-items: center; gap: 6px;
+                min-height: 26px; padding: 2px 11px; }
+  /* 渠道色块：基类是 .log-filters 作用域内的左内边距，弹窗里没有父容器，
+     这里补齐尺寸（2px 圆角方块，和日志筛选里的通道点同款）。 */
+  .recon-prov .lf-dot { width: 8px; height: 8px; border-radius: 2px;
+                        display: inline-block; flex: none; }
   .recon-list { display: flex; flex-direction: column; gap: 6px; }
   .recon-item { display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
                 align-items: center; gap: 10px; padding: 8px 10px;
@@ -1054,6 +1086,22 @@
                background: var(--card2); border: 1px solid var(--line); overflow: hidden; }
   .recon-bar > span { display: block; height: 100%; background: var(--gold);
                       transition: width .2s ease; }
+  /* 对账完成态：整页一眼能看出结束了。金色进度条只代表进行中，任务一完成
+     就换成绿色勾 + 条数，用户不用再往下扫「已对账 N 条」才知道成没成。 */
+  .recon-done { display: flex; flex-direction: column; align-items: center;
+                gap: 6px; padding: 6px 0 16px; text-align: center; }
+  .recon-done-check { width: 52px; height: 52px; border-radius: 50%;
+                      display: flex; align-items: center; justify-content: center;
+                      font-size: 30px; line-height: 1; font-weight: 700;
+                      color: var(--ok); background: rgba(62,207,142,.12);
+                      border: 1.5px solid var(--ok); margin-bottom: 4px; }
+  .recon-done h4 { margin: 0; font-size: 16px; color: var(--text); }
+  .recon-done-stats { display: flex; flex-wrap: wrap; justify-content: center;
+                      gap: 8px 18px; font-size: 13.5px; color: var(--muted); }
+  .recon-done-stats b { font-size: 17px; color: var(--text); }
+  .recon-done-ok { color: var(--ok); }
+  .recon-done-ok b { color: var(--ok); }
+  .recon-done-warn { color: var(--accent); }
   .recon-unmatched { margin-top: 14px; }
   .recon-sub { font-size: 12.5px; font-weight: 600; margin-bottom: 6px; }
   .recon-unmatched ul { margin: 0; padding-left: 18px; max-height: 220px; overflow: auto;

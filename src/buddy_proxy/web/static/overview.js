@@ -22,20 +22,15 @@ function routingUsageRows(models, order) {
     row.count += m.count;
     row.providers.push({provider: m.provider, count: m.count});
   }
-  // 顺序键可能带归属通道前缀，展示的是实际模型而不是逻辑路由组；共享目标不重复计数。
-  const names = [];
-  for (const item of (order && order.items) || []) {
-    const key = String(item.model || '');
-    const name = key.includes('/') ? key.slice(key.indexOf('/') + 1) : key;
-    if (per.has(name) && !names.includes(name)) names.push(name);
-  }
-  const remaining = [...per.keys()].filter(n => !names.includes(n))
-    .sort((a, b) => per.get(b).count - per.get(a).count);
-  return [...names, ...remaining].map(n => {
-    const r = per.get(n);
-    r.providers.sort((a, b) => b.count - a.count);
-    return r;
-  });
+  // 按调用次数倒序（用户 2026-12-06 要求）。之前按「模型顺序」里的配置优先，
+  // 配置顺序靠前但几乎没人用的模型会排在前面，读起来像热度排序又不是。
+  // 次数相同再按模型名稳定排序，避免 30s 轮询时同一组卡片来回跳。
+  return [...per.values()]
+    .sort((a, b) => b.count - a.count || a.model.localeCompare(b.model))
+    .map(r => {
+      r.providers.sort((a, b) => b.count - a.count);
+      return r;
+    });
 }
 function renderRoutingUsage() {
   const el = document.getElementById('chart-routing');

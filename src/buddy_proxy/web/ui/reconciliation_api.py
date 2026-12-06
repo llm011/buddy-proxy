@@ -128,11 +128,8 @@ def _run_job(log_path, job: dict[str, Any], start: str, end: str,
     completed = 0
     try:
         metrics = _metrics()
-        rows = metrics._logs_in_range(start, end)
         for group in groups:
             provider, account = group["provider"], group["account"]
-            selected = [r for r in rows if r.get("provider") == provider
-                        and str(r.get("account") or "") == account]
             fetch = credit_sources.FETCHERS.get(provider)
             if fetch is None:
                 raise RuntimeError(f"{provider} 暂不支持严格逐笔对账")
@@ -150,6 +147,14 @@ def _run_job(log_path, job: dict[str, Any], start: str, end: str,
                         stage=f"{provider} 拉取官方明细")
 
             records = fetch(account, start, end, _progress)
+            # 拉流水期间日志还在追加。若只在任务启动时读一次，最后几秒新写入
+            # 的行会被整轮漏掉，日志页又恰好把它们排在最前面，看起来像「对完
+            # 还是全空」。保存前重读这一组：覆盖任务期间新增的行；overlay 已
+            # 合并的 reconciled 行由 claim 自动跳过，不会重复认领官方流水。
+            _update(path, job, stage=f"{provider} 匹配并保存对账结果")
+            rows = metrics._logs_in_range(start, end)
+            selected = [r for r in rows if r.get("provider") == provider
+                        and str(r.get("account") or "") == account]
             matches, rest = credit_claim.claim(selected, records, provider=provider)
             reconciliation.save_matches(log_path, matches)
             matched += len(matches)
@@ -164,7 +169,7 @@ def _run_job(log_path, job: dict[str, Any], start: str, end: str,
                     matched=matched, guessed=guessed, unmatched=unmatched,
                     by_source=by_source, stage="")
         _update(path, job, status="done", progress=100.0,
-                finished_at=time.time())
+                finished_at=time.time(), stage="结果已保存")
     except Exception as exc:  # 后台失败必须落到任务状态，不能让进度条永远转。
         _update(path, job, status="failed", error=str(exc)[:300],
                 finished_at=time.time(), matched=matched, guessed=guessed,

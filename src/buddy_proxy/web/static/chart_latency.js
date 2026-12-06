@@ -21,7 +21,19 @@ function renderLatency() {
     e.provs[m.provider] = m;
     byModel.set(m.model, e);
   }
-  const top = [...byModel.entries()].sort((a, b) => b[1].total - a[1].total);
+  // 按平均耗时正序（用户 2026-12-06 要求）：最快的排前面，一眼看出哪个模型/通道
+  // 最慢。耗时相同再按请求量倒序，保证轮询时顺序稳定。
+  const avgOf = e => {
+    let ms = 0, n = 0;
+    for (const m of Object.values(e.provs)) {
+      if (!m.count) continue;
+      ms += (m.avg_ms || 0) * m.count;
+      n += m.count;
+    }
+    return n ? ms / n : 0;
+  };
+  const top = [...byModel.entries()]
+    .sort((a, b) => avgOf(a[1]) - avgOf(b[1]) || b[1].total - a[1].total);
   const topNames = top.map(([n]) => n);
   // 数据刷新后所选模型可能已无请求，自动退回“全部”
   if (LATENCY_MODEL && !topNames.includes(LATENCY_MODEL)) LATENCY_MODEL = null;

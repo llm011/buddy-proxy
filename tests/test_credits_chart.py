@@ -102,6 +102,7 @@ function rangeLabel() { return RANGE.start === RANGE.end ? '今天' : RANGE.star
 function pcolor(p) { return {qoder: '#111111', codebuddy: '#222222', trae: '#333333'}[p]; }
 function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;'); }
 function fmtCredit(v) { return Number(v).toFixed(2); }
+function fmtNum(v) { return String(v); }
 let TOOLTIP = null;
 function showChartTip(html) { TOOLTIP = html; }
 function hideChartTip() { TOOLTIP = null; }
@@ -190,6 +191,33 @@ console.log(JSON.stringify({dailyTip, providerTip}));
     assert "qoder" in data["dailyTip"] and "codebuddy" in data["dailyTip"]
     assert "2026-10-01" in data["dailyTip"]
     assert "2026-10-01 → 2026-10-02" in data["providerTip"]
+
+
+def test_providers_with_traffic_but_no_credit_are_listed_not_silently_dropped():
+    """有流量、没上报单次积分的通道要单列出来，不能静默不画。
+
+    2026-12-06 用户实报「积分消耗现在看着不全」：raccoon 的日志行只有 token、
+    没有 credit（未对账前连估算都没有），按原口径它压根进不了图，看着像没统计。
+    """
+    data = _run_chart("""
+STATS = {model_daily: [
+  {date: '2026-10-01', provider: 'qoder', model: 'a', credit_sum: 1, credit_est_sum: 0},
+]};
+RANGE_MODELS = [
+  {provider: 'qoder', model: 'a', count: 10},
+  {provider: 'raccoon', model: 'sn-kimi', count: 1205},
+  {provider: 'trae', model: 'x', count: 3},
+];
+renderCreditsBars();
+const missing = creditsUnreportedProviders();
+console.log(JSON.stringify({missing, html: element('chart-credits-providers').innerHTML}));
+""")
+    assert data["missing"] == [{"provider": "raccoon", "count": 1205},
+                               {"provider": "trae", "count": 3}]
+    assert "未上报单次积分" in data["html"]
+    assert "raccoon" in data["html"] and "1205" in data["html"]
+    # 已上报的通道不重复出现在「未上报」里
+    assert data["html"].count(">qoder<") == 1
 
 
 def test_empty_range_does_not_fabricate_credit_usage():

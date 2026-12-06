@@ -8,9 +8,52 @@
 // 匹配不上的原因；任何数字都来自后端，不在这里推算。
 let RECONCILE_POLL = 0;
 let RECONCILE_JOB = null;
+// 上一次列表接口返回的分组。渠道快捷勾选要按 provider 找到对应的行，
+// 只认服务端给的分组，不在前端重新归并日志行。
+let RECONCILE_GROUPS = [];
 
 function reconcileQuery() {
   return `start=${encodeURIComponent(RANGE.start)}&end=${encodeURIComponent(RANGE.end)}`;
+}
+
+// 一组「可提交」：账号可用、有记录、还没全部对账。已全部对账的组重跑没有
+// 意义，所以既不高亮也不算进渠道按钮的计数（和服务端 start 的兜底一致）。
+function reconcileUsable(g) {
+  return Boolean(g && g.eligible && g.count > 0 && g.reconciled < g.count);
+}
+
+function reconcileBoxes() {
+  return [...document.querySelectorAll('.recon-item input[type="checkbox"]')];
+}
+
+function reconcileIndices(provider) {
+  return RECONCILE_GROUPS
+    .map((g, i) => [g, i])
+    .filter(([g]) => g.provider === provider && reconcileUsable(g))
+    .map(([, i]) => i);
+}
+
+/** 点渠道按钮：该渠道下所有可选行一次勾上；已全勾则整体取消。 */
+function toggleReconcileProvider(btn) {
+  const boxes = reconcileBoxes();
+  const idxs = reconcileIndices(btn.dataset.provider);
+  if (!idxs.length) return;
+  const allOn = idxs.every(i => boxes[i] && boxes[i].checked);
+  idxs.forEach(i => { if (boxes[i]) boxes[i].checked = !allOn; });
+  syncReconcileSelection();
+}
+
+/** 勾选状态是唯一事实来源：渠道按钮高亮与「开始对账」可用性都从它推。 */
+function syncReconcileSelection() {
+  const boxes = reconcileBoxes();
+  document.querySelectorAll('.recon-prov').forEach(btn => {
+    const idxs = reconcileIndices(btn.dataset.provider);
+    const on = idxs.length > 0 && idxs.every(i => boxes[i] && boxes[i].checked);
+    btn.classList.toggle('active', on);
+    btn.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+  const start = document.getElementById('recon-start');
+  if (start) start.disabled = !boxes.some(b => b.checked);
 }
 
 async function openReconcile() {
@@ -18,7 +61,9 @@ async function openReconcile() {
   document.getElementById('modal-title').textContent = '对账';
   document.getElementById('modal-body').innerHTML = '<span class="spin"></span>扫描所选范围内的日志…';
   setModalFoot('');
-  document.getElementById('overlay').classList.add('show');
+  // 不点遮罩关：里面全是勾选项，鼠标挪去点旁边的空白很容易误触，一关就得
+  // 重新扫描、重新勾。只留右上角 × 和 Esc（closeModal 负责清这个标记）。
+  document.getElementById('overlay').classList.add('show', 'modal-no-dismiss');
   let data;
   try {
     data = await api('/ui/api/reconciliation/groups?' + reconcileQuery());
@@ -28,6 +73,7 @@ async function openReconcile() {
     return;
   }
   const groups = data.groups || [];
+  RECONCILE_GROUPS = groups;
   // 已经有任务在跑（例如刚才关掉弹窗）：直接回到进度视图，不重新选择。
   if (data.latest_job && data.latest_job.status === 'running') {
     showReconcileJob(data.latest_job);
@@ -44,23 +90,40 @@ async function openReconcile() {
       `只要账号当前可用、且该日期范围内有日志，就会出现在这里。</div></div>`;
     return;
   }
+  // 渠道快捷勾选：一个渠道下可能挂着好几个账号，逐个点太碎。按钮只做「批量
+  // 勾选」，不承担筛选——列表本来就不长，藏起来反而要来回切。
+  const provs = [...new Set(groups.filter(reconcileUsable).map(g => g.provider))];
+  const anyUsable = provs.length > 0;
   document.getElementById('modal-body').innerHTML = `
     <p class="muted" style="margin:0 0 10px;font-size:12.5px;line-height:1.6">
       勾选「通道 + 账号」表示对这组在这个日期范围内的<b>全部记录</b>逐笔对账。
       只有官方明细能一一对应的行才会改成准确值；对不上或一对多的会保留估算，并在结果里列出原因。
     </p>
+    ${anyUsable ? `
+    <div class="recon-provbar">
+      <span class="muted" style="font-size:12px">按渠道全选</span>
+      ${provs.map(p => `
+        <button type="button" class="rb-btn recon-prov" data-provider="${esc(p)}"
+                aria-pressed="false" onclick="toggleReconcileProvider(this)"
+                title="一键勾选 / 取消 ${esc(p)} 下的全部账号">
+          <i class="lf-dot" style="background:${pcolor(p)}"></i>${esc(p)}
+        </button>`).join('')}
+    </div>` : ''}
     <div class="recon-list">
       ${groups.map((g, i) => {
         // 「已全部对账」的组不再默认勾选、也不参与提交：重跑只会把同一批行
         // 再认一遍，用户还得手动取消勾选。判据就是 count === reconciled，
         // 不额外落一份「这组对过了」的状态——日志行上的 reconciled 标记本身
-        // 就是状态，再加一份迟早会和它对不上。
+        // 就是状态，再加一份迟早会和它对不上。默认全选走 reconcileUsable()，
+        // 和服务端 start 的兜底口径保持一致。
         const done = g.eligible && g.count > 0 && g.reconciled >= g.count;
+        const usable = reconcileUsable(g);
         return `
-        <label class="recon-item${g.eligible && !done ? '' : ' disabled'}">
+        <label class="recon-item${usable ? '' : ' disabled'}">
           <input type="checkbox" data-idx="${i}"
-                 ${g.eligible && !done ? '' : 'disabled'}
-                 ${g.eligible && !done ? 'checked' : ''}>
+                 ${usable ? '' : 'disabled'}
+                 ${usable ? 'checked' : ''}
+                 onchange="syncReconcileSelection()">
           <span class="recon-main">
             <b>${esc(g.provider)}</b>
             <span class="muted mono">${esc(g.account_name || g.account || '(未知账号)')}</span>
@@ -73,18 +136,19 @@ async function openReconcile() {
     </div>
     <div class="recon-actions">
       <button class="primary" id="recon-start" onclick="startReconcile()"
-              ${groups.some(g => g.eligible && g.count > 0 && g.reconciled < g.count) ? '' : 'disabled'}>开始对账</button>
+              ${anyUsable ? '' : 'disabled'}>开始对账</button>
       <span class="muted" style="font-size:12px" id="recon-hint">${
-        groups.some(g => g.eligible && g.count > 0 && g.reconciled < g.count) ? ''
-          : '所有可用账号的记录都已完成对账'
+        anyUsable ? '' : '所有可用账号的记录都已完成对账'
       }</span>
     </div>`;
   setModalFoot('');
   RECONCILE_JOB = null;
+  // 默认全选，渠道按钮初始就该是亮着的（否则要点一次才「同步」过来）。
+  syncReconcileSelection();
 }
 
 async function startReconcile() {
-  const picked = [...document.querySelectorAll('.recon-item input[type="checkbox"]')]
+  const picked = reconcileBoxes()
     .filter(box => box.checked)
     .map(box => Number(box.dataset.idx));
   const host = document.getElementById('modal-body');
@@ -122,6 +186,9 @@ function reconcileProgress(job) {
   return `<div class="recon-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"
                aria-valuenow="${pct}" aria-label="对账进度">
             <span style="width:${pct}%"></span>
+          </div>
+          <div class="muted" style="font-size:12px;margin-top:6px">
+            ${esc(job.stage || '读取日志')} · 匹配成功后才写入本地对账结果文件，刷新或重启不会丢失
           </div>`;
 }
 
@@ -130,7 +197,7 @@ function reconcileUnmatchedHtml(job) {
   if (!rows.length) return '';
   return `
     <div class="recon-unmatched">
-      <div class="recon-sub">保留估算的 ${rows.length} 条</div>
+      <div class="recon-sub">未匹配成功的 ${rows.length} 条（原积分保持空白或估算）</div>
       <ul>
         ${rows.slice(0, 200).map(r => `
           <li><span class="mono muted">${fmtTime(r.ts)}</span>
@@ -145,24 +212,34 @@ function showReconcileJob(job) {
   RECONCILE_JOB = job;
   const running = job.status === 'running';
   const done = job.status === 'done';
-  const used = Object.keys(job.by_source || {}).map(k =>
-    `<li><span class="mono">${esc(k)}</span> <span class="muted">${job.by_source[k]} 条</span></li>`).join('');
-  document.getElementById('modal-body').innerHTML = `
+  const matched = Number(job.matched) || 0;
+  const unmatched = (job.unmatched || []).length;
+  const sources = Object.keys(job.by_source || {}).length;
+  document.getElementById('modal-body').innerHTML = done ? `
+    <div class="recon-done" role="status">
+      <div class="recon-done-check" aria-hidden="true">✓</div>
+      <h4>对账完成</h4>
+      <div class="recon-done-stats">
+        <span class="recon-done-ok">成功并保存 <b>${matched}</b> 条</span>
+        <span class="${unmatched ? 'recon-done-warn' : ''}">未匹配 <b>${unmatched}</b> 条</span>
+      </div>
+      <div class="muted" style="font-size:12px">
+        ${sources ? `官方明细来自 ${sources} 个来源。` : ''}${unmatched ? '未成功匹配的明细与原因如下。' : '所选记录已全部匹配。'}
+      </div>
+    </div>
+    ${reconcileUnmatchedHtml(job)}` : `
     ${running ? '<p class="muted" style="margin:0 0 10px">对账中，可以关闭弹窗，进度在后台继续。</p>' : ''}
     ${reconcileProgress(job)}
     ${job.error ? `<div class="error" style="margin-top:10px">${esc(job.error)}</div>` : ''}
     ${reconcileUnmatchedHtml(job)}
     <div class="recon-summary muted" style="font-size:12.5px;margin-top:10px">
-      ${done ? `已对账 ${job.matched || 0} 条${job.by_source ? '（' + Object.keys(job.by_source).length + ' 个来源）' : ''}`
-             : `进度 ${Math.round(job.progress || 0)}%`}
+      ${running ? `进度 ${Math.round(job.progress || 0)}%` : '本次对账未完成'}
     </div>`;
-  // 读屏幕器与视觉都要能读到「还剩哪些原因」：原因由后端给，前端不猜。
-  // 关闭统一走右上角 ×，底部只留有意义的动作（失败时可重试）。
-  document.getElementById('modal-foot').innerHTML = '';
-  if (job.status === 'failed') {
-    document.getElementById('modal-foot').innerHTML =
-      '<button onclick="openReconcile()">重试</button>';
-  }
+  // 成功必须像成功：绿色勾 + 明确的条数 + 「完成」按钮，不再让用户面对一根
+  // 金色进度条猜结果。失败只给「重试」，关闭仍可走右上角 × / Esc。
+  document.getElementById('modal-foot').innerHTML = done
+    ? '<button class="primary" onclick="closeModal()">完成</button>'
+    : job.status === 'failed' ? '<button onclick="openReconcile()">重试</button>' : '';
   if (done) {
     // 对账值只在**下一次查询**里合并进来，当前表还是旧估算值。必须作废去重
     // 标记后重取，否则 renderRecent() 会因 qs 相同直接跳过、看起来「对完没变」。

@@ -96,21 +96,21 @@ def test_tied_credit_does_not_guess():
     assert unmatched
 
 
-def test_second_candidate_in_window_is_not_exact_match():
-    """距离不并列也是有歧义：窗口内有两笔可选，就不能自称「双向唯一」。
+def test_clearly_farther_second_candidate_is_still_exact_match():
+    """最近那笔明显更近（多出 1 秒以上）→ 精确匹配，不因为窗口里有第二笔就留空。
 
-    踩过：判据原来写成「与最近那笔**等距**才算歧义」，于是这种形态被判成
-    精确匹配——最近的一笔差 0.2s（100 积分），真正对应的那笔差 3s（1 积分），
-    结果把 1 积分的请求记成 100 积分，还标 ``guessed=False`` 冒充实测。
-    时间上分得出远近 ≠ 窗口内只有一种解释。
+    2026-12-06 用户实报：raccoon 全选对账后最新几页积分大量空白。连续请求下
+    每行带 2–4 笔 ±5s 候选是常态，用「窗口里只有一笔」当精确匹配判据会把整批
+    留成空白。只有时间上**分不出主次**（差距 ≤ AMBIGUITY_SLACK_S）才降级。
     """
     rows = [_row(1000.0, credit=1.0)]
     recs = [_rec(1000.2, 100.0), _rec(1003.0, 1.0)]
     matches, _unmatched = credit_claim.claim(rows, recs, provider="trae")
     assert len(matches) == 1
-    _row_out, credit, _ts, _src, guessed = matches[0]
-    assert credit == 1.0, "应按积分认领真正对应的那笔，不能只看时间最近"
-    assert guessed is True, "窗口内有两个候选就是猜的，必须标出来"
+    _row_out, credit, ts, _src, guessed = matches[0]
+    assert ts == 1000.2, "时间上明显更近的那笔先认领"
+    assert credit == 100.0
+    assert guessed is False, "时间差距够大就是精确匹配"
 
 
 def test_single_candidate_stays_exact_even_if_far():
@@ -271,6 +271,32 @@ def test_groups_marks_unavailable_account(api, monkeypatch):
     group = res.json()["groups"][0]
     assert group["eligible"] is False
     assert "不可用" in group["reason"]
+
+
+def test_job_reloads_rows_after_fetch_and_saves_new_requests(api, monkeypatch):
+    """拉流水期间追加的请求也必须进入本轮匹配，不能让最新几页一直空白。"""
+    calls = {"fetch": 0}
+
+    def fake_fetch(account, start, end, progress):
+        calls["fetch"] += 1
+        # 模拟上游往返期间新增一行。保存前重读必须读到它，且该行的
+        # credit=None 也不影响唯一候选的精确认领。
+        row = {"ts": time.time() - 30, "provider": "raccoon", "account": "acc-1",
+               "model": "m", "status": 200, "credit": None,
+               "log_id": "a" * 32}
+        with api.log_path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row) + "\n")
+        return [{"ts": row["ts"], "credit": 7.0, "id": "bill-new"}]
+
+    monkeypatch.setitem(credit_sources.FETCHERS, "raccoon", fake_fetch)
+    job = {"job_id": "b" * 32, "pid": 0, "status": "running"}
+    reconciliation_api._run_job(
+        api.log_path, job, api.today, api.today,
+        [{"provider": "raccoon", "account": "acc-1"}])
+    assert job["status"] == "done"
+    assert job["matched"] == 1
+    from buddy_proxy.core import reconciliation as rec
+    assert rec.load(api.log_path)["a" * 32]["credit"] == 7.0
 
 
 def test_start_accepts_raccoon(api):
