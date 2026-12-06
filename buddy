@@ -153,9 +153,12 @@ svc_env_xml() {
             val="${val%%[[:space:]]#*}"
         fi
         [[ -n "$val" ]] || continue
-        val="${val//&/&amp;}"
-        val="${val//</&lt;}"
-        val="${val//>/&gt;}"
+        # 转义必须走 sed，不能用 ``${val//&/&amp;}``：bash 5.2 起替换串里
+        # 的 ``&`` 默认展开为「匹配到的文本」（shopt patsub_replacement），
+        # ``${val//</&lt;}`` 会变成 ``<<lt;``——本机 bash 3.2 没有这个行为，
+        # 只有 CI（bash 5.x）红，看起来像环境问题。``sed 's/&/\&amp;/g'``
+        # 的写法在 3.2 和 5.x 上一致。
+        val="$(printf '%s' "$val" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g')"
         printf '        <key>%s</key>\n        <string>%s</string>\n' "$key" "$val"
     done < "$f"
 }
