@@ -352,6 +352,26 @@ def test_ensure_token_missing_account_raises():
         ensure_account_token("ghost")
 
 
+def test_api_post_refreshes_and_retries_once_on_401(monkeypatch):
+    """本地缺 expires_at_ms 时仍要能从上游 401 恢复签到/额度查询。"""
+    save_account_cred(_cred("u1", expires_at_ms=0))
+    calls = []
+
+    def _post(url, **kw):
+        if url.endswith("/auth/token/refresh"):
+            return _FakeResp({"data": {"accessToken": "at-new", "refreshToken": "rt-new"}})
+        calls.append(kw["headers"]["Authorization"])
+        status = 401 if len(calls) == 1 else 200
+        return _FakeResp({"code": 0, "data": {"today_checked_in": True}}, status=status)
+
+    monkeypatch.setattr(credentials.core_net, "post", _post)
+    result = credentials.api_post_as("u1", "/v2/billing/meter/checkin-activity-status")
+
+    assert result["data"]["today_checked_in"] is True
+    assert calls == ["Bearer at-u1", "Bearer at-new"]
+    assert load_account_cred("u1")["token"] == "at-new"
+
+
 def test_refresh_failure_raises_auth_error(monkeypatch):
     save_account_cred(_cred("u1", expires_at_ms=int(time.time() * 1000) - 1000))
     _patch_refresh(monkeypatch, {}, status=500)
