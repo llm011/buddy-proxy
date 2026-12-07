@@ -87,6 +87,12 @@ async def ui_stats(request: Request):
         return {"models": [], "daily": [], "model_daily": [], "recent": [], "summary": {}, "credits_map": {}}
     snap = metrics.snapshot(days=30)
     _inject_dumate_credits(snap)
+    # 积分图按账号展开要显示名（不是裸 id）。与 /ui/api/logs 用同一套解析，
+    # 否则同一个账号在日志表和积分图里会显示成两个东西。空表时前端回退到 id。
+    try:
+        snap["credits_accounts"] = await _account_names_for_ui()
+    except Exception:  # noqa: BLE001 - 名字只是展示增强，不能打挂统计接口
+        snap["credits_accounts"] = {}
 
     def _credits_tag(v: Any) -> Any:
         """倍率统一成展示字符串：数字（如 qoder 的 price_factor 0.2）补「x」前缀，
