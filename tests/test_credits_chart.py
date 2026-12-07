@@ -167,7 +167,8 @@ console.log(JSON.stringify({daily,
     assert "2.00 实扣 + ≈0.75 估算" in data["providerHtml"]
     assert "≈2.50 估算" in data["providerHtml"]
     assert 'data-credit-provider="qoder"' in data["providerHtml"]
-    assert "1.25 实扣 + ≈0.25 估算" in data["providerHtml"]
+    # 表格里实扣/估算分列：模型行 <td>1.25</td><td>≈0.25</td>
+    assert '<td class="num col-real">1.25</td><td class="num col-est">≈0.25</td>' in data["providerHtml"]
 
 
 def test_tooltips_show_separate_real_and_estimated_amounts():

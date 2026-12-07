@@ -51,6 +51,10 @@ function renderCreditsBars() {
   });
   const missingEl = el.querySelector && el.querySelector('[data-credit-missing]');
   if (missingEl) CREDITS_MISSING_OPEN = !!missingEl.open;
+  // 模型行的展开态也存活在这里：data-model-toggle 在 innerHTML 重建后
+  // 都是新元素，旧 DOM 上的 hidden 状态不会被带过来，必须在生成 HTML
+  // 时按 Set 直接写 hidden 属性。
+  const modelOpenSet = (typeof CREDITS_MODEL_OPEN !== 'undefined') ? CREDITS_MODEL_OPEN : new Set();
   const missing = creditsUnreportedProviders();
   if (!rows.length) {
     el.innerHTML = '<div class="empty">范围内暂无积分消耗数据（仅统计上报了单次消耗的通道）</div>' +
@@ -93,24 +97,40 @@ function renderCreditsBars() {
     return m[id] || id;
   };
   const text = v => `${v.real ? fmtCredit(v.real) + ' 实扣' : ''}${v.real && v.est ? ' + ' : ''}${v.est ? '≈' + fmtCredit(v.est) + ' 估算' : ''}`;
-  // 账号明细一行一个：名字占左、金额靠右成第二列。曾用过 flex 横排，
-  // 账号一多就挤成一行且 ID/金额各自断行（用户 2026-12-08 实报），这里
-  // 用 grid 两列让所有账号名共享同一左边界，金额天然对齐。
+  // 模型/账号明细用同一张表：模型、账号、实扣、估算 4 列。
+  // 模型行可点击展开/收起它名下的账号行（默认收起，多账号通道不至于一打开
+  // 就几十行长表）。行样式区分：模型行加粗 + 微底色 + ▸/▾ 三角，账号行缩进。
   el.innerHTML = rows.map((r, i) => {
     const modelRows = [...per.get(r.provider).entries()]
       .sort((a, b) => b[1].real + b[1].est - a[1].real - a[1].est)
       .map(([model, v]) => {
         const acctMap = (perAcct.get(r.provider) || new Map()).get(model) || new Map();
+        const groupKey = `${r.provider}::${model}`;
+        const isOpen = modelOpenSet.has(groupKey);
         const acctRows = [...acctMap.entries()]
           .sort((a, b) => (b[1].real + b[1].est) - (a[1].real + a[1].est))
-          .map(([aid, av]) => `<div class="overview-credit-acct" data-credit-account="${esc(aid)}">` +
-            `<span class="mono">${esc(acctName(aid))}</span><span>${text(av)}</span></div>`).join('');
-        return `<div class="overview-credit-model-row"><span class="mono">${esc(model)}</span><span>${text(v)}</span></div>` +
-          (acctRows ? `<div class="overview-credit-accounts">${acctRows}</div>` : '');
+          .map(([aid, av]) => `<tr class="overview-credit-acct" data-credit-account="${esc(aid)}" data-model-group="${esc(groupKey)}"${isOpen ? '' : ' hidden'}>` +
+            `<td class="col-model"></td>` +
+            `<td class="mono col-acct">${esc(acctName(aid))}</td>` +
+            `<td class="num col-real">${av.real ? fmtCredit(av.real) : '—'}</td>` +
+            `<td class="num col-est">${av.est ? '≈' + fmtCredit(av.est) : '—'}</td>` +
+            `</tr>`).join('');
+        const modelRow = `<tr class="overview-credit-model-row" data-model-toggle="${esc(groupKey)}"${acctMap.size ? '' : ' data-no-children'}>` +
+          `<td class="mono col-model"><span class="tw">${acctMap.size ? (isOpen ? '▾' : '▸') : ''}</span>${esc(model)}</td>` +
+          `<td class="col-acct muted">${acctMap.size ? acctMap.size + ' 账号' : '—'}</td>` +
+          `<td class="num col-real">${v.real ? fmtCredit(v.real) : '—'}</td>` +
+          `<td class="num col-est">${v.est ? '≈' + fmtCredit(v.est) : '—'}</td>` +
+          `</tr>`;
+        return modelRow + acctRows;
       }).join('');
     return `<details class="overview-credit-group" data-credit-provider="${esc(r.provider)}"${CREDITS_OPEN.has(r.provider) ? ' open' : ''}>
       <summary data-ci="${i}"><span class="mono">${esc(r.provider)}</span><span class="overview-credit-track"><i style="width:${(r.real + r.est) / max * 100}%;background:${pcolor(r.provider)}"></i></span><b>${text(r)}</b></summary>
-      <div class="overview-credit-models">${modelRows}</div>
+      <div class="overview-credit-models">
+        <table class="overview-credit-table">
+          <thead><tr><th class="col-model">模型</th><th class="col-acct">账号</th><th class="num col-real">实扣</th><th class="num col-est">估算</th></tr></thead>
+          <tbody>${modelRows}</tbody>
+        </table>
+      </div>
       </details>`;
   }).join('') + creditsUnreportedHtml(missing);
 }
@@ -191,6 +211,24 @@ document.getElementById('chart-credits-providers').addEventListener('toggle', e 
   if (!row.isConnected || !row.dataset || !row.dataset.creditProvider) return;
   if (row.open) CREDITS_OPEN.add(row.dataset.creditProvider);
   else CREDITS_OPEN.delete(row.dataset.creditProvider);
+}, true);
+
+// 模型行点击 → 展开/收起它名下的账号行。重渲染会按 CREDITS_MODEL_OPEN 恢复
+// 展开态（与通道级 CREDITS_OPEN 同一套思路）：innerHTML 重建后旧的行对象
+// 全是新的，展开状态必须存在外面的 Set 里才活得过一次重绘。
+const CREDITS_MODEL_OPEN = new Set();
+document.getElementById('chart-credits-providers').addEventListener('click', e => {
+  const tr = e.target.closest('[data-model-toggle]');
+  if (!tr || tr.hasAttribute('data-no-children')) return;
+  const key = tr.dataset.modelToggle;
+  const open = !CREDITS_MODEL_OPEN.has(key);
+  if (open) CREDITS_MODEL_OPEN.add(key); else CREDITS_MODEL_OPEN.delete(key);
+  const tbody = tr.closest('tbody');
+  if (!tbody) return;
+  tbody.querySelectorAll(`[data-model-group="${CSS.escape(key)}"]`).forEach(row => {
+    row.hidden = !open;
+  });
+  tr.querySelector('.tw') && (tr.querySelector('.tw').textContent = open ? '▾' : '▸');
 }, true);
 
 // 积分图 tooltip：通道条 → 实扣/估算分明细；按天柱 → 当日各通道分明细
