@@ -46,14 +46,13 @@ from .credentials import ensure_account_token  # noqa: F401
 
 from . import quota_flow
 # 常量与线程池搬到了 quota_flow / 调用方共用；这里普通导入 re-export，
-# 测试与其它模块按旧路径（provider._TIMEOUT / provider._QUOTA_RPC_ENABLED …）取用。
+# 测试与其它模块按旧路径（provider._TIMEOUT …）取用。
 from .quota_flow import (  # noqa: F401
     _CREDIT_PROBE_EVERY,
     _CREDIT_PROBE_TIMEOUT_S,
     _PROVIDER_ID,
     _QUOTA_NOTE,
     _QUOTA_ROUND_DEADLINE_S,
-    _QUOTA_RPC_ENABLED,
     _TIMEOUT,
     _TIMEOUT_NONSTREAM,
     _TIMEOUT_STREAM,
@@ -68,7 +67,6 @@ from .quota_pools import (  # noqa: F401  普通导入：测试按旧路径 impo
     _iso_to_epoch,
     _quota_pool_suffix,
     _quota_window_kind,
-    _summary_quota_items,
 )
 from .rate_limit import AccountLease, AccountRateLimiter, _env_int
 from .stream_support import (  # noqa: F401  普通导入：测试按旧路径 import
@@ -108,7 +106,7 @@ log = logging.getLogger(__name__)
 # 这几个名字要在本模块命名空间里“活着”，测试是按旧路径 patch 的：
 #   - _CREDIT_PROBE_EVERY：测试 monkeypatch 本模块属性，quota_flow 运行时再读；
 #   - httpx / ensure_account_token：测试 patch 本模块属性来拦截网络。
-_CREDIT_PROBE_EVERY = quota_flow._CREDIT_PROBE_EVERY
+_CREDIT_PROBE_EVERY = quota_flow._CREDIT_PROBE_EVERY  # 默认 0 = 探测停用（2026-12-07 封号事件）
 
 
 
@@ -1093,22 +1091,8 @@ class AntigravityProvider(BaseProvider):
             return [], False
         if not (isinstance(data, dict) and isinstance(data.get("models"), dict)):
             return [], False
-        try:
-            summary = _run_sync(lambda: self._fetch_quota_summary_safe(acct.id))
-        except Exception:  # noqa: BLE001 - 摘要接口失败时回退 fetchAvailableModels
-            summary = {}
         prefix = f"AG #{index} · " if multi else ""
         items = self._quota_items_from(data, prefix)
-        summary_items = _summary_quota_items(summary if isinstance(summary, dict) else {}, prefix)
-        if summary_items:
-            has_claude = any("Claude/GPT" in str(it.get("label") or "") for it in summary_items)
-            has_gemini = any("Gemini" in str(it.get("label") or "") for it in summary_items)
-            items = [
-                it for it in items
-                if not (has_claude and "Claude/GPT" in str(it.get("label") or ""))
-                and not (has_gemini and "Gemini" in str(it.get("label") or ""))
-            ]
-            items = summary_items + items
         return items, bool(data["models"])
 
     # -- 消耗估算（池水位落差）--------------------------------------------
@@ -1143,10 +1127,6 @@ class AntigravityProvider(BaseProvider):
 
     def _quota_items_from(self, data: dict[str, Any], prefix: str) -> list[dict[str, Any]]:
         return quota_items_from(data, prefix, local_models=lambda _u: self._models)
-
-    async def _fetch_quota_summary_safe(self, account_id: str) -> dict[str, Any]:
-        return await quota_flow.fetch_quota_summary_safe(
-            self, account_id, warn=_warn_quota_summary_failure)
 
     async def _fetch_available_models(self, account_id: str) -> dict[str, Any]:
         return await quota_flow.fetch_available_models(self, account_id)
@@ -1201,34 +1181,6 @@ def _gate_finish_reason(cands: list[dict[str, Any]]) -> str:
         if reason:
             return reason
     return ""
-
-
-#: retrieveUserQuotaSummary 失败的告警节流（账号 → 上次告警时刻）。
-#:
-#: 面板每 5 分钟刷一次、3 个号就是每小时 36 次调用，失败时不能每次都刷屏；
-#: 但也不能像原来那样只打 debug——2026-12-02 排查「额度读数满额却全线 429」
-#: 时，完全看不出这个接口到底有没有被上游拒（被拒时面板会静默回退，看起来
-#: 一切正常）。社区还报过 Google 对第三方调用该内部接口会标记账号
-#: （T3 Code 已删除相关调用），所以这条链路是否被拒必须可见。
-_QUOTA_SUMMARY_WARN_INTERVAL_S = 3600.0
-_quota_summary_warned: dict[str, float] = {}
-
-
-def _warn_quota_summary_failure(
-    account_id: str, status: int | None, *, exc: BaseException | None = None,
-) -> None:
-    now = time.time()
-    last = _quota_summary_warned.get(account_id, 0.0)
-    if now - last < _QUOTA_SUMMARY_WARN_INTERVAL_S:
-        return
-    _quota_summary_warned[account_id] = now
-    detail = f"HTTP {status}" if status is not None else (
-        f"{type(exc).__name__}: {exc}" if exc is not None else "未知原因")
-    log.warning(
-        "antigravity 账号 %s retrieveUserQuotaSummary 失败 %s（面板回退到 "
-        "fetchAvailableModels；该账号每小时只告警一次）",
-        account_id, detail,
-    )
 
 
 # ---------------------------------------------------------------------------

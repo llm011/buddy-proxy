@@ -24,7 +24,7 @@ from ..core import net as core_net
 from . import quota_pools
 from .credentials import ensure_account_token, list_accounts, load_account_cred  # noqa: F401
 from .quota_items import quota_items_from
-from .quota_pools import _exact_pools, _iso_to_epoch, _summary_quota_items
+from .quota_pools import _exact_pools, _iso_to_epoch
 
 # 与 provider 模块共享、测试按旧路径 patch 的名字。运行时一律经
 # ``_provider_mod()`` 现取，这里的绑定只是让 ``quota_flow._run_sync`` 这类
@@ -46,14 +46,9 @@ def _provider_mod():
     return _mod
 
 
-def _rpc_enabled() -> bool:
-    """读 ``provider`` 模块上的开关（测试 monkeypatch 的是那个属性，不是本模块）。"""
-    return bool(getattr(_provider_mod(), "_QUOTA_RPC_ENABLED", _QUOTA_RPC_ENABLED))
-
-
 def _default_warn(account_id: str, status: int | None, *, exc: BaseException | None = None) -> None:
     """未注入回调时的最小实现（provider 会传入带节流的版本）。"""
-    log.warning("antigravity 账号 %s retrieveUserQuotaSummary 失败 %s",
+    log.warning("antigravity 账号 %s 内部 RPC 失败 %s",
                 account_id, f"HTTP {status}" if status is not None else type(exc).__name__)
 
 
@@ -78,24 +73,36 @@ _TIMEOUT_NONSTREAM = httpx.Timeout(connect=15.0, read=120.0, write=60.0, pool=15
 #: 兼容旧名（health/一次性 client 等处仍引用）。
 _TIMEOUT = _TIMEOUT_NONSTREAM
 
-#: 是否允许本通道调用**新增 / 高频**的 Google 内部 RPC。**默认关**。
+#: ⛔⛔⛔ 永久禁用区 —— 不要「恢复」这里的任何开关 ⛔⛔⛔
 #:
-#: 只管两件事：
+#: 2026-12-07 三账号同日被 Google 封禁（slayadmos VALIDATION_REQUIRED →
+#: ethanspiring / lingyibin TOS_VIOLATION）。与 CLIProxyAPI 社区
+#: （antigravity-claude-proxy issue #435）记录的封号模式**完全一致**：
+#: 第三方以固定节奏调用 ``v1internal:retrieveUserQuotaSummary`` 这类
+#: **官方客户端从不调用的内部 RPC**，Google 先回 403，继续调用则在
+#: 24~48 小时内升级为账号级 TOS 封禁。
 #:
-#: * ``retrieveUserQuotaSummary``：2026-12-01 才加的 5h/周摘要接口，面板每次刷新
-#:   对每个账号多打一次；
-#: * ``_credit_probe`` / ``_fetch_watermark``：每条（或每 N 条）请求收尾打一次
-#:   ``fetchAvailableModels`` 估积分，频率与请求数同阶。
+#: 因此本通道曾经的可选开关（ANTIGRAVITY_QUOTA_RPC=1）已**物理删除**：
 #:
-#: 2026-12-02 Google 对 T3 Code 表态：第三方调用 ``cloudcode-pa`` 的内部 RPC 会被
-#: 标记账号。是否与本通道的 429 有因果尚未证实，所以这两处先停掉观察。
+#: * ``retrieveUserQuotaSummary`` 的全部调用代码已移除（#451 曾默认关，
+#:   现在连「能打开」的路径都不存在）；
+#: * ``_credit_probe`` / ``fetch_watermark``（每 N 条请求贴身查一次水位）
+#:   同属「官方客户端没有的行为」，已默认停用——除非明确设置
+#:   ``ANTIGRAVITY_CREDIT_PROBE_EVERY>=1``，积分列只显示 —。
 #:
-#: **不管** ``fetchAvailableModels`` 本身：它从 #66（10-02）起就是额度面板与模型
-#: 目录发现的数据源，官方 agy 客户端启动时也会调一次（agy 日志可见）。#451 曾把它
-#: 一并停掉，结果额度面板整页没有账号卡、目录无法手动刷新——停多了。面板走
-#: benefits 层 15 分钟缓存，每账号约每 15 分钟一次，量级与官方客户端相当。
-_QUOTA_RPC_ENABLED = os.environ.get("ANTIGRAVITY_QUOTA_RPC", "").strip() == "1"
+#: 额度展示继续走 ``fetchAvailableModels``（官方客户端启动时也调它，
+#: 数据源从 #66 起就没换过），但节流已加严：benefits 层 QUOTA_TTL_S
+#: 上调 + 失败指数退避，见 benefits.py 与本模块 fetch_available_models。
+#:
+#: **教训**：凡是「官方 Antigravity 客户端不会产生的调用模式」，一律不要加。
+#: 要判断一个新接口能不能接，先看官方 agy 日志里有没有同样的调用。
+def _rpc_enabled() -> bool:
+    """仅剩积分探测在用：ANTIGRAVITY_CREDIT_PROBE_EVERY>=1 才算开（默认关）。"""
+    return int(getattr(_provider_mod(), "_CREDIT_PROBE_EVERY", _CREDIT_PROBE_EVERY)) >= 1
 
+
+def _default_warn(account_id: str, status: int | None, *, exc: BaseException | None = None) -> None:
+    """未注入回调时的最小实现（provider 会传入带节流的版本）。"""
 #: 单次请求积分估算的旁路探测（fetchAvailableModels）总超时。它在响应收尾处
 #: 跑，排在 metrics 落库之前但不挡客户端（流已吐完/JSON 已在内存），给 8s
 #: 足够一次 GET 级别的小请求；超时就当「读不到水位」，记 —。
@@ -121,7 +128,8 @@ _CREDIT_PROBE_TIMEOUT_S = 8.0
 #: ``ANTIGRAVITY_CREDIT_PROBE_EVERY=abc`` 会直接 ValueError，**整个 provider
 #: import 失败**——一个拼错的环境变量把通道彻底打死，而用户的意图多半只是
 #: 「调一下频率」。那个解析器失败时回落到默认值，同模块的限流参数一直这么用。
-_CREDIT_PROBE_EVERY = _env_int("ANTIGRAVITY_CREDIT_PROBE_EVERY", 5)
+#: 0 = 探测停用（2026-12-07 封号事件后的新默认；原来 5）。
+_CREDIT_PROBE_EVERY = _env_int("ANTIGRAVITY_CREDIT_PROBE_EVERY", 0)
 
 
 #: 多账号额度并发查询：整轮 deadline + 常驻线程池。
@@ -301,7 +309,9 @@ def should_probe(state, account_id: str) -> bool:
     # 采样间隔每次现取 ``provider`` 模块上的同名常量，**不要**读本模块那份：
     # 测试普遍 `monkeypatch.setattr(provider_mod, "_CREDIT_PROBE_EVERY", 1)`，
     # 拆模块后这里攥着导入期旧值，patch 静默失效（踩过一次）。
-    every = max(1, int(getattr(_provider_mod(), "_CREDIT_PROBE_EVERY", _CREDIT_PROBE_EVERY)))
+    every = int(getattr(_provider_mod(), "_CREDIT_PROBE_EVERY", _CREDIT_PROBE_EVERY))
+    if every <= 0:
+        return False  # 0 = 探测停用（2026-12-07 封号事件后的默认）
     if every == 1:
         return True
     seen = state._probe_since.get(account_id, 0) + 1
@@ -331,6 +341,10 @@ async def credit_probe(
     单独这一条的——按条均摊会让日总量少报，理由见 :meth:`_settle_frame`。
 
     任何异常都吞掉：估算只是旁路，不能把已经成功的请求变成失败。
+
+    ⛔ 默认**整个停用**（``_CREDIT_PROBE_EVERY=0``）：每 N 条消息贴身查一次
+    水位是官方客户端没有的调用模式，2026-12-07 封号事件后不再默认开启。
+    要积分数据，显式设 ``ANTIGRAVITY_CREDIT_PROBE_EVERY>=1``（风险自担）。
     """
     from ..core.credit_estimate import record_quota_mark
 
@@ -356,34 +370,6 @@ async def credit_probe(
         log.debug("antigravity 积分估算失败（忽略）: %s: %s", type(exc).__name__, exc)
         return None, None
 
-
-async def fetch_quota_summary_safe(state, account_id: str, *,
-                                   warn: Any = None) -> dict[str, Any]:
-    """POST /v1internal:retrieveUserQuotaSummary（独立 5h/weekly 摘要，失败静默回退）。"""
-    from .fingerprint import auth_headers
-
-    if not _rpc_enabled():
-        return {}
-
-    try:
-        token, _cred = await asyncio.to_thread(_provider_mod().ensure_account_token, account_id)
-        async with _provider_mod().core_net.provider_async_client(_PROVIDER_ID, timeout=_TIMEOUT) as client:
-            resp = await state._send_with_fallback(
-                client, "retrieveUserQuotaSummary", {}, auth_headers(token), stream=False
-            )
-            try:
-                if resp.status_code >= 400:
-                    (warn or _default_warn)(account_id, resp.status_code)
-                    return {}
-                data = resp.json()
-                return data if isinstance(data, dict) else {}
-            finally:
-                await resp.aclose()
-    except Exception as exc:  # noqa: BLE001 - 摘要接口失败时回退 fetchAvailableModels
-        # 网络层失败（超时/连接重置）也要可见：接口被上游「掐掉」未必是
-        # 4xx，异常路径静默的话，面板照常回退、日志却什么都没有。
-        (warn or _default_warn)(account_id, None, exc=exc)
-        return {}
 
 async def fetch_available_models(state, account_id: str) -> dict[str, Any]:
     """POST /v1internal:fetchAvailableModels（带各模型配额剩余）。

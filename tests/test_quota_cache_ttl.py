@@ -174,3 +174,37 @@ def test_checkin_next_ts_flip_still_works():
     now = time.time()
     assert _state_flipped({"next_ts": now - 60}, now) is True
     assert _state_flipped({"next_ts": now + 600}, now) is False
+
+
+def test_quota_failure_backoff_doubles_and_caps():
+    """额度查询失败必须指数退避，不能固定 30s 连打（2026-12-07 封号教训）。
+
+    CLIProxyAPI 社区（antigravity-claude-proxy #435）记录了「固定节奏撞 403 →
+    24~48h 内 TOS 封号」的完整链路。这里锁：quota 键连续失败退避翻倍、封顶 1h，
+    签到键不参与退避（它有「翻转时刻」硬承诺），成功清零、手动刷新也清零。
+    """
+    from buddy_proxy.benefits import (FAILURE_BACKOFF_MAX_S, FAILURE_TTL_S,
+                                      BenefitsManager)
+
+    mgr = BenefitsManager.__new__(BenefitsManager)  # 只测纯函数，不触发 __init__
+    mgr._fail_counts = {}
+
+    key = "quota:antigravity"
+    assert mgr._failure_backoff(key) == FAILURE_TTL_S           # 未失败
+    mgr._fail_counts[key] = 1
+    assert mgr._failure_backoff(key) == FAILURE_TTL_S           # 第 1 次失败：30s
+    mgr._fail_counts[key] = 2
+    assert mgr._failure_backoff(key) == FAILURE_TTL_S * 2       # 第 2 次：60s
+    mgr._fail_counts[key] = 5
+    assert mgr._failure_backoff(key) == FAILURE_TTL_S * 16      # 第 5 次：480s
+    mgr._fail_counts[key] = 99
+    assert mgr._failure_backoff(key) == FAILURE_BACKOFF_MAX_S   # 封顶 1h
+    # 签到键不走退避
+    mgr._fail_counts["checkin:trae"] = 99
+    assert mgr._failure_backoff("checkin:trae") == FAILURE_TTL_S
+    # 手动刷新清 quota 计数（不动其它通道的）
+    mgr._cache = {"quota:antigravity": (0, {"error": "x"})}
+    mgr._fail_counts[key] = 99
+    mgr.invalidate_quota("antigravity")
+    assert "quota:antigravity" not in mgr._fail_counts
+    assert mgr._fail_counts.get("checkin:trae") == 99  # 别的通道不受影响

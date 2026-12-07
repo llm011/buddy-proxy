@@ -57,7 +57,7 @@ MIN_WEIGHT = 1.0
 #: 额度读数的新鲜度上限（秒）。比 benefits 的 SNAPSHOT_TTL_S（5 分钟）宽一点：
 #: 慢一拍的额度分布仍然有参考价值，而过期读数只会让权重略有偏差，不值得为此
 #: 在转发路径上同步查上游。
-MAX_QUOTA_AGE_S = 900.0
+MAX_QUOTA_AGE_S = 1800.0  # 与 benefits.QUOTA_TTL_S 成对改（见那边的封号注释）
 
 
 class QuotaBoard:

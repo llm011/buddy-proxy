@@ -20,14 +20,14 @@ def _ids(provider: prov.AntigravityProvider) -> set[str]:
 
 
 @pytest.fixture(autouse=True)
-def _quota_rpc_on(monkeypatch):
-    """本文件验证的是目录合并/容错逻辑，上游调用全被 fake 掉了，统一放开开关。
+def _credit_probe_off(monkeypatch):
+    """本文件验证的是目录合并/容错逻辑，上游调用全被 fake 掉了。
 
-    目录刷新本身不受开关管（见 test_antigravity_provider.py 里的
-    ``test_refresh_models_still_works_when_rpc_switch_is_off``）；这里放开只是
-    为了不依赖默认值。
+    目录刷新不受积分探测开关管（见 test_antigravity_provider.py 的
+    ``test_refresh_models_still_works_with_probe_disabled``）；这里显式设 0
+    只是为了不依赖默认值。
     """
-    monkeypatch.setattr(prov, "_QUOTA_RPC_ENABLED", True)
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 0)
 
 
 def test_refresh_unions_accounts_preserves_verified_and_derives_new_models(monkeypatch):
