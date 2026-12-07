@@ -273,11 +273,11 @@ console.log(JSON.stringify({html: element('chart-credits-providers').innerHTML})
     assert 'data-credit-account="acct-a"' in html
     assert 'data-credit-account="acct-b"' in html
     assert "主号" in html and "备用号" in html
-    # 账号级数值各自独立
-    assert "1.50 实扣" in html
-    assert "2.50 实扣" in html
+    # 账号级数值各自独立（表格里实扣/估算分列，"实扣"单位在表头）
+    assert '<td class="num col-real">1.50</td>' in html
+    assert '<td class="num col-real">2.50</td>' in html
     # 模型行仍是两账号合计
-    assert "4.00 实扣" in html
+    assert '<td class="num col-real">4.00</td>' in html
 
 
 @pytestmark_node
