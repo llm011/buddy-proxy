@@ -93,6 +93,9 @@ function renderCreditsBars() {
     return m[id] || id;
   };
   const text = v => `${v.real ? fmtCredit(v.real) + ' 实扣' : ''}${v.real && v.est ? ' + ' : ''}${v.est ? '≈' + fmtCredit(v.est) + ' 估算' : ''}`;
+  // 账号明细一行一个：名字占左、金额靠右成第二列。曾用过 flex 横排，
+  // 账号一多就挤成一行且 ID/金额各自断行（用户 2026-12-08 实报），这里
+  // 用 grid 两列让所有账号名共享同一左边界，金额天然对齐。
   el.innerHTML = rows.map((r, i) => {
     const modelRows = [...per.get(r.provider).entries()]
       .sort((a, b) => b[1].real + b[1].est - a[1].real - a[1].est)

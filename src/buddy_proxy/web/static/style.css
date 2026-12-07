@@ -75,12 +75,18 @@
   .overview-credit-track { height: 5px; background: var(--bg); border-radius: 4px; overflow: hidden; }
   .overview-credit-track i { display: block; height: 100%; }
   .overview-credit-models { padding: 0 0 10px 20px; }
-  .overview-credit-models > div { display: flex; justify-content: space-between; gap: 12px; padding: 5px 0; font-size: 12px; color: var(--muted); }
+  .overview-credit-model-row { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px; padding: 5px 0; font-size: 12px; color: var(--muted); }
   .overview-credit-models .mono { min-width: 0; overflow-wrap: anywhere; }
-  /* 账号明细：模型行下面再缩进一层，和「模型」区分开（2026-12-08 按账号展开） */
-  .overview-credit-accounts { margin: 2px 0 6px 10px; border-left: 2px solid var(--line-soft); }
-  .overview-credit-acct { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0 3px 10px; font-size: 11.5px; color: var(--muted); }
-  .overview-credit-acct .mono { min-width: 0; overflow-wrap: anywhere; }
+  /* 账号区是模型行之外的独立块，不能跟模型汇总一起参与 flex 横排：
+     否则十来个账号会被挤成同一行，ID 与金额还各自断行。 */
+  .overview-credit-accounts { display: grid; grid-template-columns: minmax(0, 1fr);
+    gap: 0; margin: 2px 0 8px 10px; border-left: 2px solid var(--line-soft); }
+  .overview-credit-acct { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+    align-items: baseline; gap: 16px; padding: 5px 0 5px 12px; font-size: 11.5px;
+    color: var(--muted); }
+  .overview-credit-acct .mono { min-width: 0; overflow-wrap: normal; word-break: keep-all; }
+  .overview-credit-acct > span:last-child { white-space: nowrap; text-align: right; }
   .overview-routing { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
   .overview-model-card { padding: 14px 16px; border-bottom: 1px solid var(--line-soft); min-width: 0; }
   .overview-model-head { display: flex; justify-content: space-between; gap: 12px; font-size: 13px; }
