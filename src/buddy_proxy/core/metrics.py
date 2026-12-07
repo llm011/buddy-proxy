@@ -122,8 +122,14 @@ class MetricsCollector:
     def __init__(self, log_path: Optional[os.PathLike | str] = None):
         self.log_path = pathlib.Path(log_path) if log_path else None
         self._lock = threading.Lock()
-        # (date, provider, model) -> 聚合桶
-        self._daily: dict[tuple[str, str, str], dict[str, Any]] = {}
+        # (date, provider, model, account) -> 聚合桶
+        #
+        # 为什么键里带 account：总览「积分消耗」展开某个通道时要按账号看谁花了
+        # 多少（2026-12-08 用户报「展开去看不同账号的消耗，这功能没了」）。原键
+        # 只有 date/provider/model，账号维度在聚合时就丢了，前端无论怎么展开都
+        # 变不出来。**积分**才是需要账号维度的那张表；耗时/Top10 仍然按
+        # provider/model 汇总（见 snapshot），所以多这一维不改变它们的口径。
+        self._daily: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self._recent: collections.deque = collections.deque(maxlen=MAX_RECENT)
         # (provider, model) -> 最近 N 次耗时（新→旧的 deque）。模型页那张表里的
         # 「平均耗时」要的是**近三次实测**：14 天均值在模型换代/上游调参后
@@ -255,7 +261,10 @@ class MetricsCollector:
             if rec["prompt_tokens"] > 0:
                 self._prev_by_model[mkey] = (acct_now, rec["prompt_tokens"])
             self._recent.append(rec)
-            self._bucket_add(self._bucket(_date_str(ts), rec["provider"], rec["model"]), rec)
+            self._bucket_add(
+                self._bucket(_date_str(ts), rec["provider"], rec["model"],
+                             rec.get("account") or ""),
+                rec)
             self._count_add(rec)
             self._recent_add(rec)
         self._append_log(rec)
@@ -302,8 +311,9 @@ class MetricsCollector:
         if _is_error(rec):
             slot[1] += 1
 
-    def _bucket(self, date: str, provider: str, model: str) -> dict[str, Any]:
-        key = (date, provider, model)
+    def _bucket(self, date: str, provider: str, model: str,
+                account: str = "") -> dict[str, Any]:
+        key = (date, provider, model, account or "")
         b = self._daily.get(key)
         if b is None:
             b = {
@@ -452,8 +462,12 @@ class MetricsCollector:
                         "credit": rec.get("credit"),
                         "credit_estimated": rec.get("credit_estimated", False),
                     }
+                    # 这一段桶只是启动期的临时值，随后会被 _rebuild_mix_counts
+                    # 的整体重建覆盖（见 :meth:`_backfill_mix_archives`），所以
+                    # 不在这条热路径上读对账覆盖层——重建那份才是要保留的。
                     self._bucket_add(
-                        self._bucket(_date_str(rec["ts"]), rec.get("provider", ""), rec.get("model", "")),
+                        self._bucket(_date_str(rec["ts"]), rec.get("provider", ""),
+                                     rec.get("model", ""), rec.get("account") or ""),
                         normalized,
                     )
         self._backfill_mix_archives()
@@ -479,6 +493,17 @@ class MetricsCollector:
         用「整文件」而非「尾部」还顺带修掉另一个静默错误：归档超过 2MB 时尾部
         只会少算前半段，且没有任何标记能提示。重复读同一份文件则会翻倍，所以
         两个表都一律先清空再重建。
+
+        **重建时必须带上对账覆盖层**（2026-12-08 修）：原始行只有上游回传的
+        ``credit``，raccoon 这类通道压根不回传，用户对完账后真实扣减只存在
+        ``metrics.jsonl.reconciliation.json`` 里。之前只有 ``_logs_in_range``
+        在读日志时合并覆盖层，``_daily`` 桶（启动回灌 + 本方法重建）完全没走
+        这一步，于是「对账完的积分」永远进不了总览「积分消耗」图——raccoon 明明
+        有真实消耗，却一直挂在「0 / 未上报」里。
+
+        合并范围与 :meth:`_logs_in_range` 一致：先 :func:`reconciliation.identify`
+        给全批行补稳定 ``log_id``（指纹序号**必须在整批上算**，逐文件算会让
+        同内容行的序号错位），再按覆盖层 key 查一次。
         """
         self._model_counts.clear()
         # 与 _model_counts 同步清空：_load_tail 刚按「尾部」灌过一部分，
@@ -487,33 +512,60 @@ class MetricsCollector:
         if self.log_path is None:
             return
         cutoff = time.time() - KEEP_DAYS * 86400
+        records: list[dict[str, Any]] = []
         for path in (self.log_path, *sorted(self.log_path.parent.glob(self.log_path.name + ".*"))):
             for rec in self._read_all(path):
                 if rec.get("ts", 0) < cutoff:
                     continue
-                self._count_add(rec)
-                # 按天聚合桶：字段从原始记录取，缺失的按 _bucket_add 的既有约定
-                # 兜底（与 _load_tail 里那份 normalized 保持一致的口径）。
-                self._bucket_add(
-                    self._bucket(
-                        _date_str(rec.get("ts") or time.time()),
-                        rec.get("provider") or "codebuddy",
-                        rec.get("model") or "(unknown)",
-                    ),
-                    {
-                        "status": rec.get("status", 200),
-                        "duration_ms": rec.get("duration_ms", 0) or 0,
-                        "prompt_tokens": rec.get("prompt_tokens", 0) or 0,
-                        "completion_tokens": rec.get("completion_tokens", 0) or 0,
-                        "error": rec.get("error", ""),
-                        "credit": rec.get("credit"),
-                        "credit_estimated": rec.get("credit_estimated", False),
-                        # last_ts 取的是这个字段：不回填的话每个桶的 last_ts
-                        # 恒为 0，「最近一次请求」列会整列显示成 1970。
-                        "ts": rec.get("ts", 0) or 0,
-                    },
-                )
+                records.append(rec)
+        # 整批 identify + 合并覆盖层：步骤顺序不能反，identify 会就地补
+        # ``log_id``，而 apply 正是按它查表。两者都只在该批内存行上生效，
+        # 不回写原始日志（原始 JSONL 是审计记录）。
+        reconciliation.apply(records, self.log_path)
+        for rec in records:
+            self._count_add(rec)
+            # 按天聚合桶：字段从原始记录取，缺失的按 _bucket_add 的既有约定
+            # 兜底（与 _load_tail 里那份 normalized 保持一致的口径）。
+            self._bucket_add(
+                self._bucket(
+                    _date_str(rec.get("ts") or time.time()),
+                    rec.get("provider") or "codebuddy",
+                    rec.get("model") or "(unknown)",
+                    rec.get("account") or "",
+                ),
+                {
+                    "status": rec.get("status", 200),
+                    "duration_ms": rec.get("duration_ms", 0) or 0,
+                    "prompt_tokens": rec.get("prompt_tokens", 0) or 0,
+                    "completion_tokens": rec.get("completion_tokens", 0) or 0,
+                    "error": rec.get("error", ""),
+                    # 覆盖层已经把 credit / credit_estimated 就地改写了，
+                    # 这里读到的就是「对账后的实扣」，不再是原始的空值。
+                    "credit": rec.get("credit"),
+                    "credit_estimated": rec.get("credit_estimated", False),
+                    # last_ts 取的是这个字段：不回填的话每个桶的 last_ts
+                    # 恒为 0，「最近一次请求」列会整列显示成 1970。
+                    "ts": rec.get("ts", 0) or 0,
+                },
+            )
         self._mix_floor = min((k[0] for k in self._model_counts), default=None)
+
+    def reload_reconciliation(self) -> None:
+        """对账落盘后立刻把覆盖层合并进 ``_daily``，不必等重启。
+
+        用户 2026-12-08 的抱怨是「对完账图里没反应」。如果只靠启动重建，
+        他在同一次会话里做完对账、回到总览，看到的还是旧值——会以为对账没成功，
+        再对一遍（覆盖层重复认领同一笔流水会出错）。所以保存完成后主动刷一次。
+
+        只重建 ``_daily``（积分/耗时那套聚合）与 ``_model_counts``——两者本来
+        就在 :meth:`_rebuild_mix_counts` 里一起重算，成本是「整读 30 天日志」，
+        对账是用户手动触发的低频操作，这个代价可接受；换成实时路径每来一条
+        就查一次覆盖层才是真正的热路径开销。
+        """
+        if self.log_path is None:
+            return
+        with self._lock:
+            self._rebuild_mix_counts()
 
     def _backfill_mix_archives(self) -> None:
         """启动时从文件重建饼图计数表（只建 ``_model_counts``，见 :meth:`_rebuild_mix_counts`）。
@@ -930,8 +982,11 @@ class MetricsCollector:
             recent = list(self._recent)
 
         # ---- 按模型聚合（全部保留窗口内） ----
+        # 注意：桶已按账号拆开，这里**必须**再合回 (provider, model)。耗时/Top10/
+        # 饼图的既有口径都是「这个模型」，多账号拆开会让同一个模型在表里出现
+        # 多行、请求数凭空变少。
         per_model: dict[tuple[str, str], dict[str, Any]] = {}
-        for (date, provider, model), b in daily.items():
+        for (date, provider, model, _account), b in daily.items():
             agg = per_model.setdefault(
                 (provider, model),
                 {
@@ -1012,7 +1067,7 @@ class MetricsCollector:
                              "duration_ms_sum": 0, "by_provider": {}})
         by_date = {d["date"]: d for d in day_list}
         model_daily = []
-        for (date, provider, model), b in daily.items():
+        for (date, provider, model, account), b in daily.items():
             d = by_date.get(date)
             if d is None:
                 continue
@@ -1024,6 +1079,9 @@ class MetricsCollector:
                 "date": date,
                 "provider": provider,
                 "model": model,
+                # 账号维度只服务于积分图（「展开看不同账号花了多少」）；
+                # 空字符串表示这一行不归属任何已知账号（老数据/无账号通道）。
+                "account": account,
                 "count": b["count"],
                 "errors": b["errors"],
                 "duration_ms_sum": b["duration_ms_sum"],

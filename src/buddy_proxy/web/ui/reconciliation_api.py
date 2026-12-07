@@ -157,6 +157,13 @@ def _run_job(log_path, job: dict[str, Any], start: str, end: str,
                         and str(r.get("account") or "") == account]
             matches, rest = credit_claim.claim(selected, records, provider=provider)
             reconciliation.save_matches(log_path, matches)
+            # 保存后立刻让内存聚合看到覆盖层。否则用户对完账回到总览，图的
+            # 值还是重启前那次重建的结果——「对完了图里没反应」，很容易被
+            # 当成对账失败而再对一遍。失败不影响对账本身（覆盖层已落盘）。
+            try:
+                metrics.reload_reconciliation()
+            except Exception:  # noqa: BLE001 - 刷新是展示增强，不能打挂对账
+                pass
             matched += len(matches)
             guessed += sum(1 for m in matches if m[4])
             unmatched.extend(rest)

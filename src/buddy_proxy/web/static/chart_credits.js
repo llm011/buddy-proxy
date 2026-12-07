@@ -60,6 +60,13 @@ function renderCreditsBars() {
   const max = Math.max(1e-9, ...rows.map(r => r.real + r.est));
   // 模型明细保持 provider/model 两个维度，账号级账单不能按次数摊到模型。
   const per = new Map();
+  // provider -> model -> account -> {real, est}
+  //
+  // 账号维度是 2026-12-08 补的：用户报「展开去看不同账号的消耗，这功能没了」。
+  // 后端 model_daily 的桶现在带 ``account``，这里按 provider→model→account
+  // 三层聚起来，展开某个通道就能看到「哪个号花了多少」。``account`` 为空的行
+  // （老数据 / 无账号概念的通道）归到「未标注账号」，不静默丢掉。
+  const perAcct = new Map();
   for (const b of (STATS && STATS.model_daily) || []) {
     if (!inRange(b.date) || !(b.credit_sum || b.credit_est_sum)) continue;
     if (!per.has(b.provider)) per.set(b.provider, new Map());
@@ -68,14 +75,39 @@ function renderCreditsBars() {
     if (!group.has(key)) group.set(key, {real: 0, est: 0});
     const entry = group.get(key);
     entry.real += b.credit_sum || 0; entry.est += b.credit_est_sum || 0;
+    // 第三层：按账号再拆一次（只用于展开明细，不参与上面的合计）
+    if (!perAcct.has(b.provider)) perAcct.set(b.provider, new Map());
+    const acctGroup = perAcct.get(b.provider);
+    if (!acctGroup.has(key)) acctGroup.set(key, new Map());
+    const acctKey = b.account || '';
+    const aMap = acctGroup.get(key);
+    if (!aMap.has(acctKey)) aMap.set(acctKey, {real: 0, est: 0});
+    const aEntry = aMap.get(acctKey);
+    aEntry.real += b.credit_sum || 0; aEntry.est += b.credit_est_sum || 0;
   }
+  // 账号显示名：后端 /ui/api/stats 给 credits_accounts（id -> 显示名）；
+  // 解析不到就显示 id 本身，绝不显示空白。
+  const acctName = id => {
+    if (!id) return '未标注账号';
+    const m = (STATS && STATS.credits_accounts) || {};
+    return m[id] || id;
+  };
+  const text = v => `${v.real ? fmtCredit(v.real) + ' 实扣' : ''}${v.real && v.est ? ' + ' : ''}${v.est ? '≈' + fmtCredit(v.est) + ' 估算' : ''}`;
   el.innerHTML = rows.map((r, i) => {
-    const text = v => `${v.real ? fmtCredit(v.real) + ' 实扣' : ''}${v.real && v.est ? ' + ' : ''}${v.est ? '≈' + fmtCredit(v.est) + ' 估算' : ''}`;
+    const modelRows = [...per.get(r.provider).entries()]
+      .sort((a, b) => b[1].real + b[1].est - a[1].real - a[1].est)
+      .map(([model, v]) => {
+        const acctMap = (perAcct.get(r.provider) || new Map()).get(model) || new Map();
+        const acctRows = [...acctMap.entries()]
+          .sort((a, b) => (b[1].real + b[1].est) - (a[1].real + a[1].est))
+          .map(([aid, av]) => `<div class="overview-credit-acct" data-credit-account="${esc(aid)}">` +
+            `<span class="mono">${esc(acctName(aid))}</span><span>${text(av)}</span></div>`).join('');
+        return `<div class="overview-credit-model-row"><span class="mono">${esc(model)}</span><span>${text(v)}</span></div>` +
+          (acctRows ? `<div class="overview-credit-accounts">${acctRows}</div>` : '');
+      }).join('');
     return `<details class="overview-credit-group" data-credit-provider="${esc(r.provider)}"${CREDITS_OPEN.has(r.provider) ? ' open' : ''}>
       <summary data-ci="${i}"><span class="mono">${esc(r.provider)}</span><span class="overview-credit-track"><i style="width:${(r.real + r.est) / max * 100}%;background:${pcolor(r.provider)}"></i></span><b>${text(r)}</b></summary>
-      <div class="overview-credit-models">${[...per.get(r.provider).entries()]
-        .sort((a, b) => b[1].real + b[1].est - a[1].real - a[1].est)
-        .map(([model, v]) => `<div><span class="mono">${esc(model)}</span><span>${text(v)}</span></div>`).join('')}</div>
+      <div class="overview-credit-models">${modelRows}</div>
       </details>`;
   }).join('') + creditsUnreportedHtml(missing);
 }
