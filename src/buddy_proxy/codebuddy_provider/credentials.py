@@ -574,20 +574,25 @@ def api_post_as(account_id: str, path: str, body: Any = None, *,
     由调用方按业务语义解包），凭据换成多账号 store 里的该账号。同步 httpx；
     benefits 层经 ``asyncio.to_thread`` 调用，不卡事件循环。
     """
-    token, cred = ensure_account_token(account_id)
-    base = endpoint(str(cred.get("region") or "cn"))
-    headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; Genie-IDE/1.0)",
-        "Accept": "application/json",
-        "Accept-Language": "zh",
-        "Content-Type": "application/json",
-        **auth_headers_from_cred({**cred, "token": token}),
-    }
-    # 直连：额度/签到/流水都走这里。经环境代理时每发 8.7s，6 个账号 × 2 个
-    # 接口串起来就是 100s，额度页必然超时（2026-11-24 实测）。见 core/net.py。
-    resp = core_net.post(f"{base}{path}",
-                         json={} if body is None else body,
-                         headers=headers, timeout=timeout)
+    for attempt in range(2):
+        token, cred = ensure_account_token(account_id, force_refresh=attempt == 1)
+        base = endpoint(str(cred.get("region") or "cn"))
+        headers = {
+            "User-Agent": "Mozilla/5.0 (compatible; Genie-IDE/1.0)",
+            "Accept": "application/json",
+            "Accept-Language": "zh",
+            "Content-Type": "application/json",
+            **auth_headers_from_cred({**cred, "token": token}),
+        }
+        # 直连：额度/签到/流水都走这里。经环境代理时每发 8.7s，6 个账号 × 2 个
+        # 接口串起来就是 100s，额度页必然超时（2026-11-24 实测）。见 core/net.py。
+        resp = core_net.post(f"{base}{path}",
+                             json={} if body is None else body,
+                             headers=headers, timeout=timeout)
+        # 旧凭据没有 expires_at_ms 时本地判不出过期，不能因此跳过 401 后的刷新。
+        # 最多重试一次，重试仍 401 才报错，避免失效账号被管理页反复刷新。
+        if resp.status_code != 401 or attempt:
+            break
     if resp.status_code != 200:
         raise AuthError(f"HTTP {resp.status_code} {path}: {resp.text[:200]}")
     try:
