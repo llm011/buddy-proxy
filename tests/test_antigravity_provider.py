@@ -538,9 +538,15 @@ def test_pool_key_maps_model_to_its_pool(provider):
 
 
 def test_credit_probe_uses_watermark_drop(provider, monkeypatch):
-    """第一笔只铺基线（None）；水位下降后第二笔按落差 × 系数估算。"""
+    """第一笔只铺基线（None）；水位下降后第二笔按落差 × 系数估算。
+
+    探测算法只在显式开启（ANTIGRAVITY_CREDIT_PROBE_EVERY>=1）时运行；
+    默认停用的契约另见 test_credit_probe_disabled_by_default。
+    """
     from buddy_proxy.core import credit_estimate
 
+    import buddy_proxy.antigravity.provider as prov_mod
+    monkeypatch.setattr(prov_mod, "_CREDIT_PROBE_EVERY", 1)
     credit_estimate._QUOTA_MARKS.clear()
     reset = "2026-10-02T20:28:46Z"
     fracs = iter([0.9990, 0.9950])
@@ -561,9 +567,11 @@ def test_credit_probe_uses_watermark_drop(provider, monkeypatch):
 
 
 def test_credit_probe_returns_none_when_flat_or_unreadable(provider, monkeypatch):
-    """水位没降 / 查询失败 → None（记 —），不拿 0 冒充免费。"""
+    """水位没降 / 查询失败 → None（记 —），不拿 0 冒充免费。（显式开启时）"""
     from buddy_proxy.core import credit_estimate
 
+    import buddy_proxy.antigravity.provider as prov_mod
+    monkeypatch.setattr(prov_mod, "_CREDIT_PROBE_EVERY", 1)
     credit_estimate._QUOTA_MARKS.clear()
     reset = "2026-10-02T20:28:46Z"
 
@@ -826,7 +834,7 @@ def test_probe_interval_env_tolerates_garbage(monkeypatch):
     monkeypatch.setenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", "abc")
     reloaded = importlib.reload(prov)
     try:
-        assert reloaded._CREDIT_PROBE_EVERY == 5
+        assert reloaded._CREDIT_PROBE_EVERY == 0
     finally:
         monkeypatch.delenv("ANTIGRAVITY_CREDIT_PROBE_EVERY", raising=False)
         importlib.reload(prov)  # 还原模块级常量，别污染后续用例
@@ -895,11 +903,15 @@ def test_record_quota_mark_isolates_accounts(provider):
 
 
 def test_fetch_watermark_pins_connection(provider, monkeypatch):
-    """积分探测必须复用同一个 client：换了连接就读到另一份快照（实测会跳）。"""
+    """积分探测必须复用同一个 client：换了连接就读到另一份快照（实测会跳）。
+
+    显式开启（_CREDIT_PROBE_EVERY>=1）才有这条路径；默认停用时不发任何请求。
+    """
     import httpx
 
     import buddy_proxy.antigravity.provider as prov
 
+    monkeypatch.setattr(prov, "_CREDIT_PROBE_EVERY", 1)
     created: list[httpx.AsyncClient] = []
 
     class _Resp:
