@@ -83,6 +83,45 @@ def test_reconciled_credit_reaches_model_daily_after_restart(tmp_path):
     assert after[("raccoon", "sn-kimi")]["credit_est_sum"] == 0
 
 
+def test_reconciled_credit_appears_without_restart(tmp_path):
+    """对账保存后必须立刻生效 —— 用户不会为了看图而重启。
+
+    2026-12-08 的抱怨就是「对完账图里没反应」。如果只有启动时才重建桶，
+    他在同一次会话里对完账回到总览，看到的还是旧值，会误以为对账失败、
+    再对一遍（重复认领同一笔流水）。
+    """
+    path = tmp_path / "metrics.jsonl"
+    ts = time.time() - 60
+    _write_log(path, [_row(ts)])
+
+    collector = MetricsCollector(path)          # 同一个实例，不重新 new
+    rows = collector._read_all(path)
+    reconciliation.save_matches(path, [(rows[0], 3.5, ts, "raccoon_usage", False)])
+
+    # 还没刷新：桶里仍是 0（覆盖层只落了盘，内存没动）
+    assert _model_daily(collector)[0]["credit_sum"] == 0
+
+    collector.reload_reconciliation()
+    after = {(b["provider"], b["model"]): b for b in _model_daily(collector)}
+    assert after[("raccoon", "sn-kimi")]["credit_sum"] == pytest.approx(3.5)
+
+
+def test_reload_is_idempotent(tmp_path):
+    """重复刷新不能把积分累加成双倍（清空后重建，不是叠加）。"""
+    path = tmp_path / "metrics.jsonl"
+    ts = time.time() - 60
+    _write_log(path, [_row(ts)])
+    collector = MetricsCollector(path)
+    rows = collector._read_all(path)
+    reconciliation.save_matches(path, [(rows[0], 2.0, ts, "raccoon_usage", False)])
+
+    collector.reload_reconciliation()
+    collector.reload_reconciliation()
+    collector.reload_reconciliation()
+    after = {(b["provider"], b["model"]): b for b in _model_daily(collector)}
+    assert after[("raccoon", "sn-kimi")]["credit_sum"] == pytest.approx(2.0)
+
+
 def test_unreconciled_rows_stay_zero(tmp_path):
     """没被对账的行不能被顺手「补」出积分——覆盖层是逐行的严格匹配。"""
     path = tmp_path / "metrics.jsonl"
@@ -261,3 +300,25 @@ console.log(JSON.stringify({bars: creditsByProvider()}));
 """)
     bars = {b["provider"]: b for b in data["bars"]}
     assert bars["raccoon"]["real"] == pytest.approx(4.0)
+
+
+@pytestmark_node
+def test_accounts_sorted_by_combined_real_plus_estimate():
+    """账号按「实扣 + 估算」降序——比较函数不能把 a 的估算写成加号。
+
+    这行的比较函数曾经漏了一对括号，实际按 ``(b.real - a.real) + b.est + a.est``
+    排序，估算值大的账号会被错误地提前。用一个 est 非 0 的用例锁住。
+    """
+    data = _run_chart("""
+STATS = {model_daily: [
+  {date: '2026-10-01', provider: 'raccoon', model: 'sn-kimi',
+   account: 'acct-a', credit_sum: 1, credit_est_sum: 20},
+  {date: '2026-10-01', provider: 'raccoon', model: 'sn-kimi',
+   account: 'acct-b', credit_sum: 10, credit_est_sum: 0},
+], credits_accounts: {}};
+renderCreditsBars();
+const html = element('chart-credits-providers').innerHTML;
+console.log(JSON.stringify({order: ['acct-a', 'acct-b'].map(a => html.indexOf(a))}));
+""")
+    # acct-a 合计 21 > acct-b 合计 10，必须排在前面（indexOf 更小）
+    assert data["order"][0] < data["order"][1]

@@ -99,7 +99,7 @@ function renderCreditsBars() {
       .map(([model, v]) => {
         const acctMap = (perAcct.get(r.provider) || new Map()).get(model) || new Map();
         const acctRows = [...acctMap.entries()]
-          .sort((a, b) => b[1].real + b[1].est - a[1].real + a[1].est)
+          .sort((a, b) => (b[1].real + b[1].est) - (a[1].real + a[1].est))
           .map(([aid, av]) => `<div class="overview-credit-acct" data-credit-account="${esc(aid)}">` +
             `<span class="mono">${esc(acctName(aid))}</span><span>${text(av)}</span></div>`).join('');
         return `<div class="overview-credit-model-row"><span class="mono">${esc(model)}</span><span>${text(v)}</span></div>` +

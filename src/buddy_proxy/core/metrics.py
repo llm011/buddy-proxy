@@ -550,6 +550,23 @@ class MetricsCollector:
             )
         self._mix_floor = min((k[0] for k in self._model_counts), default=None)
 
+    def reload_reconciliation(self) -> None:
+        """对账落盘后立刻把覆盖层合并进 ``_daily``，不必等重启。
+
+        用户 2026-12-08 的抱怨是「对完账图里没反应」。如果只靠启动重建，
+        他在同一次会话里做完对账、回到总览，看到的还是旧值——会以为对账没成功，
+        再对一遍（覆盖层重复认领同一笔流水会出错）。所以保存完成后主动刷一次。
+
+        只重建 ``_daily``（积分/耗时那套聚合）与 ``_model_counts``——两者本来
+        就在 :meth:`_rebuild_mix_counts` 里一起重算，成本是「整读 30 天日志」，
+        对账是用户手动触发的低频操作，这个代价可接受；换成实时路径每来一条
+        就查一次覆盖层才是真正的热路径开销。
+        """
+        if self.log_path is None:
+            return
+        with self._lock:
+            self._rebuild_mix_counts()
+
     def _backfill_mix_archives(self) -> None:
         """启动时从文件重建饼图计数表（只建 ``_model_counts``，见 :meth:`_rebuild_mix_counts`）。
 
