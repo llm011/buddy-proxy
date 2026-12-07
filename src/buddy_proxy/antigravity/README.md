@@ -83,16 +83,20 @@ copy 迁移为账号 #1（旧文件保留作备份，迁移失败只告警不影
   既无 `Retry-After` 又无 details 的**裸 429** 会额外标
   `[裸429: 无Retry-After/无details]`——这种多半不是配额窗口（配额窗口通常带
   `Resets in …`），更像风控/地区资格拒绝，排查时先往那边想。
-- **两个新增/高频的内部 RPC 默认关闭（`ANTIGRAVITY_QUOTA_RPC=1` 才开）**：
-  `retrieveUserQuotaSummary`（12-01 才加的 5h/周摘要）和 `_credit_probe()`
-  （收尾处探 `fetchAvailableModels` 估积分）。2026-12-02 Google 对 T3 Code 明确
-  表态：第三方调用 `cloudcode-pa` 的内部 RPC 会被标记账号。关闭后周额度摘要
-  回退到 `fetchAvailableModels` 的水位，`ag_credit` 积分列显示 `—`。
-  **注意 `_credit_probe` 是每条请求收尾都跑**，频率与请求数同阶，比面板危险得多。
-  **`fetchAvailableModels` 本身不受开关管**：它从 #66 起就是额度面板与目录发现
-  （`refresh_models`）的数据源，官方 agy 启动时也会调一次。#451 曾把它一并停掉，
-  结果额度页没有账号卡、模型页「重新拉取」抛错，已在 #453 收窄。面板走 benefits
-  层 15 分钟缓存，每账号约每 15 分钟一次。是否与 429 有因果至今未证实。
+- **⛔ `retrieveUserQuotaSummary` 已于 2026-12-07 物理删除，永远不要恢复。**
+  12-07 当天三账号接连被 Google 封禁（`VALIDATION_REQUIRED` → `TOS_VIOLATION`），
+  与 antigravity-claude-proxy issue #435 记录的封号模式完全一致：第三方以固定
+  节奏调用这个官方客户端从不调用的内部 RPC，先 403、24~48h 内升级账号级封禁。
+  相关调用代码（`fetch_quota_summary_safe` / `_summary_quota_items` /
+  `ANTIGRAVITY_QUOTA_RPC` 开关）已全部移除——不是默认关，是**不存在**。
+- **`_credit_probe()` / `fetch_watermark`（积分探测）默认停用**：
+  `ANTIGRAVITY_CREDIT_PROBE_EVERY` 默认 0（原来是 5）。「每 N 条消息贴身查一次
+  水位」同样是官方客户端没有的调用模式，属于同一类风险。要积分数据显式设
+  `>=1`，风险自担；默认下 `ag_credit` 积分列显示 `—`。
+- **`fetchAvailableModels` 保留但节流加严**：它是额度面板与目录发现的数据源
+  （官方 agy 启动时也调），不能一刀切停。benefits 层 `QUOTA_TTL_S` 15→30 分钟，
+  查询失败走指数退避（不再固定短间隔重试——失败后连打是最危险的信号）。
+  判断新接口能不能接，先看官方 agy 日志里有没有同样的调用。
 - **超时分级**（2026-10-03 实测驱动）：流式 read 90s（相邻两次读上限——
   首事件前卡死在闸门抛 TimeoutException、`_Gate.timed_out` 短冷却换号；流中
   （首事件前的连续空流走独立降权，见下面「流式防重复计费」）

@@ -86,16 +86,24 @@ SNAPSHOT_TTL_S = 300
 # 不适用于：签到状态（``checkin:`` 键仍用 SNAPSHOT_TTL_S —— 它有自己的「翻转
 # 时刻」判定，且每日只有一次真实变化，但用户会盯着它看当天有没有打上）。
 #
-# **上限是 load_balance.MAX_QUOTA_AGE_S（900s），不要再往上调。** 这两个数
-# 现在相等，是巧合而不是设计：预热循环每 600s 一轮，它在「缓存仍新鲜」时复用
-# 旧值、不 update() 权重表，所以权重读数的年龄上限 ≈ 额度 TTL。一旦把 TTL
-# 调到 900s 以上（比如为了更省调用改成 1800s），权重读数会在每轮之间越过
-# MAX_QUOTA_AGE_S，`weight_of` 整片回落成 MIN_WEIGHT——按剩余积分均衡消耗的
-# 效果就静默消失了，界面上完全看不出来。要改这里，同时把 MAX_QUOTA_AGE_S
-# 一起放大（读数的绝对新鲜度上限随之放宽才自洽）。
-QUOTA_TTL_S = 900
-# 失败结果缓存 TTL：短得多，让网络抖动几秒恢复后下一轮就能自愈
+# 2026-12-07 封号事件后从 900s 放宽到 1800s：antigravity 三账号同日被 Google
+# 封禁（TOS_VIOLATION），社区（antigravity-claude-proxy #435）指向「固定节奏的
+# 额度查询」是触发因素之一。5h/7d 窗口按小时级变化，30 分钟的读数完全够用。
+#
+# **与 core/load_balance.MAX_QUOTA_AGE_S 成对改动**：预热循环每 600s 一轮，
+# 它在「缓存仍新鲜」时复用旧值、不 update() 权重表，权重读数的年龄上限 ≈
+# 额度 TTL。两个数必须一起放大（下面对应改了 MAX_QUOTA_AGE_S = 1800s），
+# 否则 `weight_of` 整片回落成 MIN_WEIGHT，按剩余积分均衡消耗会静默失效。
+QUOTA_TTL_S = 1800
+# 失败结果缓存 TTL：短得多，让网络抖动几秒恢复后下一轮就能自愈。
+#
+# ⚠️ 但「固定 30s 重试」对 antigravity 这类风控敏感通道是**危险**的：2026-12-07
+# 封号事件 + CLIProxyAPI 社区（antigravity-claude-proxy #435）都记录了同一个
+# 模式——上游 403 后代理继续按固定节奏撞，24~48h 内账号被封。所以额度键的
+# 失败重试按连续失败次数**指数退避**（见 :class:`BenefitsManager._failure_backoff`）。
 FAILURE_TTL_S = 30
+# 失败退避的上限：1h。封号时间线里「12 小时无请求但额度查询一直打」的教训。
+FAILURE_BACKOFF_MAX_S = 3600.0
 # 负载均衡的额度预热周期。取 10 分钟：额度是「积分」量纲、按请求消耗，
 # 几分钟的偏差只会让权重略有倾斜，不影响均衡效果。
 #
@@ -375,6 +383,7 @@ class BenefitsManager:
         #: 接口每 30 分钟重复打 13 天（318 次）——见那两个常量的注释。
         self._claim_next_try: dict[str, float] = {}
         self._startup_seen: set[str] = set()
+        self._fail_counts: dict[str, int] = {}
         self._cache: dict[str, tuple[float, Any]] = {}
         # 后台刷新在飞任务（stale-while-revalidate 用）：同键去重
         self._refreshing: dict[str, asyncio.Task] = {}
@@ -597,7 +606,7 @@ class BenefitsManager:
         if not cached:
             return True
         ts, data = cached
-        return _is_failure(data) and time.time() - ts >= FAILURE_TTL_S
+        return _is_failure(data) and time.time() - ts >= self._failure_backoff(key)
 
     async def _cached(self, key: str, fn: Callable, *args, fast_only: bool = False):
         """TTL 缓存的 to_thread 调用；上游抛错时返回错误结构而不是 500。
@@ -636,7 +645,7 @@ class BenefitsManager:
         now = time.time()
         cached = self._cache.get(key)
         if cached:
-            ttl = FAILURE_TTL_S if _is_failure(cached[1]) else _ttl_for(key)
+            ttl = self._failure_backoff(key) if _is_failure(cached[1]) else _ttl_for(key)
             flipped = _state_flipped(cached[1], now)
             if not flipped and now - cached[0] < ttl:
                 return cached[1]
@@ -678,8 +687,31 @@ class BenefitsManager:
             data = {"error": f"查询超时（>{QUERY_TIMEOUT_S:.0f}s）"}
         except Exception as exc:
             data = {"error": str(exc)[:300]}
+        if not hasattr(self, "_fail_counts"):
+            self._fail_counts = {}  # 测试用 __new__ 绕过 __init__ 时的兜底
+        if _is_failure(data):
+            self._fail_counts[key] = self._fail_counts.get(key, 0) + 1
+        else:
+            self._fail_counts.pop(key, None)
         self._cache[key] = (time.time(), data)
         return data
+
+    def _failure_backoff(self, key: str) -> float:
+        """该键当前失败重试的退避时长（连续失败翻倍，封顶 1h）。
+
+        只对**额度键**生效：签到状态有「翻转时刻」硬承诺（到点必须给新状态），
+        不允许被退避拖住；额度是分钟级缓变量，退避最多让读数更旧一点。
+
+        30s → 60 → 120 → … → 3600s 封顶。任何一次成功清零。手动刷新
+        （``invalidate_quota`` 删键）会连计数一起绕开——用户显式要新数据时
+        不该被「上次失败过」挡住。
+        """
+        if not key.startswith("quota:"):
+            return FAILURE_TTL_S
+        fails = getattr(self, "_fail_counts", {}).get(key, 0)
+        if fails <= 1:
+            return FAILURE_TTL_S
+        return min(FAILURE_TTL_S * (2 ** (fails - 1)), FAILURE_BACKOFF_MAX_S)
 
     def invalidate_quota(self, provider_id: str) -> int:
         """作废某通道的额度缓存（管理页卡片「刷新」按钮的后端）。
@@ -693,6 +725,8 @@ class BenefitsManager:
         stale = [k for k in self._cache if k == prefix or k.startswith(prefix + ":")]
         for k in stale:
             del self._cache[k]
+            # 手动刷新连退避一起清（用户显式要新数据，不该被「上次失败过」挡住）
+            getattr(self, "_fail_counts", {}).pop(k, None)
         return len(stale)
 
     def invalidate_checkin(self, provider_id: str) -> None:

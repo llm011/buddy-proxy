@@ -26,10 +26,10 @@ def _quota_rpc_on_for_parsing_tests(monkeypatch):
 
     from buddy_proxy.antigravity import provider as ag
 
-    if os.environ.get("ANTIGRAVITY_QUOTA_RPC", "").strip() != "1":
-        assert ag._QUOTA_RPC_ENABLED is False, (
-            "内部额度 RPC 默认必须是关：Google 会把第三方调用标记成非官方客户端")
-    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", True)
+    assert ag._CREDIT_PROBE_EVERY == 0, (
+        "积分探测默认必须关（2026-12-07 封号事件）：每 N 条消息贴身查水位是"
+        "官方客户端没有的调用模式")
+    monkeypatch.setattr(ag, "_CREDIT_PROBE_EVERY", 0)
 
 
 def test_models_table(provider):
@@ -1182,48 +1182,8 @@ def test_quota_window_kind_dead_zone_does_not_contradict_itself():
     assert _quota_window_kind(now + _ROLLING_5H_MAX_GAP_S + 1, now=now)[0] == "unknown"
 
 
-def test_summary_quota_items_parses_weekly_and_5h():
-    from buddy_proxy.antigravity.provider import _summary_quota_items
-
-    summary = {
-        "groups": [
-            {
-                "displayName": "Claude and GPT models",
-                "description": "Models within this group: Claude Opus, Claude Sonnet, GPT-OSS",
-                "buckets": [
-                    {
-                        "bucketId": "3p-weekly",
-                        "window": "weekly",
-                        "resetTime": "2026-12-07T18:43:41Z",
-                        "remainingFraction": 0.75,
-                    },
-                    {
-                        "bucketId": "3p-5h",
-                        "window": "5h",
-                        "resetTime": "2026-11-30T23:43:41Z",
-                        "remainingFraction": 1,
-                    },
-                ],
-            }
-        ]
-    }
-    items = _summary_quota_items(summary, "AG #1 · ")
-    assert len(items) == 2
-    assert items[0]["label"] == "AG #1 · Claude/GPT 组 · 周额度"
-    assert items[0]["window"] == "weekly"
-    assert items[0]["unit"] == "percent"
-    assert items[0]["percent"] == 25.0
-    assert items[0]["remaining"] is None
-    assert items[0]["used"] is None
-    assert items[0]["reset_ts"] is not None
-
-    assert items[1]["label"] == "AG #1 · Claude/GPT 组 · 5h 额度"
-    assert items[1]["window"] == "rolling_5h"
-    assert items[1]["percent"] == 0.0
-    assert items[1]["remaining"] == 1000.0
-
-
-def test_quota_one_merges_summary_and_keeps_gemini(monkeypatch, provider):
+def test_quota_one_uses_fetch_available_models_only(monkeypatch, provider):
+    """额度面板只走 fetchAvailableModels；摘要 RPC 已物理删除（2026-12-07 封号）。"""
     class _Acct:
         id = "acct-1"
 
@@ -1235,30 +1195,50 @@ def test_quota_one_merges_summary_and_keeps_gemini(monkeypatch, provider):
             }
         }
 
-    async def _fake_summary(_aid):
-        return {
-            "groups": [
-                {
-                    "displayName": "Claude and GPT models",
-                    "buckets": [
-                        {"window": "weekly", "remainingFraction": 0.8, "resetTime": "2026-12-07T18:43:41Z"},
-                        {"window": "5h", "remainingFraction": 1.0, "resetTime": "2026-12-01T05:00:00Z"},
-                    ],
-                }
-            ]
-        }
-
     monkeypatch.setattr(provider, "_fetch_available_models", _fake_models)
-    monkeypatch.setattr(provider, "_fetch_quota_summary_safe", _fake_summary)
+    assert not hasattr(provider, "_fetch_quota_summary_safe"), (
+        "摘要 RPC 的调用方法必须删干净，不能留可被误用的路径")
 
     items, ok = provider._quota_one(_Acct(), 1, multi=True)
     assert ok is True
     labels = [it["label"] for it in items]
-    assert "AG #1 · Claude/GPT 组 · 周额度" in labels
-    assert "AG #1 · Claude/GPT 组 · 5h 额度" in labels
     assert "AG #1 · Gemini 组" in labels
-    assert "AG #1 · Claude/GPT 组" not in labels
+    assert "AG #1 · Claude/GPT 组" in labels
 
+
+def test_quota_panel_works_by_default_and_never_calls_summary_rpc(monkeypatch, provider):
+    """默认配置下面板照常出进度条；摘要 RPC 的代码已不存在，谁恢复立刻红。"""
+    from types import SimpleNamespace
+
+    from buddy_proxy.antigravity import provider as ag
+    from buddy_proxy.antigravity import quota_flow
+
+    monkeypatch.setattr(ag, "list_accounts",
+                        lambda: [SimpleNamespace(id="a@x", email="a@x")])
+    monkeypatch.setattr(ag, "load_account_cred", lambda _aid: {})
+    monkeypatch.setattr(ag, "_run_sync", lambda factory: ag.asyncio.run(factory()))
+    monkeypatch.setattr(quota_flow, "list_accounts", ag.list_accounts)
+    monkeypatch.setattr(quota_flow, "_run_sync", ag._run_sync)
+
+    async def fake_models(account_id=None):
+        return {"models": {
+            "gemini-4-hydrogen-high": {"quotaInfo": {
+                "remainingFraction": 0.5, "resetTime": "2026-12-02T20:00:00Z"}},
+        }}
+
+    def boom(*a, **k):
+        raise AssertionError("任何路径都不该再打 retrieveUserQuotaSummary")
+
+    monkeypatch.setattr(provider, "_fetch_available_models", fake_models)
+    monkeypatch.setattr(ag, "ensure_account_token", boom)
+    assert not hasattr(quota_flow, "fetch_quota_summary_safe"), (
+        "fetch_quota_summary_safe 已物理删除，别让它回来")
+
+    data = provider.quota()
+    assert data is not None
+    labels = [i["label"] for i in data["items"]]
+    gemini = next(i for i in data["items"] if "Gemini" in i["label"])
+    assert gemini["percent"] is not None, "面板必须有真进度条"
 
 
 def test_error_detail_with_extras_keeps_quota_fields_and_hashes():
@@ -1308,73 +1288,11 @@ def test_error_detail_with_extras_empty_without_details():
     assert diag == ""
 
 
-def test_quota_summary_failure_warns_once_per_hour_per_account(monkeypatch):
-    """额度摘要接口失败不能继续静默（原来只打 debug）。"""
+def test_credit_probe_disabled_by_default(monkeypatch, provider):
+    """积分探测默认（_CREDIT_PROBE_EVERY=0）不打 fetchAvailableModels。"""
     from buddy_proxy.antigravity import provider as ag
 
-    calls: list[tuple] = []
-    monkeypatch.setattr(ag.log, "warning", lambda *a, **k: calls.append(a))
-    monkeypatch.setattr(ag, "_quota_summary_warned", {})
-
-    ag._warn_quota_summary_failure("a@x", 403)
-    ag._warn_quota_summary_failure("a@x", 403)   # 一小时内重复：吞掉
-    ag._warn_quota_summary_failure("b@x", 429)
-    # 网络层失败也要告警（被"掐掉"未必是 4xx）
-    ag._warn_quota_summary_failure("c@x", None, exc=TimeoutError("timed out"))
-
-    assert [c[1] for c in calls] == ["a@x", "b@x", "c@x"]
-    assert [c[2] for c in calls] == ["HTTP 403", "HTTP 429", "TimeoutError: timed out"]
-
-
-def test_quota_panel_works_by_default_but_skips_summary_rpc(monkeypatch, provider):
-    """默认配置下：面板照常用 ``fetchAvailableModels`` 画进度条，但**不打**
-    ``retrieveUserQuotaSummary``。
-
-    #451 曾把两个接口一起停掉，额度页整页没有账号卡。``fetchAvailableModels`` 是
-    10-02 起的老数据源，真正新增/高频的只有摘要接口和每请求积分探测，只有这两处
-    受开关管。这条锁住两头：面板必须有数据（不能退回说明条），摘要接口必须没发。
-    """
-    from types import SimpleNamespace
-
-    from buddy_proxy.antigravity import provider as ag
-
-    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", False)
-    monkeypatch.setattr(ag, "list_accounts",
-                        lambda: [SimpleNamespace(id="a@x", email="a@x")])
-    monkeypatch.setattr(ag, "load_account_cred", lambda _aid: {})
-    monkeypatch.setattr(ag, "_run_sync", lambda factory: ag.asyncio.run(factory()))
-    # 2026-12-06 quota 编排拆到 quota_flow.py 后，那边要延迟取 provider 模块
-    # 才能看到这些 patch（见 quota_flow._provider_mod 的注释）。
-    from buddy_proxy.antigravity import quota_flow
-    monkeypatch.setattr(quota_flow, "list_accounts", ag.list_accounts)
-    monkeypatch.setattr(quota_flow, "_run_sync", ag._run_sync)
-
-    async def fake_models(account_id=None):
-        return {"models": {
-            "gemini-4-hydrogen-high": {"quotaInfo": {
-                "remainingFraction": 0.5, "resetTime": "2026-12-02T20:00:00Z"}},
-        }}
-
-    def boom(*a, **k):
-        raise AssertionError("摘要接口默认关闭时不该取 token / 打上游")
-
-    monkeypatch.setattr(provider, "_fetch_available_models", fake_models)
-    # 摘要接口的早退发生在取 token 之前；谁删了早退，这里立刻红。
-    monkeypatch.setattr(ag, "ensure_account_token", boom)
-
-    data = provider.quota()
-    assert data is not None
-    labels = [i["label"] for i in data["items"]]
-    assert not any("已停用" in label for label in labels), labels
-    gemini = next(i for i in data["items"] if "Gemini" in i["label"])
-    assert gemini["percent"] is not None, "面板必须有真进度条，不能退回纯文案条"
-
-
-def test_credit_probe_skips_internal_rpc_by_default(monkeypatch, provider):
-    """积分探测（每条请求收尾都会跑）默认不打 ``fetchAvailableModels``。"""
-    from buddy_proxy.antigravity import provider as ag
-
-    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", False)
+    monkeypatch.setattr(ag, "_CREDIT_PROBE_EVERY", 0)
 
     def boom(*a, **k):
         raise AssertionError("默认配置下不该打上游水位接口")
@@ -1387,17 +1305,17 @@ def test_credit_probe_skips_internal_rpc_by_default(monkeypatch, provider):
     assert asyncio.run(call()) == (None, None)
 
 
-def test_refresh_models_still_works_when_rpc_switch_is_off(monkeypatch, provider):
+def test_refresh_models_still_works_with_probe_disabled(monkeypatch, provider):
     """模型目录刷新用的是老接口 ``fetchAvailableModels``，不受开关管。
 
     #451 曾让它在开关关着时直接抛「已停用」，模型页「重新拉取」和 context_guard
-    找不到窗口时的刷新都废了。这里锁住：开关关着时它必须真去取目录，且不抛错。
+    找不到窗口时的刷新都废了。这里锁住：探测停用时它必须真去取目录，且不抛错。
     """
     from types import SimpleNamespace
 
     from buddy_proxy.antigravity import provider as ag
 
-    monkeypatch.setattr(ag, "_QUOTA_RPC_ENABLED", False)
+    monkeypatch.setattr(ag, "_CREDIT_PROBE_EVERY", 0)
     monkeypatch.setattr(ag, "list_accounts",
                         lambda: [SimpleNamespace(id="a@x", email="a@x")])
     calls: list[str] = []
