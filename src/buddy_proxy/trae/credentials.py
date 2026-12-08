@@ -27,6 +27,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -71,7 +72,34 @@ _CRED_REQUIRED_FIELD = "access_token"
 
 
 class AuthError(RuntimeError):
-    """凭据缺失、无效或刷新失败。"""
+    """凭据缺失、无效或刷新失败。
+
+    ``permanent`` 为真表示**重试无意义**：上游明确说这个 refresh_token 就
+    换不出 token 了（见 :func:`_is_permanent_refresh_failure`）。调用方据此
+    决定是「换个时间再来」还是「必须重新登录」，别让一个报废账号每轮都白跑
+    一次上游。
+    """
+
+    def __init__(self, message: str, *, permanent: bool = False):
+        super().__init__(message)
+        self.permanent = permanent
+
+
+#: 上游明确拒绝 refresh_token 的错误码/文案。命中了就是**永久**失效：
+#: 10101 = "refresh token is not matched to the client"（2026-12-08 实测，
+#: 这个 token 当初不是用现在这套 ClientID 换来的，或那个客户端已被上游作废）。
+#: 这类错误换时间、换网络、重试多少次都是同一句，只能重新登录。
+_PERMANENT_REFRESH_MARKERS = (
+    "refresh token is not matched to the client",
+    "invalid_grant",
+    "invalid refresh token",
+)
+
+
+def _is_permanent_refresh_failure(exc: BaseException) -> bool:
+    """这次刷新失败是不是「这个 token 永远换不出新的」."""
+    text = str(exc).lower()
+    return any(marker in text for marker in _PERMANENT_REFRESH_MARKERS)
 
 
 @dataclass(frozen=True)
@@ -444,7 +472,8 @@ def refresh_account_cred(cred: dict[str, Any]) -> dict[str, Any]:
         try:
             result = exchange_token(rt, region=_region_of(cred))
         except Exception as exc:  # noqa: BLE001 - 换不动就报凭据失效
-            raise AuthError(f"刷新失败: {exc}") from exc
+            raise AuthError(f"刷新失败: {exc}",
+                            permanent=_is_permanent_refresh_failure(exc)) from exc
         new_cred = dict(cred)
         new_cred["access_token"] = result["access_token"]
         new_cred["refresh_token"] = result.get("refresh_token") or rt
@@ -509,6 +538,45 @@ def ensure_account_work(account_id: str, *, force_refresh: bool = False
     """``ensure_account_token`` 的 cred 形态（transport/native_tools 用）。"""
     _, cred = ensure_account_token(account_id, force_refresh=force_refresh)
     return cred
+
+
+#: 上游把「token 无效」折成的状态码文案特征。``_post_ug`` 抛的是
+#: ``RuntimeError(f"Trae UG {path} [{code}]: ...")``，所以按 ``[401]`` / ``[403]``
+#: 这种带方括号的片段匹配，避免把正文里的数字误判成状态码。
+_TOKEN_REJECTED_RE = re.compile(r"\[(401|403)\]")
+
+
+def is_token_rejected(exc: BaseException) -> bool:
+    """上游是不是在说「你给的 access_token 我不认」.
+
+    2026-12-08 签到实报：``ethan`` 号那段 token 没到期（expires_at 还早），
+    但上游已判失效，签到请求直接 401/403。原实现只把异常记一句就放弃，
+    白白丢一天积分——用户看到的是「#9 失败：刷新失败: HTTP Error 400」。
+    """
+    return bool(_TOKEN_REJECTED_RE.search(str(exc)))
+
+
+def call_with_token_retry(account_id: str, fn, *args, token_getter=None, **kwargs):
+    """用该账号的 token 调一次 ``fn``；上游判 token 无效就强制刷新后再来一次。
+
+    ``fn`` 的签名是 ``fn(token=..., account_id=..., ...)``——与
+    ``benefits_api`` 的签到/状态接口一致。只在「token 被拒」时重试，且**只重试
+    一次**：刷新本身是网络往返，失败的类型（永久失效）已经由
+    :class:`AuthError.permanent` 区分，再叠一层重试只会把上游打得更勤。
+
+    ``token_getter`` 供测试与需要自定义 token 来源的调用方注入，签名与
+    :func:`ensure_account_token` 一致；缺省走本模块那份。
+    """
+    getter = token_getter or ensure_account_token
+    token, _cred = getter(account_id)
+    try:
+        return fn(token=token, account_id=account_id, *args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - 先看是不是 token 的锅
+        if not is_token_rejected(exc):
+            raise
+        log.info("trae 账号 %s 的 token 被上游拒绝，强制刷新后重试一次", account_id)
+    token, _cred = getter(account_id, force_refresh=True)
+    return fn(token=token, account_id=account_id, *args, **kwargs)
 
 
 # ---------------------------------------------------------------------------
