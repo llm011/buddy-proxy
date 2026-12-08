@@ -850,3 +850,97 @@ def test_catalog_drops_disabled_entries_in_any_falsy_form():
     # 字段缺失 = 当作可用（不能整目录清空）
     out = models_from_catalog([{"key": "no-flag"}])
     assert [m["id"] for m in out] == ["no-flag"]
+
+
+# ---------------------------------------------------------------------------
+# 2026-12：新版 QwenWorkCN 改走 fetch/Undici，旧 https.request hook 抓不到 JWT
+# ---------------------------------------------------------------------------
+
+
+class _FakeWs:
+    def __init__(self, reply=None, exc=None):
+        self.reply = reply or {}
+        self.exc = exc
+        self.closed = False
+        self.calls = []
+
+    def cmd(self, method, params=None, timeout=20.0):
+        self.calls.append((method, params))
+        if self.exc:
+            raise self.exc
+        return self.reply
+
+    def close(self):
+        self.closed = True
+
+
+def _token_reply(reason="", token=""):
+    return {"result": {"result": {"value": json.dumps(
+        {"ok": bool(token), "reason": reason, "token": token})}}}
+
+
+def test_cdp_uses_stdlib_ws(monkeypatch):
+    """CDP 必须复用 core.cdp._WS，不能依赖未声明的 websocket-client。"""
+    fake = _FakeWs({"result": {"result": {"value": "2"}}})
+    monkeypatch.setattr(creds, "_WS", lambda host, port, path, timeout=15.0: fake)
+    assert creds._cdp("ws://127.0.0.1:55958/abc", "1+1") == "2"
+    assert fake.closed
+    method, params = fake.calls[0]
+    assert method == "Runtime.evaluate"
+    assert params["expression"] == "1+1"
+
+
+def test_cdp_exception_details_become_credential_error(monkeypatch):
+    fake = _FakeWs({"result": {"exceptionDetails": {"text": "boom"}}})
+    monkeypatch.setattr(creds, "_WS", lambda host, port, path, timeout=15.0: fake)
+    with pytest.raises(creds.CredentialError):
+        creds._cdp("ws://127.0.0.1:1/x", "throw 1")
+    assert fake.closed
+
+
+def _jwt(exp: float) -> str:
+    import base64
+    payload = base64.urlsafe_b64encode(
+        json.dumps({"exp": exp}).encode()).decode().rstrip("=")
+    return f"header.{payload}.sig"
+
+
+def test_jwt_from_auth_manager_returns_fresh_token(monkeypatch):
+    token = _jwt(4102444800)  # 2100
+    monkeypatch.setattr(creds, "_cdp", lambda *a, **k: json.dumps(
+        {"ok": True, "token": token}))
+    assert creds._jwt_from_auth_manager("ws://x") == (token, "")
+
+
+def test_jwt_from_auth_manager_rejects_expired(monkeypatch):
+    monkeypatch.setattr(creds, "_cdp", lambda *a, **k: json.dumps(
+        {"ok": True, "token": _jwt(1)}))
+    assert creds._jwt_from_auth_manager("ws://x") == ("", "token-expired")
+
+
+def test_jwt_from_auth_manager_no_entry_falls_back(monkeypatch):
+    """找不到入口时返回空 reason，让 capture_jwt 走旧 hook。"""
+    for why in ("main-cache-missing", "getter-not-found"):
+        monkeypatch.setattr(creds, "_cdp", lambda *a, **k: json.dumps(
+            {"ok": False, "reason": why}))
+        assert creds._jwt_from_auth_manager("ws://x") == ("", "")
+
+
+def test_jwt_from_auth_manager_signed_out_is_actionable(monkeypatch):
+    monkeypatch.setattr(creds, "_cdp", lambda *a, **k: json.dumps(
+        {"ok": False, "reason": "not-logged-in"}))
+    jwt, reason = creds._jwt_from_auth_manager("ws://x")
+    assert jwt == ""
+    assert "未登录" in reason and "QwenWorkCN" in reason
+
+
+def test_capture_jwt_stops_on_signed_out(monkeypatch):
+    """新版入口明确未登录时不能再去 hook 里空等 40 秒。"""
+    monkeypatch.setattr(creds, "ensure_debug_app", lambda: "ws://x")
+    monkeypatch.setattr(creds, "_jwt_from_auth_manager",
+                        lambda *a, **k: ("", "未登录"))
+    called = []
+    monkeypatch.setattr(creds, "_install_hook", lambda ws: called.append(ws))
+    with pytest.raises(creds.CredentialError):
+        creds.capture_jwt()
+    assert called == []
