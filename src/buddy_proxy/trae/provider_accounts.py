@@ -284,7 +284,10 @@ class AccountsMixin:
                 except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞其它账号
                     hooks.log.warning("trae 签到领取失败（%s）: %s", acct.id, e)
                     msg = str(e)[:60]
-                    last_rl = hooks._claim_rate_limited(None, msg)
+                    # 放宽一点：token 被拒（下一轮会先强刷换 token）和刷新本身
+                    # 被频控（429）也算值得退避后再试，见 credentials 模块注释。
+                    last_rl = (hooks._claim_rate_limited(None, msg)
+                               or hooks._retryable_after_retry_exhausted(e))
                     if last_rl and attempt < len(hooks._CHECKIN_RETRY_DELAYS):
                         hooks.time.sleep(hooks._CHECKIN_RETRY_DELAYS[attempt])
                         continue

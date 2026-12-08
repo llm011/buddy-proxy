@@ -117,6 +117,64 @@ def test_call_with_token_retry_passes_non_token_errors_through():
     assert calls == [False], "非 token 错误不能触发刷新"
 
 
+def test_token_rejected_recognises_upstream_refresh_429():
+    """强刷换 token 时上游也会 429——这条也归「token 的锅」，退避后要再试。
+
+    ``exchange_token`` 走的是同一套 ``_post_ug`` 异常形状，只认 401/403 的话
+    429 会掉到「直接 break」，而外层退避后再打**依旧用旧 token**。
+    """
+    assert C.is_token_rejected(RuntimeError("Trae UG /exchange [429]: too many"))
+
+
+def test_call_with_token_retry_lets_refresh_throttle_escape():
+    """刷新被频控时把 429 抛给调用方，而不是用旧 token 硬打第二发。
+
+    硬打在限流窗口里必然再吃 401，等于把上游打得更勤。
+    """
+    calls = []
+
+    def getter(aid, force_refresh=False):
+        calls.append(force_refresh)
+        if force_refresh:
+            raise RuntimeError("Trae UG /exchange [429]: too many")
+        return "tok-old", {}
+
+    def fn(token, account_id, **kw):
+        raise RuntimeError("Trae UG /claim [401]: unauthorized")
+
+    with pytest.raises(RuntimeError, match=r"\[429\]"):
+        C.call_with_token_retry("a1", fn, token_getter=getter)
+    assert calls == [False, True], "刷新失败后不能再拿旧 token 打第二发"
+
+
+def test_call_with_token_retry_stops_when_refresh_permanently_fails():
+    """refresh_token 报废时不再拿它打第二发——那个号每轮白刷一次上游。
+
+    ``permanent`` 的消费点就在这里：不认它的话，``401998-1`` 那种号
+    每次签到都要多一次注定失败的 claim 往返。
+    """
+    calls = []
+
+    def getter(aid, force_refresh=False):
+        calls.append(force_refresh)
+        if force_refresh:
+            raise C.AuthError("刷新失败: refresh token is not matched to the client",
+                              permanent=True)
+        return "tok-old", {}
+
+    claims = []
+
+    def fn(token, account_id, **kw):
+        claims.append(token)
+        raise RuntimeError("Trae UG /claim [401]: unauthorized")
+
+    with pytest.raises(C.AuthError) as excinfo:
+        C.call_with_token_retry("a1", fn, token_getter=getter)
+    assert excinfo.value.permanent is True
+    assert calls == [False, True], "刷新恰好尝试一次"
+    assert claims == ["tok-old"], "永久失效后不能再拿 token 打第二发"
+
+
 def test_call_with_token_retry_does_not_loop():
     """刷新后仍被拒就抛出去，不能再刷第三次（避免打爆上游）。"""
     calls = []
@@ -210,3 +268,47 @@ def test_checkin_claim_reports_permanent_failure_once(monkeypatch):
         trae_prov.TraeProvider().checkin_claim()
     # 前置 status 一次 + 主循环一次 → 最多两次强制刷新，不能无限叠加
     assert refresh_count["n"] <= 2
+
+
+def test_checkin_claim_retries_after_refresh_throttled(monkeypatch):
+    """强刷换 token 被 429 时，退避后再来一轮（那时先换到新 token）。
+
+    2026-12-08 ``ethan`` 号的实际路径之一：旧 token 401 → 强刷 429 →
+    原实现直接 ``break``，退避这个机制根本没机会发挥作用。
+    """
+    from types import SimpleNamespace
+
+    from buddy_proxy.trae import provider as trae_prov
+
+    accts = [SimpleNamespace(id="a1", alias="A1", nickname="", uid="u1"),
+             SimpleNamespace(id="a2", alias="A2", nickname="", uid="u2")]
+    monkeypatch.setattr(trae_prov.TraeProvider, "_checkin_accounts", lambda self: accts)
+    monkeypatch.setattr(trae_prov.failover, "display_index",
+                        lambda: {"a1": 1, "a2": 2})
+    monkeypatch.setattr(trae_prov.time, "sleep", lambda _s: None)
+
+    state = {"throttled": False}
+
+    def fake_ensure(aid, force_refresh=False):
+        if not force_refresh:
+            return "tok-stale", {}
+        if not state["throttled"]:
+            state["throttled"] = True
+            raise RuntimeError("Trae UG /exchange [429]: too many")
+        return "tok-new", {}
+
+    def fake_claim(**kw):
+        if kw.get("token") == "tok-stale":
+            raise RuntimeError("Trae UG /claim [401]: unauthorized")
+        return {"code": 0, "message": "ok", "extra_credits": 100}
+
+    monkeypatch.setattr(trae_prov, "ensure_account_token", fake_ensure)
+    monkeypatch.setattr(trae_prov, "claim_checkin_credits", fake_claim)
+    monkeypatch.setattr(trae_prov, "fetch_checkin_status",
+                        lambda **kw: {"credits": 100, "checked_in": False})
+
+    res = trae_prov.TraeProvider().checkin_claim()
+    assert res is not None
+    by_id = {d["id"]: d for d in res["accounts"]}
+    assert by_id["a1"]["ok"] is True, "429 退了避还不重试的话这个号必然失败"
+    assert by_id["a1"]["credits"] == 100.0

@@ -45,9 +45,9 @@ from . import failover
 from .credentials import (
     _auth,
     _load_work_cred,
+    _retryable_after_retry_exhausted,
     call_with_token_retry,
     ensure_account_token,
-    is_token_rejected,
     list_accounts,
     load_account_cred,
     set_current_work_account,
