@@ -304,7 +304,9 @@ def _login_qwenpc(**_kwargs) -> int:
     except credentials.CredentialError as exc:
         print(f"[!] qwenpc 登录失败: {exc}", file=sys.stderr)
         print("    请先安装并登录 QwenWorkCN 桌面端，再重试；首次获取凭据时"
-              "App 可能提示退出并以调试模式重启。", file=sys.stderr)
+              "App 可能提示退出并以调试模式重启。"
+              "桌面端显示未登录时，先在 App 内完成扫码/登录。",
+              file=sys.stderr)
         return 1
     print("[OK] qwenpc 凭据已就绪（未打印 token）")
     print(f"     缓存: {credentials.token_path()}  base: {credentials.api_base()}")
