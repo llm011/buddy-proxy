@@ -11,12 +11,13 @@
 **真正调用过模型**时才刷新（2 小时 TTL）。用户没在 App 里发过消息时读到的是
 过期值，还得让他去发一条——体验很差。
 
-**最终方案：抓 App 的 OAuth JWT，用它 mint。** 这条链完全绕开凭证文件：
+**最终方案：拿 App 的 OAuth JWT，用它 mint。** 这条链完全绕开凭证文件：
 
 ::
 
     ① OAuth JWT（App 的登录态，有效期 ~6 天）
-         │  CDP 注入 hook 抓 https.request 的 Authorization 头
+         │  新版（2.4.x+）：CDP 调主进程 AuthManagerV2.ensureFreshAccessToken()
+         │  旧版回退：CDP 注入 hook 抓 https.request 的 Authorization 头
          │  （App 启动时自己会请求 /api/sessions/unread，不用用户操作）
          ▼
     ② POST https://gateway.qwenwork.cn/api/desktop-sessions
@@ -66,8 +67,11 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
+
+from buddy_proxy.core.cdp import _WS
 
 log = logging.getLogger(__name__)
 
@@ -255,30 +259,43 @@ def ensure_debug_app() -> str:
 # ---------------------------------------------------------------------------
 
 
+def _redact(text: str) -> str:
+    """把异常详情里的 JWT 形态抹掉，避免上游报错回显带 token。"""
+    return re.sub(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+                  "eyJ***", text)
+
+
 def _cdp(ws_url: str, expression: str, *, timeout: float = 30.0,
          await_promise: bool = False) -> str:
-    """连 CDP 执行表达式，返回字符串结果。"""
+    """连 CDP 执行表达式，返回字符串结果。
+
+    用项目自己的纯 stdlib ``_WS``：qwenpc 曾经硬依赖 ``websocket-client``，
+    但它不在 ``pyproject.toml`` 里，干净环境下会直接失败。
+    """
+    parsed = urllib.parse.urlsplit(ws_url)
+    path = parsed.path or "/"
+    if parsed.query:
+        path = f"{path}?{parsed.query}"
     try:
-        import websocket  # type: ignore[import-not-found]
-    except ImportError as exc:
+        ws = _WS(parsed.hostname or "127.0.0.1", parsed.port or 80, path,
+                 timeout=timeout)
+    except OSError as exc:
         raise CredentialError(
-            "缺少 websocket-client 依赖（pip install websocket-client）") from exc
-    ws = websocket.create_connection(ws_url, timeout=timeout)
+            f"连不上千问办公的调试端口：{type(exc).__name__}") from exc
     try:
-        ws.send(json.dumps({"id": 1, "method": "Runtime.evaluate", "params": {
+        msg = ws.cmd("Runtime.evaluate", {
             "expression": expression, "includeCommandLineAPI": True,
-            "awaitPromise": await_promise}}))
-        while True:
-            msg = json.loads(ws.recv())
-            if msg.get("id") != 1:
-                continue
-            result = msg.get("result", {})
-            if "exceptionDetails" in result:
-                raise CredentialError(
-                    f"CDP 执行失败：{str(result['exceptionDetails'])[:200]}")
-            return str((result.get("result") or {}).get("value") or "")
+            "awaitPromise": await_promise}, timeout=timeout)
+    except RuntimeError as exc:
+        raise CredentialError(f"CDP 执行失败：{type(exc).__name__}") from exc
     finally:
         ws.close()
+    result = msg.get("result", {})
+    if "exceptionDetails" in result:
+        raise CredentialError(
+            "CDP 执行失败："
+            + _redact(str(result["exceptionDetails"])[:200]))
+    return str((result.get("result") or {}).get("value") or "")
 
 
 #: 注入到 App 主进程的 hook：把发往 qwenwork 的 Authorization 头存到全局。
@@ -313,28 +330,114 @@ def _read_jwt(ws_url: str) -> str:
     return _cdp(ws_url, "String(globalThis.__BUDDY_JWT__ || '')")
 
 
+#: 新版主进程（AuthManagerV2）直接取登录态。
+#:
+#: 为什么不能继续只靠 ``https.request`` hook：2.4.x 起业务请求改走 fetch/Undici，
+#: 不再经过 Node 的 ``https.request``，等于一直抓不到。主进程会把
+#: ``getAuthManagerV2`` 导出在 ``exports`` 里，但压缩后**别名每次构建都可能变**
+#: （当前是 ``g4``），所以按函数本体（``function getAuthManagerV2(){...}``）识别，
+#: 而不是写死别名。esbuild 压缩会改写局部变量名，但**不会重命名具名函数声明**
+#: （``keep_names`` 只影响 name 属性，不影响 ``Function.prototype.toString`` 的输出），
+#: 因此 ``fn.toString()`` 开头的 ``function getAuthManagerV2(){return ...}`` 是稳定的。
+#: ``ensureFreshAccessToken()`` 会自己处理续期。
+_AUTH_MGR_NAME = "getAuthManagerV2"
+_JWT_VIA_AUTH_MGR_EXPR = r"""
+(async function(){
+  try {
+    const mainPath = process.resourcesPath + '/app.asar/out/main/main.js';
+    const mod = require.cache[mainPath];
+    if (!mod || !mod.exports) return JSON.stringify({ok:false, reason:'main-cache-missing'});
+    const marker = "function " + """ + json.dumps(_AUTH_MGR_NAME) + r""" + "(){return ";
+    const getter = Object.values(mod.exports).find(function(fn){
+      return typeof fn === 'function'
+        && Function.prototype.toString.call(fn).startsWith(marker);
+    });
+    if (!getter) return JSON.stringify({ok:false, reason:'getter-not-found'});
+    const mgr = getter();
+    if (!mgr) return JSON.stringify({ok:false, reason:'manager-not-initialized'});
+    if (typeof mgr.ensureFreshAccessToken !== 'function')
+      return JSON.stringify({ok:false, reason:'unsupported-manager'});
+    const token = await mgr.ensureFreshAccessToken();
+    if (!token) return JSON.stringify({ok:false, reason:'not-logged-in'});
+    return JSON.stringify({ok:true, token: String(token)});
+  } catch (e) {
+    return JSON.stringify({ok:false, reason: 'error:' + String(e && e.name || e)});
+  }
+})()
+"""
+
+
+def _jwt_from_auth_manager(ws_url: str, *, timeout: float = 30.0) -> str:
+    """走新版 ``AuthManagerV2.ensureFreshAccessToken()`` 拿 JWT。
+
+    返回 ``(jwt, reason)``。jwt 为空时：
+
+    - reason 是 ``""``：该版本没有这条入口，调用方回退到旧 hook 方式；
+    - reason 非空：入口存在但取不到有效 JWT，直接给出可操作错误，不要退到
+      旧 hook 里白等 40 秒。
+    """
+    raw = _cdp(ws_url, _JWT_VIA_AUTH_MGR_EXPR, timeout=timeout,
+               await_promise=True)
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError:
+        return "", ""
+    if not isinstance(data, dict):
+        return "", ""
+    if data.get("ok") and data.get("token"):
+        token = str(data["token"])
+        if _jwt_expiry(token) > time.time() + _EXPIRY_BUFFER_S:
+            return token, ""
+        return "", "token-expired"
+    reason = str(data.get("reason") or "")
+    if reason in ("main-cache-missing", "getter-not-found"):
+        return "", ""
+    if reason == "manager-not-initialized":
+        return "", "千问办公的认证管理器还没初始化，请等 App 启动完成后再试"
+    if reason == "not-logged-in":
+        return "", (
+            "千问办公桌面端当前未登录（signed_out）。"
+            "请打开 QwenWorkCN App 扫码/登录成功后，再重试 buddy login qwenpc")
+    if reason == "unsupported-manager":
+        return "", (
+            "千问办公版本不受支持（缺少 ensureFreshAccessToken），"
+            "请升级 buddy-proxy 或回退 QwenWorkCN 到受支持的版本")
+    return "", f"千问办公认证管理器报错（{reason}），请在 App 内重新登录后重试"
+
+
 # ---------------------------------------------------------------------------
 # 抓 JWT
 # ---------------------------------------------------------------------------
 
 
 def capture_jwt(*, wait_s: float = 40.0) -> str:
-    """确保 App 在跑（带调试端口）并抓一个 OAuth JWT。
+    """确保 App 在跑（带调试端口）并拿一个有效的 OAuth JWT。
 
-    App 启动后会自己请求 ``/api/sessions/unread``（带 JWT），所以**不需要用户
-    做任何操作**——注入 hook 后等它自己发请求即可。等不到就主动触发一次。
+    两条路径：
+
+    1. **新版（优先）**：直接调主进程导出的 ``getAuthManagerV2`` —— 不依赖
+       网络请求时机，也不受 fetch/Undici 改动影响。
+    2. **旧版回退**：注入 ``https.request`` hook，等 App 自己发一个带 JWT 的
+       请求（启动时会请求 ``/api/sessions/unread``）。
     """
     ws = ensure_debug_app()
+    jwt, reason = _jwt_from_auth_manager(ws)
+    if jwt:
+        log.info("qwenpc 从 AuthManagerV2 取得 OAuth JWT（长度 %d）", len(jwt))
+        return jwt
+    if reason:
+        raise CredentialError(reason)
     _install_hook(ws)
     deadline = time.time() + wait_s
     while time.time() < deadline:
         jwt = _read_jwt(ws)
-        if jwt:
+        if jwt and _jwt_expiry(jwt) > time.time() + _EXPIRY_BUFFER_S:
             log.info("qwenpc 抓到 OAuth JWT（长度 %d）", len(jwt))
             return jwt
         time.sleep(1.0)
     raise CredentialError(
-        "没能从千问办公拿到登录态（JWT）。请确认 App 已登录并保持运行，然后重试")
+        "没能从千问办公拿到有效的登录态（JWT）。请确认 App 已登录并保持运行，"
+        "然后重试")
 
 
 # ---------------------------------------------------------------------------
