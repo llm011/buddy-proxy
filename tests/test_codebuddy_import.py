@@ -76,6 +76,66 @@ def test_parse_drops_items_without_access_token():
     assert [s["account"]["uid"] for s in got] == ["u1"]
 
 
+def test_parse_collect_rejects_reports_dropped_array_items():
+    """PR #523 review：静默丢掉会让用户以为导全了——collect_rejects 必须给出原因。"""
+    text = json.dumps([_session("u1"), {"account": {"uid": "u2"}}, {"auth": {}},
+                       _session("u3"), ["not", "an", "object"]])
+    got, rejects = importer.parse_sessions(text, collect_rejects=True)
+    assert [s["account"]["uid"] for s in got] == ["u1", "u3"]
+    # 位置与原因都要给：第 2 项缺 auth、第 3 项缺 accessToken、第 5 项不是对象
+    assert [r["label"] for r in rejects] == ["第 2 项", "第 3 项", "第 5 项"]
+    assert "auth" in rejects[0]["reason"]
+    assert "accessToken" in rejects[1]["reason"]
+    assert "对象" in rejects[2]["reason"]
+
+
+def test_parse_collect_rejects_keeps_good_sessions_when_tail_is_broken():
+    """拼接文件尾部截断：前面已解析出来的好 session 要保住，不能整份连坐作废。"""
+    text = json.dumps(_session("u1")) + "\n" + json.dumps(_session("u2")) + "\n{broken"
+    got, rejects = importer.parse_sessions(text, collect_rejects=True)
+    assert [s["account"]["uid"] for s in got] == ["u1", "u2"]
+    assert len(rejects) == 1
+    assert rejects[0]["label"] == "第 3 份"
+    assert "解析失败" in rejects[0]["reason"]
+
+
+def test_parse_collect_rejects_on_concatenated_item_missing_token():
+    """拼接文件里某一份缺 accessToken：好的留下，坏的那份记原因。"""
+    bad = _session("u2")
+    bad["auth"]["accessToken"] = ""
+    text = (json.dumps(_session("u1")) + "\n"
+            + json.dumps(bad) + "\n"
+            + json.dumps(_session("u3")))
+    got, rejects = importer.parse_sessions(text, collect_rejects=True)
+    assert [s["account"]["uid"] for s in got] == ["u1", "u3"]
+    assert [r["label"] for r in rejects] == ["第 2 份"]
+    assert "accessToken" in rejects[0]["reason"]
+
+
+def test_parse_collect_rejects_returns_reason_when_nothing_usable():
+    """一份都解析不出来时 collect_rejects 不抛——原因进 rejects，由调用方回给用户。"""
+    got, rejects = importer.parse_sessions(json.dumps([{"auth": {}}]), collect_rejects=True)
+    assert got == []
+    assert len(rejects) == 1
+    assert "accessToken" in rejects[0]["reason"]
+
+
+def test_parse_collect_rejects_on_single_object_without_token():
+    """单对象缺 accessToken：同样走 rejects，不是抛异常。"""
+    got, rejects = importer.parse_sessions(
+        json.dumps({"account": {"uid": "u1"}}), collect_rejects=True)
+    assert got == []
+    assert [r["label"] for r in rejects] == ["第 1 份"]
+    assert "auth" in rejects[0]["reason"]
+
+
+def test_parse_collect_rejects_returns_empty_for_empty_content():
+    """空内容仍抛——这不是「丢了某几项」，而是整份没有内容。"""
+    with pytest.raises(importer.ImportError_) as exc:
+        importer.parse_sessions("", collect_rejects=True)
+    assert "内容为空" in str(exc.value)
+
+
 @pytest.mark.parametrize("text,needle", [
     ("", "内容为空"),
     ("{not json", "解析失败"),
@@ -276,7 +336,7 @@ def test_api_import_reports_bad_file_without_blocking_good_ones(client):
     body = r.json()
     assert len(body["imported"]) == 1
     assert len(body["failed"]) == 1
-    assert body["failed"][0]["label"] == "bad"
+    assert body["failed"][0]["label"].startswith("bad")
     assert "解析失败" in body["failed"][0]["reason"]
 
 
@@ -300,6 +360,43 @@ def test_api_import_rejects_non_json_body(client):
     r = client.post("/ui/api/codebuddy/accounts/import", content=b"not json",
                     headers={"Content-Type": "application/json"})
     assert r.status_code == 400
+
+
+@pytest.mark.parametrize("body", [[], "hi", 1, 1.5, True])
+def test_api_import_rejects_non_object_body(client, body):
+    """PR #523 review：body 只保证「不是坏 JSON」，不保证是对象——[] / "hi" / 1
+    会让 body.get 抛 AttributeError 变成 500。"""
+    r = client.post("/ui/api/codebuddy/accounts/import", json=body)
+    assert r.status_code == 400, f"{body!r} 应该 400，实际 {r.status_code}"
+    assert "对象" in r.json()["detail"]["error"]["message"]
+
+
+def test_api_import_reports_dropped_array_items(client):
+    """数组里缺 accessToken 的项要进 failed（带文件名与位置），不能静默消失。"""
+    arr = [_session("u1"), {"account": {"uid": "x1"}}, {"auth": {}}, _session("u2")]
+    r = client.post("/ui/api/codebuddy/accounts/import",
+                    json={"items": [{"name": "mix.json", "content": json.dumps(arr)}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["imported"]) == 2
+    assert len(body["failed"]) == 2
+    labels = [f["label"] for f in body["failed"]]
+    assert labels == ["mix · 第 2 项", "mix · 第 3 项"]
+    assert all("accessToken" in f["reason"] or "auth" in f["reason"] for f in body["failed"])
+
+
+def test_api_import_keeps_good_sessions_when_tail_broken(client):
+    """拼接文件尾部截断：前面好的要进，不能整份文件连坐作废。"""
+    text = json.dumps(_session("u1")) + "\n" + json.dumps(_session("u2")) + "\n{broken"
+    r = client.post("/ui/api/codebuddy/accounts/import",
+                    json={"items": [{"name": "cat.json", "content": text}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert {a["uid"] for a in body["imported"]} == {"u1", "u2"}
+    assert len(body["failed"]) == 1
+    assert body["failed"][0]["label"] == "cat · 第 3 份"
+    assert "解析失败" in body["failed"][0]["reason"]
+    assert len(body["accounts"]["accounts"]) == 2
 
 
 def test_api_import_response_has_no_secrets(client):

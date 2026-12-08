@@ -99,15 +99,24 @@ def _existing_ids() -> dict[str, str]:
     return found
 
 
+def _reject_reason(payload: Any) -> str:
+    """这一项为什么不能导入（能导就返回空串）。"""
+    if not isinstance(payload, dict):
+        return "不是对象（数组项需为 session 对象）"
+    auth = payload.get("auth")
+    if not isinstance(auth, dict):
+        return "缺 auth 字段"
+    if not str(auth.get("accessToken") or "").strip():
+        return "缺 auth.accessToken"
+    return ""
+
+
 def _looks_like_session(payload: Any) -> bool:
     """一份 JSON 是不是 codebuddy session（宽松判：``auth.accessToken`` 在就行）。"""
-    if not isinstance(payload, dict):
-        return False
-    auth = payload.get("auth")
-    return isinstance(auth, dict) and bool(str(auth.get("accessToken") or "").strip())
+    return not _reject_reason(payload)
 
 
-def parse_sessions(text: str) -> list[dict[str, Any]]:
+def parse_sessions(text: str, *, collect_rejects: bool = False):
     """把一段文本解析成**若干份** session dict。
 
     支持三种写法（用户 2026-12-09 要批量，现实中这三种都会出现）：
@@ -119,6 +128,12 @@ def parse_sessions(text: str) -> list[dict[str, Any]]:
 
     解析不出任何合法 session 时抛 ``ImportError_``，让调用方把原因回给用户
     （"不是合法 JSON" 比 "导入 0 个" 有用得多）。
+
+    ``collect_rejects=True`` 时不再因「没解析出任何账号」抛异常，而是返回
+    ``(sessions, rejects)``：``rejects`` 记下每一项被丢掉的原因（``{"label",
+    "reason"}``）。数组里混进缺 accessToken 的项、拼接文件尾部被截断——这些
+    都不该静默消失，用户得知道少了哪几项、为什么少（PR #523 review）。
+    只有「内容为空」照旧抛，那是整份文件没内容，不属于「丢了某几项」。
     """
     stripped = (text or "").strip()
     if not stripped:
@@ -129,16 +144,27 @@ def parse_sessions(text: str) -> list[dict[str, Any]]:
         payload = None
     if payload is not None:
         if isinstance(payload, list):
-            items = [p for p in payload if _looks_like_session(p)]
-            if not items:
+            items: list[dict[str, Any]] = []
+            rejects: list[dict[str, str]] = []
+            for i, p in enumerate(payload):
+                reason = _reject_reason(p)
+                if reason:
+                    rejects.append({"label": f"第 {i + 1} 项", "reason": reason})
+                else:
+                    items.append(p)
+            if not items and not collect_rejects:
                 raise ImportError_("数组里没有可导入的账号（每项需含 auth.accessToken）")
-            return items
-        if _looks_like_session(payload):
-            return [payload]
-        raise ImportError_("不是 codebuddy 导出的 JSON（缺 auth.accessToken）")
+            return (items, rejects) if collect_rejects else items
+        reason = _reject_reason(payload)
+        if reason:
+            if not collect_rejects:
+                raise ImportError_("不是 codebuddy 导出的 JSON（缺 auth.accessToken）")
+            return [], [{"label": "第 1 份", "reason": reason}]
+        return ([payload], []) if collect_rejects else [payload]
 
     # 多份 JSON 首尾相接：逐个解码，容忍中间的空行/换行。
-    items: list[dict[str, Any]] = []
+    items = []
+    rejects = []
     decoder = json.JSONDecoder()
     idx = 0
     while idx < len(stripped):
@@ -149,13 +175,22 @@ def parse_sessions(text: str) -> list[dict[str, Any]]:
         try:
             obj, end = decoder.raw_decode(stripped, idx)
         except json.JSONDecodeError as exc:
-            raise ImportError_(f"第 {len(items) + 1} 份 JSON 解析失败: {exc}") from exc
+            if not collect_rejects:
+                raise ImportError_(f"第 {len(items) + 1} 份 JSON 解析失败: {exc}") from exc
+            # 尾部被截断（手工拼接最常见的坏法）：前面已经吃下来的好 session
+            # 要保住，不能整份文件连坐作废。
+            rejects.append({"label": f"第 {len(items) + len(rejects) + 1} 份",
+                            "reason": f"JSON 解析失败: {exc}"[:200]})
+            break
         idx = end
-        if _looks_like_session(obj):
+        reason = _reject_reason(obj)
+        if reason:
+            rejects.append({"label": f"第 {len(items) + len(rejects) + 1} 份", "reason": reason})
+        else:
             items.append(obj)
-    if not items:
+    if not items and not collect_rejects:
         raise ImportError_("没解析出可导入的账号（每份需含 auth.accessToken）")
-    return items
+    return (items, rejects) if collect_rejects else items
 
 
 def import_sessions(

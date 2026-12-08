@@ -305,6 +305,11 @@ async def ui_codebuddy_accounts_import(request: Request):
     except Exception:  # noqa: BLE001 - body 不是 JSON
         raise HTTPException(status_code=400,
                             detail={"error": {"message": "请求体不是 JSON"}})
+    # body 只保证「不是坏 JSON」，不保证是对象：[] / "str" / 1 都会让下面的
+    # body.get 抛 AttributeError 变成 500（PR #523 review）。
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "请求体必须是 JSON 对象"}})
     items = body.get("items")
     if not isinstance(items, list) or not items:
         raise HTTPException(status_code=400,
@@ -325,13 +330,20 @@ async def ui_codebuddy_accounts_import(request: Request):
         if not isinstance(content, str) or not content.strip():
             failed.append({"label": label, "reason": "文件内容为空"})
             continue
+        # collect_rejects：文件里不合格的项（数组缺 accessToken、拼接尾部截断）
+        # 也要记进 failed——静默丢掉会让用户以为导全了（PR #523 review）。
         try:
-            parsed = importer.parse_sessions(content)
+            parsed, rejects = importer.parse_sessions(content, collect_rejects=True)
         except importer.ImportError_ as exc:
             failed.append({"label": label, "reason": str(exc)[:200]})
             continue
         sessions.extend(parsed)
         labels.extend([label] * len(parsed))
+        for rj in rejects:
+            # 数组项自带「第 N 项」定位，拼接文件自带「第 N 份」；再挂上文件名
+            # 用户才知道是哪个文件里的哪一条。
+            failed.append({"label": f"{label} · {rj['label']}" if label else rj["label"],
+                           "reason": rj["reason"]})
 
     if not sessions and failed:
         # 一份都没解析出来：把原因原样回给用户（「不是合法 JSON」比
