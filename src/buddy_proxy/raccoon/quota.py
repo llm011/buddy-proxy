@@ -558,9 +558,13 @@ def checkin_claim(state) -> dict[str, Any] | None:
             "message": st.get("message"),
         })
 
+    # 「已签到」只认全部账号都从流水确认到账——与单账号分支同一口径（那里
+    # 直接返回 ``checked_in: done``）。之前写成 ``bool(signed)``，9 个号里
+    # 有 1 个领到了就报「已签到」，其余 8 个没到账的号被盖过去，自动巡检
+    # 也随之不再提醒。
     status: dict[str, Any] = {
         "checked_in": bool(signed) and not failed,
-        "claimable": False,
+        "claimable": not signed and not failed,
         "next_ts": next_daily_reset_epoch(),
         "next_ts_source": "inferred",
         "accounts": details,
@@ -595,7 +599,7 @@ def _claim_for_account(state, acct: Any, *, index: int) -> dict[str, Any]:
     # 页面启动仍是「真人客户端在线」的信号（设备绑定/心跳），顺手跑一次；
     # 但它**不再发分**（2026-12-09 起改为独立领取流程，见 _run_daily_claim）。
     state._run_page_boot(token, device_id)
-    claim_note = _run_daily_claim(state, token, device_id)
+    claim_note = _run_daily_claim(state, token, device_id, acct.id)
     # 给上游几秒入账时间：实测到账在提交后数秒内
     time.sleep(2.0)
     bills = state._bills(token)
@@ -657,13 +661,35 @@ def _do_daily_claim(state, access_token: str, device_id: str,
             "claim_token": token}
 
 
-def _run_daily_claim(state, access_token: str, device_id: str) -> str:
+#: 「验证码没过」之后的重试间隔。验证码是人力关，短时间内重试只会：
+#: ① 每轮自动巡检（失败后 5 分钟→翻倍退避）都给每个账号打一轮 prepare+submit
+#:    全量请求，9 个号 × N 轮纯粹是给上游制造异常频率信号；
+#: ② 上游对这种反复撞验证码的行为有风控（用户 2026-12-08 已有一个号
+#:    因 `refresh token is not matched to the client` 报废的先例）。
+#: 记一个账号级时间戳，TTL 内直接用上次的结论，不再碰上游。
+#: 30 分钟：足够盖住自动巡检的密集重试，又不会让「用户刚过完验证码」之后
+#: 的检测迟太多。
+_CAPTCHA_COOLDOWN_S = 30 * 60.0
+_captcha_until: dict[str, float] = {}
+_captcha_lock = threading.Lock()
+
+
+def _run_daily_claim(state, access_token: str, device_id: str,
+                     account_id: str = "") -> str:
     """执行每日领取；返回给用户看的结果文案（状态以流水为准，这里只说明过程）。
 
     * 上游回「验证码无效」→ 需要人工过验证码（当前唯一稳定路径）；
     * 上游回其它非 0 → 原样带出，便于判断是「已领」还是真出错；
     * 拿不到 ``claim_token`` → 准备阶段就没过，说明登录态可能已失效。
+
+    ``account_id`` 给了就在「验证码没过」后进入冷却：TTL 内直接回上次的结论，
+    不再打上游（见 :data:`_CAPTCHA_COOLDOWN_S` 的注释）。
     """
+    if account_id:
+        with _captcha_lock:
+            until = _captcha_until.get(account_id, 0.0)
+        if until > time.time():
+            return _CAPTCHA_BLOCKED_MSG
     base = endpoint()
     try:
         res = _do_daily_claim(state, access_token, device_id, base)
@@ -680,6 +706,10 @@ def _run_daily_claim(state, access_token: str, device_id: str) -> str:
     except (TypeError, ValueError):
         code_int = None
     if code_int in _INTERPRET_CLAIM:
+        # 验证码没过：后续 TTL 内不再碰上游（人力关，重试无意义且有害）。
+        if account_id and code_int in (1000201, 1000202):
+            with _captcha_lock:
+                _captcha_until[account_id] = time.time() + _CAPTCHA_COOLDOWN_S
         return _INTERPRET_CLAIM[code_int]["text"]
     message = str(res.get("response", {}).get("message") or "")
     return f"每日领取返回 {code}：{message}"

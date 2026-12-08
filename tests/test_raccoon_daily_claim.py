@@ -113,3 +113,50 @@ def test_checkin_status_message_does_not_promise_button_works():
     src = inspect.getsource(quota._checkin_for_account)
     assert "触发页面启动" not in src
     assert "验证码" in src
+
+
+def test_captcha_failure_enters_cooldown_and_stops_hitting_upstream(monkeypatch):
+    """验证码没过之后 TTL 内不再打上游。
+
+    不设冷却的后果：自动巡检失败后 5 分钟翻倍重试，每个账号每轮都打一轮
+    prepare+submit；9 个号连打，上游看到的是「反复撞验证码」的异常频率。
+    """
+    quota._captcha_until.clear()
+    calls = {"n": 0}
+
+    def fake_do(*a, **k):
+        calls["n"] += 1
+        return {"stage": "submit", "code": 1000201,
+                "response": {"code": 1000201}, "claim_token": "ct"}
+
+    monkeypatch.setattr(quota, "_do_daily_claim", fake_do)
+    first = quota._run_daily_claim(object(), "tok", "dev", "acct-1")
+    second = quota._run_daily_claim(object(), "tok", "dev", "acct-1")
+    assert "验证码" in first and "验证码" in second
+    assert calls["n"] == 1, "冷却期内不该再打上游"
+    # 另一个账号不受影响（冷却按账号粒度）
+    quota._run_daily_claim(object(), "tok", "dev", "acct-2")
+    assert calls["n"] == 2
+
+
+def test_non_captcha_codes_do_not_start_cooldown(monkeypatch):
+    """「今日已领」等正常结论不该触发冷却——那会让明天的第一次检测被吞掉。"""
+    quota._captcha_until.clear()
+    monkeypatch.setattr(quota, "_do_daily_claim", lambda *a, **k: {
+        "stage": "submit", "code": 1000204,
+        "response": {"code": 1000204}, "claim_token": "ct"})
+    quota._run_daily_claim(object(), "tok", "dev", "acct-3")
+    assert "acct-3" not in quota._captcha_until
+
+
+def test_partial_success_is_not_reported_as_checked_in():
+    """多账号里只有一部分到账时，整体不能报「已签到」+ ``claimable=False``。
+
+    否则自动巡检（claimable_now）会认为今天没得领，剩下的号整天不再尝试，
+    界面上也显示已签。这是 2026-12-09 前九号同日行为的回归点。
+    """
+    import inspect
+
+    src = inspect.getsource(quota.checkin_claim)
+    assert '"claimable": not signed and not failed' in src, (
+        "部分成功时 claimable 必须为真，否则自动巡检不再补领")
