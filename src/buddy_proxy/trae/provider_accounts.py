@@ -216,8 +216,11 @@ class AccountsMixin:
                 hooks.log.warning("trae 签到前置状态查询失败（%s）: %s", acct.id, e)
                 claimable = None
             try:
-                data = hooks.claim_checkin_credits(token=token, account_id=acct.id,
-                                            region=self._region.key)
+                # 与多账号循环同款：token 未到期但上游已判失效时强刷重试一次。
+                data = hooks.call_with_token_retry(
+                    acct.id, hooks.claim_checkin_credits,
+                    token_getter=hooks.ensure_account_token,
+                    region=self._region.key)
             except Exception as e:  # noqa: BLE001 — 与多账号循环同款容错
                 hooks.log.warning("trae 签到领取失败（%s）: %s", acct.id, e)
                 raise RuntimeError(str(e)[:200]) from e
@@ -271,13 +274,20 @@ class AccountsMixin:
             for attempt in range(len(hooks._CHECKIN_RETRY_DELAYS) + 1):
                 last_rl = False
                 try:
-                    token, _cred = hooks.ensure_account_token(acct.id)
-                    data = hooks.claim_checkin_credits(token=token, account_id=acct.id,
-                                                region=self._region.key)
+                    # 用 call_with_token_retry 而不是自己取 token：token 没到期但
+                    # 上游已判失效是真实会发生的（2026-12-08 ethan 号就是，
+                    # expires_at 还早却吃 401），原实现直接放弃、白丢一天积分。
+                    data = hooks.call_with_token_retry(
+                        acct.id, hooks.claim_checkin_credits,
+                        token_getter=hooks.ensure_account_token,
+                        region=self._region.key)
                 except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞其它账号
                     hooks.log.warning("trae 签到领取失败（%s）: %s", acct.id, e)
                     msg = str(e)[:60]
-                    last_rl = hooks._claim_rate_limited(None, msg)
+                    # 放宽一点：token 被拒（下一轮会先强刷换 token）和刷新本身
+                    # 被频控（429）也算值得退避后再试，见 credentials 模块注释。
+                    last_rl = (hooks._claim_rate_limited(None, msg)
+                               or hooks._retryable_after_retry_exhausted(e))
                     if last_rl and attempt < len(hooks._CHECKIN_RETRY_DELAYS):
                         hooks.time.sleep(hooks._CHECKIN_RETRY_DELAYS[attempt])
                         continue
@@ -427,9 +437,12 @@ class AccountsMixin:
         """单账号额度查询：``(items, ok)``。同步跑在常驻线程池里。"""
         from . import provider as hooks
         try:
-            token, _cred = hooks.ensure_account_token(acct.id)
-            data = hooks.fetch_ent_usage(token=token, account_id=acct.id,
-                                  region=self._region.key)
+            # 同签到：token 未到期但上游已判失效时强制刷新再试一次，
+            # 否则一个坏 token 会让这个号的额度卡一直空着。
+            data = hooks.call_with_token_retry(
+                acct.id, hooks.fetch_ent_usage,
+                token_getter=hooks.ensure_account_token,
+                region=self._region.key)
         except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞整页
             hooks.log.warning("trae 额度查询失败（%s）: %s", acct.id, e)
             return [], False
