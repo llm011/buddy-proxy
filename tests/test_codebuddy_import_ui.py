@@ -1,0 +1,272 @@
+"""CodeBuddy 面板「⬆ 导入」前端测试（node 桩真跑 benefits_codebuddy.js）。
+
+盯三件事（用户 2026-12-09 的要求：界面上有按钮、选文件而不是粘贴、批量）：
+
+- **按钮常在**：卡头 ``pat-head-actions`` 里必须有 ``codebuddyOpenImport()``
+  入口——没账号时也要能导（这正是加这个功能的起因）。
+- **选文件**：弹窗里是 ``<input type="file" multiple>``，不是 textarea；
+  提交时把**每个**文件 ``f.text()`` 读出来一起发（多选 = 批量）。
+- **结果回显**：新增 / 跳过 / 失败三类都要写进弹窗，且失败原因要给用户看；
+  有新增时重拉 benefits 让额度卡跟上。
+
+JS 由本机 ``node`` 执行；没有 node 时整文件跳过（不是失败）——CI 有 node。
+"""
+
+from __future__ import annotations
+
+import json
+import pathlib
+import shutil
+import subprocess
+
+import pytest
+
+_STATIC = pathlib.Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static"
+PANEL_JS = _STATIC / "benefits_codebuddy.js"
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("node") is None, reason="需要 node 跑面板 JS（CI 有，本机可选）"
+)
+
+_STUB = """
+let PANEL = {innerHTML: ''};        // #codebuddy-panel
+globalThis.esc = s => String(s)
+  .replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  .replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+globalThis.quotaItemHtml = it => '<div class="qitem">' + esc(it.label) + '</div>';
+globalThis.quotaItemsHtml = (items, key) =>
+  '<div class="qbody" data-qfold="' + esc(key) + '">' +
+  items.map(globalThis.quotaItemHtml).join('') + '</div>';
+globalThis.quotaHeadSum = () => '';
+globalThis.quotaAccountTotal = () => '<span class="acct-total">TOTAL</span>';
+globalThis.quotaProviderFold = () => ({badge: '', toggle: '', bodyStart: '', bodyEnd: ''});
+globalThis.providerLoadBalanceToggle = () => '';
+globalThis.providerRefreshButton = () => '<button class="ghost">↻</button>';
+globalThis.acctToolbar = (pid, o) => '<div class="acct-toolbar">' + (o.buttons || '') + '</div>';
+globalThis.acctRenameButton = () => '';
+globalThis.acctDisableButton = () => '';
+globalThis.acctPinButton = () => '';
+globalThis.acctDisplayName = a => a.alias || a.nickname || a.id;
+globalThis.BENEFITS = {};
+globalThis.syncQuotaFold = () => {};
+globalThis.acctFetch = async (pid, fn) => fn();
+globalThis.refreshAll = () => {};
+// 弹窗骨架
+const MODAL = {};
+globalThis.__FOOT = '';
+globalThis.__CLOSED = 0;
+globalThis.__TOASTS = [];
+globalThis.__LOADED = [];
+globalThis.setModalFoot = html => { globalThis.__FOOT = html; };
+globalThis.closeModal = () => { globalThis.__CLOSED++; };
+globalThis.toast = (msg, isErr) => { globalThis.__TOASTS.push([msg, !!isErr]); };
+globalThis.loadData = async (keys, manual) => { globalThis.__LOADED.push([keys, !!manual]); };
+// 文件选择框：files 由测试注入
+const FILE_INPUT = {files: []};
+globalThis.FILE_INPUT = FILE_INPUT;
+globalThis.document = {
+  querySelector: sel => (sel === '#modal-foot button.primary'
+    ? {disabled: false, textContent: '导入'} : null),
+  querySelectorAll: () => [],
+  getElementById: id => {
+    if (id === 'codebuddy-panel') return PANEL;
+    if (id === 'codebuddy-import-files') return FILE_INPUT;
+    if (id === 'codebuddy-import-result') return MODAL.__result ||
+      (MODAL.__result = {innerHTML: ''});
+    if (id === 'modal-title' || id === 'modal-body' || id === 'overlay') {
+      if (!MODAL[id]) MODAL[id] = {textContent: '', innerHTML: '', className: '',
+        classList: {_s: new Set(),
+                    add(c) { this._s.add(c); },
+                    remove(c) { this._s.delete(c); },
+                    contains(c) { return this._s.has(c); }}};
+      return MODAL[id];
+    }
+    return null;
+  },
+};
+"""
+
+
+def _run_js(body: str) -> str:
+    script = (
+        _STUB
+        + PANEL_JS.read_text(encoding="utf-8")
+        + "\n(async () => {\n" + body
+        + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
+    )
+    proc = subprocess.run(
+        ["node", "-e", script], capture_output=True, text=True, timeout=30,
+    )
+    assert proc.returncode == 0, f"node 执行失败:\n{proc.stderr}"
+    return proc.stdout
+
+
+def _provider(items):
+    return {"id": "codebuddy", "name": "CodeBuddy",
+            "quota": {"supported": True, "items": items}}
+
+
+def _item(n, label, pct):
+    return {"label": f"CodeBuddy #{n} · {label}", "used": pct, "total": 100,
+            "remaining": 100 - pct, "percent": pct, "unit": "percent"}
+
+
+def test_import_button_always_present():
+    """卡头必须有「⬆ 导入」入口——没账号时也要能导。"""
+    out = _run_js("""
+globalThis.BENEFITS = {providers: [%s]};
+globalThis.api = async () => ({enabled: false, accounts: []});
+renderCodebuddyPanel();
+const html = PANEL.innerHTML;
+console.log(JSON.stringify({
+  btn: html.includes('codebuddyOpenImport()'),
+  label: html.includes('⬆ 导入'),
+  inHead: /pat-head-actions[^]*codebuddyOpenImport/.test(html),
+}));
+""" % json.dumps(_provider([])))
+    data = json.loads(out.strip().splitlines()[-1])
+    assert data["btn"], "卡头要有导入入口"
+    assert data["label"], "按钮文案是「⬆ 导入」"
+    assert data["inHead"], "按钮在 pat-head-actions 里（与 ↻ 刷新同排）"
+
+
+def test_open_import_shows_file_picker_not_textarea():
+    """导入是**选文件**（用户 2026-12-09 明确），不是粘贴。"""
+    out = _run_js("""
+codebuddyOpenImport();
+console.log(JSON.stringify({
+  title: document.getElementById('modal-title').textContent,
+  body: document.getElementById('modal-body').innerHTML,
+  foot: globalThis.__FOOT,
+  shown: document.getElementById('overlay').classList.contains('show'),
+}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert "导入" in data["title"]
+    body = data["body"]
+    assert 'type="file"' in body, "必须是文件选择框"
+    assert "multiple" in body, "支持一次多选（批量）"
+    assert ".json" in body, "限定 JSON"
+    assert "<textarea" not in body, "不要粘贴框——用户要的是选文件"
+    assert "已存在的账号" in body, "弹窗里说清「重复就跳过」"
+    assert "codebuddyImportSubmit()" in data["foot"]
+    assert data["shown"]
+
+
+def test_submit_reads_every_selected_file():
+    """多选 = 批量：每个文件都读成文本一起发。"""
+    out = _run_js("""
+const CALLS = [];
+globalThis.api = async (path, opts) => {
+  CALLS.push({path, body: JSON.parse(opts.body)});
+  return {imported: [{account_id: 'a1', nickname: '一号', region: 'cn'},
+                     {account_id: 'a2', nickname: '二号', region: 'cn'}],
+          skipped: [], failed: [], accounts: {enabled: true, accounts: []}};
+};
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [
+  {name: '85244887261.json', text: async () => '{"account":{},"auth":{"accessToken":"t1"}}'},
+  {name: 'another.json', text: async () => '{"account":{},"auth":{"accessToken":"t2"}}'},
+];
+await codebuddyImportSubmit();
+console.log(JSON.stringify({calls: CALLS, loaded: globalThis.__LOADED,
+                            toasts: globalThis.__TOASTS,
+                            result: document.getElementById('codebuddy-import-result').innerHTML}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert len(data["calls"]) == 1
+    assert data["calls"][0]["path"] == "/ui/api/codebuddy/accounts/import"
+    items = data["calls"][0]["body"]["items"]
+    assert [i["name"] for i in items] == ["85244887261.json", "another.json"]
+    assert items[0]["content"] == '{"account":{},"auth":{"accessToken":"t1"}}'
+    assert items[1]["content"] == '{"account":{},"auth":{"accessToken":"t2"}}'
+    assert data["loaded"] == [[["benefits"], True]], "有新增要重拉额度"
+    assert "新增" in data["toasts"][0][0]
+
+
+def test_submit_without_files_warns_and_sends_nothing():
+    out = _run_js("""
+const CALLS = [];
+globalThis.api = async (path) => { CALLS.push(path); return {}; };
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [];
+await codebuddyImportSubmit();
+console.log(JSON.stringify({calls: CALLS, toasts: globalThis.__TOASTS}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert data["calls"] == [], "没选文件不该打接口"
+    assert data["toasts"][0][1] is True, "提示是错误态"
+    assert "选择" in data["toasts"][0][0]
+
+
+def test_submit_renders_skipped_and_failed_details():
+    """跳过与失败都要写进弹窗（失败原因给用户看），全跳过时不算错误。"""
+    out = _run_js("""
+globalThis.api = async () => ({
+  imported: [],
+  skipped: [{account_id: 'a1', nickname: '一号', region: 'cn'}],
+  failed: [{label: 'bad', reason: '第 1 份 JSON 解析失败'}],
+  accounts: {enabled: true, accounts: []},
+});
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [{name: 'bad.json', text: async () => '{oops'}];
+await codebuddyImportSubmit();
+console.log(JSON.stringify({html: document.getElementById('codebuddy-import-result').innerHTML,
+                            loaded: globalThis.__LOADED, toasts: globalThis.__TOASTS}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    html = data["html"]
+    assert "跳过" in html and "一号" in html, "跳过的账号要列出来"
+    assert "bad" in html and "解析失败" in html, "失败原因要给用户看"
+    assert data["loaded"] == [], "没有新增就不必重拉额度"
+
+
+def test_submit_reports_all_skipped_as_ok():
+    """全部都是已存在账号：提示「全部跳过」，不是错误。"""
+    out = _run_js("""
+globalThis.api = async () => ({imported: [],
+  skipped: [{account_id: 'a1', nickname: '一号', region: 'cn'}], failed: [],
+  accounts: {enabled: true, accounts: []}});
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [{name: 'a.json', text: async () => '{}'}];
+await codebuddyImportSubmit();
+console.log(JSON.stringify({toasts: globalThis.__TOASTS}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert data["toasts"][0][1] is False, "全部跳过不是错误"
+    assert "跳过" in data["toasts"][0][0]
+
+
+def test_submit_shows_api_error_in_modal():
+    out = _run_js("""
+globalThis.api = async () => { throw new Error('HTTP 400 缺少 items'); };
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [{name: 'a.json', text: async () => '{}'}];
+await codebuddyImportSubmit();
+console.log(JSON.stringify({html: document.getElementById('codebuddy-import-result').innerHTML,
+                            toasts: globalThis.__TOASTS}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert "导入失败" in data["html"]
+    assert "缺少 items" in data["html"]
+    assert data["toasts"][0][1] is True
+
+
+def test_double_click_does_not_double_import():
+    """导入在途时重复点按要忽略（写盘 + 快照重拉不能并排跑两趟）。"""
+    out = _run_js("""
+let CALLS = 0;
+globalThis.api = async () => {
+  CALLS++;
+  await new Promise(r => setTimeout(r, 20));
+  return {imported: [], skipped: [], failed: [], accounts: {enabled: true, accounts: []}};
+};
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [{name: 'a.json', text: async () => '{}'}];
+const p1 = codebuddyImportSubmit();
+const p2 = codebuddyImportSubmit();   // 在途：应直接返回
+await Promise.all([p1, p2]);
+console.log(JSON.stringify({calls: CALLS}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert data["calls"] == 1, "在途时第二次点按不该再打接口"

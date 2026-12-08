@@ -180,7 +180,7 @@ function renderCodebuddyPanel() {
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}
           <span class="muted" style="font-size:11px">${multi ? '401/额度尽自动冷却换号（按登录顺位）' : '401/额度尽自动切换下一个账号'}</span>
         </span>
-        <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}${fold.toggle}${providerRefreshButton('codebuddy')}</span>
+        <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}<button class="ghost" title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）" onclick="codebuddyOpenImport()">⬆ 导入</button>${fold.toggle}${providerRefreshButton('codebuddy')}</span>
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
         : `<div class="empty" style="padding:12px 0">${cb.quota && cb.quota.error ? `额度查询失败：${esc(cb.quota.error)}` : '暂无账号额度数据（未登录：跑 <span class="mono">buddy login codebuddy</span>）'}</div>`}${fold.bodyEnd}
@@ -331,3 +331,91 @@ async function loadCodebuddyIntlAccounts() {
     // 静默：账号接口抖动不清面板（额度还在），下轮 30s 自动重试
   }
 }
+
+// ---- JSON 导入（选文件，可多选；重复账号跳过不覆盖）----------------------
+// 文件内容整个读成文本交给后端解析：单个文件可以是单个 session 对象、session
+// 数组，或多份 JSON 首尾相接——三种都认（见 codebuddy_provider/importer）。
+// 之所以不在前端 JSON.parse：批量时一次选 20 个文件，前端解析就得自己处理
+// 跨文件去重与单位换算，后端那一份逻辑反而要写两遍。
+
+let CODEBUDDY_IMPORTING = false;  // 导入在途：期间忽略重复点按（写盘 + 快照重拉）
+
+function codebuddyOpenImport() {
+  if (CODEBUDDY_IMPORTING) return;
+  document.getElementById('modal-title').textContent = '导入 CodeBuddy 账号';
+  document.getElementById('modal-body').innerHTML =
+    `<p style="margin:0 0 8px">选择 CodeBuddy 导出的 JSON 文件（<span class="mono">.json</span>），` +
+    `可一次多选批量导入。</p>` +
+    `<p class="muted" style="margin:0 0 8px;font-size:12px">每份文件形如 ` +
+    `<span class="mono">{"account": {uid, enterpriseId, nickname}, "auth": {accessToken, refreshToken, expiresAt, domain, realm}}</span>；` +
+    `单个文件里放数组或多份 JSON 拼在一起也认。</p>` +
+    `<p class="muted" style="margin:0 0 10px;font-size:12px">` +
+    `<b>已存在的账号直接跳过</b>（同区 uid / refreshToken 撞上就不动它），` +
+    `不会覆盖正在用的 token，也不改别名与顺位。凭据仅本机 0600 落盘，不回显。</p>` +
+    `<input id="codebuddy-import-files" type="file" accept=".json,application/json" multiple ` +
+    `style="width:100%">` +
+    `<div id="codebuddy-import-result" style="margin-top:10px"></div>`;
+  setModalFoot(`<button onclick="closeModal()">取消</button>` +
+    `<button class="primary" onclick="codebuddyImportSubmit()">导入</button>`);
+  document.getElementById('overlay').classList.add('show');
+}
+
+function _codebuddy_import_rows(rows, color) {
+  return rows.map(r => {
+    const name = esc(r.nickname || r.label || r.account_id || '（未命名）');
+    const extra = r.region ? ` · ${esc(r.region)}` : '';
+    return `<div class="muted" style="font-size:12px;color:${color}">· ${name}${extra}</div>`;
+  }).join('');
+}
+
+async function codebuddyImportSubmit() {
+  if (CODEBUDDY_IMPORTING) return;
+  const input = document.getElementById('codebuddy-import-files');
+  const box = document.getElementById('codebuddy-import-result');
+  const files = input && input.files ? [...input.files] : [];
+  if (!files.length) { toast('请先选择 JSON 文件', true); return; }
+
+  CODEBUDDY_IMPORTING = true;
+  const btn = document.querySelector('#modal-foot button.primary');
+  if (btn) { btn.disabled = true; btn.textContent = '导入中…'; }
+  if (box) box.innerHTML = `<span class="muted" style="font-size:12px">读取 ${files.length} 个文件…</span>`;
+  try {
+    const items = await Promise.all(files.map(async f => ({
+      name: f.name, content: await f.text(),
+    })));
+    const r = await api('/ui/api/codebuddy/accounts/import', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({items})});
+    const imported = r.imported || [], skipped = r.skipped || [], failed = r.failed || [];
+    if (box) {
+      box.innerHTML =
+        `<div style="font-size:13px;margin-bottom:4px">` +
+        `✓ 新增 <b>${imported.length}</b> 个 · 跳过 <b>${skipped.length}</b> 个已存在` +
+        (failed.length ? ` · <span style="color:var(--err)">失败 <b>${failed.length}</b> 个</span>` : '') +
+        `</div>` +
+        (imported.length ? `<div class="muted" style="font-size:12px">新增：</div>` +
+          _codebuddy_import_rows(imported, 'var(--ok)') : '') +
+        (skipped.length ? `<div class="muted" style="font-size:12px;margin-top:4px">跳过（已存在）：</div>` +
+          _codebuddy_import_rows(skipped, '') : '') +
+        (failed.length ? `<div class="muted" style="font-size:12px;margin-top:4px">失败：</div>` +
+          failed.map(f => `<div class="muted" style="font-size:12px;color:var(--err)">· ` +
+            `${esc(f.label || '（未命名）')}：${esc(f.reason || '未知原因')}</div>`).join('') : '');
+    }
+    if (imported.length) {
+      toast(`✓ 新增 ${imported.length} 个账号` + (skipped.length ? `，跳过 ${skipped.length} 个已存在` : ''));
+    } else if (skipped.length) {
+      toast(`选中的账号都已存在，全部跳过`);
+    } else if (failed.length) {
+      toast(`导入失败：${failed[0].reason || '未知原因'}`, true);
+    }
+    // 成功导入的账号要马上出现在额度卡里：整页重绘会自己带上新快照。
+    if (imported.length) await loadData(['benefits'], true);
+  } catch (e) {
+    if (box) box.innerHTML = `<div style="color:var(--err);font-size:12px">导入失败：${esc(e.message)}</div>`;
+    toast('导入失败: ' + e.message, true);
+  } finally {
+    CODEBUDDY_IMPORTING = false;
+    if (btn) { btn.disabled = false; btn.textContent = '导入'; }
+  }
+}
+

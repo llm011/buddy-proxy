@@ -275,6 +275,88 @@ async def ui_codebuddy_accounts_delete(request: Request):
     return await asyncio.to_thread(failover.accounts_status, "cn")
 
 
+@app.post("/ui/api/codebuddy/accounts/import")
+async def ui_codebuddy_accounts_import(request: Request):
+    """批量导入 CodeBuddy 账号（IDE 导出的 session JSON，**重复即跳过**）。
+
+    请求体 ``{"items": [{"name": "85244887261.json", "content": "<JSON 文本>"}, ...]}``
+    ——前端一次选多个文件，各读成文本一起发上来。单个文件里可以是单个
+    session 对象、session 数组，或多份 JSON 首尾相接（见
+    ``codebuddy_provider.importer.parse_sessions``）。
+
+    **不覆盖已有账号**（用户 2026-12-09 明确要求）：同区 uid 或
+    refresh_token 撞上既有账号就跳过并计入 ``skipped``，不会顶掉正在用的
+    token，也不改别名/顺位。
+
+    回包 ``{"imported", "skipped", "failed", "accounts"}``：前三项只带
+    非秘密字段（account_id / uid / nickname / region / 文件名），
+    ``accounts`` 是导入后的 CN 区快照（与 GET 同构）。海外账号按 realm
+    归到 global 区，回包里不混入 CN 快照。
+    """
+    _invalidate_quota_cache("codebuddy")
+    _ensure_local(request)
+    try:
+        from ....codebuddy_provider import importer
+    except Exception:
+        raise HTTPException(status_code=503,
+                            detail={"error": {"message": "codebuddy 通道不可用"}})
+    try:
+        body = await request.json()
+    except Exception:  # noqa: BLE001 - body 不是 JSON
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "请求体不是 JSON"}})
+    # body 只保证「不是坏 JSON」，不保证是对象：[] / "str" / 1 都会让下面的
+    # body.get 抛 AttributeError 变成 500（PR #523 review）。
+    if not isinstance(body, dict):
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "请求体必须是 JSON 对象"}})
+    items = body.get("items")
+    if not isinstance(items, list) or not items:
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "缺少 items（要导入的文件内容列表）"}})
+
+    sessions: list[dict[str, Any]] = []
+    labels: list[str] = []
+    failed: list[dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            failed.append({"label": "", "reason": "items 的每一项必须是对象"})
+            continue
+        # 名字只用来做显示名兜底（样例 JSON 的 nickname 是空串），顺手去掉
+        # 扩展名与首尾空白；不让它参与任何身份判断。
+        name = str(it.get("name") or "").strip()
+        label = name.rsplit(".", 1)[0] if "." in name else name
+        content = it.get("content")
+        if not isinstance(content, str) or not content.strip():
+            failed.append({"label": label, "reason": "文件内容为空"})
+            continue
+        # collect_rejects：文件里不合格的项（数组缺 accessToken、拼接尾部截断）
+        # 也要记进 failed——静默丢掉会让用户以为导全了（PR #523 review）。
+        try:
+            parsed, rejects = importer.parse_sessions(content, collect_rejects=True)
+        except importer.ImportError_ as exc:
+            failed.append({"label": label, "reason": str(exc)[:200]})
+            continue
+        sessions.extend(parsed)
+        labels.extend([label] * len(parsed))
+        for rj in rejects:
+            # 数组项自带「第 N 项」定位，拼接文件自带「第 N 份」；再挂上文件名
+            # 用户才知道是哪个文件里的哪一条。
+            failed.append({"label": f"{label} · {rj['label']}" if label else rj["label"],
+                           "reason": rj["reason"]})
+
+    if not sessions and failed:
+        # 一份都没解析出来：把原因原样回给用户（「不是合法 JSON」比
+        # 「导入 0 个」有用得多），别让前端只看到一个空结果。
+        return {"imported": [], "skipped": [], "failed": failed, "accounts": []}
+
+    result = await asyncio.to_thread(importer.import_sessions, sessions, labels=labels)
+    result["failed"] = failed + list(result.get("failed") or [])
+    from ....codebuddy_provider import failover
+    result["accounts"] = await asyncio.to_thread(failover.accounts_status, "cn")
+    return result
+
+
 @app.get("/ui/api/codebuddy/usage-records")
 async def ui_codebuddy_usage_records(
     request: Request, days: int = 7, page: int = 1, page_size: int = 20
