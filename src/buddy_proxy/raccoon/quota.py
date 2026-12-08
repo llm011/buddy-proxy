@@ -33,6 +33,8 @@ from .upstream import (
     BILLS_PATH,
     SETTING_INFO_PATH,
     build_headers,
+    daily_claim_prepare,
+    daily_claim_submit,
     has_daily_grant_today,
     next_daily_reset_epoch,
     page_boot_requests,
@@ -422,9 +424,12 @@ def _checkin_for_account(state, acct: Any, *,
         # 每天 00:00 +08:00 发新的一笔；上游没给这个字段，是规则推断
         "next_ts": next_daily_reset_epoch(),
         "next_ts_source": "inferred",
+        # 「尚未到账」不再是「点一下就好」：2026-12-09 起上游要验证码，
+        # 自动点也领不到，状态文案得如实说，别让用户以为点按钮能解决。
         "message": (f"今日 +{credits:g} 分已到账" if done and credits
                     else "今日每日积分已到账" if done
-                    else "今日每日积分尚未到账（点「签到」触发页面启动）"),
+                    else "今日每日积分尚未到账（上游需验证码领取，"
+                         "点「签到」可试，失败请到网页手动领）"),
     }, ""
 
 def checkin_status(state) -> dict[str, Any] | None:
@@ -587,8 +592,11 @@ def _claim_for_account(state, acct: Any, *, index: int) -> dict[str, Any]:
     if not device_id:
         return {"checked_in": False, "claimable": False,
                 "error": "当前设备码已被上游拒绝，等待换码冷却结束后再签到"}
+    # 页面启动仍是「真人客户端在线」的信号（设备绑定/心跳），顺手跑一次；
+    # 但它**不再发分**（2026-12-09 起改为独立领取流程，见 _run_daily_claim）。
     state._run_page_boot(token, device_id)
-    # 给上游几秒入账时间：实测到账在页面加载后数秒内
+    claim_note = _run_daily_claim(state, token, device_id)
+    # 给上游几秒入账时间：实测到账在提交后数秒内
     time.sleep(2.0)
     bills = state._bills(token)
     done = has_daily_grant_today(bills)
@@ -607,11 +615,89 @@ def _claim_for_account(state, acct: Any, *, index: int) -> dict[str, Any]:
         "checkin_dates": _daily_grant_dates(bills),
         "next_ts": next_daily_reset_epoch(),
         "next_ts_source": "inferred",
+        # 没到账时把领取流程的真实结果说出来（验证码 / 已领 / 凭证过期 …），
+        # 而不是笼统的「稍后再查」——用户看日志才能知道要手动去领。
         "message": (f"签到成功，今日 +{credits:g} 分已到账" if done and credits
                     else "签到成功，今日积分已到账" if done
-                    else "已触发页面启动，但流水里仍没有今天的发放"
-                         "（可能今天已领过或上游延迟，稍后再查）"),
+                    else f"{claim_note}（流水里仍没有今天的发放）"),
     }
+
+#: 每日领取流程因验证码而走不通时，给用户看的那句话。**只说事实**：
+#: 不假装「稍后再试」能好，因为验证码是人力才能过的关。
+_CAPTCHA_BLOCKED_MSG = (
+    "上游已把每日积分改成需验证码领取（图形/滑块验证），"
+    "自动签到过不去；请到 xiaohuanxiong.com 手动领取"
+)
+
+
+def _do_daily_claim(state, access_token: str, device_id: str,
+                    base: str) -> dict[str, Any]:
+    """跑一遍每日领取两步流程（不做验证码），返回上游响应 dict。
+
+    prepare → submit 的第二步**必然**要过验证码，这里不带 ``captcha_param``
+    直接提交，目的就是拿上游的错误码：它稳定回「验证码无效」说明流程本身
+    通、只卡在验证码；回别的（如 1000204 alreadyClaimed）说明今天已经领过。
+    这样签到状态能准确区分「需要人工」和「已领」，而不是笼统的「没到账」。
+    """
+    prov = _provider_mod()
+    headers = None
+    with prov.core_net.client(timeout=prov._TIMEOUT) as c:
+        prep = daily_claim_prepare(access_token, device_id, base)
+        r = c.post(prep[1], headers=prep[2], json=prep[3])
+        prep_body = r.json() if r.content else {}
+        token = (prep_body.get("data") or {}).get("claim_token") if isinstance(
+            prep_body.get("data"), dict) else None
+        if not token:
+            return {"stage": "prepare_failed", "response": prep_body}
+        sub = daily_claim_submit(access_token, device_id, base, token, "")
+        r2 = c.post(sub[1], headers=sub[2], json=sub[3])
+        body = r2.json() if r2.content else {}
+    code = body.get("code")
+    return {"stage": "submit", "code": code, "response": body,
+            "claim_token": token}
+
+
+def _run_daily_claim(state, access_token: str, device_id: str) -> str:
+    """执行每日领取；返回给用户看的结果文案（状态以流水为准，这里只说明过程）。
+
+    * 上游回「验证码无效」→ 需要人工过验证码（当前唯一稳定路径）；
+    * 上游回其它非 0 → 原样带出，便于判断是「已领」还是真出错；
+    * 拿不到 ``claim_token`` → 准备阶段就没过，说明登录态可能已失效。
+    """
+    base = endpoint()
+    try:
+        res = _do_daily_claim(state, access_token, device_id, base)
+    except _provider_mod().httpx.HTTPError as exc:
+        log.warning("raccoon 每日领取请求失败: %s", exc)
+        return f"每日领取请求失败（{type(exc).__name__}）"
+    if res["stage"] == "prepare_failed":
+        log.warning("raccoon 每日领取 prepare 未返回 claim_token: %s",
+                    str(res.get("response"))[:200])
+        return "每日领取准备阶段失败（可能是登录态失效，请重新登录该账号）"
+    code = res.get("code")
+    try:
+        code_int = int(code)
+    except (TypeError, ValueError):
+        code_int = None
+    if code_int in _INTERPRET_CLAIM:
+        return _INTERPRET_CLAIM[code_int]["text"]
+    message = str(res.get("response", {}).get("message") or "")
+    return f"每日领取返回 {code}：{message}"
+
+
+#: 每日领取的业务码 → 给用户的结果文案（码值取自前端 bundle 的映射表）。
+#: 只翻译有意义的几个；其它码原样带出，别硬猜。
+_INTERPRET_CLAIM: dict[int, dict[str, str]] = {
+    0: {"text": "每日领取已提交"},
+    1000201: {"text": _CAPTCHA_BLOCKED_MSG},
+    1000202: {"text": _CAPTCHA_BLOCKED_MSG},
+    1000203: {"text": "领取凭证已过期，下次签到会重新获取"},
+    1000204: {"text": "今日每日积分已领取"},
+    1000205: {"text": "上游正在处理上一条领取，稍后查流水"},
+    1000206: {"text": "上游拒绝本次领取，稍后再试"},
+    1000207: {"text": "领取凭证已过期，下次签到会重新获取"},
+}
+
 
 def _run_page_boot(state, access_token: str, device_id: str) -> None:
     """执行「页面启动」序列（尽力而为，逐步吞错）。"""

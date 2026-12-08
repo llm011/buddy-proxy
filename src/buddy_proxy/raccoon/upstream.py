@@ -65,6 +65,11 @@ PAGE_MACHINE_ID = ("simulator-f31d2afc795804bbff66711fdc50fd44228798698e70"
 SETTING_INFO_PATH = "/api/web/office/v3/setting_info"
 USER_INFO_PATH = "/api/web/auth/v1/user_info"
 
+#: 每日积分领取（2026-12-09 起，从 web bundle 里挖出来的两步流程）。
+#: 第一步拿 ``claim_token`` 与当日 ``points``，第二步带验证码提交才真正入账。
+DAILY_CLAIM_PREPARE_PATH = "/api/web/points/v2/daily-claim/prepare"
+DAILY_CLAIM_SUBMIT_PATH = "/api/web/points/v2/daily-claim"
+
 #: 模型 id 的命名空间前缀：上游目录里叫 ``sn-sensenova-6-8-flash``，
 #: 归一键会剥掉 ``sn-``。对外统一保留 ``sn-`` 前缀，避免与其它通道的
 #: ``sensenova-*`` 撞名（同名不同上游会让 model_order 选错）。
@@ -469,30 +474,14 @@ def parse_setting_balance(payload: Any) -> dict[str, Any]:
     return out
 
 
-def page_boot_requests(access_token: str, device_id: str,
-                       base: str) -> list[tuple[str, str, dict[str, str], Any]]:
-    """「页面启动」序列的请求清单（顺序与真实浏览器一致）。
+def page_headers(access_token: str, device_id: str, base: str) -> dict[str, str]:
+    """页面 / 签到类请求的公共头（认证双形态 + 浏览器指纹）。
 
-    ## 为什么需要这一串
-
-    上游把**每日 300 分的补发**挂在「页面启动」这个事件上，而不是登录本身。
-    只做 login + bind 的会话 ``trusted`` 虽是 true，当天 ``daily_grant`` 依然
-    不来——这是开源实现长期「登录成功但没积分」的根因（2026-11-19 实测）。
-
-    所以签到动作 = 把浏览器打开 ``/work/home`` 时那串请求走一遍：
-
-    1. 首页 HTML（SSR 侧才看得到浏览器会话，是真正的「页面加载」事件）；
-    2. 页面启动的三个 XHR（协议确认 / office 设置 / 在线活动）；
-    3. 设备绑定 + 心跳（把会话变成 trusted，同日才认「登录过」）；
-    4. 活动上报（埋点，``machine_id`` 用官方常量）。
-
-    全部幂等只读，**尽力而为**：单步失败不影响其它步，也不该把签到判负——
-    是否到账以流水为准（见 ``has_daily_grant_today``）。
-
-    返回 ``[(method, url, headers, json_body_or_None), ...]``，由调用方执行。
+    抽出来是因为每日领取的 prepare/submit 必须和页面启动用**完全同一套**头：
+    上游按设备认会话，两套头等于两台设备（与 :func:`client_headers` 同理）。
     """
     base = base.rstrip("/")
-    common = {
+    return {
         "Authorization": f"Bearer {access_token}",
         "Content-Type": "application/json",
         "Accept": "application/json",
@@ -505,6 +494,37 @@ def page_boot_requests(access_token: str, device_id: str,
         # 等于自己把绑定作废（见 client_headers 的说明）。
         **client_headers(device_id, base),
     }
+
+
+def page_boot_requests(access_token: str, device_id: str,
+                       base: str) -> list[tuple[str, str, dict[str, str], Any]]:
+    """「页面启动」序列的请求清单（顺序与真实浏览器一致）。
+
+    ## 这串请求现在**不负责签到**
+
+    2026-12-09 起上游把每日积分改成了**独立的领取流程**：先 ``prepare`` 拿
+    ``claim_token``，再带阿里云验证码 ``submit``（见 :func:`daily_claim_requests`）。
+    只把页面打开走一遍不再发分——当天的 ``daily_grant`` 不会出现，签到会一直
+    显示「尚未到账」。本串保留是因为它仍是「真人客户端在线」的低成本信号
+    （设备绑定/心跳是聊天与风控信任的基础），签到前顺手跑一次没坏处。
+
+    历史背景（2026-11-19 实测）：当时每日 300 分确实挂在「页面启动」上，
+    只做 login + bind 的会话 ``trusted`` 虽为 true，当天也不发分。
+
+    所以这里走的是把浏览器打开 ``/work/home`` 时那串请求：
+
+    1. 首页 HTML（SSR 侧才看得到浏览器会话，是真正的「页面加载」事件）；
+    2. 页面启动的三个 XHR（协议确认 / office 设置 / 在线活动）；
+    3. 设备绑定 + 心跳（把会话变成 trusted，同日才认「登录过」）；
+    4. 活动上报（埋点，``machine_id`` 用官方常量）。
+
+    全部幂等只读，**尽力而为**：单步失败不影响其它步，也不该把签到判负——
+    是否到账以流水为准（见 ``has_daily_grant_today``）。
+
+    返回 ``[(method, url, headers, json_body_or_None), ...]``，由调用方执行。
+    """
+    base = base.rstrip("/")
+    common = page_headers(access_token, device_id, base)
     html_headers = dict(common)
     html_headers["Accept"] = "text/html"
     return [
@@ -523,6 +543,36 @@ def page_boot_requests(access_token: str, device_id: str,
                          "event": {"event_name": "activity"}}],
         }),
     ]
+
+
+def daily_claim_prepare(access_token: str, device_id: str,
+                        base: str) -> tuple[str, str, dict[str, str], Any]:
+    """每日领取第一步：``(method, url, headers, body)``，POST 空对象。
+
+    返回体里有 ``claim_token``（提交时原样带回）与当日 ``points``。
+    上游对「今天已领」的行为不是直接拒绝，而是拒绝提交——所以判「是否已领」
+    仍以流水为准，这一步只拿 token。
+    """
+    base = base.rstrip("/")
+    return ("POST", f"{base}{DAILY_CLAIM_PREPARE_PATH}",
+            page_headers(access_token, device_id, base), {})
+
+
+def daily_claim_submit(access_token: str, device_id: str, base: str,
+                       claim_token: str, captcha_param: str) -> tuple[str, str, dict[str, str], Any]:
+    """每日领取第二步：带上一步的 ``claim_token`` 与已通过的验证码参数提交。
+
+    上游对提交这段的判定是靠服务端校验 ``captcha_param``（阿里云验证码
+    ``captchaVerifyParam``）。参数无效时回业务码 1000201（captchaInvalid）。
+
+    **空串会先被通用校验拦下**（100000 request_body_error，表单整体被判空），
+    根本到不了验证码那一步——所以探测无效验证码时必须给个非空占位串。
+    """
+    base = base.rstrip("/")
+    return ("POST", f"{base}{DAILY_CLAIM_SUBMIT_PATH}",
+            page_headers(access_token, device_id, base),
+            {"claim_token": claim_token,
+             "captcha_param": captcha_param or "invalid"})
 
 
 def bind_device_body(device_id: str) -> dict[str, Any]:
