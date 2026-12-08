@@ -75,6 +75,7 @@ from .codebuddy import ui_codebuddyintl_accounts  # noqa: F401
 from .codebuddy import ui_codebuddy_accounts_order  # noqa: F401
 from .codebuddy import ui_codebuddy_accounts_rename  # noqa: F401
 from .codebuddy import ui_codebuddy_accounts_delete  # noqa: F401
+from .codebuddy import ui_codebuddy_accounts_import  # noqa: F401
 from .codebuddy import ui_codebuddy_usage_records  # noqa: F401
 from .codex import ui_codex_accounts  # noqa: F401
 from .codex import ui_codex_accounts_order  # noqa: F401
