@@ -259,6 +259,12 @@ def ensure_debug_app() -> str:
 # ---------------------------------------------------------------------------
 
 
+def _redact(text: str) -> str:
+    """把异常详情里的 JWT 形态抹掉，避免上游报错回显带 token。"""
+    return re.sub(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+                  "eyJ***", text)
+
+
 def _cdp(ws_url: str, expression: str, *, timeout: float = 30.0,
          await_promise: bool = False) -> str:
     """连 CDP 执行表达式，返回字符串结果。
@@ -287,7 +293,8 @@ def _cdp(ws_url: str, expression: str, *, timeout: float = 30.0,
     result = msg.get("result", {})
     if "exceptionDetails" in result:
         raise CredentialError(
-            f"CDP 执行失败：{str(result['exceptionDetails'])[:200]}")
+            "CDP 执行失败："
+            + _redact(str(result["exceptionDetails"])[:200]))
     return str((result.get("result") or {}).get("value") or "")
 
 
@@ -329,7 +336,10 @@ def _read_jwt(ws_url: str) -> str:
 #: 不再经过 Node 的 ``https.request``，等于一直抓不到。主进程会把
 #: ``getAuthManagerV2`` 导出在 ``exports`` 里，但压缩后**别名每次构建都可能变**
 #: （当前是 ``g4``），所以按函数本体（``function getAuthManagerV2(){...}``）识别，
-#: 而不是写死别名。``ensureFreshAccessToken()`` 会自己处理续期。
+#: 而不是写死别名。esbuild 压缩会改写局部变量名，但**不会重命名具名函数声明**
+#: （``keep_names`` 只影响 name 属性，不影响 ``Function.prototype.toString`` 的输出），
+#: 因此 ``fn.toString()`` 开头的 ``function getAuthManagerV2(){return ...}`` 是稳定的。
+#: ``ensureFreshAccessToken()`` 会自己处理续期。
 _AUTH_MGR_NAME = "getAuthManagerV2"
 _JWT_VIA_AUTH_MGR_EXPR = r"""
 (async function(){
@@ -376,7 +386,7 @@ def _jwt_from_auth_manager(ws_url: str, *, timeout: float = 30.0) -> str:
         return "", ""
     if data.get("ok") and data.get("token"):
         token = str(data["token"])
-        if _jwt_expiry(token) > time.time():
+        if _jwt_expiry(token) > time.time() + _EXPIRY_BUFFER_S:
             return token, ""
         return "", "token-expired"
     reason = str(data.get("reason") or "")
@@ -421,7 +431,7 @@ def capture_jwt(*, wait_s: float = 40.0) -> str:
     deadline = time.time() + wait_s
     while time.time() < deadline:
         jwt = _read_jwt(ws)
-        if jwt and _jwt_expiry(jwt) > time.time():
+        if jwt and _jwt_expiry(jwt) > time.time() + _EXPIRY_BUFFER_S:
             log.info("qwenpc 抓到 OAuth JWT（长度 %d）", len(jwt))
             return jwt
         time.sleep(1.0)
