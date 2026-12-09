@@ -376,6 +376,7 @@ async function codebuddyImportSubmit() {
   if (!files.length) { toast('请先选择 JSON 文件', true); return; }
 
   CODEBUDDY_IMPORTING = true;
+  let finished = false;  // 结果已展示：底部只剩「完成」，不再允许改选文件重导
   const btn = document.querySelector('#modal-foot button.primary');
   if (btn) { btn.disabled = true; btn.textContent = '导入中…'; }
   if (box) box.innerHTML = `<span class="muted" style="font-size:12px">读取 ${files.length} 个文件…</span>`;
@@ -387,6 +388,10 @@ async function codebuddyImportSubmit() {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({items})});
     const imported = r.imported || [], skipped = r.skipped || [], failed = r.failed || [];
+    finished = true;
+    // 导完了就不必再让用户对着结果重新选文件导一遍：关掉文件选择、底部只留「完成」。
+    if (input) input.disabled = true;
+    setModalFoot(`<button class="primary" onclick="closeModal()">完成</button>`);
     if (box) {
       box.innerHTML =
         `<div style="font-size:13px;margin-bottom:4px">` +
@@ -411,11 +416,14 @@ async function codebuddyImportSubmit() {
     // 成功导入的账号要马上出现在额度卡里：整页重绘会自己带上新快照。
     if (imported.length) await loadData(['benefits'], true);
   } catch (e) {
+    // 失败要能换文件重试，所以底部保持「取消/导入」，只把原因写进结果区。
     if (box) box.innerHTML = `<div style="color:var(--err);font-size:12px">导入失败：${esc(e.message)}</div>`;
     toast('导入失败: ' + e.message, true);
   } finally {
     CODEBUDDY_IMPORTING = false;
-    if (btn) { btn.disabled = false; btn.textContent = '导入'; }
+    const cur = document.querySelector('#modal-foot button.primary');
+    // 成功后按钮已换成「完成」，别把它改回「导入」；只有失败/进行中才恢复可点。
+    if (cur && !finished) { cur.disabled = false; cur.textContent = '导入'; }
   }
 }
 

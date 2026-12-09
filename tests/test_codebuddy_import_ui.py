@@ -270,3 +270,40 @@ console.log(JSON.stringify({calls: CALLS}));
 """)
     data = json.loads(out.strip().splitlines()[-1])
     assert data["calls"] == 1, "在途时第二次点按不该再打接口"
+
+
+def test_submit_success_swaps_foot_to_done_only():
+    """导完就收口（用户 2026-12-10）：结果展示后底部只剩「完成」，
+    文件选择框禁用——不能让用户对着结果再点「导入」导一遍。"""
+    out = _run_js("""
+globalThis.api = async () => ({imported: [{account_id: 'a1', nickname: '一号', region: 'cn'}],
+  skipped: [], failed: [], accounts: {enabled: true, accounts: []}});
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [{name: 'a.json', text: async () => '{}'}];
+await codebuddyImportSubmit();
+console.log(JSON.stringify({foot: globalThis.__FOOT,
+                            disabled: !!globalThis.FILE_INPUT.disabled}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert "完成" in data["foot"], "成功后底部要有「完成」"
+    assert "取消" not in data["foot"], "成功后不再需要取消"
+    assert "codebuddyImportSubmit()" not in data["foot"], "不能再留可点的导入入口"
+    assert data["disabled"], "结果已出，文件选择框要禁用"
+
+
+def test_submit_failure_keeps_import_button_for_retry():
+    """失败要能换文件重试：底部仍是「取消/导入」，按钮可点。"""
+    out = _run_js("""
+globalThis.api = async () => { throw new Error('HTTP 400 缺少 items'); };
+codebuddyOpenImport();
+globalThis.FILE_INPUT.files = [{name: 'a.json', text: async () => '{}'}];
+await codebuddyImportSubmit();
+const btn = document.querySelector('#modal-foot button.primary');
+console.log(JSON.stringify({foot: globalThis.__FOOT, disabled: btn.disabled,
+                            text: btn.textContent,
+                            fileDisabled: !!globalThis.FILE_INPUT.disabled}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert "codebuddyImportSubmit()" in data["foot"], "失败后仍可重新导入"
+    assert data["disabled"] is False and data["text"] == "导入", "失败后按钮恢复可点"
+    assert not data["fileDisabled"], "失败后要能换文件"
