@@ -368,20 +368,117 @@ function checkinAccountState(a) {
 }
 
 function checkinAccountDetails(c) {
-  // raccoon 的签到卡要挂「验证并领取」入口。c 上没有 pid，靠账号 id 前缀判：
-  // raccoon 的账号 id 形如 ``pu-01a2...``，别的通道不会是这个形状。
+  // 卡片要挂「验证并领取」的通道（目前只有小浣熊手动领取）。c 上没有 pid，
+  // 入口函数在 benefits_raccoon_claim.js 里按账号自身状态判断，不认识的号
+  // 返回空串——其它通道的账号卡跟以前一模一样。
+  const entryFn = typeof raccoonClaimEntryHtml === 'function'
+    ? raccoonClaimEntryHtml : null;
+  const boxesFn = typeof raccoonClaimBoxHtml === 'function'
+    ? raccoonClaimBoxHtml : null;
+  // 账号行带 data-account：重绘时按账号增量替换卡片，在途的验证码靠它
+  // 找回自己的位置（见 raccoonSyncCheckinGrid）。id 顺带让测试/排查能定位。
   return (c.accounts || []).map(a => {
     const st = checkinAccountState(a);
     const name = a.name || ('#' + a.index);
     const message = a.error || a.message;
     const credit = a.daily_credit > 0 ? `<span class="muted">每日 +${esc(fmtCredit(a.daily_credit))}</span>` : '';
-    // 小浣熊的「验证并领取」不挂在账号卡里：它在网格外面（#rc-claim-host），
-    // 由 benefits_raccoon_claim.js 增量维护，这样签到页重绘打不断在途的验证码。
-    return `<div class="ck-account-card ${st.cls}">
+    const entry = (entryFn && a.id) ? entryFn(a.id, a) : '';
+    const dataAttr = a.id ? ` data-account="${esc(a.id)}"` : '';
+    // 验证码区**一起**画在卡片里，不留给后面「追加」：追加是先插一个空 div
+    // 再把节点搬进去，而已验证过的号上再点「验证并领取」没有 entry 行
+    // （入口只在可领时画），追加就成了往挂载点里塞一块永远不搬走的空壳——
+    // 实测每个号会出现两份 [data-account]。
+    // 在途的验证码由 raccoonSyncGridCards 跳过这张卡，这条路径不会被触发。
+    const boxState = (typeof RACCOON_CLAIM_BOXES !== 'undefined')
+      ? RACCOON_CLAIM_BOXES.get(a.id) : null;
+    const box = (boxesFn && boxState) ? boxesFn(a.id) : '';
+    return `<div class="ck-account-card ${st.cls}"${dataAttr}>
       <div class="ck-account-head"><strong>${esc(name)}</strong><span class="br-state ${st.cls}">${esc(st.label)}</span></div>
       ${credit}${message ? `<div class="ck-account-message">${esc(message)}</div>` : ''}
+      ${entry}
+      ${boxState ? `<div class="rc-claim-mount" data-claim-mount="${esc(a.id)}">${box}</div>` : ''}
     </div>`;
   }).join('');
+}
+
+/** 小浣熊卡片的按钮文案：手动领取的通道，点这里只能把人引到账号行里。 */
+function claimInCard(p, pending, state) {
+  if (p.id !== 'raccoon') return '';
+  return pending > 0 ? '账号里验证并领取' : '今日已处理';
+}
+
+/**
+ * 重建/维护签到卡片网格：按通道增量，**不整块 innerHTML**。
+ *
+ * 以前每轮整块重建（``grid.innerHTML = rows.map(...)``）。签到页每 60s 重绘
+ * 一次，而卡片里现在挂着验证码 iframe——整块重建 = 用户正拖的验证码被销毁，
+ * 表现为「点开了、拖了一下，什么都没了」。所以：
+ *
+ *   - 通道卡以 ``#checkin-card-<pid>`` 为键：没了的删、缺了的补；
+ *   - 卡片内容按「服务端数据指纹」比对，新数据才替换内部；
+ *   - 替换前先调 ``raccoonExpandedCards`` 把正展开验证码的卡片**跳过**——
+ *     数据变了也等这轮领完再刷新，不打断。
+ *
+ * 代价是比一行 innerHTML 啰嗦；换来的是在途状态不会被打断。
+ */
+function raccoonSyncCheckinGrid(grid, rows) {
+  if (!grid) return;
+  if (!rows.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1;padding:14px 0">当前没有支持打卡的通道</div>';
+    return;
+  }
+  // 空态占位不是通道卡，先清掉
+  const placeholder = grid.querySelector(':scope > .empty');
+  if (placeholder) placeholder.remove();
+  const keep = new Set();
+  // 必须自己兜成 Set：这些文件是用普通 <script> 加载的，函数里 new Set()
+  // 出来的对象不是「真 Set」——它会丢掉 .has()（和 .add()），只有 [Symbol.iterator]。
+  // 于是 ''|| new Set()'' 的兜底分支返回的集合 .has() 是 undefined，整张卡的
+  // 更新判定全部落到「数据变了就重绘」，跳过逻辑等于没写（实测踩过）。
+  const holdRaw = typeof raccoonExpandedCards === 'function'
+    ? raccoonExpandedCards() : null;
+  const hold = (holdRaw && typeof holdRaw.has === 'function') ? holdRaw : new Set();
+  for (const p of rows) {
+    const html = checkinCardHtml(p);
+    const sig = _checkinCardSig(p);
+    const id = `checkin-card-${p.id}`;
+    keep.add(id);
+    let card = document.getElementById(id);
+    if (!card) {
+      grid.insertAdjacentHTML('beforeend', html);
+      const fresh = document.getElementById(id);
+      if (fresh) fresh.dataset.sig = sig;
+      continue;
+    }
+    if (!hold.has(p.id) && card.dataset.sig !== sig) {
+      // outerHTML 赋值是「先删旧节点再插解析出来的新节点」的**两步**：旧的
+      // 被删时它的子树一起离开文档，但**还没被销毁**。验证码区要是没先摘掉，
+      // 解析新卡片时就还挂在 mount 上、被一起复制进新卡，旧卡一删就出现
+      // 两份（实测：账号行出现重复的领取入口）。
+      // 所以：先摘掉所有领取区，再换卡片，再搬回去（raccoonSyncClaimBoxes）。
+      card.querySelectorAll('[data-claim-mount] .rc-claim').forEach(el => el.remove());
+      card.outerHTML = html;
+      const replaced = document.getElementById(id);
+      if (replaced) replaced.dataset.sig = sig;
+    }
+  }
+  grid.querySelectorAll(':scope > .ck-card').forEach(el => {
+    if (!keep.has(el.id)) el.remove();
+  });
+}
+
+/** 卡片数据指纹：变了才重绘那张卡（见 raccoonSyncCheckinGrid）。 */
+function _checkinCardSig(p) {
+  // 数据指纹：服务端快照里这张卡画的东西。**只用来判断「要不要重绘」**，
+  // 所以绝不能带上领取区的内存状态——否则正展开的卡片在拖动时永远被判
+  // 「数据变了」，绕开 hold 的跳过。
+  const c = p.checkin || {};
+  return JSON.stringify([
+    p.disabled || false, c.supported, c.inactive, c.error, c.query_failed,
+    c.unavailable, c.done_today, c.checked_in, c.claimable, c.message,
+    c.daily_credit, c.record_only, c.streak_days,
+    c.next_ts, c.next_ts_source, c.accounts || [],
+  ]);
 }
 
 
@@ -513,14 +610,10 @@ function renderCheckin(opts) {
   }
 
   // ---- 通道卡片网格 ----
-  const grid = document.getElementById('checkin-rows');
-  if (grid) {
-    grid.innerHTML = rows.length ? rows.map(p => checkinCardHtml(p)).join('')
-      : '<div class="empty" style="grid-column:1/-1;padding:14px 0">当前没有支持打卡的通道</div>';
-  }
-  // 小浣熊的领取区在 #checkin-rows **外面**（#rc-claim-host），上面这次
-  // innerHTML 动不到它——在途的验证码不会被重绘打断。这里只做增量同步：
-  // 给新出现的可领账号挂一块、给还在的块回填状态行、收掉该走的。
+  // 按通道增量维护，不整块重建：卡片里有验证码 iframe，整块 innerHTML 会把
+  // 正在拖的验证码一起销毁（见 raccoonSyncCheckinGrid 的注释）。
+  raccoonSyncCheckinGrid(document.getElementById('checkin-rows'), rows);
+  // 接着对回领取区的内存状态：把验证码区搬进新卡片、回填按钮/状态行。
   // 放在 renderCheckin 内部而不是某个调用方：切页签、强刷单通道、领取后的
   // refreshCheckinOnly、首屏四个调用点都走这里，漏一个就不同步。
   if (typeof raccoonSyncClaimBoxes === 'function') raccoonSyncClaimBoxes();
@@ -594,6 +687,7 @@ function renderCalDetail() {
   const providers = d.providers || [];
   const credits = d.credits || {};
   const statusCredits = d.status_credits || {};
+  const accountsByPid = d.accounts || {};
   const todayStatus = date === todayStr;
   // 今天优先按「已签状态 + 确定积分」汇总；历史日期只使用本机领取记录。
   let total = 0;
@@ -615,12 +709,19 @@ function renderCalDetail() {
   const rows = providers.map(pid => {
     const fromStatus = todayStatus && statusCredits[pid] != null;
     const credit = fmtCredit(fromStatus ? statusCredits[pid] : credits[pid]);
-    return `<div class="ck-cal-d-row">
+    const head = `<div class="ck-cal-d-row${(accountsByPid[pid] || []).length ? ' parent' : ''}">
       <span class="ck-cal-d-name"><i style="background:${pcolor(pid)}"></i>${esc(pid)}</span>
       <span class="mono ${credit != null ? '' : 'muted'}"
             ${fromStatus ? 'title="按今日已签账号的确定积分汇总，包含在其他机器/客户端完成的签到"'
               : credit == null ? 'title="上游签到历史合并进来的日子没有本地领取金额记录"' : 'title="本机实际领取记录"'}>${credit != null ? '+' + esc(credit) : '—'}</span>
     </div>`;
+    // 「本机领过哪几个号」：小浣熊是多账号手动领取，只写一个通道名看不出
+    // 还有几个号没到账（用户 2026-12-10 实报）。子行只在有账号级记录时出现，
+    // 别的通道/老记录照旧一行。
+    const subs = (accountsByPid[pid] || []).map(name =>
+      `<div class="ck-cal-d-sub"><span class="ck-cal-d-name">${esc(name)}</span>` +
+      `<span class="muted">已领</span></div>`).join('');
+    return head + subs;
   }).join('');
   const totalTxt = hasAmount
     ? `<b class="mono">+${esc(fmtCredit(total))}</b>`
@@ -734,7 +835,7 @@ function checkinCardHtml(p) {
   }
   const disabled = unknown || pending === 0;
 
-  return `<article class="ck-card ck-${state}">
+  return `<article class="ck-card ck-${state}" id="checkin-card-${esc(p.id)}">
     <div class="ck-card-top">
       <span class="ck-badge" style="--c:${pcolor(p.id)}">${esc((p.name || p.id).slice(0, 1).toUpperCase())}</span>
       <div class="ck-card-title">
@@ -753,8 +854,9 @@ function checkinCardHtml(p) {
                 title="绕过缓存，真打上游重查该通道签到状态">刷新</button>
         <button class="primary" ${disabled ? 'disabled' : ''}
                 onclick="claimNow('${esc(p.id)}', this)">
-          ${pending > 0 ? `${c.record_only ? '领取' : '打卡'}${pending > 1 ? ` (${pending})` : ''}`
-            : c.record_only ? '已尝试' : (state === 'progress' ? '未达标' : '已签')}</button>
+          ${claimInCard(p, pending, state)
+            || (pending > 0 ? `${c.record_only ? '领取' : '打卡'}${pending > 1 ? ` (${pending})` : ''}`
+                : c.record_only ? '已尝试' : (state === 'progress' ? '未达标' : '已签'))}</button>
       </div>
     </div>
     ${details}

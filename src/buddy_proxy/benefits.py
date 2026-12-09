@@ -242,7 +242,8 @@ class CheckinHistory:
         self.path = path
 
     def append(self, provider: str, ok: bool, message: str = "",
-               credits: Any = None, date: str | None = None) -> None:
+               credits: Any = None, date: str | None = None,
+               accounts: list[str] | None = None) -> None:
         rec = {
             "ts": round(time.time(), 3),
             "date": date or _today(),
@@ -251,6 +252,11 @@ class CheckinHistory:
             "message": (message or "")[:200],
             "credits": credits,
         }
+        # 哪个号领到了（多账号通道）。日历只按「通道」记一天，「今日明细」里
+        # 就看不到「小浣熊还有 3 个号没到账」——用户 2026-12-10 实报。
+        # 只有多账号通道带；老记录没有这个字段，读的时候按「未知」处理。
+        if accounts:
+            rec["accounts"] = sorted(str(a) for a in accounts if a)
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with open(self.path, "a", encoding="utf-8") as f:
@@ -281,21 +287,46 @@ class CheckinHistory:
                 dates.setdefault(rec.get("provider", ""), set()).add(rec.get("date", ""))
         return dates
 
+    def claimed_accounts_today(self) -> dict[str, list[str]]:
+        """provider -> 今天本机领取记录里成功的**账号名**（多账号通道）。
+
+        「到账了」与「谁领的」是两件事：小浣熊的到账状态来自上游流水，而
+        「这个号是本机手动过的滑块领的」只有本地记录知道。日历「今日明细」
+        要靠它把每个号分开显示——否则只有一条通道名，看不出还有哪几个号
+        没到账（用户 2026-12-10 实报「这里居然没显示小浣熊渠道签到了多少」）。
+        """
+        today = _today()
+        out: dict[str, list[str]] = {}
+        for rec in self.entries():
+            if not (rec.get("ok") and rec.get("date") == today):
+                continue
+            got = out.setdefault(rec.get("provider", ""), [])
+            for name in rec.get("accounts") or []:
+                if name not in got:
+                    got.append(name)
+        return out
+
     def calendar(self, days: int = 35) -> list[dict[str, Any]]:
         """最近 N 天的打卡日历，旧日期在前。
 
-        每天一项：``{"date", "providers": [id...], "credits": {id: 积分}}``，
-        credits 是当天实际领取的签到积分（上游签到历史合并进来的日子没有
-        本地领取记录，只有 provider 名）。
+        每天一项：``{"date", "providers": [id...], "credits": {id: 积分},
+        "accounts": {id: [账号名...]}}``，credits 是当天实际领取的签到积分
+        （上游签到历史合并进来的日子没有本地领取记录，只有 provider 名）；
+        accounts 只对带账号级的通道有值（小浣熊手动领取），且只有新记录才有。
         """
         by_date: dict[str, dict[str, Any]] = {}
         for rec in self.entries():
             if not (rec.get("ok") and rec.get("date")):
                 continue
-            info = by_date.setdefault(rec["date"], {"providers": [], "credits": {}})
+            info = by_date.setdefault(
+                rec["date"], {"providers": [], "credits": {}, "accounts": {}})
             pid = rec.get("provider", "")
             if pid not in info["providers"]:
                 info["providers"].append(pid)
+            for name in rec.get("accounts") or []:
+                got = info["accounts"].setdefault(pid, [])
+                if name not in got:
+                    got.append(name)
             # 同日同通道有多条记录（自动轮询的 replay 每次都会落一行）：保留
             # 最大非零值——replay 拿不到金额（None/0），后到的 0 不能把当天
             # 真实领到的数糊成 +0。
@@ -307,11 +338,14 @@ class CheckinHistory:
         out = []
         for offset in range(days - 1, -1, -1):
             date = (today - timedelta(days=offset)).isoformat()
-            info = by_date.get(date, {"providers": [], "credits": {}})
+            info = by_date.get(date)
             out.append({
                 "date": date,
-                "providers": sorted(info["providers"]),
-                "credits": info["credits"],
+                "providers": sorted(info["providers"]) if info else [],
+                "credits": info["credits"] if info else {},
+                # 没有账号级记录就是「没签到」，空表；不写 None，前端只有
+                # 一条分支（有值就画账号行），少一个「null 还是缺失」的判断。
+                "accounts": info["accounts"] if info else {},
             })
         return out
 
@@ -441,6 +475,9 @@ class BenefitsManager:
                        *, fast_only: bool = False) -> dict[str, Any]:
         checkin_cfg = read_checkin_settings()
         done = self.history.ok_dates_by_provider()
+        # 只有小浣熊这类**手动领取**的通道会用到（账号级记录），其它通道
+        # 的 history 没有 accounts 字段，拿到的是空表。
+        landed = self.history.claimed_accounts_today()
         today = _today()
         disabled = disabled_providers or set()
 
@@ -449,7 +486,8 @@ class BenefitsManager:
         # gather 并发后整页 = 最慢一家（gather 保序，UI 顺序不变）。同通道的
         # checkin/quota 仍串行——同一家上游，别并发打。
         provider_entries = list(await asyncio.gather(
-            *(self._provider_entry(pid, p, disabled, done, today, fast_only=fast_only)
+            *(self._provider_entry(pid, p, disabled, done, today, fast_only=fast_only,
+                                   landed=landed)
               for pid, p in self._providers().items())
         ))
         # credits 保留「本机实际领取记录」。今天另外按上游已签状态补一份
@@ -475,6 +513,11 @@ class BenefitsManager:
             signed = _signed_credit_sum(c)
             if signed is not None:
                 day_map[today]["status_credits"][pid] = signed
+                # 今天已签的通道也要进「今天」那一格：只写 status_credits 不写
+                # providers 的话，「今日明细」右下的「已签积分」把这家的分算进
+                # 去了，下面列的通道里却没有它（用户 2026-12-10 实报：小浣熊
+                # 9 个号签了一半，明细里一个字都没有）。
+                day_map[today]["providers"].add(pid)
         calendar_out = [
             {"date": d,
              "providers": sorted(day_map[d]["providers"]),
@@ -511,7 +554,9 @@ class BenefitsManager:
 
     async def _provider_entry(self, pid: str, p: Any, disabled: set[str],
                               done: dict[str, set[str]], today: str,
-                              *, fast_only: bool = False) -> dict[str, Any]:
+                              *, fast_only: bool = False,
+                              landed: dict[str, list[str]] | None = None
+                              ) -> dict[str, Any]:
         """单通道的快照条目（snapshot 的并发单元）。"""
         supports_checkin = bool(getattr(p, "supports_checkin", False))
         entry: dict[str, Any] = {
@@ -551,6 +596,10 @@ class BenefitsManager:
                     **{k: v for k, v in (status or {}).items()
                        if k not in ("supported", "checkin_dates")},
                 })
+                # 人工领取记过的账号名（小浣熊）。今天「已到账」却一个都没记过
+                # = 别的机器/客户端领的，前端据此把账号行标成「到账（别处）」。
+                if landed is not None:
+                    entry["checkin"]["claimed_accounts"] = list(landed.get(pid) or [])
                 # 声明支持打卡却查不出状态（返回裸 None / 非 dict）：必须标成
                 # 「查询失败」而不是让它退化成「未签到」。缺了这个标记，前端只在
                 # ``c.error``/``query_failed`` 下才显示「状态未知」，否则会画成
@@ -600,6 +649,7 @@ class BenefitsManager:
         done = self.history.ok_dates_by_provider()
         return await self._provider_entry(
             provider_id, p, disabled_providers or set(), done, _today(), fast_only=False,
+            landed=self.history.claimed_accounts_today(),
         )
 
     @staticmethod
