@@ -508,6 +508,10 @@ def checkin_status(state) -> dict[str, Any] | None:
         "claimable": bool(claimable_accts),
         "next_ts": next_daily_reset_epoch(),
         "next_ts_source": "inferred",
+        # 多账号分支**要把账号明细塞进 accounts**：以前漏了这一行，下面
+        # details 全程没人用，前端拿到的是一份空明细——签到卡「账号明细」
+        # 展开是空的，日历「今日明细」里小浣熊也只显示一个通道名（用户
+        # 2026-12-10 实报）。单账号分支早就有 accounts，两边口径要一致。
         "accounts": details,
         # 多账号取**并集**：日历画的是「这个通道这天有没有签」，任一账号
         # 签过就该显示（按账号分别画会需要改日历的数据结构，收益不大）。

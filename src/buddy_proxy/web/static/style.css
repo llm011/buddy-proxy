@@ -844,20 +844,19 @@
   .ck-account-card.bad .br-state { color: var(--err); }
   .ck-account-message { margin-top: 6px; color: var(--muted); font-size: 11.5px;
                         line-height: 1.5; overflow-wrap: anywhere; }
-  /* 小浣熊「验证并领取」：领取区在卡片网格外面（#rc-claim-host），每账号
-     一块，各带一个 iframe 装阿里云验证码。iframe 给死高度——embed 模式容器
+  /* 小浣熊「验证并领取」：入口和验证码都挂在这个号的账号卡里（见
+     benefits.js 的 checkinAccountDetails），哪个号点了就哪个号下面出验证码。
+     每账号一个 iframe 装阿里云验证码。iframe 给死高度——embed 模式容器
      是 320x44，加一行状态文字；不给高度会看到下面内容跳一下。 */
-  #rc-claim-host:empty { display: none; }
-  .rc-claim { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line);
-              border-radius: 10px; }
-  .rc-claim-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .rc-claim-name { font-size: 12.5px; min-width: 0; overflow-wrap: anywhere; }
-  .rc-claim-btn { font-size: 11.5px; padding: 4px 10px; }
+  .rc-claim-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+                  margin-top: 7px; }
+  .rc-claim-btn { font-size: 11.5px; padding: 3px 9px; }
   .rc-claim-btn:disabled { opacity: .55; cursor: default; }
   .rc-claim-state { font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
   .rc-claim-state.ok { color: var(--ok); }
   .rc-claim-state.err { color: var(--err); }
-  .rc-claim-slot { margin-top: 8px; }
+  .rc-claim { margin-top: 7px; }
+  .rc-claim-slot { margin-top: 4px; }
   .rc-claim-slot[hidden] { display: none; }
   .rc-claim-frame { display: block; width: 100%; max-width: 360px; height: 74px;
                     border: 0; background: transparent; }
@@ -1481,6 +1480,11 @@
                  max-height: 240px; overflow-y: auto; }
 .ck-cal-d-row { display: grid; grid-template-columns: minmax(0, 1fr) auto;
                 align-items: center; gap: 10px; font-size: 12.5px; }
+/* 有账号级记录的通道（小浣熊手动领取）在通道行下面挂子行：每个领到的号
+   一行。子行缩进并降一档亮度，视觉上从属于上面那条通道行。 */
+.ck-cal-d-sub { display: grid; grid-template-columns: minmax(0, 1fr) auto;
+                align-items: center; gap: 10px; font-size: 12px;
+                padding-left: 15px; opacity: .82; }
 .ck-cal-d-name { display: inline-flex; align-items: center; gap: 7px;
                  min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ck-cal-d-name i { width: 8px; height: 8px; border-radius: 2px; flex: none; }

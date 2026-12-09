@@ -19,9 +19,16 @@
 // 容器会把第一个容器清空，回调也只归最后一次 init。iframe 各自一份全局
 // 状态，多账号就能同时挂着验证码。
 //
-// **为什么领取区放在 #checkin-rows 外面**：签到页每 60s 整块重绘那个网格，
-// 在途的验证码容器在网格里会被换掉。所以这里只做增量维护（见
-// raccoonSyncClaimBoxes），不整块重建。
+// **为什么验证码挂在「这个号的账号卡」里、而且卡片网格不再整块重建**
+// （2026-12-10 第二版）：第一版把领取按钮放到网格下面一个独立区域，用户的
+// 反馈是「按钮呢，被你改没了」——账号卡里写着「点下方「验证并领取」」，
+// 而按钮在整页最底下，根本对不上号。现在一块领取区就挂在这个账号的
+// 卡片里（见 benefits.js 的 checkinAccountDetails + raccoonClaimEntryHtml），
+// 哪个号点了就哪个号下面出验证码。
+//
+// 但签到页每 60s 会重绘，以前的写法是 `grid.innerHTML = ...` 整块换掉——
+// 在途的验证码会跟着被销毁。所以重绘改成「按账号增量维护卡片」(benefits.js
+// 的 raccoonSyncCheckinGrid)，按钮已展开或正在验证的卡片原地不动。
 
 //: 阿里云验证码配置（上游 bundle 里的常量）。硬编码是刻意的：
 //: 它来自 xiaohuanxiong.com 自己的前端，没有公开的配置接口；
@@ -53,7 +60,7 @@ function _rcUid(accountId) {
   return accountId.replace(/[^A-Za-z0-9_-]/g, '_');
 }
 
-/** 快照里这个账号的名字（状态行要说清「领的是哪个号」）。 */
+/** 快照里这个账号的名字：状态行/提示要说清「领的是哪个号」，也用于对领取记录。 */
 function raccoonAccountLabel(accountId) {
   for (const p of (BENEFITS && BENEFITS.providers) || []) {
     for (const a of (p.checkin && p.checkin.accounts) || []) {
@@ -61,6 +68,14 @@ function raccoonAccountLabel(accountId) {
     }
   }
   return accountId;
+}
+
+/** 浣熊通道的签到状态（快照里 id 为 raccoon 的那一个）。 */
+function raccoonCheckin() {
+  for (const p of (BENEFITS && BENEFITS.providers) || []) {
+    if (p.id === 'raccoon' && p.checkin) return p.checkin;
+  }
+  return null;
 }
 
 /** 还等着手动过关卡的浣熊账号。 */
@@ -77,15 +92,73 @@ function claimableRaccoonAccounts() {
   return out;
 }
 
-/** 一块领取区的骨架。状态行/按钮由 raccoonSetClaimState 增量写。 */
+/**
+ * 账号卡里那行「验证并领取」按钮 + 状态行。
+ *
+ * 入口只给两种号：还等着领的，和**今天本机已经手动领过**的（卡片上要能看
+ * 「已领 +X」）。验证码本体由 ``raccoonClaimBoxHtml`` 画在同一个卡片的
+ * ``[data-claim-mount]`` 里，重绘时由 ``raccoonSyncClaimBoxes`` 按内存状态
+ * 回填，而不是重新造一个 iframe。
+ */
+function raccoonClaimEntryHtml(accountId, a) {
+  if (!canClaimRaccoon(a)) return '';
+  const uid = _rcUid(accountId);
+  const box = RACCOON_CLAIM_BOXES.get(accountId);
+  const open = !!box && (box.phase === 'prepare' || box.phase === 'captcha'
+                         || box.phase === 'submit');
+  const btnText = box && box.phase === 'captcha' ? '收起' : '验证并领取';
+  return `<div class="rc-claim-row">
+    <button class="ghost rc-claim-btn" data-raccoon-claim="${esc(accountId)}"
+            ${open && box.phase === 'prepare' ? 'disabled' : ''}>${esc(btnText)}</button>
+    <span class="rc-claim-state muted" id="rc-claim-state-${uid}"></span>
+  </div>
+  <div class="rc-claim-mount" data-claim-mount="${esc(accountId)}"></div>`;
+}
+
+/**
+ * 正在走领取流程的卡片对应的**通道 id**，供网格增量维护时跳过。
+ *
+ * 只认浣熊：别的通道没有卡片级的在途状态。返回通道 id 而不是账号 id，
+ * 是因为跳过的是整张通道卡——重绘卡片会把里面的 iframe 一起换掉。
+ */
+function raccoonExpandedCards() {
+  const out = new Set();
+  for (const box of RACCOON_CLAIM_BOXES.values()) {
+    if (box.phase === 'prepare' || box.phase === 'captcha' || box.phase === 'submit') {
+      out.add('raccoon');
+      break;
+    }
+  }
+  return out;
+}
+
+/**
+ * 这个账号卡下面要不要给「验证并领取」。
+ *
+ * 两路判据都要：还没领的、以及**今天已到账（含在别处签的）**。而且不能靠
+ * 名字去对 ``claimed_accounts``——那只记本机手动领过的号，改过备注名之后
+ * 上游推送的名字也跟着变，比对就断；签到状态里的 ``checked_in`` 才是按
+ * 账号来的事实，改名字不影响。
+ */
+function canClaimRaccoon(a) {
+  if (!a || !a.id) return false;
+  const c = raccoonCheckin();
+  const claimed = new Set((c && c.claimed_accounts) || []);
+  const pending = a.claimable && !a.checked_in && !a.error && a.ok !== false;
+  return pending || a.checked_in === true
+    || !!claimed.has(raccoonAccountLabel(a.id));
+}
+
+/**
+ * 一块验证码区（挂在**这个账号的卡片**里的 ``[data-claim-mount]`` 下）。
+ *
+ * iframe 是节点本体：整张卡片被换掉时，由 ``raccoonSyncClaimBoxes``
+ * 把**同一个节点**搬进新卡片，而不是重新造一个——重建 = 正在拖的
+ * 验证码被销毁。
+ */
 function raccoonClaimBoxHtml(accountId) {
   const uid = _rcUid(accountId);
   return `<div class="rc-claim" id="rc-claim-${uid}" data-account="${esc(accountId)}">
-    <div class="rc-claim-row">
-      <strong class="rc-claim-name">${esc(raccoonAccountLabel(accountId))}</strong>
-      <button class="primary rc-claim-btn" data-raccoon-claim="${esc(accountId)}">验证并领取</button>
-      <span class="rc-claim-state muted" id="rc-claim-state-${uid}"></span>
-    </div>
     <div class="rc-claim-slot" id="rc-claim-slot-${uid}" hidden>
       <iframe class="rc-claim-frame" id="rc-claim-frame-${uid}"
               title="${esc(raccoonAccountLabel(accountId))} 的验证码"
@@ -94,13 +167,13 @@ function raccoonClaimBoxHtml(accountId) {
   </div>`;
 }
 
-/** 某块的「验证并领取」按钮（按 id 现查，不缓存节点）。 */
+/** 某账号的「验证并领取」按钮（按 id 现查：重绘会换节点，别缓存句柄）。 */
 function raccoonClaimBtn(accountId) {
-  const box = document.getElementById(`rc-claim-${_rcUid(accountId)}`);
-  return box ? box.querySelector('[data-raccoon-claim]') : null;
+  return document.querySelector(
+    `[data-raccoon-claim="${CSS.escape(accountId)}"]`);
 }
 
-/** 写某块的状态行。 */
+/** 写某账号的状态行。 */
 function raccoonSetClaimState(accountId, text, cls) {
   const el = document.getElementById(`rc-claim-state-${_rcUid(accountId)}`);
   if (!el) return;
@@ -108,43 +181,50 @@ function raccoonSetClaimState(accountId, text, cls) {
   el.className = 'rc-claim-state' + (cls ? ' ' + cls : '');
 }
 
+//: 每种 phase 的按钮文案。重绘时卡片是重新生成的，不按这份表还原的话，
+//: 正等验证码的号会变成可点的「验证并领取」，再点一次就重开一轮。
+const RACCOON_CLAIM_BTN = {
+  idle: '验证并领取', prepare: '准备中…', captcha: '收起',
+  submit: '领取中…', done: '验证并领取', failed: '验证并领取',
+};
+
 /**
- * 增量维护领取区：给新出现的可领账号挂一块，收掉已经不需要的。
+ * 重绘后对回内存状态：搬验证码区、回填按钮/状态行、收掉该走的。
  *
- * **不整块重建**——重建会销毁在途的验证码（用户正拖到一半，页面一重绘就没
- * 了）。所以只做三件事：新增、重绘后的状态回填、清理该走的。
+ * 调用方是 benefits.js 的 ``raccoonSyncCheckinGrid``——不管是它按新增/移除
+ * 卡片做增量维护，还是通道列表变了整块重建网格，最后都走这里，所以这里
+ * 只认 DOM，不假设卡片是刚生成的。
  */
 function raccoonSyncClaimBoxes() {
-  const host = document.getElementById('rc-claim-host');
-  if (!host) return;
   const today = _rcToday();
   const claimable = new Set(claimableRaccoonAccounts().map(a => a.id));
   for (const [accountId, box] of Array.from(RACCOON_CLAIM_BOXES.entries())) {
+    const mount = document.querySelector(
+      `[data-claim-mount="${CSS.escape(accountId)}"]`);
     const el = document.getElementById(`rc-claim-${_rcUid(accountId)}`);
-    const idle = box.phase === 'idle' || box.phase === 'done' || box.phase === 'failed';
-    // 删掉的三种情况：
-    //  - 节点已经不在了（被别处清掉）；
-    //  - 终态/空闲且跨天了（页面开着过夜时，第二天那号又能领了）；
-    //  - **空闲且这号已经不可领**——在别的机器上签掉了、或账号被删。此时框里
-    //    没有任何文案，留着只是个点不动的「验证并领取」。
-    // 在途（prepare/captcha/submit）和有终态文案的框一律留着：前者不能打断，
-    // 后者要等用户自己看完结果。
-    const stale = idle && (box.day !== today || (!claimable.has(accountId) && !box.state));
-    if (!el || stale) {
+    const inFlight = box.phase === 'prepare' || box.phase === 'captcha'
+      || box.phase === 'submit';
+    // 收掉的四种情况：
+    //  - 卡片上已经没这个 mount 了（号被删、通道卡整张消失）；
+    //  - 终态/空闲且跨天了（页面开着过夜，第二天那号又能领了）；
+    //  - **空闲、这号已经不可领、又没有终态文案**——在别的机器签掉了；
+    //  - 刷新后上游确认已到账、本机也没有领取记录：入口整行都在
+    //    ``canClaimRaccoon`` 里消失，mount 不在了，走第一条。
+    // 在途的和有终态文案的一律留着：前者不能打断，后者要等用户看完结果。
+    const stale = !mount
+      || (!inFlight && (box.day !== today || (!claimable.has(accountId) && !box.state)));
+    if (stale) {
       if (el) el.remove();
       RACCOON_CLAIM_BOXES.delete(accountId);
       continue;
     }
-    if (el && box.state) {
-      raccoonSetClaimState(accountId, box.state.text, box.state.cls);
+    if (el && el.parentElement !== mount) mount.appendChild(el);
+    const btn = raccoonClaimBtn(accountId);
+    if (btn) {
+      btn.textContent = RACCOON_CLAIM_BTN[box.phase] || '验证并领取';
+      btn.disabled = box.phase === 'prepare' || box.phase === 'submit';
     }
-  }
-  // 新出现、还没挂框的账号
-  for (const a of claimableRaccoonAccounts()) {
-    if (RACCOON_CLAIM_BOXES.has(a.id)) continue;
-    if (document.getElementById(`rc-claim-${_rcUid(a.id)}`)) continue;
-    host.insertAdjacentHTML('beforeend', raccoonClaimBoxHtml(a.id));
-    RACCOON_CLAIM_BOXES.set(a.id, {phase: 'idle', state: null, day: today});
+    if (box.state) raccoonSetClaimState(accountId, box.state.text, box.state.cls);
   }
 }
 
@@ -165,11 +245,25 @@ async function raccoonClaimStart(accountId) {
   RACCOON_CLAIM_BOXES.set(accountId,
     {phase: 'prepare', state: null, day: _rcToday(), round});
   const uid = _rcUid(accountId);
-  if (raccoonClaimBtn(accountId)) {
-    const b = raccoonClaimBtn(accountId);
-    b.disabled = true; b.textContent = '准备中…';
-  }
+  const b = raccoonClaimBtn(accountId);
+  if (b) { b.disabled = true; b.textContent = '准备中…'; }
   raccoonSetClaimState(accountId, '正在向小浣熊申请领取凭证…');
+  // 先把验证码区挂进**这个号的卡片**再请求：prepare 慢的时候用户也能看到
+  // 「转到哪个号下面了」，不会以为点错了。
+  const mount = document.querySelector(`[data-claim-mount="${CSS.escape(accountId)}"]`);
+  if (!mount) {
+    // 卡片不在（刚好被重绘/收起）：把状态退回失败，别留下一个卡在 prepare
+    // 的 entry——它会让这个号此后一直「准备中」，再点也没反应。
+    RACCOON_CLAIM_BOXES.set(accountId, {phase: 'failed', state: null, day: _rcToday(), round});
+    if (b) { b.disabled = false; b.textContent = '验证并领取'; }
+    raccoonSetClaimState(accountId, '验证码入口不在页面上，请展开「账号明细」后重试', 'err');
+    return;
+  }
+  // 卡片模板可能已经把这个号的验证码区画好了（见 checkinAccountDetails），
+  // 没有才补——补的时候也要带 mount 容器，不能把裸的 div 直接插进卡片。
+  if (!document.getElementById(`rc-claim-${uid}`)) {
+    mount.insertAdjacentHTML('beforeend', raccoonClaimBoxHtml(accountId));
+  }
   try {
     const r = await api('/ui/api/checkin/raccoon/claim/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -189,7 +283,9 @@ async function raccoonClaimStart(accountId) {
     entry.expiresAt = expiresAt;
     entry.round = round;
     entry.state = null;
+    entry.points = r.points;
     RACCOON_CLAIM_BOXES.set(accountId, entry);
+    slot.hidden = false;
     if (btn) btn.textContent = '加载验证码…';
     // 每块 iframe 各自加载一份 SDK——这是能并行多个验证码的前提。
     const url = `${RACCOON_CAPTCHA.frameUrl}?account_id=${encodeURIComponent(accountId)}` +
@@ -200,7 +296,6 @@ async function raccoonClaimStart(accountId) {
     // 不能再挂 onload：iframe 里加载外部 SDK 慢时，onload 可能在 frame 的
     // message listener 注册**之前**就触发，那时发的 init 会被丢掉。
     frame.src = url;
-    slot.hidden = false;
     raccoonSetClaimState(accountId,
       `拖动滑块完成验证（今日可领 ${r.points != null ? r.points : '—'} 分）`);
     if (btn) { btn.disabled = false; btn.textContent = '收起'; }
@@ -236,6 +331,8 @@ function raccoonClaimCollapse(accountId) {
     box.state = null;
     raccoonSetClaimState(accountId, '');
   }
+  // 已领过的号收起验证码后，卡片上要能继续说清「已领 +X」——不能连同
+  // 状态行一起消失（那是用户来判断「这个号到底签没签」的唯一凭据）。
 }
 
 /** iframe 回来的事件：ready / verified / error / loaded。 */
@@ -264,7 +361,11 @@ function _rcOnFrameEvent(ev) {
     return;
   }
   if (d.event === 'ready') {
-    return;  // 状态行在 raccoonClaimStart 里已经写好了
+    // 状态行在这里补：卡片可能刚重绘过（那行会被换成新的空节点），
+    // 只靠 raccoonClaimStart 写的那一次会丢。
+    const text = `拖动滑块完成验证（今日可领 ${box.points != null ? box.points : '—'} 分）`;
+    raccoonSetClaimState(accountId, text);
+    return;
   }
   if (d.event === 'error') {
     box.phase = 'failed';
@@ -342,6 +443,23 @@ function _raccoonClaimClick(ev) {
   // 已展开时按钮是「收起」
   const box = RACCOON_CLAIM_BOXES.get(accountId);
   if (box && box.phase === 'captcha') raccoonClaimCollapse(accountId);
+  else if ((box && box.phase === 'done') || raccoonAccountCheckedIn(accountId)) {
+    // 今天已经到账（这号本机领过，或者别处签了）——按钮留着是给人看「已领」
+    // 的，再点一次只会拿着一个领不了的号去换验证码。真正该做的是提示 + 刷新。
+    raccoonSetClaimState(accountId, '这个号今天已经到账，无需再领', 'ok');
+    toast(`小浣熊 ${raccoonAccountLabel(accountId)} 今天已经到账`);
+    refreshCheckinOnly().catch(() => {});
+  }
   else raccoonClaimStart(accountId);
+}
+
+/** 这个号今天从上游确认到账了没有（按账号，不看名字）。 */
+function raccoonAccountCheckedIn(accountId) {
+  for (const p of (BENEFITS && BENEFITS.providers) || []) {
+    for (const a of (p.checkin && p.checkin.accounts) || []) {
+      if (a.id === accountId) return a.checked_in === true;
+    }
+  }
+  return false;
 }
 document.addEventListener('click', _raccoonClaimClick);

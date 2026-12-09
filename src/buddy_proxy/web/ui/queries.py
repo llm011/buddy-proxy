@@ -632,10 +632,42 @@ async def ui_raccoon_claim_submit(request: Request):
     if res.get("error"):
         raise HTTPException(status_code=400,
                             detail={"error": {"message": res["error"]}})
+    # 到账了就把**是哪个号**记进签到历史：日历「今日明细」和签到卡的账号行
+    # 靠它区分「本机领的」与「别处/自动巡检领的」。流水只告诉我们「这个号
+    # 今天到账了」，说不出是谁领的——不记的话，日历里永远是别人领的样子。
+    if res.get("checked_in"):
+        manager = getattr(get_state(), "benefits", None)
+        history = getattr(manager, "history", None)
+        if history is not None:
+            try:
+                history.append("raccoon", ok=True,
+                               message=res.get("message") or "手动领取成功",
+                               credits=res.get("credits"),
+                               accounts=[_raccoon_account_name(account_id)])
+            except Exception:  # noqa: BLE001 — 记历史失败不该让领取结果变成错误
+                pass
     # 领取以流水为准，但快照缓存里还可能是「未到账」。不清掉的话前端
     # 重拉 /ui/api/benefits 拿回旧值，必须手刷页面才看得到成功（实报）。
     _invalidate_checkin_cache("raccoon")
     return {"ok": True, **res}
+
+
+def _raccoon_account_name(account_id: str) -> str:
+    """账号 id → 用户在面板上看到的那个名字（备注名优先）。
+
+    读本地账号库而不是让前端把名字发上来：名字只用于展示记录，多一个
+    可写的入参只是给人伪造的机会。读不到就退回 id 尾部，至少能区分。
+    """
+    try:
+        from buddy_proxy.raccoon import quota as raccoon_quota
+
+        for acct in raccoon_quota.list_accounts() or []:
+            if getattr(acct, "id", None) == account_id:
+                return (getattr(acct, "alias", "") or getattr(acct, "name", "")
+                        or account_id)
+    except Exception:  # noqa: BLE001 — 名字查不到就用 id，不影响记账
+        pass
+    return account_id
 
 
 def _invalidate_checkin_cache(provider_id: str) -> None:

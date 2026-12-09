@@ -233,14 +233,15 @@
         </div>
       </div>
     </div>
+    <!-- 通道卡片网格。「验证并领取」入口与验证码 iframe 挂在这些卡片里、
+         这个号的账号行下面（2026-12-10 第二版：以前放在网格下面的独立区域，
+         用户反馈「按钮呢，被你改没了」——账号行的提示写着「点下方」，按钮
+         却在整页最底下）。
+         所以这个网格**不再整块重建**：benefits.js 的 raccoonSyncCheckinGrid
+         按通道增量维护，正展开验证码的卡片跳过，在途的验证码不会被销毁。 -->
     <div class="ck-grid" id="checkin-rows">
       <div class="empty" style="padding:14px 0">加载中…</div>
     </div>
-    <!-- 小浣熊手动领取区（每日积分要过阿里云验证码，2026-12-09 起上游改的）。
-         刻意放在 #checkin-rows **外面**：签到页每 60s 整块重绘那个网格，
-         在途的验证码容器在网格里的话会被 innerHTML 换掉。这个宿主由
-         benefits_raccoon_claim.js 增量维护，不参与重绘。 -->
-    <div id="rc-claim-host"></div>
   </section>
 
   <section class="page" id="page-benefits">

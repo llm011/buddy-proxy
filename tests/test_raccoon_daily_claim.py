@@ -499,37 +499,95 @@ _BENEFITS_JS = _STATIC / "benefits.js"
 RACCOON_CAPTCHA_SDK_URL = "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"
 
 
-def test_claim_boxes_survive_checkin_rerender():
-    """领取区在网格**外面**、只做增量维护——重绘打不断在途的验证码。
+def test_claim_entry_lives_in_the_account_card():
+    """「验证并领取」入口在这个号的账号卡里，不是网格下面另起一块。
 
-    2026-12-10 实报两件事：① 领取成功了卡片还显示「可领」，要手刷；② 连点
-    多个号会乱跳。②的根因是验证码容器挂在 #checkin-rows 里，而签到页每 60s
-    整块重绘那个网格——用户正拖到一半，容器被 innerHTML 换掉。
-    所以领取区必须活在网格外，并且 renderCheckin 只增量同步它。
+    2026-12-10 第二版：第一版把领取按钮放到卡片网格下面的独立区域，账号行里
+    的提示写着「点下方「验证并领取」」，而按钮在整页最底下——用户实报
+    「按钮呢，被你改没了」。入口必须跟账号行长在一起，哪个号点了哪个号下面
+    出验证码。
     """
     claim = _CLAIM_JS.read_text(encoding="utf-8")
     benefits = _BENEFITS_JS.read_text(encoding="utf-8")
     html = (_STATIC / "index.html").read_text(encoding="utf-8")
-    # 宿主在 index.html 里、网格之后；账号卡里不再内联领取区
-    assert 'id="rc-claim-host"' in html
-    assert html.index('id="rc-claim-host"') > html.index('id="checkin-rows"'), (
-        "领取区宿主必须在卡片网格外面，否则会被整块重绘换掉")
-    assert "raccoonClaimBoxHtml(a.id)" not in benefits
+    # 网格下面不再有独立领取区
+    assert "rc-claim-host" not in html
+    # 账号行渲染里调用入口函数，且入口带挂载点（验证码搬进这里）
     details = benefits.split("function checkinAccountDetails(c)", 1)[1]
-    assert "raccoonClaimBoxHtml" not in details.split("\nfunction ", 1)[0]
-    # renderCheckin 内部只做增量同步（四个调用点都走这里）
+    details = details.split("\nfunction ", 1)[0]
+    assert "entryFn(a.id, a)" in details
+    assert "typeof raccoonClaimEntryHtml === 'function'" in details
+    # 验证码区也画在卡片里：不画的话已领过的号再点「验证并领取」没有入口行，
+    # 追加时 mount 会留在卡片里变成一个永不搬走的空壳（实测出现两份账号行）
+    assert "boxesFn(a.id)" in details
+    assert 'data-claim-mount="${esc(a.id)}">${box}</div>' in details
+    assert "data-account=" in details, "账号行要带账号 id，重绘时按它找回位置"
+    entry = claim.split("function raccoonClaimEntryHtml(accountId, a)", 1)[1]
+    entry = entry.split("\nfunction ", 1)[0]
+    assert 'data-raccoon-claim="' in entry
+    assert 'data-claim-mount="' in entry
+    # 点按钮时先把验证码区挂进这个号的挂载点，再发 prepare
+    start = claim.split("async function raccoonClaimStart(accountId)", 1)[1]
+    body = start.split("\nfunction ", 1)[0]
+    mount_pos = body.index("data-claim-mount=")
+    api_pos = body.index("await api('/ui/api/checkin/raccoon/claim/start'")
+    assert mount_pos < api_pos, "先挂进卡片再 prepare，用户才能看到点的是哪个号"
+    assert "mount.insertAdjacentHTML('beforeend', raccoonClaimBoxHtml(accountId))" in body
+
+
+def test_claimed_entry_is_judged_per_account_not_by_name():
+    """「已领」入口按账号的 checked_in 判，不靠名字去对 claimed_accounts。
+
+    ``claimed_accounts`` 只记**本机手动领过**的号；别处/自动巡检签到的号
+    不在里面，靠它判断的话账号行根本不出「已领」。更要命的是它记的是名字：
+    改过备注名之后上游推来的 name 变了，比对全断（今天已领的号又出现可点
+    的「验证并领取」，点下去拿着一个领不了的号去换验证码）。checked_in 是
+    上游按账号给的，改名不影响。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    can = claim.split("function canClaimRaccoon(a)", 1)[1].split("\nfunction ", 1)[0]
+    assert "a.checked_in === true" in can, "已到账的号也要出入口（显示「已领」）"
+    click = claim.split("function _raccoonClaimClick(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "raccoonAccountCheckedIn(accountId)" in click, \
+        "已到账的号再点不能去 prepare，要提示「今天已经到账」"
+    assert "raccoonClaimStart(accountId)" in click
+    # 只有在没到账时才会走到 prepare
+    assert click.index("raccoonAccountCheckedIn") < click.index("else raccoonClaimStart")
+
+
+def test_checkin_grid_no_longer_wipes_cards():
+    """签到卡片网格按通道增量维护——整块 innerHTML 会把在途验证码销毁。
+
+    签到页每 60s 重绘一次，卡片里现在挂着验证码 iframe。「正展开验证码的
+    卡片跳过」这条是本用例的重点：只比数据指纹不够，数据在这期间照样会变。
+    """
+    benefits = _BENEFITS_JS.read_text(encoding="utf-8")
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
     body = benefits.split("function renderCheckin(opts)", 1)[1]
-    grid_assign = body.split("grid.innerHTML = rows.length", 1)[1]
-    assert "raccoonSyncClaimBoxes()" in grid_assign.split("syncNextTimeAuto", 1)[0], (
-        "重建 #checkin-rows 之后要增量同步领取区")
-    # 增量同步不得整块重建宿主（那会销毁在途验证码）
-    sync = claim.split("function raccoonSyncClaimBoxes()", 1)[1].split("\nfunction ", 1)[0]
-    assert "host.innerHTML" not in sync, "整块重建宿主会把在途验证码销毁"
-    assert "insertAdjacentHTML" in sync
+    body = body.split("\nfunction ", 1)[0]
+    assert "raccoonSyncCheckinGrid(document.getElementById('checkin-rows'), rows)" in body
+    assert "grid.innerHTML = rows.length" not in body, "网格不能再整块重建"
+    sync = benefits.split("function raccoonSyncCheckinGrid(grid, rows)", 1)[1]
+    sync = sync.split("\nfunction ", 1)[0]
+    for needle in ("insertAdjacentHTML('beforeend'", "card.outerHTML = html",
+                   "el.remove()"):
+        assert needle in sync, f"增量维护缺少 {needle}"
+    assert "hold.has(p.id)" in sync, "数据变了也要跳过正在领取的卡片"
+    assert "raccoonExpandedCards" in sync
+    # 换卡片前先把验证码区摘掉：outerHTML 是「删旧 + 插新」两步，没摘的话
+    # 解析新卡片时旧验证码还挂在 mount 上会被复制一份（实测账号行出现两份）
+    assert "card.querySelectorAll('[data-claim-mount] .rc-claim').forEach(el => el.remove())" in sync
+    # 指纹不能带折叠状态：带了的话展开中的卡片永远被判「数据变了」
+    sig = benefits.split("function _checkinCardSig(p)", 1)[1]
+    sig = sig.split("\nfunction ", 1)[0]
+    assert "CHECKIN_DETAIL_FOLD" not in sig
+    expanded = claim.split("function raccoonExpandedCards()", 1)[1]
+    expanded = expanded.split("\nfunction ", 1)[0]
+    assert "out.add('raccoon')" in expanded
+    # 每张通道卡要有稳定的 id，增量维护靠它认卡
+    assert "id=\"checkin-card-${esc(p.id)}\"" in benefits
     # 按钮走文档级委托，重绘换节点后依然有效
     assert 'onclick="raccoonClaimStart(' not in claim
-    assert "target.closest('[data-raccoon-claim]')" in claim
-
 
 
 # ---------------------------------------------------------------------------
@@ -627,8 +685,8 @@ def test_idle_box_removed_when_account_no_longer_claimable():
     assert "!claimable.has(accountId) && !box.state" in sync, (
         "空闲且无终态文案的框，账号不可领时要删掉")
     # 在途与有文案的一律留着
-    assert "const idle = box.phase === 'idle' || box.phase === 'done' || box.phase === 'failed';" in sync
-    assert "const stale = idle && (" in sync
+    assert "const inFlight = box.phase === 'prepare' || box.phase === 'captcha'" in sync
+    assert "!inFlight && (box.day !== today" in sync
 
 
 def test_nodes_requeried_after_await_and_stale_round_dropped():
@@ -657,3 +715,163 @@ def test_nodes_requeried_after_await_and_stale_round_dropped():
     assert "Number(d.round) !== box.round" in handler
     frame = _FRAME_HTML.read_text(encoding="utf-8")
     assert "round: ROUND" in frame, "iframe 回事件要带上自己的 round"
+
+
+def test_claim_submit_records_which_account_landed(monkeypatch):
+    """到账后要记下**是哪个号**领的——日历「今日明细」靠它分账号显示。
+
+    流水只说明「这个号今天到账了」，说明不了是谁领的：别的机器、桌面客户
+    端、自动巡检都会让它到账。本机手动过滑块领到的那个号，只有本地记录
+    知道；不记的话，用户在看板上永远看不出小浣熊还有哪几个号没到账
+    （2026-12-10 实报）。
+    """
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels
+
+    manager = _stub_raccoon_state(
+        monkeypatch, submit_result={"checked_in": True, "credits": 300.0})
+    calls = []
+    manager.history = type("H", (), {
+        "append": lambda self, *a, **kw: calls.append((a, kw))})()
+    r = TestClient(channels.app).post(
+        "/ui/api/checkin/raccoon/claim/submit",
+        json={"account_id": "pu-01a2", "captcha_param": "ok"})
+    assert r.status_code == 200
+    assert len(calls) == 1, "到账就要记一条，不多不少"
+    (args, kw) = calls[0]
+    assert args[0] == "raccoon" and kw["ok"] is True
+    assert kw["accounts"], "记录里要带账号名，否则日历分不出是谁领的"
+    assert kw["credits"] == 300.0
+
+
+def test_claim_submit_without_arrival_records_nothing(monkeypatch):
+    """流水没看到就不记账：没到账的点击记成功会让日历虚报。"""
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels
+
+    manager = _stub_raccoon_state(
+        monkeypatch, submit_result={"checked_in": False, "message": "领取已提交"})
+    calls = []
+    manager.history = type("H", (), {
+        "append": lambda self, *a, **kw: calls.append((a, kw))})()
+    TestClient(channels.app).post("/ui/api/checkin/raccoon/claim/submit",
+                                  json={"account_id": "pu-01a2", "captcha_param": "ok"})
+    assert calls == [], "没到账不该记成功"
+
+
+def test_multi_account_checkin_status_carries_account_details(monkeypatch):
+    """多账号分支必须把逐账号明细塞进 ``accounts``。
+
+    以前 details 全程没人用，前端拿到的是空明细——签到卡账号行展开是空的，
+    日历「今日明细」里小浣熊只剩一个通道名。单账号分支一直有 accounts，
+    两边口径必须一致。
+    """
+    from types import SimpleNamespace
+
+    from buddy_proxy.raccoon import quota
+
+    accts = [SimpleNamespace(id=f"pu-01a2-{i}", alias=f"号{i}", name="") for i in range(3)]
+    monkeypatch.setattr(quota, "list_accounts", lambda: accts)
+
+    class State:
+        def _bills(self, token):
+            return []
+
+        def _checkin_for_account(self, acct, *, index):
+            return quota._checkin_for_account(self, acct, index=index)
+
+    # 每个号都「今天到账」，靠流水判定；这里只锁「明细有没有被带出去」
+    monkeypatch.setattr(quota, "ensure_account_token", lambda aid: ("tok", {}))
+    monkeypatch.setattr(quota, "has_daily_grant_today", lambda bills: True)
+    monkeypatch.setattr(quota, "_today_daily_grant_points", lambda bills: 300.0)
+    monkeypatch.setattr(quota, "_daily_grant_dates", lambda bills: [])
+    st = quota.checkin_status(State())
+    accs = st.get("accounts")
+    assert isinstance(accs, list) and len(accs) == 3
+    assert [a["id"] for a in accs] == [a.id for a in accts]
+    assert all(a["checked_in"] for a in accs)
+    assert accs[0]["daily_credit"] == 300.0
+
+
+def test_snapshot_publishes_today_claimed_accounts(monkeypatch):
+    """今天本机领过的账号名要下发到 ``checkin.claimed_accounts``。
+
+    前端用它把账号行标成「本机领取」，没有它的已到账账号标「到账（别处）」。
+    """
+    import asyncio
+    import pathlib
+    import tempfile
+    from types import SimpleNamespace
+
+    from buddy_proxy import benefits as B
+
+    class FakeProv:
+        id = "raccoon"
+        name = "商汤小浣熊"
+        supports_checkin = True
+
+        def checkin_status(self):
+            return {"checked_in": True, "claimable": False, "accounts": [
+                {"index": 1, "id": "pu-01a2", "name": "甲", "checked_in": True},
+            ]}
+
+        def quota(self):  # pragma: no cover - 本用例不关心额度
+            return None
+
+    path = pathlib.Path(tempfile.mkdtemp()) / "checkin.jsonl"
+    mgr = B.BenefitsManager(path, SimpleNamespace())
+    mgr.checkin_providers = lambda: {"raccoon": FakeProv()}  # type: ignore[assignment]
+    mgr.history.append("raccoon", ok=True, message="手动领取成功",
+                       credits=300.0, accounts=["甲"])
+    entry = asyncio.run(mgr._provider_entry(
+        "raccoon", FakeProv(), set(), {}, B._today(),
+        landed=mgr.history.claimed_accounts_today()))
+    assert entry["checkin"]["claimed_accounts"] == ["甲"]
+    # 别的日子的记录不影响今天
+    mgr.history.append("raccoon", ok=True, message="昨天",
+                       date="2000-01-01", accounts=["乙"])
+    assert mgr.history.claimed_accounts_today() == {"raccoon": ["甲"]}
+
+
+def test_today_calendar_lists_raccoon_when_only_some_accounts_landed():
+    """今天只要查过上游状态，已签的通道就要出现在日历「今日」那一格。
+
+    2026-12-10 实报：日历右下写着「已签积分 +1800」，下面列的 5 个通道里没有
+    小浣熊——status_credits 算进去了，providers 没加进去。而小浣熊是 9 个号
+    签了一半的常态，正好是最需要看到它的一天。
+    """
+    import asyncio
+    import pathlib
+    import tempfile
+    from types import SimpleNamespace
+
+    from buddy_proxy import benefits as B
+
+    class FakeProv:
+        id = "raccoon"
+        name = "商汤小浣熊"
+        supports_checkin = True
+
+        def checkin_status(self):
+            return {"checked_in": False, "claimable": True, "accounts": [
+                {"index": 1, "id": "pu-1", "name": "甲", "checked_in": True,
+                 "claimable": False, "daily_credit": 300.0},
+                {"index": 2, "id": "pu-2", "name": "乙", "checked_in": False,
+                 "claimable": True, "daily_credit": None},
+            ]}
+
+        def quota(self):  # pragma: no cover - 本用例不关心额度
+            return None
+
+    path = pathlib.Path(tempfile.mkdtemp()) / "checkin.jsonl"
+    # snapshot 走 _providers()（默认 codebuddy + state.providers），不是
+    # checkin_providers()——桩在后者上会让这条用例对着空快照断言。
+    fake = FakeProv()
+    mgr = B.BenefitsManager(path, SimpleNamespace(providers={"raccoon": fake}))
+    snap = asyncio.run(mgr.snapshot())
+    today = next(d for d in snap["calendar"] if d["date"] == B._today())
+    assert "raccoon" in today["providers"], (
+        "今天查过上游状态，已签的通道必须在今日明细里")
+    assert today["status_credits"]["raccoon"] == 300.0
