@@ -143,6 +143,11 @@ async function raccoonClaimStart(accountId) {
       SceneId: RACCOON_CAPTCHA.sceneId,
       prefix: RACCOON_CAPTCHA.prefix,
       mode: 'embed',
+      // 必须显式给 verifyType。不传时 SDK 的 sr() 虽然会推出 "3.0"，但走的是
+      // 隐式分支，参数校验只 console.error（还被它自己把字号设成 0 藏起来），
+      // 结果是 init 请求 200、容器里一个子节点都没有，点了「验证并领取」毫无反应。
+      // 显式 '3.0'（无感验证）才会在容器里画出「点击开始验证」并回调 captchaVerifyCallback。
+      verifyType: '3.0',
       element: `#${containerId}`,
       button: `#rc-captcha-trigger-${uid}`,
       captchaVerifyCallback: async (captchaVerifyParam) => {
