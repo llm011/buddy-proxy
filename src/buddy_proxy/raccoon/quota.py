@@ -428,8 +428,21 @@ def _checkin_for_account(state, acct: Any, *,
         # 自动点也领不到，状态文案得如实说，别让用户以为点按钮能解决。
         "message": (f"今日 +{credits:g} 分已到账" if done and credits
                     else "今日每日积分已到账" if done
-                    else "今日每日积分尚未到账（上游需验证码领取，"
-                         "点「签到」可试，失败请到网页手动领）"),
+                    else "今日每日积分尚未到账（需过验证码，点下方「验证并领取」）"),
+        # 单账号也给一份 accounts：**只为让前端能挂上「验证并领取」入口**。
+        # 以前单账号刻意不带头像明细（徽标即状态），但验证码入口需要账号 id
+        # 才能 locating——没有它，单账号用户根本点不到手动领取。
+        "accounts": [{
+            "index": 1,
+            "id": acct.id,
+            "name": acct.alias or acct.name or acct.id,
+            "checked_in": done,
+            "claimable": not done,
+            "daily_credit": credits,
+            "message": (f"今日 +{credits:g} 分已到账" if done and credits
+                        else "今日每日积分已到账" if done
+                        else "需过验证码，点下方「验证并领取」"),
+        }],
     }, ""
 
 def checkin_status(state) -> dict[str, Any] | None:
@@ -440,8 +453,10 @@ def checkin_status(state) -> dict[str, Any] | None:
 
     多账号**每个都查**（2026-11-23 用户实报：导入了两个号，签到卡只反映
     一个号）。聚合口径与 codebuddy 一致：任一可领→可领；全部已签→已签；
-    个别账号失败只在明细里标、不阻塞整页。单账号直通、不带 ``accounts``
-    明细——徽标本身就是它的状态，展开纯属噪音。
+    个别账号失败只在明细里标、不阻塞整页。
+
+    单账号**也带一个 accounts 元素**（2026-12-09 起）：前端要把「验证并领取」
+    挂在账号卡上，需要账号 id；不带的话单账号用户点不到手动领取。
     """
     accounts = list_accounts()
     if not accounts:

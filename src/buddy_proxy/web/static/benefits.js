@@ -678,12 +678,20 @@ function checkinCardHtml(p) {
 
   // 明细折叠状态存 CHECKIN_DETAIL_FOLD：整页 30s 重建，挂 DOM 会被刷回去
   const multi = accounts.length > 1;
-  const open = multi && !!CHECKIN_DETAIL_FOLD.open[p.id];
-  const toggle = multi
+  // 小浣熊**单账号**也要展开明细：「验证并领取」入口挂在账号卡里，
+  // 而单账号时后端只下发一个 accounts 元素（以前不带，2026-12-09 补上）。
+  // 没这个例外，单账号用户永远点不到手动领取。
+  const hasClaimEntry = accounts.some(
+    a => a.id && a.claimable && !a.checked_in && !a.error && a.ok !== false
+      && /^pu-[0-9a-f-]{8,}$/.test(String(a.id)));
+  const expandable = multi || hasClaimEntry;
+  // 有验证码入口时默认展开——藏起来等于没有入口
+  const open = expandable && (CHECKIN_DETAIL_FOLD.open[p.id] || hasClaimEntry);
+  const toggle = expandable
     ? `<button class="ghost ck-detail-toggle" data-checkin-fold="${esc(p.id)}" ` +
       `aria-expanded="${open}" aria-controls="checkin-details-${esc(p.id)}" ` +
       `onclick="checkinDetailToggle(this)">${open ? '收起账号 ▴' : '账号明细 ▾'}</button>` : '';
-  const details = multi
+  const details = expandable
     ? `<div class="ck-account-grid" id="checkin-details-${esc(p.id)}"${open ? '' : ' hidden'}>` +
       checkinAccountDetails(c) + '</div>' : '';
 

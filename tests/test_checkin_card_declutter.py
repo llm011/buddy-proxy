@@ -115,12 +115,23 @@ def test_unknown_card_defaults_to_header_only_with_persistent_toggle():
     assert ".ck-card.ck-unknown .ck-unknown-body { display: none; }" in css
 
 
-def test_only_multiple_accounts_get_detail_controls():
+def test_multi_accounts_and_captcha_entry_get_detail_controls():
+    """多条明细要有折叠控件；单账号只在「有验证码入口」时展开。
+
+    2026-12-09：小浣熊每日积分改成人机验证领取，入口挂在账号卡里。单账号
+    若照旧不给明细，用户就点不到「验证并领取」。所以展开条件从
+    「multi」放宽成「multi 或 有可领的小浣熊账号」——但其它通道的单账号
+    卡仍然只有徽标，不会被这个例外撑开（下方断言锁住这一点）。
+    """
     text = BENEFITS_JS.read_text(encoding="utf-8")
     assert "const multi = accounts.length > 1;" in text
-    assert "const toggle = multi" in text
+    assert "const expandable = multi || hasClaimEntry;" in text, (
+        "明细展开条件要显式写成「多账号 or 有验证码入口」")
+    assert "const toggle = expandable" in text
     assert "checkinAccountDetails(c)" in text
     assert 'class="ck-account-grid"' in text
+    # 验证码入口只在可领的小浣熊账号上出现（按 pu- 前缀判通道）
+    assert "/^pu-[0-9a-f-]{8,}$/" in text
     # 折叠入口是独立按钮，不包住改名/强刷/打卡，也不需要事件冒泡补丁。
     assert 'onclick="checkinDetailToggle(this)"' in text
     assert "checkinDetailToggle('${esc(p.id)}')" not in text

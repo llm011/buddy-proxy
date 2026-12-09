@@ -338,3 +338,71 @@ def test_manual_captcha_provider_skips_real_claim(monkeypatch, tmp_path):
     assert res["ok"] is False and res.get("manual_captcha") is True
     assert "验证并领取" in res["message"]
     assert calls["n"] == 0, "自动打卡不该再真打上游领取（会被验证码挡住）"
+
+
+def test_auto_tick_path_also_skips_captcha_channel(monkeypatch, tmp_path):
+    """自动巡检（_tick → _claim_and_record）同样不能再撞验证码。
+
+    只堵 claim_now 的话，自动巡检照样每轮给每个号打一轮 prepare+submit。
+    拦截必须落在 _claim_and_record——它是自动与手动的公用路径。
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from buddy_proxy import benefits as B
+
+    calls = {"n": 0}
+
+    class FakeProv:
+        id = "raccoon"
+        name = "商汤小浣熊"
+        supports_checkin = True
+        manual_captcha_hint = "点「验证并领取」"
+
+        def checkin_status(self):
+            return {"checked_in": False, "claimable": True}
+
+        def checkin_claim(self):
+            calls["n"] += 1
+            return {"checked_in": False}
+
+    mgr = B.BenefitsManager(tmp_path / "checkin.jsonl", SimpleNamespace())
+    res = asyncio.run(mgr._claim_and_record("raccoon", FakeProv()))
+    assert res.get("manual_captcha") is True
+    assert calls["n"] == 0, "自动路径也不能真打上游领取"
+    # 不记历史、不计失败次数：这是「需要人工」不是「签到失败」
+    assert "raccoon" not in mgr._claim_fail_streak, (
+        "「需要人工」不该计成失败，否则告警横幅天天喊")
+
+
+def test_single_account_status_carries_accounts_for_claim_entry(monkeypatch):
+    """单账号也要下发 ``accounts``，否则前端挂不上「验证并领取」。
+
+    以前单账号刻意不给明细（徽标即状态），但验证码入口需要账号 id 才能
+    定位；少了它，单账号用户永远点不到手动领取。
+    """
+    from types import SimpleNamespace
+
+    from buddy_proxy.raccoon import quota
+
+    acct = SimpleNamespace(id="pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd",
+                           alias="17027413178-1", name="")
+    monkeypatch.setattr(quota, "list_accounts", lambda: [acct])
+
+    # 走真实分支：checkin_status 单账号时直接返回 _checkin_for_account 的结果，
+    # 所以 accounts 必须由 _checkin_for_account 自己带上。
+    monkeypatch.setattr(quota, "ensure_account_token", lambda aid: ("tok", {}))
+    monkeypatch.setattr(quota, "has_daily_grant_today", lambda bills: False)
+    monkeypatch.setattr(quota, "_daily_grant_dates", lambda bills: [])
+
+    class State:
+        _bills = staticmethod(lambda token: [])
+        # checkin_status 单账号时调 state._checkin_for_account（RaccoonProvider
+        # 上的转发方法）。这里指向模块里的真实现，走真实分支。
+        def _checkin_for_account(self, acct, *, index):
+            return quota._checkin_for_account(self, acct, index=index)
+
+    st = quota.checkin_status(State())
+    assert isinstance(st.get("accounts"), list) and len(st["accounts"]) == 1
+    assert st["accounts"][0]["id"] == acct.id
+    assert st["accounts"][0]["claimable"] is True
