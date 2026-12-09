@@ -844,18 +844,23 @@
   .ck-account-card.bad .br-state { color: var(--err); }
   .ck-account-message { margin-top: 6px; color: var(--muted); font-size: 11.5px;
                         line-height: 1.5; overflow-wrap: anywhere; }
-  /* 小浣熊「验证并领取」：验证码 SDK 是第三方 DOM，别让它撑破账号卡。
-     .rc-claim-slot 给个明确的最小高度——embed 模式下 SDK 初始化有几百 ms
-     的空窗，没有高度会看到按钮跳一下。 */
-  .rc-claim { margin-top: 8px; }
+  /* 小浣熊「验证并领取」：领取区在卡片网格外面（#rc-claim-host），每账号
+     一块，各带一个 iframe 装阿里云验证码。iframe 给死高度——embed 模式容器
+     是 320x44，加一行状态文字；不给高度会看到下面内容跳一下。 */
+  #rc-claim-host:empty { display: none; }
+  .rc-claim { margin-top: 10px; padding: 10px 12px; border: 1px dashed var(--line);
+              border-radius: 10px; }
   .rc-claim-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rc-claim-name { font-size: 12.5px; min-width: 0; overflow-wrap: anywhere; }
   .rc-claim-btn { font-size: 11.5px; padding: 4px 10px; }
+  .rc-claim-btn:disabled { opacity: .55; cursor: default; }
   .rc-claim-state { font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
   .rc-claim-state.ok { color: var(--ok); }
   .rc-claim-state.err { color: var(--err); }
-  .rc-claim-slot { margin-top: 8px; min-height: 44px; }
+  .rc-claim-slot { margin-top: 8px; }
   .rc-claim-slot[hidden] { display: none; }
-  .rc-captcha-element { min-height: 40px; }
+  .rc-claim-frame { display: block; width: 100%; max-width: 360px; height: 74px;
+                    border: 0; background: transparent; }
   @container (max-width: 640px) {
     .ck-account-grid { grid-template-columns: minmax(0, 1fr); }
   }

@@ -236,6 +236,11 @@
     <div class="ck-grid" id="checkin-rows">
       <div class="empty" style="padding:14px 0">加载中…</div>
     </div>
+    <!-- 小浣熊手动领取区（每日积分要过阿里云验证码，2026-12-09 起上游改的）。
+         刻意放在 #checkin-rows **外面**：签到页每 60s 整块重绘那个网格，
+         在途的验证码容器在网格里的话会被 innerHTML 换掉。这个宿主由
+         benefits_raccoon_claim.js 增量维护，不参与重绘。 -->
+    <div id="rc-claim-host"></div>
   </section>
 
   <section class="page" id="page-benefits">
