@@ -47,14 +47,15 @@ def test_submit_carries_the_real_captcha_param_through():
 
 
 def test_captcha_invalid_maps_to_actionable_message():
-    """1000201/1000202 要说「需要人过验证码、去网页手动领」。
+    """1000201/1000202 要说「需要人过验证码、在面板里点验证并领取」。
 
     说成「稍后自动重试」就是骗人：验证码不会自己消失。
     """
     for code in (1000201, 1000202):
         text = quota._INTERPRET_CLAIM[code]["text"]
-        assert "验证码" in text and "手动" in text, (
-            f"业务码 {code} 的文案要让用户知道去网页手动领，而不是等自动重试")
+        assert "验证码" in text and "验证并领取" in text, (
+            f"业务码 {code} 的文案要指向面板里的「验证并领取」，"
+            "而不是等自动重试")
 
 
 def test_already_claimed_code_is_not_reported_as_failure():
@@ -63,14 +64,14 @@ def test_already_claimed_code_is_not_reported_as_failure():
 
 
 def test_run_daily_claim_reports_captcha_blocked(monkeypatch):
-    """端到端：prepare 成功、submit 回验证码无效 → 文案是「去手动领」。"""
+    """端到端：prepare 成功、submit 回验证码无效 → 文案指向面板入口。"""
     monkeypatch.setattr(quota, "_do_daily_claim", lambda *a, **k: {
         "stage": "submit", "code": 1000201,
         "response": {"code": 1000201, "message": "captcha_invalid"},
         "claim_token": "ct",
     })
     note = quota._run_daily_claim(object(), "tok", "dev")
-    assert "验证码" in note and "手动" in note
+    assert "验证码" in note and "验证并领取" in note
 
 
 def test_run_daily_claim_surfaces_unknown_code_verbatim(monkeypatch):
@@ -160,3 +161,180 @@ def test_partial_success_is_not_reported_as_checked_in():
     src = inspect.getsource(quota.checkin_claim)
     assert '"claimable": not signed and not failed' in src, (
         "部分成功时 claimable 必须为真，否则自动巡检不再补领")
+
+
+# ---------------------------------------------------------------------------
+# 面板内嵌验证码：prepare 暂存 → 前端过验证码 → submit
+# ---------------------------------------------------------------------------
+class _FakeResp:
+    def __init__(self, body):
+        self.content = b"x"
+        self._body = body
+
+    def json(self):
+        return self._body
+
+
+def _patch_http(monkeypatch, handler):
+    """把对上游的 POST 换成 handler(url, body) → 响应体；GET 也走它。"""
+    prov = dict()
+    from buddy_proxy.raccoon import provider as real_prov
+
+    class _Client:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, url, headers=None, json=None, **kw):
+            return _FakeResp(handler(url, json or {}))
+
+        def get(self, url, headers=None, params=None, **kw):
+            return _FakeResp(handler(url, params or {}))
+
+    class _Core:
+        client = staticmethod(lambda **kw: _Client())
+
+    prov["core_net"] = _Core
+    monkeypatch.setattr(real_prov, "core_net", _Core)
+    return prov
+
+
+def _base_patches(monkeypatch, account_id="pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd"):
+    from buddy_proxy.raccoon import quota as q
+
+    monkeypatch.setattr(q, "ensure_account_token", lambda aid: ("tok", {}))
+    monkeypatch.setattr(q.devices, "client_id_for", lambda aid: "dev-123")
+    monkeypatch.setattr(q, "endpoint", lambda: "https://example.com")
+    monkeypatch.setattr(q.time, "sleep", lambda _s: None)
+    q._pending_claims.clear()
+    q._captcha_until.clear()
+    return q
+
+
+def test_start_daily_claim_stores_token_server_side(monkeypatch):
+    """prepare 成功后 claim_token 只存服务端，不下发给前端。"""
+    q = _base_patches(monkeypatch)
+    _patch_http(monkeypatch, lambda url, body: {
+        "code": 0, "data": {"claim_token": "CT-1", "points": 300,
+                            "business_date": "2026-12-09"}})
+    res = q.start_daily_claim("pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd")
+    assert res["ok"] is True and res["points"] == 300
+    assert "token" not in res and "claim_token" not in str(res), (
+        "claim_token 是领取凭据，不该出现在面板响应里")
+    assert q._pending_claims["pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd"][0] == "CT-1"
+
+
+def test_start_daily_claim_failure_is_actionable(monkeypatch):
+    """prepare 拿不到凭证（登录态失效）时，提示重新登录该账号。"""
+    q = _base_patches(monkeypatch)
+    _patch_http(monkeypatch, lambda url, body: {"code": 200001, "data": {}})
+    res = q.start_daily_claim("pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd")
+    assert res["ok"] is False and "登录" in res["error"]
+
+
+def test_submit_without_prepare_asks_to_restart(monkeypatch):
+    """没 prepare 就提交（面板重开 / 凭证过期）要提示重新点「验证并领取」。"""
+    q = _base_patches(monkeypatch)
+    res = q.submit_daily_claim("pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd", "cap")
+    assert res["checked_in"] is False and "验证并领取" in res["error"]
+
+
+def test_submit_success_clears_pending_and_checks_bills(monkeypatch):
+    """验证码通过 → 提交成功 → 用流水确认到账 → 凭证被消费掉。"""
+    q = _base_patches(monkeypatch)
+    from datetime import datetime, timedelta, timezone
+
+    tz = timezone(timedelta(hours=8))
+    grant_today = datetime.now(tz).replace(hour=0, minute=0, second=5).isoformat()
+
+    def handler(url, body):
+        if "daily-claim" in url and url.endswith("prepare"):
+            return {"code": 0, "data": {"claim_token": "CT-1", "points": 300}}
+        if "daily-claim" in url:
+            return {"code": 0, "data": {"status": "claimed", "granted_points": 300,
+                                        "available_points": 900}}
+        return {"data": {"items": [
+            {"biz_type": "daily_grant", "points": 300, "grant_at": grant_today}]}}
+
+    _patch_http(monkeypatch, handler)
+    aid = "pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd"
+    q.start_daily_claim(aid)
+    res = q.submit_daily_claim(aid, "captcha-ok")
+    assert res["checked_in"] is True
+    assert res["credits"] == 300.0
+    assert aid not in q._pending_claims, "成功后凭证要消费掉，避免重放"
+
+
+def test_submit_captcha_invalid_keeps_pending_for_retry(monkeypatch):
+    """验证码没过不算失败到底：凭证要保留，用户可以直接再拖一次。"""
+    q = _base_patches(monkeypatch)
+    aid = "pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd"
+
+    def handler(url, body):
+        if url.endswith("prepare"):
+            return {"code": 0, "data": {"claim_token": "CT-1", "points": 300}}
+        return {"code": 1000201, "message": "captcha_invalid"}
+
+    _patch_http(monkeypatch, handler)
+    q.start_daily_claim(aid)
+    res = q.submit_daily_claim(aid, "bad")
+    assert res["checked_in"] is False and "验证码" in res["error"]
+    assert aid in q._pending_claims, "验证码没过时凭证要留着，用户可重试"
+
+
+def test_submit_after_success_is_not_replayed(monkeypatch):
+    """已经领到了再提交（前端重复点击）不能重放凭证。"""
+    q = _base_patches(monkeypatch)
+    aid = "pu-01a20304-ef4f-7c26-a090-00ed0abc1cfd"
+
+    def handler(url, body):
+        if url.endswith("prepare"):
+            return {"code": 0, "data": {"claim_token": "CT-1", "points": 300}}
+        if "daily-claim" in url:
+            return {"code": 0, "data": {"status": "claimed"}}
+        return {"data": {"items": []}}
+
+    _patch_http(monkeypatch, handler)
+    q.start_daily_claim(aid)
+    q.submit_daily_claim(aid, "ok")
+    again = q.submit_daily_claim(aid, "ok")
+    assert again["checked_in"] is False and "验证并领取" in again["error"]
+
+
+
+def test_manual_captcha_provider_skips_real_claim(monkeypatch, tmp_path):
+    """automatic/manual「打卡」点小浣熊时，不再真打上游领取。
+
+    验证码必然卡住；每轮打一轮 prepare+submit 只会给上游送「反复撞验证码」
+    的频率信号。正确行为是把用户引到面板里的「验证并领取」。
+    """
+    import asyncio
+    from types import SimpleNamespace
+
+    from buddy_proxy.benefits import BenefitsManager
+
+    calls = {"n": 0}
+
+    class FakeProv:
+        id = "raccoon"
+        name = "商汤小浣熊 (SenseTime Raccoon)"
+        supports_checkin = True
+        manual_captcha_hint = "点「验证并领取」"
+
+        def checkin_status(self):
+            return {"checked_in": False, "claimable": True, "accounts": [
+                {"index": 1, "id": "pu-01a20304", "checked_in": False,
+                 "claimable": True}]}
+
+        def checkin_claim(self):
+            calls["n"] += 1
+            return {"checked_in": False}
+
+    mgr = BenefitsManager(tmp_path / "checkin.jsonl", SimpleNamespace())
+    mgr.checkin_providers = lambda: {"raccoon": FakeProv()}  # 类型: ignore
+    res = asyncio.run(mgr.claim_now("raccoon"))
+    assert res["ok"] is False and res.get("manual_captcha") is True
+    assert "验证并领取" in res["message"]
+    assert calls["n"] == 0, "自动打卡不该再真打上游领取（会被验证码挡住）"

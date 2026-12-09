@@ -844,6 +844,18 @@
   .ck-account-card.bad .br-state { color: var(--err); }
   .ck-account-message { margin-top: 6px; color: var(--muted); font-size: 11.5px;
                         line-height: 1.5; overflow-wrap: anywhere; }
+  /* 小浣熊「验证并领取」：验证码 SDK 是第三方 DOM，别让它撑破账号卡。
+     .rc-claim-slot 给个明确的最小高度——embed 模式下 SDK 初始化有几百 ms
+     的空窗，没有高度会看到按钮跳一下。 */
+  .rc-claim { margin-top: 8px; }
+  .rc-claim-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .rc-claim-btn { font-size: 11.5px; padding: 4px 10px; }
+  .rc-claim-state { font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
+  .rc-claim-state.ok { color: var(--ok); }
+  .rc-claim-state.err { color: var(--err); }
+  .rc-claim-slot { margin-top: 8px; min-height: 44px; }
+  .rc-claim-slot[hidden] { display: none; }
+  .rc-captcha-element { min-height: 40px; }
   @container (max-width: 640px) {
     .ck-account-grid { grid-template-columns: minmax(0, 1fr); }
   }

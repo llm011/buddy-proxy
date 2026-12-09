@@ -579,6 +579,58 @@ async def ui_checkin(request: Request):
     return await manager.claim_now(provider_id)
 
 
+@app.post("/ui/api/checkin/raccoon/claim/start")
+async def ui_raccoon_claim_start(request: Request):
+    """小浣熊「验证并领取」第一步：向上游 prepare，拿 claim_token 暂存服务端。
+
+    为什么单独开接口：验证码 SDK 在浏览器里跑，``captcha_param`` 只能由前端
+    拿到；但 ``claim_token`` 与账号的 access_token 不该下发到浏览器（前者一次
+    性、后者是凭据）。所以拆成两步：这里只回「准备好了」和「今天能领多少」，
+    前端过完验证码再把 ``captcha_param`` 发回来（见下一步）。
+    """
+    _ensure_local(request)
+    body = await request.json()
+    account_id = (body.get("account_id") or "").strip()
+    if not account_id:
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "缺少 account_id"}})
+    from buddy_proxy.raccoon import quota as raccoon_quota
+
+    res = await asyncio.to_thread(raccoon_quota.start_daily_claim, account_id)
+    if not res.get("ok"):
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": res.get("error")}})
+    return {"ok": True, "points": res.get("points"),
+            "business_date": res.get("business_date")}
+
+
+@app.post("/ui/api/checkin/raccoon/claim/submit")
+async def ui_raccoon_claim_submit(request: Request):
+    """小浣熊「验证并领取」第二步：带前端拿到的 ``captcha_param`` 提交。
+
+    成功后按流水核对是否到账；返回结构与管理页签到卡同源（``checked_in`` /
+    ``credits``），前端直接用它更新该账号的明细行，不必整页重拉。
+    """
+    _ensure_local(request)
+    body = await request.json()
+    account_id = (body.get("account_id") or "").strip()
+    captcha = (body.get("captcha_param") or "").strip()
+    if not account_id:
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "缺少 account_id"}})
+    if not captcha:
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": "缺少验证码结果"}})
+    from buddy_proxy.raccoon import quota as raccoon_quota
+
+    res = await asyncio.to_thread(raccoon_quota.submit_daily_claim,
+                                  account_id, captcha)
+    if res.get("error"):
+        raise HTTPException(status_code=400,
+                            detail={"error": {"message": res["error"]}})
+    return {"ok": True, **res}
+
+
 # 自动打卡后台循环随应用启停（uvicorn 生命周期）。
 # 启动失败只记日志，不阻断代理本身。
 async def _start_benefits_loop() -> None:

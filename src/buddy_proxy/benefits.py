@@ -46,6 +46,16 @@ log = logging.getLogger(__name__)
 #: 又能保证「参数/凭据真的坏了」在**当天内**就被看见，而不是拖三周。
 CLAIM_FAIL_ALERT_STREAK = 3
 
+#: 打卡**必须人机验证**的通道。自动/手动「打卡」按钮都不再真打上游领取，
+#: 而是把用户引到面板里的验证码入口。
+#:
+#: 小浣熊（2026-12-09 上游改版）：每日积分走
+#: ``points/v2/daily-claim/prepare → points/v2/daily-claim``，第二步要阿里云
+#: 验证码。不设这条的话，自动巡检每轮都给每个号打一轮 prepare+submit——
+#: 九号连打，上游看到的是「反复撞验证码」的异常频率，而验证码本身不可能
+#: 自己过去。手动入口见 /ui/api/checkin/raccoon/claim/start|submit。
+_MANUAL_CAPTCHA_PROVIDERS: frozenset[str] = frozenset({"raccoon"})
+
 # 自动打卡巡检周期；失败重试间隔
 CHECK_INTERVAL_S = 600
 RETRY_THROTTLE_S = 1800
@@ -771,6 +781,18 @@ class BenefitsManager:
             if checked and not claimable and not failed:
                 return {"ok": True, "already": True,
                         "message": status.get("message") or "今日已签到"}
+        # 需要人机验证的通道（小浣熊）：自动领取必然卡在验证码上，打一轮
+        # prepare+submit 只会给上游送「反复撞验证码」的信号。手动入口
+        # （/ui/api/checkin/raccoon/claim/start|submit）已经能把验证码做到
+        # 面板里，这里就直接把用户引过去，不再发起注定失败的领取。
+        # 自动打卡循环同样会被这条挡住——验证码不打码就只能人工。
+        if provider_id in _MANUAL_CAPTCHA_PROVIDERS:
+            return {
+                "ok": False,
+                "manual_captcha": True,
+                "message": getattr(provider, "manual_captcha_hint", "")
+                or "该通道需要人机验证，请到面板里手动完成",
+            }
         return await self._claim_and_record(provider_id, provider)
 
     async def _claim_and_record(self, provider_id: str, provider: Any) -> dict[str, Any]:

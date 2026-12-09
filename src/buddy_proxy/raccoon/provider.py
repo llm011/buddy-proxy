@@ -777,6 +777,11 @@ class RaccoonProvider(BaseProvider):
     def checkin_status(self) -> dict[str, Any] | None:
         return quota.checkin_status(self)
 
+    #: 每日积分要过阿里云验证码，自动领取必然失败——管理页据此把用户引到
+    #: 面板里的「验证并领取」（见 web/static/benefits_raccoon_claim.js）。
+    manual_captcha_hint = (
+        "每日积分需人机验证：点此账号下的「验证并领取」，拖一下滑块即可")
+
     def checkin_claim(self) -> dict[str, Any] | None:
         return quota.checkin_claim(self)
 

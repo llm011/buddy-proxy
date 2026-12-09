@@ -368,14 +368,26 @@ function checkinAccountState(a) {
 }
 
 function checkinAccountDetails(c) {
+  // raccoon 的签到卡要挂「验证并领取」入口。c 上没有 pid，靠账号 id 前缀判：
+  // raccoon 的账号 id 形如 ``pu-01a2...``，别的通道不会是这个形状。
+  const isRaccoonChannel = (c.accounts || []).some(
+    a => /^pu-[0-9a-f-]{8,}$/.test(String(a.id || '')));
   return (c.accounts || []).map(a => {
     const st = checkinAccountState(a);
     const name = a.name || ('#' + a.index);
     const message = a.error || a.message;
     const credit = a.daily_credit > 0 ? `<span class="muted">每日 +${esc(fmtCredit(a.daily_credit))}</span>` : '';
+    // 小浣熊的每日积分要过阿里云验证码（2026-12-09 上游改的），只有它能
+    // 在本机面板里手动把验证码过了并自动提交——见 benefits_raccoon_claim.js。
+    // 已签 / 失败的号不给入口（没有可领的东西，点了也是空转）。
+    const claimable = c && c.accounts && a.claimable && !a.checked_in
+      && !a.error && a.ok !== false;
+    const claimBox = (a.id && isRaccoonChannel && claimable)
+      ? raccoonClaimBoxHtml(a.id) : '';
     return `<div class="ck-account-card ${st.cls}">
       <div class="ck-account-head"><strong>${esc(name)}</strong><span class="br-state ${st.cls}">${esc(st.label)}</span></div>
       ${credit}${message ? `<div class="ck-account-message">${esc(message)}</div>` : ''}
+      ${claimBox}
     </div>`;
   }).join('');
 }
