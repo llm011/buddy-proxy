@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from typing import Any, AsyncIterator, Sequence
@@ -97,7 +98,35 @@ FALLBACK_MODELS: tuple[dict[str, Any], ...] = (
     {"id": "step-5-preview", "name": "Step-5-Preview", "credits": 0.7, "images": True, "context_window": 1_000_000},
 )
 
-_TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=15.0)
+def _env_float(name: str, default: float) -> float:
+    """读环境变量里的正数；缺省/非法/非正数一律回落到 ``default``。"""
+    try:
+        value = float(os.environ.get(name) or default)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+#: 上游读超时（秒）。``httpx.Timeout(read=...)`` 是**两次读之间**的最大间隔，
+#: 不是总时长上限——本通道是**原生流式**（``stream=True`` 透传），所以大
+#: context 请求从发出到上游吐出**首个**字节完全可能超过 300 秒，而这里原先写死
+#: 300 秒 → ``ReadTimeout`` 被当成传输层失败直接冒给客户端，形态与渠道拦截的
+#: 400 相似但根因不同（codebuddy 2026-11-07 实测踩过同一个坑，见
+#: ``codebuddy_provider/pipeline.py`` 的 ``UPSTREAM_READ_TIMEOUT_S``）。
+#:
+#: 放大到 1800s 后「卡死不动」由下面的 ``_IDLE_TIMEOUT_S`` 兜住：只有挂着连接、
+#: 一个字节都不来的情况才判死，TCP 还活着但彻底没动静这一层由读超时兜底。
+#: 两者同时存在，所以读超时调大不会让死连接拖满 30 分钟。
+#:
+#: 环境变量 ``QWENPC_UPSTREAM_READ_TIMEOUT`` 可覆盖（秒，>0），用于按需调回。
+#: **import 时求值一次**：改了环境变量要重启网关才生效（与其它 ``BUDDY_*`` 一致）。
+UPSTREAM_READ_TIMEOUT_S = _env_float("QWENPC_UPSTREAM_READ_TIMEOUT", 1800.0)
+#: 空闲超时（秒）：两次读之间超过它就判死连接。比读超时短得多，是「卡死不动」
+#: 的真正防线；正常生成时上游每几百毫秒就有新 token，不会误伤。
+_IDLE_TIMEOUT_S = _env_float("QWENPC_UPSTREAM_IDLE_TIMEOUT", 300.0)
+
+_TIMEOUT = httpx.Timeout(connect=20.0, read=UPSTREAM_READ_TIMEOUT_S, write=60.0,
+                         pool=15.0)
 
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "close"}
 
@@ -674,8 +703,21 @@ class QwenpcProvider(BaseProvider):
         """
         usage_seen = False
         total_tokens: int | None = None
+        # 读超时放宽到 1800s 之后，「上游挂着一个字节都不发」必须由空闲超时兜住，
+        # 否则死连接会拖满半小时才报错（见 ``_IDLE_TIMEOUT_S`` 的说明）。
+        # 用 ``anext`` + ``wait_for`` 而不是给 ``aiter_bytes`` 套超时：后者一旦
+        # 超时会连同底层响应一起作废，没法只丢弃这一次等待。
+        it = resp.aiter_bytes().__aiter__()
         try:
-            async for chunk in resp.aiter_bytes():
+            while True:
+                try:
+                    chunk = await asyncio.wait_for(it.__anext__(), timeout=_IDLE_TIMEOUT_S)
+                except StopAsyncIteration:
+                    break
+                except asyncio.TimeoutError:
+                    log.warning("qwenpc upstream idle %.0fs 无新数据，判定死连接",
+                                _IDLE_TIMEOUT_S)
+                    raise
                 if not chunk:
                     continue
                 if b'"usage"' in chunk:
