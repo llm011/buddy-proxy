@@ -14,6 +14,8 @@
 """
 from __future__ import annotations
 
+import pathlib
+
 from buddy_proxy.raccoon import quota, upstream
 
 
@@ -406,3 +408,116 @@ def test_single_account_status_carries_accounts_for_claim_entry(monkeypatch):
     assert isinstance(st.get("accounts"), list) and len(st["accounts"]) == 1
     assert st["accounts"][0]["id"] == acct.id
     assert st["accounts"][0]["claimable"] is True
+
+
+# ---------------------------------------------------------------------------
+# 领取成功后界面必须自己变「已签到」，不用手刷页面
+# ---------------------------------------------------------------------------
+class _FakeBenefitsManager:
+    """只记 invalidate_checkin 的调用；签到查询仍走真实的 raccoon 分支。"""
+
+    def __init__(self):
+        self.invalidated: list[str] = []
+
+    def invalidate_checkin(self, provider_id: str) -> None:
+        self.invalidated.append(provider_id)
+
+    def invalidate_quota(self, provider_id: str) -> int:  # pragma: no cover
+        return 0
+
+    def provider_ids(self):  # pragma: no cover
+        return ["raccoon"]
+
+
+def _stub_raccoon_state(monkeypatch, *, submit_result):
+    from buddy_proxy.web.ui import queries
+
+    manager = _FakeBenefitsManager()
+    state = type("S", (), {})()
+    state.benefits = manager
+    monkeypatch.setattr(queries, "get_state", lambda: state)
+    monkeypatch.setattr(quota, "start_daily_claim", lambda aid: {"ok": True, "points": 300})
+    monkeypatch.setattr(quota, "submit_daily_claim",
+                        lambda aid, captcha: dict(submit_result))
+    return manager
+
+
+def test_claim_submit_invalidates_checkin_cache(monkeypatch):
+    """领取成功后作废签到缓存——否则前端重拉快照拿回旧值，要手刷才见成功。
+
+    2026-12-10 实报：验证码过了、流水已到账，卡片仍显示「可领 / 尚未到账」。
+    根因是 /ui/api/benefits 有 5 分钟缓存，而领取走的是另一条接口，没人清它。
+    """
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels, queries
+
+    manager = _stub_raccoon_state(
+        monkeypatch, submit_result={"checked_in": True, "credits": 300.0})
+    r = TestClient(channels.app).post("/ui/api/checkin/raccoon/claim/submit",
+                                      json={"account_id": "pu-01a2", "captcha_param": "ok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["checked_in"] is True
+    assert "raccoon" in manager.invalidated, (
+        "领取成功后必须作废签到缓存，否则界面停在旧的「未到账」")
+
+
+def test_claim_start_invalidates_checkin_cache(monkeypatch):
+    """点「验证并领取」当下也清一次：跨零点后标签页还开着时缓存是昨天的。"""
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels, queries  # noqa: F401
+
+    manager = _stub_raccoon_state(monkeypatch, submit_result={"checked_in": True})
+    r = TestClient(channels.app).post("/ui/api/checkin/raccoon/claim/start",
+                                      json={"account_id": "pu-01a2"})
+    assert r.status_code == 200, r.text
+    assert "raccoon" in manager.invalidated
+
+
+def test_claim_submit_still_errors_when_not_landed(monkeypatch):
+    """没在流水里看到这笔 → ``checked_in`` 必须是 False（前端据此不报成功）。"""
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels
+
+    _stub_raccoon_state(monkeypatch,
+                        submit_result={"checked_in": False, "message": "领取已提交"})
+    r = TestClient(channels.app).post("/ui/api/checkin/raccoon/claim/submit",
+                                      json={"account_id": "pu-01a2", "captcha_param": "ok"})
+    assert r.status_code == 200
+    assert r.json()["checked_in"] is False
+
+
+# ---------------------------------------------------------------------------
+# 前端：领取成功后的状态必须活过签到页重绘
+# ---------------------------------------------------------------------------
+_STATIC = pathlib.Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static"
+_CLAIM_JS = _STATIC / "benefits_raccoon_claim.js"
+_BENEFITS_JS = _STATIC / "benefits.js"
+
+
+def test_claim_state_survives_checkin_rerender():
+    """结果存模块级并回填——否则重绘一次「✓ 领取成功」就没了（2026-12-10 实报）。
+
+    用户看到的现象：验证码过了、服务端也已到账，卡片却回到「可领 / 尚未
+    到账」，必须手刷页面。原因之一是 submit 后的 ``refreshCheckinOnly()``
+    把验证码区域连同状态行整块换掉，而状态存在闭包里、跟着旧节点一起滚蛋。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    benefits = _BENEFITS_JS.read_text(encoding="utf-8")
+    # 结果存在模块级表里，重绘后能按账号回填
+    assert "const RACCOON_CLAIM_STATE = new Map();" in claim
+    assert "function raccoonRestoreClaimStates()" in claim
+    # 回填挂在 renderCheckin 内部（而不是某个调用方）：它有四个调用点
+    # ——切页签、强刷单通道、领取后重绘、首屏，漏一个就变成「有时要手刷」。
+    body = benefits.split("function renderCheckin(opts)", 1)[1]
+    grid_assign = body.split("grid.innerHTML = rows.length", 1)[1]
+    assert "raccoonRestoreClaimStates()" in grid_assign.split("syncNextTimeAuto", 1)[0], (
+        "重建 #checkin-rows 之后要立刻回填状态行")
+    # 按钮不再走内联 onclick（重绘出来的新节点绑不到闭包里的旧句柄），
+    # 改文档级委托——重绘多少次都有效
+    assert 'onclick="raccoonClaimStart(' not in claim, (
+        "按钮点击改事件委托，别再写内联 onclick")
+    assert "data-raccoon-claim" in claim
+    assert "target.closest('[data-raccoon-claim]')" in benefits

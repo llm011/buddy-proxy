@@ -596,6 +596,10 @@ async def ui_raccoon_claim_start(request: Request):
                             detail={"error": {"message": "缺少 account_id"}})
     from buddy_proxy.raccoon import quota as raccoon_quota
 
+    # 页面开着重领（验证码失败重试、或前一天没关的标签页跨零点）时，
+    # 缓存里可能还存着「今天还没签」。不清掉，下面 submit 成功重新拉快照
+    # 拿到的还是旧值，界面看着像没领到（2026-12-10 实报）。
+    _invalidate_checkin_cache("raccoon")
     res = await asyncio.to_thread(raccoon_quota.start_daily_claim, account_id)
     if not res.get("ok"):
         raise HTTPException(status_code=400,
@@ -628,7 +632,26 @@ async def ui_raccoon_claim_submit(request: Request):
     if res.get("error"):
         raise HTTPException(status_code=400,
                             detail={"error": {"message": res["error"]}})
+    # 领取以流水为准，但快照缓存里还可能是「未到账」。不清掉的话前端
+    # 重拉 /ui/api/benefits 拿回旧值，必须手刷页面才看得到成功（实报）。
+    _invalidate_checkin_cache("raccoon")
     return {"ok": True, **res}
+
+
+def _invalidate_checkin_cache(provider_id: str) -> None:
+    """作废签到快照缓存，让下一次 /ui/api/benefits 真查上游。
+
+    与卡片「强刷」（``POST /ui/api/benefits/refresh`` + ``checkin: true``）
+    同一条路径，只是手动领取成功后由服务端主动做掉——领取在服务端已经
+    落地，不该再让用户手点一次刷新才看到结果。
+    """
+    manager = getattr(get_state(), "benefits", None)
+    if manager is None or not hasattr(manager, "invalidate_checkin"):
+        return
+    try:
+        manager.invalidate_checkin(provider_id)
+    except Exception:  # noqa: BLE001 — 清缓存失败不该让领取结果变成错误
+        pass
 
 
 # 自动打卡后台循环随应用启停（uvicorn 生命周期）。

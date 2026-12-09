@@ -392,6 +392,25 @@ function checkinAccountDetails(c) {
   }).join('');
 }
 
+// 「验证并领取」的点击与状态回填。
+// 为什么不用内联 onclick：领取成功后签到页整块重绘，重绘出来的按钮是新的
+// 节点；内联属性能重新绑上，但**状态行不会自己带文字**，而且 SDK 的验证码
+// 容器是重绘前挂的、重绘后就没了。改成一个文档级委托 + 每次渲染后回填，
+// 重绘多少次都成立（以前重绘一次就得手刷页面才恢复，2026-12-10 实报）。
+// 事件委托挂在 document 上：重绘换掉按钮节点后委托依然有效；函数名在
+// 点击那一刻才解析，不受脚本加载顺序影响（本文件在 benefits_raccoon_claim.js
+// 之后加载，直接写 inline onclick 会在重绘后丢掉绑定）。
+function _raccoonClaimClick(ev) {
+  const target = ev.target;
+  if (!target || typeof target.closest !== 'function') return;
+  const el = target.closest('[data-raccoon-claim]');
+  if (!el) return;
+  if (typeof raccoonClaimStart !== 'function') return;
+  raccoonClaimStart(el.dataset.raccoonClaim);
+}
+document.addEventListener('click', _raccoonClaimClick);
+
+
 function checkinDetailToggle(btn) {
   const pid = btn.dataset.checkinFold;
   CHECKIN_DETAIL_FOLD.open[pid] = !CHECKIN_DETAIL_FOLD.open[pid];
@@ -524,6 +543,12 @@ function renderCheckin(opts) {
     grid.innerHTML = rows.length ? rows.map(p => checkinCardHtml(p)).join('')
       : '<div class="empty" style="grid-column:1/-1;padding:14px 0">当前没有支持打卡的通道</div>';
   }
+  // 上面这行 innerHTML 把「验证并领取」的状态行和验证码容器一起换掉了。
+  // 必须在这里（而不是各个调用方）收尾：renderCheckin 有四个调用点——切页签、
+  // 强刷单通道、领取后的 refreshCheckinOnly、首屏——漏一个就会出现「有时要
+  // 手刷才看到结果」。SDK 实例跟着旧容器一起作废，留着会泄漏。
+  if (typeof raccoonRestoreClaimStates === 'function') raccoonRestoreClaimStates();
+  if (typeof raccoonCloseClaimBoxes === 'function') raccoonCloseClaimBoxes();
   syncNextTimeAuto();
 
   // ---- 打卡日历 ----
