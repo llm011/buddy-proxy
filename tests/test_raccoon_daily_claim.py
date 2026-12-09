@@ -583,3 +583,33 @@ def test_frame_script_not_referenced_by_index():
     on_disk = {p.name for p in _STATIC.iterdir() if p.suffix == ".js"}
     assert not any("claim_frame" in n for n in on_disk), (
         "iframe 专用脚本要内联在 frame html 里，否则 test_ui_admin 会红")
+
+
+def test_frame_events_only_from_own_iframe():
+    """只认该账号自己那个 iframe 的 postMessage。
+
+    页面上还有别的 iframe（各通道面板），任何窗口都能 postMessage 一个
+    ``{type:'rc-event', account_id, event:'verified'}``——不校验来源的话，
+    伪造一条就能替任意账号触发提交（captcha_param 是攻击者给的）。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    handler = claim.split("function _rcOnFrameEvent(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "ev.source !== own.contentWindow" in handler, (
+        "iframe 事件要校验 ev.source 是该账号自己的 iframe")
+    assert "type !== 'rc-event'" in handler
+
+
+def test_frame_init_is_driven_by_loaded_event_not_onload():
+    """init 由 iframe 的 ``loaded`` 事件触发，不挂 onload。
+
+    iframe 里要加载外部 SDK，onload 可能在 frame 自己的
+    ``addEventListener('message')`` **之前**就触发——那时发的 init 会被丢掉，
+    表现为「点了验证并领取，容器里什么都没有」。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    assert "frame.onload" not in claim, "别用 onload 发 init，会早于 frame 的 listener"
+    handler = claim.split("function _rcOnFrameEvent(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "d.event === 'loaded'" in handler
+    assert "cmd: 'init'" in handler
+    frame = _FRAME_HTML.read_text(encoding="utf-8")
+    assert "send({event: 'loaded'})" in frame, "iframe 脚本执行完要主动要一次 init"

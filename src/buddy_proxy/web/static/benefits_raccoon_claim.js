@@ -170,11 +170,9 @@ async function raccoonClaimStart(accountId) {
     const url = `${RACCOON_CAPTCHA.frameUrl}?account_id=${encodeURIComponent(accountId)}` +
       `&scene_id=${encodeURIComponent(RACCOON_CAPTCHA.sceneId)}` +
       `&prefix=${encodeURIComponent(RACCOON_CAPTCHA.prefix)}`;
-    frame.onload = () => {
-      // frame 内部也会在脚本执行完时发 'loaded'（兜 onload 早于脚本的情况）
-      frame.contentWindow.postMessage(
-        {type: 'rc-cmd', account_id: accountId, cmd: 'init'}, '*');
-    };
+    // frame 内部在脚本执行完时会主动发 'loaded'，由 _rcOnFrameEvent 回 init。
+    // 不能再挂 onload：iframe 里加载外部 SDK 慢时，onload 可能在 frame 的
+    // message listener 注册**之前**就触发，那时发的 init 会被丢掉。
     frame.src = url;
     slot.hidden = false;
     raccoonSetClaimState(accountId,
@@ -218,6 +216,22 @@ function _rcOnFrameEvent(ev) {
   const accountId = d.account_id;
   const box = RACCOON_CLAIM_BOXES.get(accountId);
   if (!box || box.phase !== 'captcha') return;
+  // 只认这个账号自己的 iframe：page 上还有别的 iframe（各通道面板），
+  // 任何窗口都能 postMessage 一个 'rc-event'。不校验来源的话，一个伪造的
+  // {account_id, event:'verified', captcha_param:''} 就能替任意账号触发提交。
+  const own = document.getElementById(`rc-claim-frame-${_rcUid(accountId)}`);
+  if (!own || ev.source !== own.contentWindow) return;
+  if (d.event === 'loaded') {
+    // iframe 脚本执行完了、listener 已就位：现在发 init 才不会丢。
+    // 放在这里而不是 iframe 的 onload——外部 SDK 加载慢时 onload 可能早于
+    // frame 里 addEventListener('message')。
+    const frame = document.getElementById(`rc-claim-frame-${_rcUid(accountId)}`);
+    if (frame && frame.contentWindow) {
+      frame.contentWindow.postMessage(
+        {type: 'rc-cmd', account_id: accountId, cmd: 'init'}, '*');
+    }
+    return;
+  }
   if (d.event === 'ready') {
     return;  // 状态行在 raccoonClaimStart 里已经写好了
   }
