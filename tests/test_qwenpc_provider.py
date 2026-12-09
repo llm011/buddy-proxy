@@ -13,8 +13,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 
+import httpx
 import pytest
 
 from buddy_proxy.qwenpc import credentials as creds
@@ -480,6 +482,124 @@ class _FakeResp:
 
     async def aclose(self):
         self.closed = True
+
+
+class _StallingResp(_FakeResp):
+    """第一个 chunk 正常，之后**永远不再产出**——模拟上游挂着连接不发字节。"""
+
+    def __init__(self, first=b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n'):
+        super().__init__([first])
+        self._gate = asyncio.Event()
+
+    async def aiter_bytes(self):
+        yield self._chunks[0]
+        await self._gate.wait()  # 永远不 set：下一个 chunk 永远不来
+        yield b""
+
+
+def test_passthrough_idle_timeout_kills_stalled_upstream(monkeypatch):
+    """上游一个字节都不发时，必须由空闲超时判死，而不是拖满读超时。
+
+    读超时放宽到 1800s 之后「卡死不动」就没人管了——所以这次改动**必须**配套
+    空闲超时（``_IDLE_TIMEOUT_S``）。这里把空闲超时压到 0.05s 验证它真的会触发。
+    """
+    import asyncio
+
+    from buddy_proxy.qwenpc import provider as mod
+
+    monkeypatch.setattr(mod, "_IDLE_TIMEOUT_S", 0.05)
+
+    async def run():
+        resp = _StallingResp()
+        with pytest.raises(asyncio.TimeoutError):
+            async for _ in mod.QwenpcProvider()._passthrough(None, resp, before=None):
+                pass
+        # 连接必须被关掉，不能泄漏
+        assert resp.closed is True
+
+    asyncio.run(run())
+
+
+def test_passthrough_does_not_time_out_between_normal_chunks(monkeypatch):
+    """正常生成时上游每个 chunk 间隔很短，空闲超时不能误伤。
+
+    空闲超时是「卡死」防线，不是「慢」防线：这里让每个 chunk 之间睡 0.02s
+    （远小于被压到 0.3s 的空闲超时），全部 chunk 必须原样透传。
+    """
+    import asyncio
+
+    from buddy_proxy.qwenpc import provider as mod
+
+    monkeypatch.setattr(mod, "_IDLE_TIMEOUT_S", 0.3)
+
+    chunks = [
+        b'data: {"choices":[{"delta":{"content":"a"}}]}\n\n',
+        b'data: {"choices":[{"delta":{"content":"b"}}]}\n\n',
+        b'data: [DONE]\n\n',
+    ]
+
+    class _SlowResp(_FakeResp):
+        async def aiter_bytes(self):
+            for c in self._chunks:
+                await asyncio.sleep(0.02)
+                yield c
+
+    async def run():
+        resp = _SlowResp(chunks)
+        out = [c async for c in
+               mod.QwenpcProvider()._passthrough(None, resp, before=None)]
+        assert out == chunks, "慢但活着的上游必须完整透传"
+        assert resp.closed is True
+
+    asyncio.run(run())
+
+
+def test_upstream_read_timeout_default_and_env(monkeypatch):
+    """读超时默认 1800s（与 codebuddy 同口径），env 可覆盖，非法值回落。
+
+    ``httpx.Timeout(read=...)`` 是**两次读之间**的间隔，不是总时长——原生流式
+    通道大 context 首字节超过 300s 会被误杀成传输层失败。
+    """
+    import importlib
+
+    from buddy_proxy.qwenpc import provider as mod
+
+    assert mod.UPSTREAM_READ_TIMEOUT_S == 1800.0
+    assert mod._TIMEOUT.read == 1800.0
+    # 空闲超时必须严格小于读超时，否则「卡死」照样拖满半小时
+    assert mod._IDLE_TIMEOUT_S < mod.UPSTREAM_READ_TIMEOUT_S
+
+    for raw, expect in (("600", 600.0), ("abc", 1800.0), ("-5", 1800.0),
+                        ("0", 1800.0), ("", 1800.0)):
+        monkeypatch.setenv("QWENPC_UPSTREAM_READ_TIMEOUT", raw)
+        reloaded = importlib.reload(mod)
+        assert reloaded.UPSTREAM_READ_TIMEOUT_S == expect, raw
+
+    monkeypatch.delenv("QWENPC_UPSTREAM_READ_TIMEOUT", raising=False)
+    importlib.reload(mod)
+
+
+def test_nonstream_keeps_tight_read_timeout():
+    """非流式**不能**跟着流式一起放大读超时。
+
+    非流式走 ``send(stream=True)`` + ``await resp.aread()``，不经过
+    ``_passthrough`` 的空闲超时——此时 read 超时就是「整条响应」的上限。
+    跟着放大到 1800s 会让上游挂死时白等半小时（正是本 PR 要避免的问题）。
+    """
+    from buddy_proxy.qwenpc import provider as mod
+
+    assert mod._NONSTREAM_READ_TIMEOUT_S == 300.0
+    assert mod._NONSTREAM_READ_TIMEOUT_S < mod.UPSTREAM_READ_TIMEOUT_S
+
+    # per-request timeout 必须真的能盖掉 client 默认值
+    client = httpx.AsyncClient(timeout=mod._TIMEOUT)
+    req = client.build_request("POST", "http://example.invalid/v1/x", json={})
+    assert req.extensions["timeout"]["read"] == mod.UPSTREAM_READ_TIMEOUT_S
+    req.extensions["timeout"] = {
+        "connect": mod._TIMEOUT.connect, "read": mod._NONSTREAM_READ_TIMEOUT_S,
+        "write": mod._TIMEOUT.write, "pool": mod._TIMEOUT.pool,
+    }
+    assert req.extensions["timeout"]["read"] == 300.0
 
 
 def test_passthrough_handles_bytes_chunks(monkeypatch):
