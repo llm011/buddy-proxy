@@ -428,8 +428,21 @@ def _checkin_for_account(state, acct: Any, *,
         # 自动点也领不到，状态文案得如实说，别让用户以为点按钮能解决。
         "message": (f"今日 +{credits:g} 分已到账" if done and credits
                     else "今日每日积分已到账" if done
-                    else "今日每日积分尚未到账（上游需验证码领取，"
-                         "点「签到」可试，失败请到网页手动领）"),
+                    else "今日每日积分尚未到账（需过验证码，点下方「验证并领取」）"),
+        # 单账号也给一份 accounts：**只为让前端能挂上「验证并领取」入口**。
+        # 以前单账号刻意不带头像明细（徽标即状态），但验证码入口需要账号 id
+        # 才能 locating——没有它，单账号用户根本点不到手动领取。
+        "accounts": [{
+            "index": 1,
+            "id": acct.id,
+            "name": acct.alias or acct.name or acct.id,
+            "checked_in": done,
+            "claimable": not done,
+            "daily_credit": credits,
+            "message": (f"今日 +{credits:g} 分已到账" if done and credits
+                        else "今日每日积分已到账" if done
+                        else "需过验证码，点下方「验证并领取」"),
+        }],
     }, ""
 
 def checkin_status(state) -> dict[str, Any] | None:
@@ -440,8 +453,10 @@ def checkin_status(state) -> dict[str, Any] | None:
 
     多账号**每个都查**（2026-11-23 用户实报：导入了两个号，签到卡只反映
     一个号）。聚合口径与 codebuddy 一致：任一可领→可领；全部已签→已签；
-    个别账号失败只在明细里标、不阻塞整页。单账号直通、不带 ``accounts``
-    明细——徽标本身就是它的状态，展开纯属噪音。
+    个别账号失败只在明细里标、不阻塞整页。
+
+    单账号**也带一个 accounts 元素**（2026-12-09 起）：前端要把「验证并领取」
+    挂在账号卡上，需要账号 id；不带的话单账号用户点不到手动领取。
     """
     accounts = list_accounts()
     if not accounts:
@@ -629,8 +644,7 @@ def _claim_for_account(state, acct: Any, *, index: int) -> dict[str, Any]:
 #: 每日领取流程因验证码而走不通时，给用户看的那句话。**只说事实**：
 #: 不假装「稍后再试」能好，因为验证码是人力才能过的关。
 _CAPTCHA_BLOCKED_MSG = (
-    "上游已把每日积分改成需验证码领取（图形/滑块验证），"
-    "自动签到过不去；请到 xiaohuanxiong.com 手动领取"
+    "每日积分需要过验证码：打开「小浣熊」面板点「验证并领取」即可手动领取"
 )
 
 
@@ -700,11 +714,7 @@ def _run_daily_claim(state, access_token: str, device_id: str,
         log.warning("raccoon 每日领取 prepare 未返回 claim_token: %s",
                     str(res.get("response"))[:200])
         return "每日领取准备阶段失败（可能是登录态失效，请重新登录该账号）"
-    code = res.get("code")
-    try:
-        code_int = int(code)
-    except (TypeError, ValueError):
-        code_int = None
+    code_int = _as_int(res.get("code"))
     if code_int in _INTERPRET_CLAIM:
         # 验证码没过：后续 TTL 内不再碰上游（人力关，重试无意义且有害）。
         if account_id and code_int in (1000201, 1000202):
@@ -712,7 +722,140 @@ def _run_daily_claim(state, access_token: str, device_id: str,
                 _captcha_until[account_id] = time.time() + _CAPTCHA_COOLDOWN_S
         return _INTERPRET_CLAIM[code_int]["text"]
     message = str(res.get("response", {}).get("message") or "")
-    return f"每日领取返回 {code}：{message}"
+    return f"每日领取返回 {res.get('code')}：{message}"
+
+
+#: 界面手动过验证码用的领取暂存：``account_id -> (claim_token, 创建时刻)``。
+#: 只放内存：token 是一次性的，重启后重新 prepare 即可；不落盘也就不会泄露。
+_pending_claims: dict[str, tuple[str, float]] = {}
+_pending_lock = threading.Lock()
+
+#: 暂存凭证的有效期。上游 claim_token 本身有过期时间，这里只是提前丢弃，
+#: 避免用户开了页面很久之后点「领取」拿到「凭证已过期」。
+_PENDING_CLAIM_TTL_S = 10 * 60.0
+
+
+def start_daily_claim(account_id: str) -> dict[str, Any]:
+    """为界面上的手动验证码领取做准备：调 prepare，把 ``claim_token`` 暂存。
+
+    返回 ``{"ok": True, "token": ..., "points": ...}``；失败带 ``error``。
+    token 不下发给前端——提交时由服务端按 account_id 取，前端只需要把
+    验证码 SDK 回给它的 ``captcha_param`` 发回来。
+    """
+    try:
+        token, _cred = ensure_account_token(account_id)
+    except AuthError as exc:
+        return {"ok": False, "error": str(exc)[:200]}
+    device_id = devices.client_id_for(account_id)
+    if not device_id:
+        return {"ok": False,
+                "error": "当前设备码已被上游拒绝，等待换码冷却结束后再签到"}
+    base = endpoint()
+    prov = _provider_mod()
+    try:
+        with prov.core_net.client(timeout=prov._TIMEOUT) as c:
+            prep = daily_claim_prepare(token, device_id, base)
+            r = c.post(prep[1], headers=prep[2], json=prep[3])
+            body = r.json() if r.content else {}
+    except prov.httpx.HTTPError as exc:
+        log.warning("raccoon 领取准备请求失败（%s）: %s", account_id, exc)
+        return {"ok": False, "error": f"请求失败（{type(exc).__name__}）"}
+    data = body.get("data") if isinstance(body.get("data"), dict) else {}
+    claim_token = data.get("claim_token")
+    if not claim_token:
+        log.warning("raccoon 领取准备未返回 claim_token（%s）: %s",
+                    account_id, str(body)[:200])
+        return {"ok": False,
+                "error": "上游未返回领取凭证（登录态可能已失效，请重新登录该账号）"}
+    with _pending_lock:
+        _pending_claims[account_id] = (claim_token, time.time())
+    return {"ok": True, "points": data.get("points"),
+            "business_date": data.get("business_date")}
+
+
+def submit_daily_claim(account_id: str, captcha_param: str) -> dict[str, Any]:
+    """用界面上拿到的验证码结果提交领取；成功后按流水核对是否真到账。
+
+    返回结构与 :meth:`_claim_for_account` 类似（``checked_in`` / ``credits`` /
+    ``message``）；凭证缺失或过期时 ``error`` 说明要重新点「验证并领取」。
+    """
+    if not captcha_param:
+        return {"checked_in": False, "error": "验证码结果为空"}
+    with _pending_lock:
+        pending = _pending_claims.get(account_id)
+    if not pending:
+        return {"checked_in": False,
+                "error": "领取凭证已失效（页面开太久或已提交过），请重新点「验证并领取」"}
+    claim_token, created_at = pending
+    if time.time() - created_at > _PENDING_CLAIM_TTL_S:
+        with _pending_lock:
+            _pending_claims.pop(account_id, None)
+        return {"checked_in": False, "error": "领取凭证已过期，请重新点「验证并领取」"}
+    try:
+        token, _cred = ensure_account_token(account_id)
+    except AuthError as exc:
+        return {"checked_in": False, "error": str(exc)[:200]}
+    device_id = devices.client_id_for(account_id)
+    if not device_id:
+        return {"checked_in": False, "error": "当前设备码已被上游拒绝"}
+    base = endpoint()
+    prov = _provider_mod()
+    try:
+        with prov.core_net.client(timeout=prov._TIMEOUT) as c:
+            sub = daily_claim_submit(token, device_id, base, claim_token,
+                                     captcha_param)
+            r = c.post(sub[1], headers=sub[2], json=sub[3])
+            body = r.json() if r.content else {}
+    except prov.httpx.HTTPError as exc:
+        log.warning("raccoon 领取提交请求失败（%s）: %s", account_id, exc)
+        return {"checked_in": False, "error": f"请求失败（{type(exc).__name__}）"}
+    code_int = _as_int(body.get("code"))
+    # 成功或「今日已领」都算凭证用完了；验证码无效则保留凭证，用户可重试
+    if code_int in (0, 1000204):
+        with _pending_lock:
+            _pending_claims.pop(account_id, None)
+    if code_int not in (0, 1000204):
+        text = _INTERPRET_CLAIM.get(code_int, {}).get("text")
+        msg = text or f"领取返回 {body.get('code')}：{body.get('message') or ''}"
+        return {"checked_in": False, "error": msg}
+    # 给上游几秒入账时间，再以流水为准（200 不代表到账，见 has_daily_grant_today）
+    time.sleep(2.0)
+    try:
+        bills = _bills_for(access_token=token)
+    except Exception as exc:  # noqa: BLE001 — 查不到流水不等于没领到
+        log.warning("raccoon 领取后查流水失败（%s）: %s", account_id, exc)
+        return {"checked_in": False,
+                "message": "领取已提交，但流水查询失败，稍后点「刷新」确认"}
+    done = has_daily_grant_today(bills)
+    credits = _today_daily_grant_points(bills) if done else None
+    if done:
+        log.info("raccoon 账号 %s 手动领取成功（%s 分）", account_id, credits)
+    return {
+        "checked_in": done,
+        "credits": credits,
+        "checkin_dates": _daily_grant_dates(bills),
+        "message": (f"签到成功，今日 +{credits:g} 分已到账" if done and credits
+                    else "领取已提交，流水稍后才能看到"
+                    if not done else "签到成功，今日积分已到账"),
+    }
+
+
+def _bills_for(access_token: str) -> list[dict[str, Any]]:
+    """拉发放流水（与 :func:`_bills` 同口径，但不需要 state 实例）。"""
+    prov = _provider_mod()
+    with prov.core_net.client(timeout=prov._TIMEOUT) as c:
+        r = c.get(f"{endpoint()}{BILLS_PATH}",
+                  headers=build_headers(access_token),
+                  params={"paging.limit": 50, "type": "income"})
+        body = r.json() if r.content else {}
+    return parse_bills(body)
+
+
+def _as_int(value: Any) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
 
 
 #: 每日领取的业务码 → 给用户的结果文案（码值取自前端 bundle 的映射表）。

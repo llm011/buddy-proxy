@@ -1,0 +1,194 @@
+// 小浣熊每日积分「验证并领取」。
+//
+// 背景（2026-12-09）：上游把每日 300 分改成了独立的领取流程——
+//   POST /points/v2/daily-claim/prepare  → 拿一次性 claim_token
+//   POST /points/v2/daily-claim          → 带阿里云验证码 captcha_param 提交
+// 验证码是阿里云的人机验证（sceneId=1pkmy0x3, prefix=hk1r5l，从前端
+// bundle 里挖出来的），必须真人在浏览器里过。
+//
+// 分工：
+//   1. 这里点「验证并领取」→ 调 /ui/api/checkin/raccoon/claim/start
+//      让服务端 prepare 并把 claim_token 存在服务端（不下发浏览器）；
+//   2. 阿里云 SDK 在页面里渲染验证码，用户拖一下滑块；
+//   3. 通过后 SDK 回调里拿到 captcha_param → 调
+//      /ui/api/checkin/raccoon/claim/submit，服务端提交并按流水核对到账。
+//
+// 为什么要内嵌而不是「开个网页自己点」：用户明确要求（2026-12-09）
+// 「把验证做到界面上，我手动来操作也行」。内嵌之后整个流程不出管理页。
+
+//: 阿里云验证码配置（上游 bundle 里的常量）。硬编码是刻意的：
+//: 它来自 xiaohuanxiong.com 自己的前端，没有公开的配置接口；
+//: 上游改值时这里要跟着改，所以把它单独拎出来、写清楚来源。
+const RACCOON_CAPTCHA = {
+  sceneId: '1pkmy0x3',
+  prefix: 'hk1r5l',
+  sdkUrl: 'https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js',
+};
+
+//: SDK 加载状态：避免重复注入 <script>。'loading' / 'ready' / 'error'。
+let RACCOON_CAPTCHA_SDK = null;
+//: 每个账号一个验证码实例（SDK 的 init 是按 element 绑定的，不能复用）。
+const RACCOON_CAPTCHA_INSTANCES = new Map();
+//: 正在进行中的账号：防止重复点击。
+const RACCOON_CLAIM_PENDING = new Set();
+
+/** 加载阿里云验证码 SDK（幂等）。 */
+function loadRaccoonCaptchaSdk() {
+  if (typeof window.initAliyunCaptcha === 'function') return Promise.resolve();
+  if (RACCOON_CAPTCHA_SDK) return RACCOON_CAPTCHA_SDK;
+  RACCOON_CAPTCHA_SDK = new Promise((resolve, reject) => {
+    // AliyunCaptchaConfig 要在脚本执行前就位，否则 SDK 内部读不到 region/prefix
+    const w = window;
+    if (w.AliyunCaptchaConfig == null) {
+      w.AliyunCaptchaConfig = {region: 'cn', prefix: RACCOON_CAPTCHA.prefix};
+    }
+    let tag = document.querySelector(`script[src="${RACCOON_CAPTCHA.sdkUrl}"]`);
+    const done = () => {
+      if (typeof window.initAliyunCaptcha === 'function') resolve();
+      else reject(new Error('验证码 SDK 未就绪'));
+    };
+    if (tag) {
+      // 已有人在加载：直接等它
+      if (typeof window.initAliyunCaptcha === 'function') return resolve();
+      tag.addEventListener('load', done, {once: true});
+      tag.addEventListener('error', () => reject(new Error('验证码 SDK 加载失败')),
+        {once: true});
+      return;
+    }
+    tag = document.createElement('script');
+    tag.src = RACCOON_CAPTCHA.sdkUrl;
+    tag.async = true;
+    tag.addEventListener('load', done, {once: true});
+    tag.addEventListener('error', () => reject(new Error('验证码 SDK 加载失败')),
+      {once: true});
+    document.head.appendChild(tag);
+  }).catch(err => {
+    RACCOON_CAPTCHA_SDK = null;  // 失败允许下次重试
+    throw err;
+  });
+  return RACCOON_CAPTCHA_SDK;
+}
+
+/** 在面板里为某个账号挂一个「验证并领取」区域。 */
+function raccoonClaimBoxHtml(accountId) {
+  // 元素 id 用 accountId 后缀：多账号时每个号一套，互不串。
+  // accountId 里可能有 '-'，不能直接当 CSS 选择器，所以统一用 getElementById。
+  const uid = accountId.replace(/[^A-Za-z0-9_-]/g, '_');
+  return `<div class="rc-claim" data-account="${esc(accountId)}">
+    <div class="rc-claim-row">
+      <button class="primary rc-claim-btn" id="rc-claim-btn-${uid}"
+              onclick="raccoonClaimStart('${esc(accountId)}')">验证并领取</button>
+      <span class="rc-claim-state muted" id="rc-claim-state-${uid}"></span>
+    </div>
+    <div class="rc-claim-slot" id="rc-claim-slot-${uid}" hidden></div>
+  </div>`;
+}
+
+/**
+ * 「验证并领取」主流程：prepare → 渲染验证码 → 用户过滑块 → submit。
+ *
+ * 每一步失败都写进同一个状态行，不用 toast 刷屏（这个框就在面板上，
+ * 就地展示比弹窗更容易对照）。
+ */
+async function raccoonClaimStart(accountId) {
+  if (RACCOON_CLAIM_PENDING.has(accountId)) return;
+  RACCOON_CLAIM_PENDING.add(accountId);
+  const uid = accountId.replace(/[^A-Za-z0-9_-]/g, '_');
+  const btn = document.getElementById(`rc-claim-btn-${uid}`);
+  const stateEl = document.getElementById(`rc-claim-state-${uid}`);
+  const slot = document.getElementById(`rc-claim-slot-${uid}`);
+  const setState = (text, cls) => {
+    if (!stateEl) return;
+    stateEl.textContent = text || '';
+    stateEl.className = 'rc-claim-state' + (cls ? ' ' + cls : '');
+  };
+  const restore = () => {
+    if (btn) { btn.disabled = false; btn.textContent = '验证并领取'; }
+    RACCOON_CLAIM_PENDING.delete(accountId);
+  };
+  if (btn) { btn.disabled = true; btn.textContent = '准备中…'; }
+  try {
+    setState('正在向小浣熊申请领取凭证…');
+    const r = await api('/ui/api/checkin/raccoon/claim/start', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({account_id: accountId}),
+    });
+    if (btn) btn.textContent = '加载验证码…';
+    await loadRaccoonCaptchaSdk();
+    if (!slot) throw new Error('面板里找不到验证码容器（页面可能已重绘，请重试）');
+    slot.hidden = false;
+    slot.innerHTML = '';
+    setState(`验证通过后自动提交（今日可领 ${r.points != null ? r.points : '—'} 分）`);
+
+    // 每次领取用一个新容器，避免上一次失败后 SDK 实例残留、滑块样式错乱
+    const container = document.createElement('div');
+    container.className = 'rc-captcha-element';
+    slot.appendChild(container);
+    const containerId = `rc-captcha-${uid}`;
+    container.id = containerId;
+    const trigger = document.createElement('button');
+    trigger.id = `rc-captcha-trigger-${uid}`;
+    trigger.style.display = 'none';
+    slot.appendChild(trigger);
+
+    // 老实例先销毁：同一个账号反复点「验证并领取」时 SDK 不允许重复 init
+    const prev = RACCOON_CAPTCHA_INSTANCES.get(accountId);
+    if (prev && typeof prev.destroyCaptcha === 'function') {
+      try { prev.destroyCaptcha(); } catch (e) { /* 已销毁就算了 */ }
+      RACCOON_CAPTCHA_INSTANCES.delete(accountId);
+    }
+
+    // eslint-disable-next-line no-undef -- window.initAliyunCaptcha（SDK 注入）
+    const inst = window.initAliyunCaptcha({
+      SceneId: RACCOON_CAPTCHA.sceneId,
+      prefix: RACCOON_CAPTCHA.prefix,
+      mode: 'embed',
+      element: `#${containerId}`,
+      button: `#rc-captcha-trigger-${uid}`,
+      captchaVerifyCallback: async (captchaVerifyParam) => {
+        // 回调里返回 {captchaResult, bizResult}：SDK 按它决定是否收起验证码。
+        // bizResult 为 false 时验证码会重新展开，用户可以再试一次。
+        if (!captchaVerifyParam) return {captchaResult: false, bizResult: false};
+        setState('验证通过，正在领取…');
+        try {
+          const res = await api('/ui/api/checkin/raccoon/claim/submit', {
+            method: 'POST', headers: {'Content-Type': 'application/json'},
+            body: JSON.stringify({account_id: accountId,
+                                  captcha_param: captchaVerifyParam}),
+          });
+          const got = res.credits != null ? `+${fmtCredit(res.credits)}` : '';
+          setState(`✓ 领取成功${got ? ' ' + got : ''}`, 'ok');
+          toast(`✓ 小浣熊 ${got ? '已领取 ' + got : '领取已提交'}`);
+          // 重拉签到快照、原地重绘（与 claimNow 的收尾一致，不强刷 stats）
+          try { await refreshCheckinOnly(); } catch (e) { /* 展示刷新失败不影响已领结果 */ }
+          return {captchaResult: true, bizResult: true};
+        } catch (e) {
+          setState(`领取失败：${e.message || '未知原因'}（可再试一次）`, 'err');
+          return {captchaResult: true, bizResult: false};
+        }
+      },
+      onBizResultCallback: () => {},
+      getInstance: () => {},
+      slideStyle: {width: 320, height: 40},
+      language: 'cn',
+    });
+    if (inst) RACCOON_CAPTCHA_INSTANCES.set(accountId, inst);
+    // embed 模式下 SDK 自己把容器画出来；把按钮改成「重新验证」的语义
+    if (btn) { btn.textContent = '重新验证'; btn.disabled = false; }
+    RACCOON_CLAIM_PENDING.delete(accountId);
+  } catch (e) {
+    setState(`失败：${e.message || e}`, 'err');
+    if (slot) slot.hidden = true;
+    restore();
+  }
+}
+
+/** 面板重绘前清掉验证码实例，避免 SDK 句柄泄漏。 */
+function raccoonCloseClaimBoxes() {
+  for (const [accountId, inst] of RACCOON_CAPTCHA_INSTANCES.entries()) {
+    if (inst && typeof inst.destroyCaptcha === 'function') {
+      try { inst.destroyCaptcha(); } catch (e) { /* 已销毁 */ }
+    }
+    RACCOON_CAPTCHA_INSTANCES.delete(accountId);
+  }
+}

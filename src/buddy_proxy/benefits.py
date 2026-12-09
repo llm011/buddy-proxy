@@ -46,6 +46,26 @@ log = logging.getLogger(__name__)
 #: 又能保证「参数/凭据真的坏了」在**当天内**就被看见，而不是拖三周。
 CLAIM_FAIL_ALERT_STREAK = 3
 
+#: 打卡**必须人机验证**的通道。自动/手动「打卡」都不再真打上游领取，而是把
+#: 用户引到面板里的验证码入口（拦截点在 ``_claim_and_record``，那是自动巡检
+#: 与手动点击的公用路径）。
+#:
+#: 小浣熊（2026-12-09 上游改版）：每日积分走
+#: ``points/v2/daily-claim/prepare → points/v2/daily-claim``，第二步要阿里云
+#: 验证码。不设这条的话，自动巡检每轮都给每个号打一轮 prepare+submit——
+#: 九号连打，上游看到的是「反复撞验证码」的异常频率，而验证码本身不可能
+#: 自己过去。手动入口见 /ui/api/checkin/raccoon/claim/start|submit。
+_MANUAL_CAPTCHA_PROVIDERS: frozenset[str] = frozenset({"raccoon"})
+
+def _manual_captcha_result(provider: Any) -> dict[str, Any]:
+    """人机验证通道的领取结果：不是失败，是「要你自己去面板点一下」."""
+    return {
+        "ok": False,
+        "manual_captcha": True,
+        "message": (getattr(provider, "manual_captcha_hint", "")
+                    or "该通道需要人机验证，请到面板里手动完成"),
+    }
+
 # 自动打卡巡检周期；失败重试间隔
 CHECK_INTERVAL_S = 600
 RETRY_THROTTLE_S = 1800
@@ -771,9 +791,22 @@ class BenefitsManager:
             if checked and not claimable and not failed:
                 return {"ok": True, "already": True,
                         "message": status.get("message") or "今日已签到"}
+        # 需要人机验证的通道（小浣熊）：自动领取必然卡在验证码上，打一轮
+        # prepare+submit 只会给上游送「反复撞验证码」的信号。手动入口
+        # （/ui/api/checkin/raccoon/claim/start|submit）已经能把验证码做到
+        # 面板里，这里就直接把用户引过去，不再发起注定失败的领取。
+        # 自动打卡循环的拦截在 :meth:`_claim_and_record`（它不经过这里）。
+        if provider_id in _MANUAL_CAPTCHA_PROVIDERS:
+            return _manual_captcha_result(provider)
         return await self._claim_and_record(provider_id, provider)
 
     async def _claim_and_record(self, provider_id: str, provider: Any) -> dict[str, Any]:
+        # 人机验证通道在**这条公用路径**上收口：_tick（自动）与 claim_now
+        # （手动）都经过这里，只堵 claim_now 的话自动巡检照样每轮撞验证码。
+        # 不记历史、不累计失败次数——这是「需要人工」而不是「签到失败」，
+        # 记成功是虚报，记失败会让告警横幅天天喊。
+        if provider_id in _MANUAL_CAPTCHA_PROVIDERS:
+            return _manual_captcha_result(provider)
         # 领完就作废状态缓存：_tick 现在也走这份缓存，不清掉的话界面要等满
         # TTL（300s）才会从「立即打卡」翻成「已签到」。手动与自动共用这条路径。
         self._cache.pop(f"checkin:{provider_id}", None)
