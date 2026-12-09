@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 
+import httpx
 import pytest
 
 from buddy_proxy.qwenpc import credentials as creds
@@ -576,6 +577,29 @@ def test_upstream_read_timeout_default_and_env(monkeypatch):
 
     monkeypatch.delenv("QWENPC_UPSTREAM_READ_TIMEOUT", raising=False)
     importlib.reload(mod)
+
+
+def test_nonstream_keeps_tight_read_timeout():
+    """非流式**不能**跟着流式一起放大读超时。
+
+    非流式走 ``send(stream=True)`` + ``await resp.aread()``，不经过
+    ``_passthrough`` 的空闲超时——此时 read 超时就是「整条响应」的上限。
+    跟着放大到 1800s 会让上游挂死时白等半小时（正是本 PR 要避免的问题）。
+    """
+    from buddy_proxy.qwenpc import provider as mod
+
+    assert mod._NONSTREAM_READ_TIMEOUT_S == 300.0
+    assert mod._NONSTREAM_READ_TIMEOUT_S < mod.UPSTREAM_READ_TIMEOUT_S
+
+    # per-request timeout 必须真的能盖掉 client 默认值
+    client = httpx.AsyncClient(timeout=mod._TIMEOUT)
+    req = client.build_request("POST", "http://example.invalid/v1/x", json={})
+    assert req.extensions["timeout"]["read"] == mod.UPSTREAM_READ_TIMEOUT_S
+    req.extensions["timeout"] = {
+        "connect": mod._TIMEOUT.connect, "read": mod._NONSTREAM_READ_TIMEOUT_S,
+        "write": mod._TIMEOUT.write, "pool": mod._TIMEOUT.pool,
+    }
+    assert req.extensions["timeout"]["read"] == 300.0
 
 
 def test_passthrough_handles_bytes_chunks(monkeypatch):

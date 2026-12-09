@@ -128,6 +128,11 @@ _IDLE_TIMEOUT_S = _env_float("QWENPC_UPSTREAM_IDLE_TIMEOUT", 300.0)
 _TIMEOUT = httpx.Timeout(connect=20.0, read=UPSTREAM_READ_TIMEOUT_S, write=60.0,
                          pool=15.0)
 
+#: 非流式请求的读超时（秒）。**故意保持 300s 不跟着放大**：非流式走
+#: ``await resp.aread()``，不经过 ``_passthrough`` 的空闲超时，此时 read 超时
+#: 就是「整条响应」的上限——放大它等于让上游挂死时白等半小时。
+_NONSTREAM_READ_TIMEOUT_S = 300.0
+
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "close"}
 
 #: 协议 → 上游路径。两条都是**原生**支持，所以直接透传、不做转换。
@@ -607,6 +612,15 @@ class QwenpcProvider(BaseProvider):
                          "Content-Type": "application/json",
                          "Accept": ("text/event-stream" if stream
                                     else "application/json")})
+            # 非流式要**单独**收紧读超时：它走 ``send(stream=True)`` +
+            # ``await resp.aread()``，**不经过** ``_passthrough`` 的空闲超时，
+            # 此时 read 超时就是「整条响应」的上限。跟着流式一起放大到 1800s
+            # 会让非流式上游挂死时白等半小时（正是本 PR 避免的那个问题）。
+            if not stream:
+                request.extensions["timeout"] = {
+                    "connect": _TIMEOUT.connect, "read": _NONSTREAM_READ_TIMEOUT_S,
+                    "write": _TIMEOUT.write, "pool": _TIMEOUT.pool,
+                }
             # ⚠ 基线必须在**发请求之前**取：请求一发出去上游就开始结算，
             # 之后再读已经是扣费后的值，差值会算成 0（非流式因此恒为 None，
             # 踩过）。注意它要放在 build_request 之前、紧邻 send。
