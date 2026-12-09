@@ -53,10 +53,17 @@ function _rcToday() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
 
-/** 写状态行：先记进 RACCOON_CLAIM_STATE（重绘后能回填），再写当前节点。 */
+/** 写状态行：先记进 RACCOON_CLAIM_STATE（重绘后能回填），再写当前节点。
+ *
+ * 只记**终态**（``ok`` / ``err``）：进度类文案（「正在申请凭证」「验证通过后
+ * 自动提交」）依赖同时存在的那块验证码区域，而重绘会把区域整个删掉——把它
+ * 回填到新卡片上就是一句没人能兑现的承诺。终态文案独立成立，才值得记住。
+ */
 function _rcSetState(accountId, text, cls) {
-  RACCOON_CLAIM_STATE.set(accountId,
-    {text: text || '', cls: cls || '', day: _rcToday()});
+  if (cls === 'ok' || cls === 'err') {
+    RACCOON_CLAIM_STATE.set(accountId,
+      {text: text || '', cls, day: _rcToday()});
+  }
   const {stateEl} = _rcHandles(accountId);
   if (!stateEl) return;
   stateEl.textContent = text || '';
@@ -150,6 +157,9 @@ function raccoonClaimBoxHtml(accountId) {
 async function raccoonClaimStart(accountId) {
   if (RACCOON_CLAIM_PENDING.has(accountId)) return;
   RACCOON_CLAIM_PENDING.add(accountId);
+  // 新一轮开始：上一次的终态（成功/失败）不再成立。留着它，中途来一次
+  // 30s 轮询重绘就会把旧结果贴回状态行，盖掉「正在领取…」。
+  RACCOON_CLAIM_STATE.delete(accountId);
   const uid = accountId.replace(/[^A-Za-z0-9_-]/g, '_');
   const {btn, slot} = _rcHandles(accountId);
   // 所有状态写入走 _rcSetState：它同时记进模块级表，重绘后能回填

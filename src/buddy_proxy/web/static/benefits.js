@@ -543,6 +543,12 @@ function renderCheckin(opts) {
     grid.innerHTML = rows.length ? rows.map(p => checkinCardHtml(p)).join('')
       : '<div class="empty" style="grid-column:1/-1;padding:14px 0">当前没有支持打卡的通道</div>';
   }
+  // 上面这行 innerHTML 把「验证并领取」的状态行和验证码容器一起换掉了。
+  // 必须在这里（而不是各个调用方）收尾：renderCheckin 有四个调用点——切页签、
+  // 强刷单通道、领取后的 refreshCheckinOnly、首屏——漏一个就会出现「有时要
+  // 手刷才看到结果」。SDK 实例跟着旧容器一起作废，留着会泄漏。
+  if (typeof raccoonRestoreClaimStates === 'function') raccoonRestoreClaimStates();
+  if (typeof raccoonCloseClaimBoxes === 'function') raccoonCloseClaimBoxes();
   syncNextTimeAuto();
 
   // ---- 打卡日历 ----
@@ -967,10 +973,6 @@ async function refreshCheckinOnly() {
     if (snap && Array.isArray(snap.providers)) {
       BENEFITS = snap;
       if (typeof renderCheckin === 'function') renderCheckin({quiet: true});
-      // 重绘把「验证并领取」的状态行和验证码区域一起换掉了：状态行按
-      // RACCOON_CLAIM_STATE 回填，SDK 实例作废（见 benefits_raccoon_claim.js）。
-      if (typeof raccoonRestoreClaimStates === 'function') raccoonRestoreClaimStates();
-      if (typeof raccoonCloseClaimBoxes === 'function') raccoonCloseClaimBoxes();
       if (typeof refreshCheckinBadge === 'function') refreshCheckinBadge();
     }
   } catch (e) { /* 静默：下一轮轮询会补上 */ }

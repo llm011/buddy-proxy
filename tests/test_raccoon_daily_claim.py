@@ -509,10 +509,12 @@ def test_claim_state_survives_checkin_rerender():
     # 结果存在模块级表里，重绘后能按账号回填
     assert "const RACCOON_CLAIM_STATE = new Map();" in claim
     assert "function raccoonRestoreClaimStates()" in claim
-    # 重绘完成后必须调它（在 renderCheckin 之后）
-    render = benefits.split("function refreshCheckinOnly()", 1)[1]
-    assert "raccoonRestoreClaimStates" in render.split("refreshCheckinBadge", 1)[0], (
-        "renderCheckin 之后要回填「验证并领取」的状态行")
+    # 回填挂在 renderCheckin 内部（而不是某个调用方）：它有四个调用点
+    # ——切页签、强刷单通道、领取后重绘、首屏，漏一个就变成「有时要手刷」。
+    body = benefits.split("function renderCheckin(opts)", 1)[1]
+    grid_assign = body.split("grid.innerHTML = rows.length", 1)[1]
+    assert "raccoonRestoreClaimStates()" in grid_assign.split("syncNextTimeAuto", 1)[0], (
+        "重建 #checkin-rows 之后要立刻回填状态行")
     # 按钮不再走内联 onclick（重绘出来的新节点绑不到闭包里的旧句柄），
     # 改文档级委托——重绘多少次都有效
     assert 'onclick="raccoonClaimStart(' not in claim, (
