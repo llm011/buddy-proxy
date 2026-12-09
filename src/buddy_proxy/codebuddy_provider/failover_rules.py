@@ -309,6 +309,98 @@ def _exc_is_channel_unavailable(exc: HTTPException) -> bool:
     return str(err.get("type") or "") in _CHANNEL_UNAVAILABLE_TYPES
 
 
+def _loopback_unknown_model_marker(message: str) -> str:
+    """从「本代理自己抛的未知模型 400」里抠出那个模型名；不是这种错误返回空串。
+
+    只在 ``model_order`` 换档时对**本代理生成的**错误用，**不是**通用分类——
+    上游透传的 400 一律不认（否则真参数错会被换档掩盖）。所以这里只认
+    :data:`_LOOPBACK_UNKNOWN_MODEL_MARKERS` 里那几个由各通道模型校验自己写的
+    片段（**通道名 + 未知模型**），模型名取句式之后到首个分隔符。
+    """
+    for marker in _LOOPBACK_UNKNOWN_MODEL_MARKERS:
+        start = message.find(marker)
+        if start < 0:
+            continue
+        # 前缀必须位于边界：消息开头，或前一个字符是空白/分隔符——避免
+        # ``myraccoon 未知模型`` 这种拼在别的词里的巧合（也挡住上游透传）。
+        if start > 0 and message[start - 1] not in _UNKNOWN_MODEL_MARKER_BOUNDARY:
+            continue
+        rest = message[start + len(marker):].lstrip(" :：")
+        # 模型名到首个分隔符为止（各通道后面接「。」「，」「；」「（」或中文说明）
+        end = 0
+        while end < len(rest) and rest[end] not in _UNKNOWN_MODEL_NAME_STOP_CHARS:
+            end += 1
+        return rest[:end].strip()
+    return ""
+
+
+#: 各通道模型校验自己写的「未知模型」句式（**通道名 + 未知模型**，不带前导空白——
+#: 消息常以通道名开头，带空白会 ``find`` 不到；前面是不是边界交给
+#: :data:`_UNKNOWN_MODEL_MARKER_BOUNDARY` 判断）。
+#: 名字紧跟其后：多数写 ``未知模型: x``，CodeArts 写 ``未知模型 x，``——两者都在
+#: 抠名时统一 ``lstrip(" :：")`` 掉。新增通道时在这里补一条即可，**不要**改成
+#: 「消息里含 未知模型 就算」——那会让上游透传的 400 也被换档。
+_LOOPBACK_UNKNOWN_MODEL_MARKERS = (
+    "raccoon 未知模型",
+    "antigravity 未知模型",
+    "aistudio 未知模型",
+    "CodeArts 未知模型",
+    "codex 未知模型",
+    "kimi 未知模型",
+    "copilot 未知模型",
+    "ark 未知模型",
+)
+
+#: 模型名结束的分隔符（不含冒号：冒号只会出现在名字之前，抠名时已先去掉）。
+_UNKNOWN_MODEL_NAME_STOP_CHARS = frozenset("。，；,;（( \t\r\n")
+
+#: marker 命中处前一个字符的合法边界（消息以 marker 开头时没有前一个字符，也算）。
+_UNKNOWN_MODEL_MARKER_BOUNDARY = frozenset(" \t\r\n；;，,。：:（(【[")
+
+
+def _exc_is_local_unknown_model(
+    exc: HTTPException, provider: Any | None, model: str,
+) -> bool:
+    """该 400 是否「本代理发现**这条通道**不认识 ``model``」——换下一个候选。
+
+    动机（2026-12-09 事故）：``model_order["minimax-m4"]`` 第一条是
+    ``raccoon/sn-minimax-m4``，而 raccoon 冷启动种子恰好缺这个模型时，
+    ``RaccoonProvider._resolve_model`` 在**发请求前**抛 400「raccoon 未知模型」；
+    这个 400 被当作确定性错误上抛，后面明明健康的 ``qoder/``、``trae/`` 一次都
+    没被尝试。修种子只是止血，**换档不该依赖任何一条通道的目录永不失配**。
+
+    与 ``_CHANNEL_UNAVAILABLE_TYPES`` 的区别：那个按 ``error.type`` 认，而各通道
+    的「未知模型」都复用了 ``invalid_request_error``——这个 type 同时被「请求体
+    不合法」使用（见 ``test_genuinely_deterministic_errors_still_raise``），
+    **绝不能**加进白名单。所以这里走三步交叉验证：
+
+    1. ``Exception.__cause__ is None``：只有本代理自己抛的才不挂上游异常作 cause
+       （``_dispatch_once`` → ``provider.forward`` 上游失败会 ``raise ... from``）；
+    2. 消息命中某个通道的未知模型句式，抠出模型名；
+    3. 该模型名**确实不被** ``provider.accepts_model`` 认识——与自动路由同一判据，
+       保证「认识的话就不该被判未知」（防止 message 与目录不一致时误换）。
+    """
+    if exc.status_code != 400 or exc.__cause__ is not None:
+        return False
+    detail = exc.detail
+    err = detail.get("error") if isinstance(detail, dict) else None
+    if not isinstance(err, dict):
+        return False
+    message = err.get("message")
+    if not isinstance(message, str):
+        return False
+    missing = _loopback_unknown_model_marker(message)
+    if not missing:
+        return False
+    accepts = getattr(provider, "accepts_model", None)
+    if not callable(accepts):
+        return False
+    try:
+        return accepts(missing) is False
+    except Exception:  # noqa: BLE001 - 判定失败按「确定性问题」上抛，不掩盖真错
+        return False
+
+
 def _mark_channel_block(provider_id: str) -> None:
     """把整条通道标成「暂时被风控挡」。见 ``_CHANNEL_BLOCK_MODEL`` 的说明。
 
