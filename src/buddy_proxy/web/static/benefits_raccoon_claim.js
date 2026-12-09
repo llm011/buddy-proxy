@@ -155,22 +155,34 @@ async function raccoonClaimStart(accountId) {
         // bizResult 为 false 时验证码会重新展开，用户可以再试一次。
         if (!captchaVerifyParam) return {captchaResult: false, bizResult: false};
         setState('验证通过，正在领取…');
+        let res;
         try {
-          const res = await api('/ui/api/checkin/raccoon/claim/submit', {
+          res = await api('/ui/api/checkin/raccoon/claim/submit', {
             method: 'POST', headers: {'Content-Type': 'application/json'},
             body: JSON.stringify({account_id: accountId,
                                   captcha_param: captchaVerifyParam}),
           });
-          const got = res.credits != null ? `+${fmtCredit(res.credits)}` : '';
-          setState(`✓ 领取成功${got ? ' ' + got : ''}`, 'ok');
-          toast(`✓ 小浣熊 ${got ? '已领取 ' + got : '领取已提交'}`);
-          // 重拉签到快照、原地重绘（与 claimNow 的收尾一致，不强刷 stats）
-          try { await refreshCheckinOnly(); } catch (e) { /* 展示刷新失败不影响已领结果 */ }
-          return {captchaResult: true, bizResult: true};
         } catch (e) {
           setState(`领取失败：${e.message || '未知原因'}（可再试一次）`, 'err');
+          // bizResult:false → 验证码重新展开，用户可以再拖一次
           return {captchaResult: true, bizResult: false};
         }
+        // 判据是服务端按流水核过的 checked_in，不是 HTTP 200（上游会「假成功」）。
+        // 没到账就别报成功——状态行如实写「已提交、还在入账」。
+        const got = res.credits != null ? `+${fmtCredit(res.credits)}` : '';
+        const landed = res.checked_in === true;
+        setState(landed ? `✓ 领取成功${got ? ' ' + got : ''}`
+                        : '领取已提交，流水稍后才看到（点「刷新」确认）',
+                 landed ? 'ok' : '');
+        toast(landed ? `✓ 小浣熊 ${got ? '已领取 ' + got : '领取成功'}`
+                     : '小浣熊领取已提交，流水稍后才看到');
+        // 重拉快照、原地重绘。服务端已作废这号的签到缓存，这里拿到的是流水
+        // 核过的新状态；重绘会把整个验证码区域（连同上面那行状态）一起换成
+        // 新的账号卡——所以它只是顺手清理，用户看到的结果就是新卡片。
+        // 先让这次 DOM 更新落地（两帧）再重绘，否则状态行可能一次都没画出来。
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+        try { await refreshCheckinOnly(); } catch (e) { /* 下一轮轮询会补上 */ }
+        return {captchaResult: true, bizResult: true};
       },
       onBizResultCallback: () => {},
       getInstance: () => {},

@@ -406,3 +406,82 @@ def test_single_account_status_carries_accounts_for_claim_entry(monkeypatch):
     assert isinstance(st.get("accounts"), list) and len(st["accounts"]) == 1
     assert st["accounts"][0]["id"] == acct.id
     assert st["accounts"][0]["claimable"] is True
+
+
+# ---------------------------------------------------------------------------
+# 领取成功后界面必须自己变「已签到」，不用手刷页面
+# ---------------------------------------------------------------------------
+class _FakeBenefitsManager:
+    """只记 invalidate_checkin 的调用；签到查询仍走真实的 raccoon 分支。"""
+
+    def __init__(self):
+        self.invalidated: list[str] = []
+
+    def invalidate_checkin(self, provider_id: str) -> None:
+        self.invalidated.append(provider_id)
+
+    def invalidate_quota(self, provider_id: str) -> int:  # pragma: no cover
+        return 0
+
+    def provider_ids(self):  # pragma: no cover
+        return ["raccoon"]
+
+
+def _stub_raccoon_state(monkeypatch, *, submit_result):
+    from buddy_proxy.web.ui import queries
+
+    manager = _FakeBenefitsManager()
+    state = type("S", (), {})()
+    state.benefits = manager
+    monkeypatch.setattr(queries, "get_state", lambda: state)
+    monkeypatch.setattr(quota, "start_daily_claim", lambda aid: {"ok": True, "points": 300})
+    monkeypatch.setattr(quota, "submit_daily_claim",
+                        lambda aid, captcha: dict(submit_result))
+    return manager
+
+
+def test_claim_submit_invalidates_checkin_cache(monkeypatch):
+    """领取成功后作废签到缓存——否则前端重拉快照拿回旧值，要手刷才见成功。
+
+    2026-12-10 实报：验证码过了、流水已到账，卡片仍显示「可领 / 尚未到账」。
+    根因是 /ui/api/benefits 有 5 分钟缓存，而领取走的是另一条接口，没人清它。
+    """
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels, queries
+
+    manager = _stub_raccoon_state(
+        monkeypatch, submit_result={"checked_in": True, "credits": 300.0})
+    r = TestClient(channels.app).post("/ui/api/checkin/raccoon/claim/submit",
+                                      json={"account_id": "pu-01a2", "captcha_param": "ok"})
+    assert r.status_code == 200, r.text
+    assert r.json()["checked_in"] is True
+    assert "raccoon" in manager.invalidated, (
+        "领取成功后必须作废签到缓存，否则界面停在旧的「未到账」")
+
+
+def test_claim_start_invalidates_checkin_cache(monkeypatch):
+    """点「验证并领取」当下也清一次：跨零点后标签页还开着时缓存是昨天的。"""
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels, queries  # noqa: F401
+
+    manager = _stub_raccoon_state(monkeypatch, submit_result={"checked_in": True})
+    r = TestClient(channels.app).post("/ui/api/checkin/raccoon/claim/start",
+                                      json={"account_id": "pu-01a2"})
+    assert r.status_code == 200, r.text
+    assert "raccoon" in manager.invalidated
+
+
+def test_claim_submit_still_errors_when_not_landed(monkeypatch):
+    """没在流水里看到这笔 → ``checked_in`` 必须是 False（前端据此不报成功）。"""
+    from fastapi.testclient import TestClient
+
+    from buddy_proxy.web.ui import channels
+
+    _stub_raccoon_state(monkeypatch,
+                        submit_result={"checked_in": False, "message": "领取已提交"})
+    r = TestClient(channels.app).post("/ui/api/checkin/raccoon/claim/submit",
+                                      json={"account_id": "pu-01a2", "captcha_param": "ok"})
+    assert r.status_code == 200
+    assert r.json()["checked_in"] is False
