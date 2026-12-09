@@ -370,45 +370,20 @@ function checkinAccountState(a) {
 function checkinAccountDetails(c) {
   // raccoon 的签到卡要挂「验证并领取」入口。c 上没有 pid，靠账号 id 前缀判：
   // raccoon 的账号 id 形如 ``pu-01a2...``，别的通道不会是这个形状。
-  const isRaccoonChannel = (c.accounts || []).some(
-    a => /^pu-[0-9a-f-]{8,}$/.test(String(a.id || '')));
   return (c.accounts || []).map(a => {
     const st = checkinAccountState(a);
     const name = a.name || ('#' + a.index);
     const message = a.error || a.message;
     const credit = a.daily_credit > 0 ? `<span class="muted">每日 +${esc(fmtCredit(a.daily_credit))}</span>` : '';
-    // 小浣熊的每日积分要过阿里云验证码（2026-12-09 上游改的），只有它能
-    // 在本机面板里手动把验证码过了并自动提交——见 benefits_raccoon_claim.js。
-    // 已签 / 失败的号不给入口（没有可领的东西，点了也是空转）。
-    const claimable = c && c.accounts && a.claimable && !a.checked_in
-      && !a.error && a.ok !== false;
-    const claimBox = (a.id && isRaccoonChannel && claimable)
-      ? raccoonClaimBoxHtml(a.id) : '';
+    // 小浣熊的「验证并领取」不挂在账号卡里：它在网格外面（#rc-claim-host），
+    // 由 benefits_raccoon_claim.js 增量维护，这样签到页重绘打不断在途的验证码。
     return `<div class="ck-account-card ${st.cls}">
       <div class="ck-account-head"><strong>${esc(name)}</strong><span class="br-state ${st.cls}">${esc(st.label)}</span></div>
       ${credit}${message ? `<div class="ck-account-message">${esc(message)}</div>` : ''}
-      ${claimBox}
     </div>`;
   }).join('');
 }
 
-// 「验证并领取」的点击与状态回填。
-// 为什么不用内联 onclick：领取成功后签到页整块重绘，重绘出来的按钮是新的
-// 节点；内联属性能重新绑上，但**状态行不会自己带文字**，而且 SDK 的验证码
-// 容器是重绘前挂的、重绘后就没了。改成一个文档级委托 + 每次渲染后回填，
-// 重绘多少次都成立（以前重绘一次就得手刷页面才恢复，2026-12-10 实报）。
-// 事件委托挂在 document 上：重绘换掉按钮节点后委托依然有效；函数名在
-// 点击那一刻才解析，不受脚本加载顺序影响（本文件在 benefits_raccoon_claim.js
-// 之后加载，直接写 inline onclick 会在重绘后丢掉绑定）。
-function _raccoonClaimClick(ev) {
-  const target = ev.target;
-  if (!target || typeof target.closest !== 'function') return;
-  const el = target.closest('[data-raccoon-claim]');
-  if (!el) return;
-  if (typeof raccoonClaimStart !== 'function') return;
-  raccoonClaimStart(el.dataset.raccoonClaim);
-}
-document.addEventListener('click', _raccoonClaimClick);
 
 
 function checkinDetailToggle(btn) {
@@ -543,12 +518,12 @@ function renderCheckin(opts) {
     grid.innerHTML = rows.length ? rows.map(p => checkinCardHtml(p)).join('')
       : '<div class="empty" style="grid-column:1/-1;padding:14px 0">当前没有支持打卡的通道</div>';
   }
-  // 上面这行 innerHTML 把「验证并领取」的状态行和验证码容器一起换掉了。
-  // 必须在这里（而不是各个调用方）收尾：renderCheckin 有四个调用点——切页签、
-  // 强刷单通道、领取后的 refreshCheckinOnly、首屏——漏一个就会出现「有时要
-  // 手刷才看到结果」。SDK 实例跟着旧容器一起作废，留着会泄漏。
-  if (typeof raccoonRestoreClaimStates === 'function') raccoonRestoreClaimStates();
-  if (typeof raccoonCloseClaimBoxes === 'function') raccoonCloseClaimBoxes();
+  // 小浣熊的领取区在 #checkin-rows **外面**（#rc-claim-host），上面这次
+  // innerHTML 动不到它——在途的验证码不会被重绘打断。这里只做增量同步：
+  // 给新出现的可领账号挂一块、给还在的块回填状态行、收掉该走的。
+  // 放在 renderCheckin 内部而不是某个调用方：切页签、强刷单通道、领取后的
+  // refreshCheckinOnly、首屏四个调用点都走这里，漏一个就不同步。
+  if (typeof raccoonSyncClaimBoxes === 'function') raccoonSyncClaimBoxes();
   syncNextTimeAuto();
 
   // ---- 打卡日历 ----

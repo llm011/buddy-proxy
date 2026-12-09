@@ -1,0 +1,131 @@
+<!doctype html>
+<!--
+小浣熊每日积分的验证码宿主：**每个账号一个 iframe**，在这里 init 阿里云验证码。
+
+为什么必须用 iframe（2026-12-10 真机实测同一份 SDK bundle）：
+阿里云验证码是全局单例——配置只有一个全局对象，每次 init 都覆盖它；在同一个
+文档里对第二个容器 init，会把**第一个容器清空**（实测 a 的 children 归 0、
+只有 b 出现「点击开始验证」），而且最后一次 init 的回调会接管所有容器。
+用户实报的「只能一个个签」「点了签这个、另一个自动签了」就是这个机制。
+
+iframe 是天然的隔离边界：每个文档有自己一份 SDK 全局状态，两个 iframe 各自
+渲染、各自回调归属正确（实测点 A 只触发 A 的 captchaVerifyCallback）。所以
+多账号可以同时挂着验证码，用户想一次点几个都行。
+
+为什么整个领取区要放在签到卡片网格**外面**：签到页每 60s 整块重绘
+（innerHTML），在途的验证码容器会被换掉；在 iframe 里、且宿主不在被重绘的
+节点里，宿主重绘就动不到它。
+
+脚本内联而不是拆成 benefits_raccoon_claim_frame.js：
+tests/test_ui_admin.py 要求 static/*.js 每一个都被 index.html 引用，这个
+iframe 专用的脚本不该出现在主页面里。
+
+通信：父页面 → 这里 postMessage({type:'rc-cmd', account_id, cmd})；
+这里 → 父页面 parent.postMessage({type:'rc-event', account_id, ...})。
+api()/esc()/toast() 都在主文档里，这个 iframe 只有本文件一个脚本，所以
+网络请求一律由父页面代发。
+-->
+<meta charset="utf-8">
+<title>raccoon captcha</title>
+<style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
+  body { font: 12px/1.4 -apple-system, "PingFang SC", "Helvetica Neue", sans-serif;
+         color: #8b949e; }
+  #state { min-height: 18px; padding: 0 0 4px; }
+  #state.err { color: #f85149; }
+  #c { min-height: 44px; }
+</style>
+<div id="state"></div>
+<div id="c"></div>
+<button id="trig" style="display:none"></button>
+<script>
+  // AliyunCaptchaConfig 必须在 SDK 脚本执行**之前**就位（SDK 加载时读它）。
+  // prefix 来自父页面的 RACCOON_CAPTCHA（上游 bundle 里的常量），用 query 传进来。
+  window.AliyunCaptchaConfig = {
+    region: 'cn',
+    prefix: new URLSearchParams(location.search).get('prefix') || '',
+  };
+</script>
+<script src="https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"></script>
+<script>
+(function () {
+  'use strict';
+  var q = new URLSearchParams(location.search);
+  var ACCOUNT_ID = q.get('account_id') || '';
+  var ROUND = q.get('round') || '';
+  var SCENE_ID = q.get('scene_id') || '';
+  var PREFIX = q.get('prefix') || '';
+  var stateEl = document.getElementById('state');
+  var container = document.getElementById('c');
+  var instance = null;
+  var inited = false;
+
+  function send(msg) {
+    var payload = {type: 'rc-event', account_id: ACCOUNT_ID, round: ROUND};
+    for (var k in msg) payload[k] = msg[k];
+    parent.postMessage(payload, '*');
+  }
+
+  function setState(text, cls) {
+    stateEl.textContent = text || '';
+    stateEl.className = cls || '';
+  }
+
+  function destroy() {
+    if (instance && typeof instance.destroyCaptcha === 'function') {
+      try { instance.destroyCaptcha(); } catch (e) { /* 已销毁 */ }
+    }
+    instance = null;
+    inited = false;
+    container.innerHTML = '';
+  }
+
+  function init() {
+    if (inited) return;  // 父页面的 onload 和 loaded 事件都会发 init，幂等
+    inited = true;
+    setState('加载验证码…');
+    try {
+      if (typeof window.initAliyunCaptcha !== 'function') {
+        throw new Error('验证码 SDK 未加载');
+      }
+      window.initAliyunCaptcha({
+        SceneId: SCENE_ID,
+        prefix: PREFIX,
+        mode: 'embed',
+        // 必须显式给 verifyType。不传时 SDK 的 sr() 虽然会推出 "3.0"，但走的是
+        // 隐式分支，参数校验只 console.error（还被它自己把字号设成 0 藏起来），
+        // 结果是 init 请求 200、容器里一个子节点都没有，点了毫无反应。
+        verifyType: '3.0',
+        element: '#c',
+        button: '#trig',
+        captchaVerifyCallback: function (captchaVerifyParam) {
+          // 只把结果交回父页面，由父页面提交并决定后续（成功就收工；失败
+          // 由父页面发 destroy + init 重新展开，用户可以再拖一次）。
+          send({event: 'verified', captcha_param: captchaVerifyParam || ''});
+          return {captchaResult: true, bizResult: true};
+        },
+        onBizResultCallback: function () {},
+        getInstance: function (inst) { instance = inst; },
+        slideStyle: {width: 320, height: 40},
+        language: 'cn'
+      });
+      setState('');
+      send({event: 'ready'});
+    } catch (e) {
+      inited = false;
+      setState('验证码加载失败：' + (e && e.message ? e.message : e), 'err');
+      send({event: 'error', message: String(e && e.message ? e.message : e)});
+    }
+  }
+
+  addEventListener('message', function (ev) {
+    var d = ev.data || {};
+    if (d.type !== 'rc-cmd' || d.account_id !== ACCOUNT_ID) return;
+    if (d.cmd === 'init') init();
+    else if (d.cmd === 'destroy') destroy();
+  });
+
+  // 主动要一次 init：父页面在 iframe load 之前发的指令会丢，由这里补上。
+  send({event: 'loaded'});
+})();
+</script>

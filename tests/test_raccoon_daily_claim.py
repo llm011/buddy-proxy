@@ -495,29 +495,165 @@ def test_claim_submit_still_errors_when_not_landed(monkeypatch):
 _STATIC = pathlib.Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static"
 _CLAIM_JS = _STATIC / "benefits_raccoon_claim.js"
 _BENEFITS_JS = _STATIC / "benefits.js"
+#: 阿里云验证码 SDK（上游前端用的同一份，见 benefits_raccoon_claim.js）
+RACCOON_CAPTCHA_SDK_URL = "https://o.alicdn.com/captcha-frontend/aliyunCaptcha/AliyunCaptcha.js"
 
 
-def test_claim_state_survives_checkin_rerender():
-    """结果存模块级并回填——否则重绘一次「✓ 领取成功」就没了（2026-12-10 实报）。
+def test_claim_boxes_survive_checkin_rerender():
+    """领取区在网格**外面**、只做增量维护——重绘打不断在途的验证码。
 
-    用户看到的现象：验证码过了、服务端也已到账，卡片却回到「可领 / 尚未
-    到账」，必须手刷页面。原因之一是 submit 后的 ``refreshCheckinOnly()``
-    把验证码区域连同状态行整块换掉，而状态存在闭包里、跟着旧节点一起滚蛋。
+    2026-12-10 实报两件事：① 领取成功了卡片还显示「可领」，要手刷；② 连点
+    多个号会乱跳。②的根因是验证码容器挂在 #checkin-rows 里，而签到页每 60s
+    整块重绘那个网格——用户正拖到一半，容器被 innerHTML 换掉。
+    所以领取区必须活在网格外，并且 renderCheckin 只增量同步它。
     """
     claim = _CLAIM_JS.read_text(encoding="utf-8")
     benefits = _BENEFITS_JS.read_text(encoding="utf-8")
-    # 结果存在模块级表里，重绘后能按账号回填
-    assert "const RACCOON_CLAIM_STATE = new Map();" in claim
-    assert "function raccoonRestoreClaimStates()" in claim
-    # 回填挂在 renderCheckin 内部（而不是某个调用方）：它有四个调用点
-    # ——切页签、强刷单通道、领取后重绘、首屏，漏一个就变成「有时要手刷」。
+    html = (_STATIC / "index.html").read_text(encoding="utf-8")
+    # 宿主在 index.html 里、网格之后；账号卡里不再内联领取区
+    assert 'id="rc-claim-host"' in html
+    assert html.index('id="rc-claim-host"') > html.index('id="checkin-rows"'), (
+        "领取区宿主必须在卡片网格外面，否则会被整块重绘换掉")
+    assert "raccoonClaimBoxHtml(a.id)" not in benefits
+    details = benefits.split("function checkinAccountDetails(c)", 1)[1]
+    assert "raccoonClaimBoxHtml" not in details.split("\nfunction ", 1)[0]
+    # renderCheckin 内部只做增量同步（四个调用点都走这里）
     body = benefits.split("function renderCheckin(opts)", 1)[1]
     grid_assign = body.split("grid.innerHTML = rows.length", 1)[1]
-    assert "raccoonRestoreClaimStates()" in grid_assign.split("syncNextTimeAuto", 1)[0], (
-        "重建 #checkin-rows 之后要立刻回填状态行")
-    # 按钮不再走内联 onclick（重绘出来的新节点绑不到闭包里的旧句柄），
-    # 改文档级委托——重绘多少次都有效
-    assert 'onclick="raccoonClaimStart(' not in claim, (
-        "按钮点击改事件委托，别再写内联 onclick")
-    assert "data-raccoon-claim" in claim
-    assert "target.closest('[data-raccoon-claim]')" in benefits
+    assert "raccoonSyncClaimBoxes()" in grid_assign.split("syncNextTimeAuto", 1)[0], (
+        "重建 #checkin-rows 之后要增量同步领取区")
+    # 增量同步不得整块重建宿主（那会销毁在途验证码）
+    sync = claim.split("function raccoonSyncClaimBoxes()", 1)[1].split("\nfunction ", 1)[0]
+    assert "host.innerHTML" not in sync, "整块重建宿主会把在途验证码销毁"
+    assert "insertAdjacentHTML" in sync
+    # 按钮走文档级委托，重绘换节点后依然有效
+    assert 'onclick="raccoonClaimStart(' not in claim
+    assert "target.closest('[data-raccoon-claim]')" in claim
+
+
+
+# ---------------------------------------------------------------------------
+# 多账号同时验证：每账号一个 iframe（阿里云 SDK 是全局单例）
+# ---------------------------------------------------------------------------
+_FRAME_HTML = _STATIC / "benefits_raccoon_claim_frame.html"
+
+
+def test_captcha_lives_in_per_account_iframe():
+    """每个账号一个 iframe 装验证码——同页第二次 init 会清空第一个容器。
+
+    2026-12-10 真机实测同一份 SDK bundle：同文档 init 两个容器，第一个的
+    children 归 0、只有第二个出现「点击开始验证」；而两个 iframe 各自渲染、
+    回调归属正确（点 A 只触发 A 的 captchaVerifyCallback）。用户实报的
+    「只能一个个签」「点了签这个、另一个自动签了」就是前一种行为。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    frame = _FRAME_HTML.read_text(encoding="utf-8")
+    # 父页面只发指令，验证码在 iframe 里 init
+    assert "function raccoonClaimBoxHtml(accountId)" in claim
+    assert "<iframe class=\"rc-claim-frame\"" in claim
+    assert "initAliyunCaptcha" not in claim, (
+        "父页面不能再直接 init 验证码——那样第二个号会把第一个顶掉")
+    # iframe 各自加载 SDK（隔离全局单例状态的唯一办法）
+    assert RACCOON_CAPTCHA_SDK_URL in frame
+    assert "initAliyunCaptcha({" in frame
+    # 父 → 子指令、子 → 父事件，账号 id 必带（否则多账号时不知道是谁的回调）
+    assert "type: 'rc-cmd'" in claim
+    assert "account_id: accountId" in claim
+    assert "parent.postMessage" in frame
+    assert "type: 'rc-event'" in frame
+
+
+def test_frame_config_before_sdk_script():
+    """``AliyunCaptchaConfig`` 必须在 SDK 脚本**之前**就位，否则 prefix 读不到。
+
+    SDK 加载时就读它（见 benefits_raccoon_claim.js 里的历史注释：隐式分支
+    只 console.error、容器里一个子节点都没有，用户点了毫无反应）。
+    """
+    frame = _FRAME_HTML.read_text(encoding="utf-8")
+    assert frame.index("window.AliyunCaptchaConfig") < frame.index(RACCOON_CAPTCHA_SDK_URL), (
+        "AliyunCaptchaConfig 要写在 SDK <script> 之前")
+
+
+def test_frame_script_not_referenced_by_index():
+    """iframe 用的脚本不拆成 static/*.js。
+
+    tests/test_ui_admin.py 要求 static 下每个 .js 都被 index.html 引用；iframe
+    专用脚本不该出现在主页面里，所以内联在 frame html 里。
+    """
+    on_disk = {p.name for p in _STATIC.iterdir() if p.suffix == ".js"}
+    assert not any("claim_frame" in n for n in on_disk), (
+        "iframe 专用脚本要内联在 frame html 里，否则 test_ui_admin 会红")
+
+
+def test_frame_events_only_from_own_iframe():
+    """只认该账号自己那个 iframe 的 postMessage。
+
+    页面上还有别的 iframe（各通道面板），任何窗口都能 postMessage 一个
+    ``{type:'rc-event', account_id, event:'verified'}``——不校验来源的话，
+    伪造一条就能替任意账号触发提交（captcha_param 是攻击者给的）。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    handler = claim.split("function _rcOnFrameEvent(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "ev.source !== own.contentWindow" in handler, (
+        "iframe 事件要校验 ev.source 是该账号自己的 iframe")
+    assert "type !== 'rc-event'" in handler
+
+
+def test_frame_init_is_driven_by_loaded_event_not_onload():
+    """init 由 iframe 的 ``loaded`` 事件触发，不挂 onload。
+
+    iframe 里要加载外部 SDK，onload 可能在 frame 自己的
+    ``addEventListener('message')`` **之前**就触发——那时发的 init 会被丢掉，
+    表现为「点了验证并领取，容器里什么都没有」。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    assert "frame.onload" not in claim, "别用 onload 发 init，会早于 frame 的 listener"
+    handler = claim.split("function _rcOnFrameEvent(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "d.event === 'loaded'" in handler
+    assert "cmd: 'init'" in handler
+    frame = _FRAME_HTML.read_text(encoding="utf-8")
+    assert "send({event: 'loaded'})" in frame, "iframe 脚本执行完要主动要一次 init"
+
+
+def test_idle_box_removed_when_account_no_longer_claimable():
+    """空闲且无文案的框，在账号已不可领时必须收掉。
+
+    否则号在别的机器上签掉了（或被删），面板上会永远留着一个点不动的
+    「验证并领取」。有终态文案的框要留着（用户要看结果），在途的框不能动
+    （会打断正在拖的验证码）——两种都要放过。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    sync = claim.split("function raccoonSyncClaimBoxes()", 1)[1].split("\nfunction ", 1)[0]
+    assert "!claimable.has(accountId) && !box.state" in sync, (
+        "空闲且无终态文案的框，账号不可领时要删掉")
+    # 在途与有文案的一律留着
+    assert "const idle = box.phase === 'idle' || box.phase === 'done' || box.phase === 'failed';" in sync
+    assert "const stale = idle && (" in sync
+
+
+def test_nodes_requeried_after_await_and_stale_round_dropped():
+    """await 之后重新取节点；上一轮 iframe 迟到的 verified 要按 round 丢弃。
+
+    两条都是同一类 bug 的两个面：
+    - ``raccoonClaimStart`` 在 ``await api(.../claim/start)`` 之前取 DOM 句柄，
+      await 期间来一次重绘就把它们变成孤儿；往孤儿上设 ``src``，验证码画在
+      看不见的地方，而 phase 停在 ``captcha``——用户永远等不到结果。
+    - iframe 的 WindowProxy 跨导航不变：「收起再点开」后旧文档迟到的
+      ``verified`` 能通过 ``ev.source`` 校验，只能靠 round 区分。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    start = claim.split("async function raccoonClaimStart(accountId)", 1)[1]
+    body = start.split("\nfunction ", 1)[0]
+    await_pos = body.index("await api('/ui/api/checkin/raccoon/claim/start'")
+    after = body[await_pos:]
+    # await 之后才取 slot / frame / btn
+    for name in ("rc-claim-slot-", "rc-claim-frame-"):
+        assert name in after, f"{name} 要在 await 之后现查，不能复用 await 前的句柄"
+    assert "raccoonClaimBtn(accountId)" in after
+    # round：发起时递增、事件里比对、iframe 事件里带上
+    assert "const RACCOON_CLAIM_ROUND = {n: 0};" in claim
+    assert "round" in body.split("const url =", 1)[1].split(";", 1)[0], "iframe URL 要带 round"
+    handler = claim.split("function _rcOnFrameEvent(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "Number(d.round) !== box.round" in handler
+    frame = _FRAME_HTML.read_text(encoding="utf-8")
+    assert "round: ROUND" in frame, "iframe 回事件要带上自己的 round"
