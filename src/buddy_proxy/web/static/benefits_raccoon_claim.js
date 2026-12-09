@@ -132,13 +132,21 @@ function raccoonExpandedCards() {
   return out;
 }
 
-/** 这个账号卡下面要不要给「验证并领取」。 */
+/**
+ * 这个账号卡下面要不要给「验证并领取」。
+ *
+ * 两路判据都要：还没领的、以及**今天已到账（含在别处签的）**。而且不能靠
+ * 名字去对 ``claimed_accounts``——那只记本机手动领过的号，改过备注名之后
+ * 上游推送的名字也跟着变，比对就断；签到状态里的 ``checked_in`` 才是按
+ * 账号来的事实，改名字不影响。
+ */
 function canClaimRaccoon(a) {
   if (!a || !a.id) return false;
   const c = raccoonCheckin();
   const claimed = new Set((c && c.claimed_accounts) || []);
   const pending = a.claimable && !a.checked_in && !a.error && a.ok !== false;
-  return pending || !!claimed.has(raccoonAccountLabel(a.id));
+  return pending || a.checked_in === true
+    || !!claimed.has(raccoonAccountLabel(a.id));
 }
 
 /**
@@ -435,6 +443,23 @@ function _raccoonClaimClick(ev) {
   // 已展开时按钮是「收起」
   const box = RACCOON_CLAIM_BOXES.get(accountId);
   if (box && box.phase === 'captcha') raccoonClaimCollapse(accountId);
+  else if ((box && box.phase === 'done') || raccoonAccountCheckedIn(accountId)) {
+    // 今天已经到账（这号本机领过，或者别处签了）——按钮留着是给人看「已领」
+    // 的，再点一次只会拿着一个领不了的号去换验证码。真正该做的是提示 + 刷新。
+    raccoonSetClaimState(accountId, '这个号今天已经到账，无需再领', 'ok');
+    toast(`小浣熊 ${raccoonAccountLabel(accountId)} 今天已经到账`);
+    refreshCheckinOnly().catch(() => {});
+  }
   else raccoonClaimStart(accountId);
+}
+
+/** 这个号今天从上游确认到账了没有（按账号，不看名字）。 */
+function raccoonAccountCheckedIn(accountId) {
+  for (const p of (BENEFITS && BENEFITS.providers) || []) {
+    for (const a of (p.checkin && p.checkin.accounts) || []) {
+      if (a.id === accountId) return a.checked_in === true;
+    }
+  }
+  return false;
 }
 document.addEventListener('click', _raccoonClaimClick);

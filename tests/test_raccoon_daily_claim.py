@@ -535,6 +535,26 @@ def test_claim_entry_lives_in_the_account_card():
     assert "mount.insertAdjacentHTML('beforeend', raccoonClaimBoxHtml(accountId))" in body
 
 
+def test_claimed_entry_is_judged_per_account_not_by_name():
+    """「已领」入口按账号的 checked_in 判，不靠名字去对 claimed_accounts。
+
+    ``claimed_accounts`` 只记**本机手动领过**的号；别处/自动巡检签到的号
+    不在里面，靠它判断的话账号行根本不出「已领」。更要命的是它记的是名字：
+    改过备注名之后上游推来的 name 变了，比对全断（今天已领的号又出现可点
+    的「验证并领取」，点下去拿着一个领不了的号去换验证码）。checked_in 是
+    上游按账号给的，改名不影响。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    can = claim.split("function canClaimRaccoon(a)", 1)[1].split("\nfunction ", 1)[0]
+    assert "a.checked_in === true" in can, "已到账的号也要出入口（显示「已领」）"
+    click = claim.split("function _raccoonClaimClick(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "raccoonAccountCheckedIn(accountId)" in click, \
+        "已到账的号再点不能去 prepare，要提示「今天已经到账」"
+    assert "raccoonClaimStart(accountId)" in click
+    # 只有在没到账时才会走到 prepare
+    assert click.index("raccoonAccountCheckedIn") < click.index("else raccoonClaimStart")
+
+
 def test_checkin_grid_no_longer_wipes_cards():
     """签到卡片网格按通道增量维护——整块 innerHTML 会把在途验证码销毁。
 
