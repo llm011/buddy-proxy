@@ -63,6 +63,7 @@ from .failover_rules import (  # noqa: F401  普通导入：测试按旧路径 i
     _error_frame_to_exception,
     _exc_is_channel_block,
     _exc_is_channel_unavailable,
+    _exc_is_local_unknown_model,
     _is_account_error,
     _is_model_not_allowed,
     _is_model_scoped_429,

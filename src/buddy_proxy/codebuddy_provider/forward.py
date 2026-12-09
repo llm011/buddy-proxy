@@ -52,6 +52,7 @@ from .provider import (
     _exc_is_channel_block,
     _CHANNEL_UNAVAILABLE_TYPES,
     _exc_is_channel_unavailable,
+    _exc_is_local_unknown_model,
     _note_channel_block,
     _target_blocked,
 )
@@ -609,6 +610,17 @@ async def _forward_with_order(
                     last_note = f"HTTP {exc.status_code} channel_unavailable"
                     diagnostic("model_order_failover", model=key, target=target,
                                status=exc.status_code, reason="channel_unavailable")
+                    continue
+                # 「本代理发现这条通道不认识这个模型」（如 raccoon 种子缺模型时的
+                # 请求前校验 400）：也是「这条通道自己用不了」，换下一档正是解法。
+                # 同样不打冷却——真缺的是目录，不是通道坏了，冷却只会让恢复更慢。
+                # 必须放在下面 `raise` 之前，且**只**认本代理自抛的（见函数 docstring：
+                # 上游透传的 invalid_request_error 仍照旧上抛，避免掩盖真参数错）。
+                if _exc_is_local_unknown_model(exc, state.providers.get(provider_id), model):
+                    last_exc = exc
+                    last_note = f"HTTP {exc.status_code} channel_unknown_model"
+                    diagnostic("model_order_failover", model=key, target=target,
+                               status=exc.status_code, reason="channel_unknown_model")
                     continue
                 # 渠道风控拦截（400 + 业务码，如 codebuddy 11128「unapproved
                 # channel」）：换账号、换模型都没用，但**换通道**正是解法——
