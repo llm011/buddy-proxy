@@ -613,3 +613,19 @@ def test_frame_init_is_driven_by_loaded_event_not_onload():
     assert "cmd: 'init'" in handler
     frame = _FRAME_HTML.read_text(encoding="utf-8")
     assert "send({event: 'loaded'})" in frame, "iframe 脚本执行完要主动要一次 init"
+
+
+def test_idle_box_removed_when_account_no_longer_claimable():
+    """空闲且无文案的框，在账号已不可领时必须收掉。
+
+    否则号在别的机器上签掉了（或被删），面板上会永远留着一个点不动的
+    「验证并领取」。有终态文案的框要留着（用户要看结果），在途的框不能动
+    （会打断正在拖的验证码）——两种都要放过。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    sync = claim.split("function raccoonSyncClaimBoxes()", 1)[1].split("\nfunction ", 1)[0]
+    assert "!claimable.has(accountId) && !box.state" in sync, (
+        "空闲且无终态文案的框，账号不可领时要删掉")
+    # 在途与有文案的一律留着
+    assert "const idle = box.phase === 'idle' || box.phase === 'done' || box.phase === 'failed';" in sync
+    assert "const stale = idle && (" in sync

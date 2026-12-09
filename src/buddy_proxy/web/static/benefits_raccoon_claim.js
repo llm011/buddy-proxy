@@ -109,12 +109,19 @@ function raccoonSyncClaimBoxes() {
   const host = document.getElementById('rc-claim-host');
   if (!host) return;
   const today = _rcToday();
-  // 已签上 / 失败的号：框里留着终态文案，直到用户下次手动收掉。
-  // 跨天的一律清掉（页面开着过夜时，第二天那号又能领了）。
+  const claimable = new Set(claimableRaccoonAccounts().map(a => a.id));
   for (const [accountId, box] of Array.from(RACCOON_CLAIM_BOXES.entries())) {
     const el = document.getElementById(`rc-claim-${_rcUid(accountId)}`);
     const idle = box.phase === 'idle' || box.phase === 'done' || box.phase === 'failed';
-    if (!el || (idle && box.day !== today)) {
+    // 删掉的三种情况：
+    //  - 节点已经不在了（被别处清掉）；
+    //  - 终态/空闲且跨天了（页面开着过夜时，第二天那号又能领了）；
+    //  - **空闲且这号已经不可领**——在别的机器上签掉了、或账号被删。此时框里
+    //    没有任何文案，留着只是个点不动的「验证并领取」。
+    // 在途（prepare/captcha/submit）和有终态文案的框一律留着：前者不能打断，
+    // 后者要等用户自己看完结果。
+    const stale = idle && (box.day !== today || (!claimable.has(accountId) && !box.state));
+    if (!el || stale) {
       if (el) el.remove();
       RACCOON_CLAIM_BOXES.delete(accountId);
       continue;
