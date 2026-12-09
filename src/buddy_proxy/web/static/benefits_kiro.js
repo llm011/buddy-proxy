@@ -262,7 +262,7 @@ async function kiroOpenImport() {
       <label class="muted" style="font-size:12px">显示名（可选）</label>
       <input id="kiro-import-label" type="text" placeholder="如：主号 / 工作号" style="width:100%">
     </div>`;
-  setModalFoot(`<button onclick="closeModal()">取消</button>` +
+  setModalFoot(`<button class="ghost" onclick="closeModal()">取消</button>` +
     (files.length ? `<button class="primary" onclick="kiroDoImport()">导入</button>` : ''));
   document.getElementById('overlay').classList.add('show');
 }

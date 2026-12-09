@@ -847,10 +847,14 @@
   /* 小浣熊「验证并领取」：入口和验证码都挂在这个号的账号卡里（见
      benefits.js 的 checkinAccountDetails），哪个号点了就哪个号下面出验证码。
      每账号一个 iframe 装阿里云验证码。iframe 给死高度——embed 模式容器
-     是 320x44，加一行状态文字；不给高度会看到下面内容跳一下。 */
+     是 320x44，加一行状态文字；不给高度会看到下面内容跳一下。
+     按钮只在还等着领的号上出现，样式用全局 .primary；已到账的号只有一行
+     文字（或干脆不出一行）。 */
   .rc-claim-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
                   margin-top: 7px; }
-  .rc-claim-btn { font-size: 11.5px; padding: 3px 9px; }
+  /* 颜色/悬停/浅色主题全走全局 .primary 组件，这里只收一下尺寸——
+     同一张卡里的「刷新」也是 .ghost，叠一层自己的配色就会两套按钮并存。 */
+  .rc-claim-btn { font-size: 12px; padding: 4px 12px; }
   .rc-claim-btn:disabled { opacity: .55; cursor: default; }
   .rc-claim-state { font-size: 11.5px; line-height: 1.5; overflow-wrap: anywhere; }
   .rc-claim-state.ok { color: var(--ok); }

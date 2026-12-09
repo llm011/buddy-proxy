@@ -40,7 +40,7 @@ async function runTest(provider, model) {
 // 否则会和骨架里固定的「关闭」并排出现两个含义重叠的按钮。
 function setModalFoot(html) {
   const foot = document.getElementById('modal-foot');
-  if (foot) foot.innerHTML = html || '<button onclick="closeModal()">关闭</button>';
+  if (foot) foot.innerHTML = html || '<button class="ghost" onclick="closeModal()">关闭</button>';
 }
 
 function closeModal() {

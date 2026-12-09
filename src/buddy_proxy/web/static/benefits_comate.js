@@ -42,14 +42,14 @@ function renderComatePanel() {
             (a.persistent ? acctMoveButtons('comate',
               (st.accounts || []).filter(x => x.persistent).findIndex(x => x.id === a.id) + 1,
               (st.accounts || []).filter(x => x.persistent).length, a.id) : '') +
-            `<button type="button" onclick="renameComateAccount('${esc(a.id)}')">别名</button>` +
-            (a.persistent ? `<button type="button" onclick="deleteComateLicense('${esc(a.id)}')">删除</button>` : '')})}
+            `<button type="button" class="ghost" onclick="renameComateAccount('${esc(a.id)}')">别名</button>` +
+            (a.persistent ? `<button type="button" class="ghost" onclick="deleteComateLicense('${esc(a.id)}')">删除</button>` : '')})}
           ${a.persistent ? '' : '<span class="tag">环境变量</span>'}
         </div>`).join('') : `<div class="pat-pkg"><div class="muted">${esc(st && st.hint || '正在检查本机 Comate 登录态…')}</div></div>`}
         <div class="pat-pkg"><form onsubmit="return importComateLicense(event)" style="margin-top:10px;display:flex;gap:7px;flex-wrap:wrap">
           <input id="comate-license" name="license" type="password" autocomplete="off" spellcheck="false"
                  placeholder="粘贴已取得的 Comate License" style="flex:1;min-width:220px" />
-          <button type="submit" ${COMATE_STATE.saving ? 'disabled' : ''}>${COMATE_STATE.saving ? '保存中…' : '添加 License'}</button>
+          <button type="submit" class="primary" ${COMATE_STATE.saving ? 'disabled' : ''}>${COMATE_STATE.saving ? '保存中…' : '添加 License'}</button>
         </form>
         <div class="muted" style="font-size:11px;line-height:1.5;margin-top:7px">
           新账号追加到池，不替换旧账号；401/429 在输出前自动换号。首次 License 仍需官方 Comate / Zulu CLI 登录取得。
@@ -67,7 +67,7 @@ function renderComatePanel() {
         <form onsubmit="return saveComateCookie(event)" style="margin-top:7px;display:flex;gap:7px;flex-wrap:wrap">
           <input id="comate-cookie" type="password" autocomplete="off" spellcheck="false"
                  placeholder="粘贴 comate.baidu.com 的 Cookie（用于积分余额与消耗明细）" style="flex:1;min-width:220px" />
-          <button type="submit">保存 Cookie</button>
+          <button type="submit" class="primary">保存 Cookie</button>
           ${st && st.web_cookie && st.web_cookie.present
             ? '<button type="button" class="ghost" onclick="clearComateCookie()">清除</button>' : ''}
         </form>

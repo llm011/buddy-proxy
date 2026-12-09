@@ -150,7 +150,7 @@ async function openReconcile() {
     }</span>
     <button class="primary" id="recon-start" onclick="startReconcile()"
             ${anyUsable ? '' : 'disabled'}>开始对账</button>
-    <button onclick="closeModal()">关闭</button>`);
+    <button class="ghost" onclick="closeModal()">关闭</button>`);
   RECONCILE_JOB = null;
   // 默认全选，渠道按钮初始就该是亮着的（否则要点一次才「同步」过来）。
   syncReconcileSelection();
@@ -248,7 +248,7 @@ function showReconcileJob(job) {
   // 金色进度条猜结果。失败只给「重试」，关闭仍可走右上角 × / Esc。
   document.getElementById('modal-foot').innerHTML = done
     ? '<button class="primary" onclick="closeModal()">完成</button>'
-    : job.status === 'failed' ? '<button onclick="openReconcile()">重试</button>' : '';
+    : job.status === 'failed' ? '<button class="primary" onclick="openReconcile()">重试</button>' : '';
   if (done) {
     // 对账值只在**下一次查询**里合并进来，当前表还是旧估算值。必须作废去重
     // 标记后重取，否则 renderRecent() 会因 qs 相同直接跳过、看起来「对完没变」。

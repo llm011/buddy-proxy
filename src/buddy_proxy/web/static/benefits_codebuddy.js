@@ -355,7 +355,7 @@ function codebuddyOpenImport() {
     `<input id="codebuddy-import-files" type="file" accept=".json,application/json" multiple ` +
     `style="width:100%">` +
     `<div id="codebuddy-import-result" style="margin-top:10px"></div>`;
-  setModalFoot(`<button onclick="closeModal()">取消</button>` +
+  setModalFoot(`<button class="ghost" onclick="closeModal()">取消</button>` +
     `<button class="primary" onclick="codebuddyImportSubmit()">导入</button>`);
   document.getElementById('overlay').classList.add('show');
 }

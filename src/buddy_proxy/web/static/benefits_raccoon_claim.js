@@ -93,26 +93,36 @@ function claimableRaccoonAccounts() {
 }
 
 /**
- * 账号卡里那行「验证并领取」按钮 + 状态行。
+ * 账号卡里那行：「验证并领取」按钮 + 状态行。
  *
- * 入口只给两种号：还等着领的，和**今天本机已经手动领过**的（卡片上要能看
- * 「已领 +X」）。验证码本体由 ``raccoonClaimBoxHtml`` 画在同一个卡片的
- * ``[data-claim-mount]`` 里，重绘时由 ``raccoonSyncClaimBoxes`` 按内存状态
- * 回填，而不是重新造一个 iframe。
+ * 按钮**只给还等着领的号**。今天已经到账的号（本机手动领的、别处签的、
+ * 自动巡检签的）不再挂按钮——用户 2026-12-10 实报「签完到的不用再展示
+ * 按钮」：卡上已经是「已签到」，旁边再杵个「验证并领取」，点了也没用，
+ * 只会让人怀疑自己点错。已领的号只留一行「已领 +X」的文字。
+ *
+ * 验证码本体由 ``raccoonClaimBoxHtml`` 画在同一个卡片的
+ * ``[data-claim-mount]`` 里，重绘时由 ``raccoonSyncClaimBoxes`` 按内存
+ * 状态回填，而不是重新造一个 iframe。
  */
 function raccoonClaimEntryHtml(accountId, a) {
-  if (!canClaimRaccoon(a)) return '';
   const uid = _rcUid(accountId);
+  const mount = `<div class="rc-claim-mount" data-claim-mount="${esc(accountId)}"></div>`;
+  if (!raccoonNeedsClaim(a)) {
+    const box = RACCOON_CLAIM_BOXES.get(accountId);
+    if (box && box.state && box.state.text) {
+      return `<div class="rc-claim-row"><span class="rc-claim-state ${esc(box.state.cls || 'ok')}"
+        id="rc-claim-state-${uid}">${esc(box.state.text)}</span></div>${mount}`;
+    }
+    return mount;
+  }
   const box = RACCOON_CLAIM_BOXES.get(accountId);
-  const open = !!box && (box.phase === 'prepare' || box.phase === 'captcha'
-                         || box.phase === 'submit');
+  const busy = !!box && (box.phase === 'prepare' || box.phase === 'submit');
   const btnText = box && box.phase === 'captcha' ? '收起' : '验证并领取';
   return `<div class="rc-claim-row">
-    <button class="ghost rc-claim-btn" data-raccoon-claim="${esc(accountId)}"
-            ${open && box.phase === 'prepare' ? 'disabled' : ''}>${esc(btnText)}</button>
+    <button class="primary rc-claim-btn" data-raccoon-claim="${esc(accountId)}"
+            ${busy ? 'disabled' : ''}>${esc(btnText)}</button>
     <span class="rc-claim-state muted" id="rc-claim-state-${uid}"></span>
-  </div>
-  <div class="rc-claim-mount" data-claim-mount="${esc(accountId)}"></div>`;
+  </div>${mount}`;
 }
 
 /**
@@ -133,20 +143,14 @@ function raccoonExpandedCards() {
 }
 
 /**
- * 这个账号卡下面要不要给「验证并领取」。
+ * 这个号现在**还需要**走验证码领取吗。
  *
- * 两路判据都要：还没领的、以及**今天已到账（含在别处签的）**。而且不能靠
- * 名字去对 ``claimed_accounts``——那只记本机手动领过的号，改过备注名之后
- * 上游推送的名字也跟着变，比对就断；签到状态里的 ``checked_in`` 才是按
- * 账号来的事实，改名字不影响。
+ * 已到账的一律不挂按钮（见 ``raccoonClaimEntryHtml``），所以这里不看
+ * ``claimed_accounts``——那是本机领过谁的记录，记的还是名字，改备注名就断；
+ * 「到没到账」只认上游按账号给的 ``checked_in``。
  */
-function canClaimRaccoon(a) {
-  if (!a || !a.id) return false;
-  const c = raccoonCheckin();
-  const claimed = new Set((c && c.claimed_accounts) || []);
-  const pending = a.claimable && !a.checked_in && !a.error && a.ok !== false;
-  return pending || a.checked_in === true
-    || !!claimed.has(raccoonAccountLabel(a.id));
+function raccoonNeedsClaim(a) {
+  return !!(a && a.id && a.claimable && !a.checked_in && !a.error && a.ok !== false);
 }
 
 /**
@@ -208,8 +212,8 @@ function raccoonSyncClaimBoxes() {
     //  - 卡片上已经没这个 mount 了（号被删、通道卡整张消失）；
     //  - 终态/空闲且跨天了（页面开着过夜，第二天那号又能领了）；
     //  - **空闲、这号已经不可领、又没有终态文案**——在别的机器签掉了；
-    //  - 刷新后上游确认已到账、本机也没有领取记录：入口整行都在
-    //    ``canClaimRaccoon`` 里消失，mount 不在了，走第一条。
+    //  - 刷新后上游确认已到账、本机也没有领取记录：按钮整行都在
+    //    ``raccoonNeedsClaim`` 里消失，mount 不在了，走第一条。
     // 在途的和有终态文案的一律留着：前者不能打断，后者要等用户看完结果。
     const stale = !mount
       || (!inFlight && (box.day !== today || (!claimable.has(accountId) && !box.state)));
@@ -421,8 +425,8 @@ async function _rcSubmit(accountId, captchaParam) {
                : `小浣熊 ${raccoonAccountLabel(accountId)} 领取已提交，流水稍后才看到`);
   if (slot) slot.hidden = true;
   if (btn) { btn.disabled = false; btn.textContent = '验证并领取'; }
-  // 重拉快照：服务端已作废这号的签到缓存，账号卡会变成「已签到」。
-  // 领取区在网格外面，不会被这次重绘动到。
+  // 重拉快照：服务端已作废这号的签到缓存，账号卡会变成「已签到」，
+  // 这张卡重绘时按钮整行消失、只留状态行「已领 +X」。
   try { await refreshCheckinOnly(); } catch (e) { /* 下一轮轮询会补上 */ }
 }
 
@@ -444,8 +448,9 @@ function _raccoonClaimClick(ev) {
   const box = RACCOON_CLAIM_BOXES.get(accountId);
   if (box && box.phase === 'captcha') raccoonClaimCollapse(accountId);
   else if ((box && box.phase === 'done') || raccoonAccountCheckedIn(accountId)) {
-    // 今天已经到账（这号本机领过，或者别处签了）——按钮留着是给人看「已领」
-    // 的，再点一次只会拿着一个领不了的号去换验证码。真正该做的是提示 + 刷新。
+    // 今天已经到账（这号本机领过，或者别处签了）——再点只会拿着一个领不了的
+    // 号去换验证码。正常情况下已到账的号压根没有按钮（raccoonClaimEntryHtml
+    // 只给还等着领的号），走到这里只可能是快照没刷新、按钮还挂在旧的「可领」上。
     raccoonSetClaimState(accountId, '这个号今天已经到账，无需再领', 'ok');
     toast(`小浣熊 ${raccoonAccountLabel(accountId)} 今天已经到账`);
     refreshCheckinOnly().catch(() => {});

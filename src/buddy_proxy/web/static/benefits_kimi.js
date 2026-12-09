@@ -115,8 +115,8 @@ function openKimiImport() {
     `含 <span class="mono">access_token</span> / <span class="mono">refresh_token</span> / <span class="mono">base_url</span>）。</p>` +
     `<textarea id="kimi-import-text" class="mono" style="width:100%;height:180px;resize:vertical" ` +
     `placeholder='{"access_token": "...", "refresh_token": "...", "base_url": "https://api.kimi.com/coding", ...}'></textarea>`;
-  setModalFoot('<button onclick="closeModal()">取消</button>' +
-    '<button onclick="kimiImportSubmit()">导入</button>');
+  setModalFoot('<button class="ghost" onclick="closeModal()">取消</button>' +
+    '<button class="primary" onclick="kimiImportSubmit()">导入</button>');
   document.getElementById('overlay').classList.add('show');
   const ta = document.getElementById('kimi-import-text');
   if (ta) ta.focus();
