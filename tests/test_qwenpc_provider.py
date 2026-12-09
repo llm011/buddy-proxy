@@ -857,6 +857,79 @@ def test_catalog_drops_disabled_entries_in_any_falsy_form():
 # ---------------------------------------------------------------------------
 
 
+def test_launch_with_debug_uses_launchservices_and_discovers_port(monkeypatch):
+    """直接 Popen 曾让 App 报 errSecInteractionNotAllowed / AUTH_STORAGE_FAILED。"""
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append((cmd, kwargs))
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(creds.subprocess, "run", fake_run)
+    monkeypatch.setattr(creds, "app_pids", lambda: [321])
+    monkeypatch.setattr(creds, "_pid_has_inspect", lambda pid: pid == 321)
+    monkeypatch.setattr(creds, "_ws_from_log",
+                        lambda: (_ for _ in ()).throw(AssertionError("不应依赖启动日志")))
+    monkeypatch.setattr(creds, "_ws_from_process", lambda pid: "ws://127.0.0.1:9222/id")
+
+    assert creds.launch_with_debug() == "ws://127.0.0.1:9222/id"
+    assert calls == [(["open", "-na", "QwenWorkCN",
+                       "--stdout", creds.DEBUG_LOG, "--stderr", creds.DEBUG_LOG,
+                       "--args", "--inspect=0"],
+                      {"capture_output": True, "text": True, "timeout": 15})]
+
+
+def test_launch_with_debug_waits_for_app_pid(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(creds.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=0, stdout="", stderr=""))
+    monkeypatch.setattr(creds, "app_pids", iter([[], [321]]).__next__)
+    monkeypatch.setattr(creds, "_pid_has_inspect", lambda pid: True)
+    monkeypatch.setattr(creds, "_ws_from_process", lambda pid: "ws://x")
+    monkeypatch.setattr(creds.time, "sleep", lambda _: None)
+
+    assert creds.launch_with_debug() == "ws://x"
+
+
+def test_ws_from_process_tolerates_non_utf8_lsof_output(monkeypatch):
+    """lsof 的进程名不保证 UTF-8；乱码不能打断 CDP 端口发现。"""
+    from types import SimpleNamespace
+
+    def fake_run(*args, **kwargs):
+        assert kwargs["errors"] == "replace"
+        return SimpleNamespace(stdout="")
+
+    monkeypatch.setattr(creds.subprocess, "run", fake_run)
+    assert creds._ws_from_process(321) is None
+
+
+def test_ws_from_process_rejects_non_cdp_json_endpoint(monkeypatch):
+    """Qwen 的普通本地 JSON 接口不能冒充 Node Inspector。"""
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    monkeypatch.setattr(creds.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        stdout="Qwen 321 x TCP 127.0.0.1:52945 (LISTEN)"))
+    response = json.dumps([{"type": "other", "webSocketDebuggerUrl": "ws://wrong"}]).encode()
+    fake_response = SimpleNamespace(read=lambda: response)
+    fake_response.__enter__ = lambda self: self
+    fake_response.__exit__ = lambda *args: None
+    with patch.object(creds.urllib.request, "urlopen", return_value=fake_response):
+        assert creds._ws_from_process(321) is None
+
+
+def test_launch_with_debug_reports_open_failure(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(creds.subprocess, "run",
+                        lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr="boom"))
+    with pytest.raises(creds.CredentialError, match="LaunchServices.*boom"):
+        creds.launch_with_debug()
+
+
 class _FakeWs:
     def __init__(self, reply=None, exc=None):
         self.reply = reply or {}

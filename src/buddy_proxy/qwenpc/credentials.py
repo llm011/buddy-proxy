@@ -79,7 +79,7 @@ APP_NAME = "QwenWorkCN"
 APP_PATH = "/Applications/QwenWorkCN.app"
 APP_BINARY = f"{APP_PATH}/Contents/MacOS/QwenWorkCN"
 
-#: 带调试端口启动时把 stdout/stderr 写这里，从中解析 CDP 的 ws 地址。
+#: LaunchServices 启动后把 App stdout/stderr 写到这里，辅助排查登录问题。
 DEBUG_LOG = "/tmp/buddy-qwenpc-app.log"
 
 TOKEN_FILE_NAME = "qwenpc_token.json"
@@ -179,8 +179,9 @@ def _ws_from_process(pid: int) -> str | None:
     """
     try:
         out = subprocess.run(
-            ["lsof", "-nP", "-iTCP", "-sTCP:LISTEN", "-p", str(pid)],
-            capture_output=True, text=True, timeout=10).stdout
+            ["lsof", "-nP", "-a", "-iTCP", "-sTCP:LISTEN", "-p", str(pid)],
+            capture_output=True, text=True, timeout=10,
+            errors="replace").stdout
     except (subprocess.SubprocessError, FileNotFoundError):
         return None
     ports = set()
@@ -195,38 +196,47 @@ def _ws_from_process(pid: int) -> str | None:
                 targets = json.loads(resp.read().decode("utf-8", "replace"))
         except Exception:  # noqa: BLE001 - 不是 inspector 就跳过
             continue
-        if not isinstance(targets, list):
+        if not isinstance(targets, list) or not any(
+                isinstance(t, dict) and t.get("type") == "node" for t in targets):
             continue
         for t in targets:
             if not isinstance(t, dict):
                 continue
             ws_url = str(t.get("webSocketDebuggerUrl") or "")
-            # 只要 Node 主进程那个（renderer 的 ws 调不了 safeStorage/require）
+            # 只接受 Node 主进程；Qwen 的其他本地 JSON 接口不是 CDP。
             if ws_url and t.get("type") == "node":
                 return ws_url
-        # 有些版本不给 type，只要 url 里有 uuid 也认
-        for t in targets:
-            if isinstance(t, dict) and t.get("webSocketDebuggerUrl"):
-                return str(t["webSocketDebuggerUrl"])
     return None
 
 
 def launch_with_debug() -> str:
-    """带 ``--inspect=0`` 启动 App，返回 CDP ws 地址。"""
+    """经 LaunchServices 带调试端口启动，保持 App 的正常 GUI 安全上下文。"""
     pathlib.Path(DEBUG_LOG).parent.mkdir(parents=True, exist_ok=True)
-    with open(DEBUG_LOG, "w") as logf:
-        subprocess.Popen([APP_BINARY, "--inspect=0"],
-                         stdout=logf, stderr=subprocess.STDOUT,
-                         start_new_session=True)
+    pathlib.Path(DEBUG_LOG).write_text("")
+    try:
+        proc = subprocess.run(
+            ["open", "-na", APP_NAME, "--stdout", DEBUG_LOG,
+             "--stderr", DEBUG_LOG, "--args", "--inspect=0"],
+            capture_output=True, text=True, timeout=15)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise CredentialError(
+            f"无法通过 LaunchServices 启动千问办公：{type(exc).__name__}") from exc
+    if proc.returncode:
+        detail = (proc.stderr or proc.stdout).strip()[-500:]
+        raise CredentialError(f"无法通过 LaunchServices 启动千问办公：{detail}")
+
+    # open 不把 App 日志交给调用方，必须能从进程监听端口发现 CDP。
     deadline = time.time() + 45.0
     while time.time() < deadline:
-        ws = _ws_from_log()
-        if ws:
-            return ws
+        for pid in app_pids():
+            if _pid_has_inspect(pid):
+                ws = _ws_from_process(pid)
+                if ws:
+                    return ws
         time.sleep(0.5)
     raise CredentialError(
-        "启动千问办公失败（没拿到调试端口）。请手动执行：\n"
-        f"  {APP_BINARY} --inspect=0")
+        "千问办公已启动但没拿到调试端口。请手动执行：\n"
+        f"  open -na {APP_NAME} --args --inspect=0")
 
 
 def ensure_debug_app() -> str:
@@ -367,7 +377,7 @@ _JWT_VIA_AUTH_MGR_EXPR = r"""
 """
 
 
-def _jwt_from_auth_manager(ws_url: str, *, timeout: float = 30.0) -> str:
+def _jwt_from_auth_manager(ws_url: str, *, timeout: float = 30.0) -> tuple[str, str]:
     """走新版 ``AuthManagerV2.ensureFreshAccessToken()`` 拿 JWT。
 
     返回 ``(jwt, reason)``。jwt 为空时：

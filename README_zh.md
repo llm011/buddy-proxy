@@ -85,6 +85,7 @@ buddy service uninstall
 - 有系统服务时 `buddy start/stop/restart` 自动转 `launchctl`，否则走 `proxy.sh` 的 pid 管理
 - 环境变量 `PROXY_HOST`（默认 `127.0.0.1`，只监听回环）、`PROXY_PORT`（默认 8787）、`PROXY_EXTRA_ARGS` 对 `start` 与 `service install` 生效。`/v1/*` 代理端点**本身没有鉴权**，所以默认只绑回环；绑 `0.0.0.0` 等于让同网段任何人白嫖你的订阅额度，确需 LAN 访问请显式加 `-H 0.0.0.0` 并自行加防火墙/反向代理鉴权。
 - `buddy usage` / `buddy logs` / `buddy doctor` 是查询在跑的服务用的本机工具，逐个说明见下文
+- **qwenpc（千问办公）**：先安装并在 QwenWorkCN App 内完成登录，再运行 `buddy login qwenpc` 复用桌面端登录态；无需另装 `websocket-client`。需要调试端口时，工具会请求退出 App 并通过 macOS LaunchServices 重启，保留正常 GUI 登录存储上下文；若 App 弹出退出确认，请确认后重试。OAuth JWT 过期时重新执行登录即可。
 - **按渠道设置出站代理**：上游默认直连。Antigravity / Gemini 需要访问 Google 服务，国内网络通常要配置本地代理，例如 `buddy proxy antigravity 127.0.0.1:7890 && buddy restart`。该设置只影响指定渠道，不会把其他国内渠道也送进代理；用 `buddy proxy` 查看配置，`buddy proxy antigravity direct` 恢复直连。端口以本机代理软件实际监听为准。
 - `buddy update` 在安装来源那个仓库里跑 `git pull --ff-only` → `uv sync` → 重启服务。**已跟踪文件有未提交改动时它会直接拒绝执行**——不 stash、不 merge、不碰任何在制品，所以写了一半的改动不可能被悄悄覆盖。未跟踪的临时文件与目录不拦更新，与网页更新按钮的预检同口径；万一未跟踪文件与上游新增文件撞名，git 会拒绝拉取并明确报出撞名文件。已跟踪改动被拒时会列出对应文件，并提示 `git stash` 或提交后重试。`--ff-only` 保证本地分叉时明确报错、而不是替你造一个意外的 merge commit——报错信息里会引 git 自己的原话（`Not possible to fast-forward` 对应本地分叉，`Could not read from remote` 对应连不上远端），好让你一眼分清是哪种。`uv sync` 失败则保留服务继续运行，不会用坏掉的依赖去重启。已经是最新版本时跑它也无害：只是重新同步依赖并重启一遍。
 
