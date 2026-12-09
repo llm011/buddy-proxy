@@ -46,9 +46,17 @@ function _rcHandles(accountId) {
   };
 }
 
+/** 本地日期 YYYY-MM-DD（结果只在当天有效，见 raccoonRestoreClaimStates）。 */
+function _rcToday() {
+  const d = new Date();
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
 /** 写状态行：先记进 RACCOON_CLAIM_STATE（重绘后能回填），再写当前节点。 */
 function _rcSetState(accountId, text, cls) {
-  RACCOON_CLAIM_STATE.set(accountId, {text: text || '', cls: cls || ''});
+  RACCOON_CLAIM_STATE.set(accountId,
+    {text: text || '', cls: cls || '', day: _rcToday()});
   const {stateEl} = _rcHandles(accountId);
   if (!stateEl) return;
   stateEl.textContent = text || '';
@@ -59,11 +67,20 @@ function _rcSetState(accountId, text, cls) {
  * 签到页重绘之后把之前的结果写回新的状态行。由 benefits.js 的
  * ``refreshCheckinOnly()`` 在 ``renderCheckin()`` 之后调用——重绘出来的
  * 状态行是空的，不回填的话「✓ 领取成功」会随重绘一起消失。
+ *
+ * 两条清理规则，防止隔天/已签后把旧结果贴到新卡片上：
+ * - 日期不是今天 → 丢掉（页面开着过夜时，第二天那号又能领了）；
+ * - 这号已经没有状态行 → 丢掉（已签后前端不再渲染领取框，说明结果已经
+ *   体现在卡片状态上了）。折叠的明细不影响：HTML 照样生成，只是外层 hidden。
  */
 function raccoonRestoreClaimStates() {
+  const today = _rcToday();
   for (const [accountId, st] of RACCOON_CLAIM_STATE.entries()) {
     const {stateEl} = _rcHandles(accountId);
-    if (!stateEl) continue;
+    if (!stateEl || st.day !== today) {
+      RACCOON_CLAIM_STATE.delete(accountId);
+      continue;
+    }
     stateEl.textContent = st.text;
     stateEl.className = 'rc-claim-state' + (st.cls ? ' ' + st.cls : '');
   }
