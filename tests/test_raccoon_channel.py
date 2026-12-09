@@ -1335,16 +1335,16 @@ def test_no_orphan_stream_timeout_constant():
     """``_TIMEOUT_STREAM`` 不该再存在（上游只有非流式，它是孤儿）。
 
     留着会让人以为流式还单独走一套超时，实际所有请求都吃
-    ``_TIMEOUT_NONSTREAM``。这条顺便把「首字延迟受 300s 约束」这个后果
+    ``_TIMEOUT_NONSTREAM``。这条顺便把「首字延迟受 read 超时约束」这个后果
     记在测试里。
     """
     from buddy_proxy.raccoon import provider
 
     assert not hasattr(provider, "_TIMEOUT_STREAM"), (
         "_TIMEOUT_STREAM 已无使用者，删掉；上游只有非流式一条路")
-    assert provider._TIMEOUT_NONSTREAM.read == 300.0, (
-        "非流式 read 超时 300s 是「整条响应」上限，客户端流式的首字延迟"
-        "也受它约束——改这个值要想清楚")
+    assert provider._TIMEOUT_NONSTREAM.read == 60.0, (
+        "非流式 read 超时是「整条响应」上限，客户端流式的首字延迟也受它约束；"
+        "60s 是刻意收的——超时就该立刻失败换号，不能吃满 300s")
 
 
 # ---------------------------------------------------------------------------

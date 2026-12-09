@@ -119,10 +119,10 @@ from .upstream import (
 
 log = logging.getLogger(__name__)
 
-#: 当前上游统一走非流式，所以只有这一个超时。read=300s 是「整条响应」的
+#: 当前上游统一走非流式，所以只有这一个超时。read=60s 是「整条响应」的
 #: 上限——客户端要流式时首字延迟也受它约束，因为内容得等上游整条返回才能
-#: 开始本地合成。
-_TIMEOUT_NONSTREAM = httpx.Timeout(connect=15.0, read=300.0, write=60.0, pool=15.0)
+#: 开始本地合成；超过上限立即失败并换号，不要让单次超时拖满 5 分钟。
+_TIMEOUT_NONSTREAM = httpx.Timeout(connect=15.0, read=60.0, write=60.0, pool=15.0)
 #: 兼容旧名。
 _TIMEOUT = _TIMEOUT_NONSTREAM
 #: failover 循环的尝试期总预算（只挡「还没开始试」的尝试）。
@@ -401,7 +401,7 @@ class RaccoonProvider(BaseProvider):
             try:
                 req = client.build_request(
                     "POST", url, json=upstream_body, headers=headers,
-                    # 非流式上游的超时用 _TIMEOUT_NONSTREAM（300s read），
+                    # 非流式上游的超时用 _TIMEOUT_NONSTREAM（60s read），
                     # 即使是流式请求——因为上游就是非流式。
                     timeout=_TIMEOUT_NONSTREAM)
                 # 永远 stream=False：上游就是非流式，不需要 httpx 的流式接收
