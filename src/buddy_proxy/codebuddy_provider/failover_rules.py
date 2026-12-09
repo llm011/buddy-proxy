@@ -340,6 +340,13 @@ def _loopback_unknown_model_marker(message: str) -> str:
 #: 名字紧跟其后：多数写 ``未知模型: x``，CodeArts 写 ``未知模型 x，``——两者都在
 #: 抠名时统一 ``lstrip(" :：")`` 掉。新增通道时在这里补一条即可，**不要**改成
 #: 「消息里含 未知模型 就算」——那会让上游透传的 400 也被换档。
+#:
+#: ⚠ **每个抛「未知模型」400 的通道都必须在这里同步一条**（文案与
+#: ``<通道>/provider.py`` 里的 ``message`` 逐字对齐），否则该通道的换档会
+#: 悄悄失效、退回「当确定性问题直接上抛」的旧行为——这正是 2026-12-09
+#: raccoon 事故的形态。``tests/test_local_unknown_model_failover.py`` 的
+#: ``test_other_channels_unknown_model_phrases_are_recognised`` 逐一锁住了现有
+#: 通道的句式；新增通道时把它的那句也加进那个 parametrize。
 _LOOPBACK_UNKNOWN_MODEL_MARKERS = (
     "raccoon 未知模型",
     "antigravity 未知模型",
