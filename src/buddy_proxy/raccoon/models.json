@@ -52,6 +52,14 @@
       "description": "GLM-5-3"
     },
     {
+      "id": "sn-minimax-m4",
+      "upstream": "sn-minimax-m4",
+      "multiplier": 0.8,
+      "free": false,
+      "context_window": 1000000,
+      "description": "MiniMax-M4"
+    },
+    {
       "id": "sn-kimi-k3-1-pro",
       "upstream": "sn-kimi-k3-1-pro",
       "multiplier": 1.0,
