@@ -52,6 +52,7 @@ api()/esc()/toast() 都在主文档里，这个 iframe 只有本文件一个脚�
   'use strict';
   var q = new URLSearchParams(location.search);
   var ACCOUNT_ID = q.get('account_id') || '';
+  var ROUND = q.get('round') || '';
   var SCENE_ID = q.get('scene_id') || '';
   var PREFIX = q.get('prefix') || '';
   var stateEl = document.getElementById('state');
@@ -60,7 +61,7 @@ api()/esc()/toast() 都在主文档里，这个 iframe 只有本文件一个脚�
   var inited = false;
 
   function send(msg) {
-    var payload = {type: 'rc-event', account_id: ACCOUNT_ID};
+    var payload = {type: 'rc-event', account_id: ACCOUNT_ID, round: ROUND};
     for (var k in msg) payload[k] = msg[k];
     parent.postMessage(payload, '*');
   }

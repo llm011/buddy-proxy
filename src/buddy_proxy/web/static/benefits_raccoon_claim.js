@@ -37,6 +37,9 @@ const RACCOON_CAPTCHA = {
 //: phase: 'prepare'（在等服务端 prepare）/ 'captcha'（等用户过滑块）
 //:      / 'submit'（验证码已过，正在提交）。
 const RACCOON_CLAIM_BOXES = new Map();
+//: 每轮领取的序号。iframe 的 WindowProxy 跨导航不变，所以「收起再点开」后
+//: 旧文档迟到的 verified 事件来源校验区分不出来，得靠 round 丢弃。
+const RACCOON_CLAIM_ROUND = {n: 0};
 
 //: 本地日期 YYYY-MM-DD（结果只在当天有效，见 raccoonPruneClaimBoxes）。
 function _rcToday() {
@@ -89,6 +92,12 @@ function raccoonClaimBoxHtml(accountId) {
               scrolling="no" frameborder="0"></iframe>
     </div>
   </div>`;
+}
+
+/** 某块的「验证并领取」按钮（按 id 现查，不缓存节点）。 */
+function raccoonClaimBtn(accountId) {
+  const box = document.getElementById(`rc-claim-${_rcUid(accountId)}`);
+  return box ? box.querySelector('[data-raccoon-claim]') : null;
 }
 
 /** 写某块的状态行。 */
@@ -150,33 +159,43 @@ async function raccoonClaimStart(accountId) {
   if (box && (box.phase === 'prepare' || box.phase === 'captcha' || box.phase === 'submit')) {
     return;  // 这号已经在走流程，别重开
   }
+  // round 用来丢弃上一轮 iframe 的迟到事件：WindowProxy 跨导航不变，所以
+  // 「收起再点开」时旧文档还可能发 verified，ev.source 校验区分不出来。
+  const round = (RACCOON_CLAIM_ROUND.n = (RACCOON_CLAIM_ROUND.n || 0) + 1);
   RACCOON_CLAIM_BOXES.set(accountId,
-    {phase: 'prepare', state: null, day: _rcToday()});
+    {phase: 'prepare', state: null, day: _rcToday(), round});
   const uid = _rcUid(accountId);
-  const btn = document.querySelector(`#rc-claim-${uid} [data-raccoon-claim]`);
-  const slot = document.getElementById(`rc-claim-slot-${uid}`);
-  const frame = document.getElementById(`rc-claim-frame-${uid}`);
-  if (btn) { btn.disabled = true; btn.textContent = '准备中…'; }
+  if (raccoonClaimBtn(accountId)) {
+    const b = raccoonClaimBtn(accountId);
+    b.disabled = true; b.textContent = '准备中…';
+  }
   raccoonSetClaimState(accountId, '正在向小浣熊申请领取凭证…');
   try {
     const r = await api('/ui/api/checkin/raccoon/claim/start', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({account_id: accountId}),
     });
+    // await 之后**重新**取节点：期间可能来过一次重绘，await 前拿的句柄
+    // 已经可能是孤儿——往孤儿上设 src，验证码就画在看不见的地方了。
+    const slot = document.getElementById(`rc-claim-slot-${uid}`);
+    const frame = document.getElementById(`rc-claim-frame-${uid}`);
+    const btn = raccoonClaimBtn(accountId);
     if (!slot || !frame) throw new Error('面板里找不到验证码容器（页面可能已重绘，请重试）');
     // claim_token 10 分钟过期（服务端 _PENDING_CLAIM_TTL_S），超时别让用户
     // 对着一个注定失败的验证码拖半天。
     const expiresAt = Date.now() + 9 * 60 * 1000;
-    const entry = RACCOON_CLAIM_BOXES.get(accountId) || {day: _rcToday()};
+    const entry = RACCOON_CLAIM_BOXES.get(accountId) || {day: _rcToday(), round};
     entry.phase = 'captcha';
     entry.expiresAt = expiresAt;
+    entry.round = round;
     entry.state = null;
     RACCOON_CLAIM_BOXES.set(accountId, entry);
     if (btn) btn.textContent = '加载验证码…';
     // 每块 iframe 各自加载一份 SDK——这是能并行多个验证码的前提。
     const url = `${RACCOON_CAPTCHA.frameUrl}?account_id=${encodeURIComponent(accountId)}` +
       `&scene_id=${encodeURIComponent(RACCOON_CAPTCHA.sceneId)}` +
-      `&prefix=${encodeURIComponent(RACCOON_CAPTCHA.prefix)}`;
+      `&prefix=${encodeURIComponent(RACCOON_CAPTCHA.prefix)}` +
+      `&round=${round}`;
     // frame 内部在脚本执行完时会主动发 'loaded'，由 _rcOnFrameEvent 回 init。
     // 不能再挂 onload：iframe 里加载外部 SDK 慢时，onload 可能在 frame 的
     // message listener 注册**之前**就触发，那时发的 init 会被丢掉。
@@ -186,12 +205,15 @@ async function raccoonClaimStart(accountId) {
       `拖动滑块完成验证（今日可领 ${r.points != null ? r.points : '—'} 分）`);
     if (btn) { btn.disabled = false; btn.textContent = '收起'; }
   } catch (e) {
-    const entry = RACCOON_CLAIM_BOXES.get(accountId) || {day: _rcToday()};
+    const entry = RACCOON_CLAIM_BOXES.get(accountId) || {day: _rcToday(), round};
     entry.phase = 'failed';
+    entry.round = round;
     entry.state = {text: `失败：${e.message || e}`, cls: 'err'};
     RACCOON_CLAIM_BOXES.set(accountId, entry);
     raccoonSetClaimState(accountId, entry.state.text, 'err');
+    const slot = document.getElementById(`rc-claim-slot-${uid}`);
     if (slot) slot.hidden = true;
+    const btn = raccoonClaimBtn(accountId);
     if (btn) { btn.disabled = false; btn.textContent = '验证并领取'; }
   }
 }
@@ -202,7 +224,7 @@ function raccoonClaimCollapse(accountId) {
   const uid = _rcUid(accountId);
   const slot = document.getElementById(`rc-claim-slot-${uid}`);
   const frame = document.getElementById(`rc-claim-frame-${uid}`);
-  const btn = document.querySelector(`#rc-claim-${uid} [data-raccoon-claim]`);
+  const btn = raccoonClaimBtn(accountId);
   if (frame && frame.contentWindow) {
     frame.contentWindow.postMessage(
       {type: 'rc-cmd', account_id: accountId, cmd: 'destroy'}, '*');
@@ -228,6 +250,8 @@ function _rcOnFrameEvent(ev) {
   // {account_id, event:'verified', captcha_param:''} 就能替任意账号触发提交。
   const own = document.getElementById(`rc-claim-frame-${_rcUid(accountId)}`);
   if (!own || ev.source !== own.contentWindow) return;
+  // 上一轮 iframe 文档迟到的事件：round 对不上就丢（见 RACCOON_CLAIM_ROUND）。
+  if (d.round != null && Number(d.round) !== box.round) return;
   if (d.event === 'loaded') {
     // iframe 脚本执行完了、listener 已就位：现在发 init 才不会丢。
     // 放在这里而不是 iframe 的 onload——外部 SDK 加载慢时 onload 可能早于
@@ -262,9 +286,8 @@ function _rcOnFrameEvent(ev) {
 }
 
 async function _rcSubmit(accountId, captchaParam) {
-  const uid = _rcUid(accountId);
-  const btn = document.querySelector(`#rc-claim-${uid} [data-raccoon-claim]`);
-  const slot = document.getElementById(`rc-claim-slot-${uid}`);
+  const btn = raccoonClaimBtn(accountId);
+  const slot = document.getElementById(`rc-claim-slot-${_rcUid(accountId)}`);
   let res;
   try {
     res = await api('/ui/api/checkin/raccoon/claim/submit', {

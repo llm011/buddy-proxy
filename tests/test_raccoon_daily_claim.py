@@ -629,3 +629,31 @@ def test_idle_box_removed_when_account_no_longer_claimable():
     # 在途与有文案的一律留着
     assert "const idle = box.phase === 'idle' || box.phase === 'done' || box.phase === 'failed';" in sync
     assert "const stale = idle && (" in sync
+
+
+def test_nodes_requeried_after_await_and_stale_round_dropped():
+    """await 之后重新取节点；上一轮 iframe 迟到的 verified 要按 round 丢弃。
+
+    两条都是同一类 bug 的两个面：
+    - ``raccoonClaimStart`` 在 ``await api(.../claim/start)`` 之前取 DOM 句柄，
+      await 期间来一次重绘就把它们变成孤儿；往孤儿上设 ``src``，验证码画在
+      看不见的地方，而 phase 停在 ``captcha``——用户永远等不到结果。
+    - iframe 的 WindowProxy 跨导航不变：「收起再点开」后旧文档迟到的
+      ``verified`` 能通过 ``ev.source`` 校验，只能靠 round 区分。
+    """
+    claim = _CLAIM_JS.read_text(encoding="utf-8")
+    start = claim.split("async function raccoonClaimStart(accountId)", 1)[1]
+    body = start.split("\nfunction ", 1)[0]
+    await_pos = body.index("await api('/ui/api/checkin/raccoon/claim/start'")
+    after = body[await_pos:]
+    # await 之后才取 slot / frame / btn
+    for name in ("rc-claim-slot-", "rc-claim-frame-"):
+        assert name in after, f"{name} 要在 await 之后现查，不能复用 await 前的句柄"
+    assert "raccoonClaimBtn(accountId)" in after
+    # round：发起时递增、事件里比对、iframe 事件里带上
+    assert "const RACCOON_CLAIM_ROUND = {n: 0};" in claim
+    assert "round" in body.split("const url =", 1)[1].split(";", 1)[0], "iframe URL 要带 round"
+    handler = claim.split("function _rcOnFrameEvent(ev)", 1)[1].split("\nfunction ", 1)[0]
+    assert "Number(d.round) !== box.round" in handler
+    frame = _FRAME_HTML.read_text(encoding="utf-8")
+    assert "round: ROUND" in frame, "iframe 回事件要带上自己的 round"
