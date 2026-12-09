@@ -392,6 +392,25 @@ function checkinAccountDetails(c) {
   }).join('');
 }
 
+// 「验证并领取」的点击与状态回填。
+// 为什么不用内联 onclick：领取成功后签到页整块重绘，重绘出来的按钮是新的
+// 节点；内联属性能重新绑上，但**状态行不会自己带文字**，而且 SDK 的验证码
+// 容器是重绘前挂的、重绘后就没了。改成一个文档级委托 + 每次渲染后回填，
+// 重绘多少次都成立（以前重绘一次就得手刷页面才恢复，2026-12-10 实报）。
+// 事件委托挂在 document 上：重绘换掉按钮节点后委托依然有效；函数名在
+// 点击那一刻才解析，不受脚本加载顺序影响（本文件在 benefits_raccoon_claim.js
+// 之后加载，直接写 inline onclick 会在重绘后丢掉绑定）。
+function _raccoonClaimClick(ev) {
+  const target = ev.target;
+  if (!target || typeof target.closest !== 'function') return;
+  const el = target.closest('[data-raccoon-claim]');
+  if (!el) return;
+  if (typeof raccoonClaimStart !== 'function') return;
+  raccoonClaimStart(el.dataset.raccoonClaim);
+}
+document.addEventListener('click', _raccoonClaimClick);
+
+
 function checkinDetailToggle(btn) {
   const pid = btn.dataset.checkinFold;
   CHECKIN_DETAIL_FOLD.open[pid] = !CHECKIN_DETAIL_FOLD.open[pid];
@@ -948,6 +967,10 @@ async function refreshCheckinOnly() {
     if (snap && Array.isArray(snap.providers)) {
       BENEFITS = snap;
       if (typeof renderCheckin === 'function') renderCheckin({quiet: true});
+      // 重绘把「验证并领取」的状态行和验证码区域一起换掉了：状态行按
+      // RACCOON_CLAIM_STATE 回填，SDK 实例作废（见 benefits_raccoon_claim.js）。
+      if (typeof raccoonRestoreClaimStates === 'function') raccoonRestoreClaimStates();
+      if (typeof raccoonCloseClaimBoxes === 'function') raccoonCloseClaimBoxes();
       if (typeof refreshCheckinBadge === 'function') refreshCheckinBadge();
     }
   } catch (e) { /* 静默：下一轮轮询会补上 */ }

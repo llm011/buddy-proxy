@@ -31,6 +31,43 @@ let RACCOON_CAPTCHA_SDK = null;
 const RACCOON_CAPTCHA_INSTANCES = new Map();
 //: 正在进行中的账号：防止重复点击。
 const RACCOON_CLAIM_PENDING = new Set();
+//: 每个账号的**展示结果**（``{text, cls}``）。领取成功后签到页会整块重绘，
+//: 重绘出来的那张账号卡是新的空状态行；这里记住结果，重绘时回填，用户才能
+//: 看到「✓ 领取成功」，而不是重绘完跟没点过一样。
+const RACCOON_CLAIM_STATE = new Map();
+
+/** 按账号取当前 DOM 里的句柄（每次现查，不缓存旧节点）。 */
+function _rcHandles(accountId) {
+  const uid = accountId.replace(/[^A-Za-z0-9_-]/g, '_');
+  return {
+    btn: document.getElementById(`rc-claim-btn-${uid}`),
+    stateEl: document.getElementById(`rc-claim-state-${uid}`),
+    slot: document.getElementById(`rc-claim-slot-${uid}`),
+  };
+}
+
+/** 写状态行：先记进 RACCOON_CLAIM_STATE（重绘后能回填），再写当前节点。 */
+function _rcSetState(accountId, text, cls) {
+  RACCOON_CLAIM_STATE.set(accountId, {text: text || '', cls: cls || ''});
+  const {stateEl} = _rcHandles(accountId);
+  if (!stateEl) return;
+  stateEl.textContent = text || '';
+  stateEl.className = 'rc-claim-state' + (cls ? ' ' + cls : '');
+}
+
+/**
+ * 签到页重绘之后把之前的结果写回新的状态行。由 benefits.js 的
+ * ``refreshCheckinOnly()`` 在 ``renderCheckin()`` 之后调用——重绘出来的
+ * 状态行是空的，不回填的话「✓ 领取成功」会随重绘一起消失。
+ */
+function raccoonRestoreClaimStates() {
+  for (const [accountId, st] of RACCOON_CLAIM_STATE.entries()) {
+    const {stateEl} = _rcHandles(accountId);
+    if (!stateEl) continue;
+    stateEl.textContent = st.text;
+    stateEl.className = 'rc-claim-state' + (st.cls ? ' ' + st.cls : '');
+  }
+}
 
 /** 加载阿里云验证码 SDK（幂等）。 */
 function loadRaccoonCaptchaSdk() {
@@ -74,10 +111,13 @@ function raccoonClaimBoxHtml(accountId) {
   // 元素 id 用 accountId 后缀：多账号时每个号一套，互不串。
   // accountId 里可能有 '-'，不能直接当 CSS 选择器，所以统一用 getElementById。
   const uid = accountId.replace(/[^A-Za-z0-9_-]/g, '_');
+  // 状态行（成功/失败提示）与 DOM 句柄放**模块级**，不放闭包：领取成功后
+  // refreshCheckinOnly() 会整块重绘卡片，旧节点被换掉，闭包里的 stateEl
+  // 成了脱离了文档的孤儿——后续再写它，用户也看不到。见 _rcSetState。
   return `<div class="rc-claim" data-account="${esc(accountId)}">
     <div class="rc-claim-row">
       <button class="primary rc-claim-btn" id="rc-claim-btn-${uid}"
-              onclick="raccoonClaimStart('${esc(accountId)}')">验证并领取</button>
+              data-raccoon-claim="${esc(accountId)}">验证并领取</button>
       <span class="rc-claim-state muted" id="rc-claim-state-${uid}"></span>
     </div>
     <div class="rc-claim-slot" id="rc-claim-slot-${uid}" hidden></div>
@@ -94,14 +134,9 @@ async function raccoonClaimStart(accountId) {
   if (RACCOON_CLAIM_PENDING.has(accountId)) return;
   RACCOON_CLAIM_PENDING.add(accountId);
   const uid = accountId.replace(/[^A-Za-z0-9_-]/g, '_');
-  const btn = document.getElementById(`rc-claim-btn-${uid}`);
-  const stateEl = document.getElementById(`rc-claim-state-${uid}`);
-  const slot = document.getElementById(`rc-claim-slot-${uid}`);
-  const setState = (text, cls) => {
-    if (!stateEl) return;
-    stateEl.textContent = text || '';
-    stateEl.className = 'rc-claim-state' + (cls ? ' ' + cls : '');
-  };
+  const {btn, slot} = _rcHandles(accountId);
+  // 所有状态写入走 _rcSetState：它同时记进模块级表，重绘后能回填
+  const setState = (text, cls) => _rcSetState(accountId, text, cls);
   const restore = () => {
     if (btn) { btn.disabled = false; btn.textContent = '验证并领取'; }
     RACCOON_CLAIM_PENDING.delete(accountId);
@@ -177,8 +212,9 @@ async function raccoonClaimStart(accountId) {
         toast(landed ? `✓ 小浣熊 ${got ? '已领取 ' + got : '领取成功'}`
                      : '小浣熊领取已提交，流水稍后才看到');
         // 重拉快照、原地重绘。服务端已作废这号的签到缓存，这里拿到的是流水
-        // 核过的新状态；重绘会把整个验证码区域（连同上面那行状态）一起换成
-        // 新的账号卡——所以它只是顺手清理，用户看到的结果就是新卡片。
+        // 核过的新状态；重绘会把验证码区域整个换掉，但状态行会由
+        // raccoonRestoreClaimStates() 按 RACCOON_CLAIM_STATE 回填——
+        // 「✓ 领取成功」不会随着重绘消失（以前会，用户以为没领到）。
         // 先让这次 DOM 更新落地（两帧）再重绘，否则状态行可能一次都没画出来。
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
         try { await refreshCheckinOnly(); } catch (e) { /* 下一轮轮询会补上 */ }
@@ -200,7 +236,12 @@ async function raccoonClaimStart(accountId) {
   }
 }
 
-/** 面板重绘前清掉验证码实例，避免 SDK 句柄泄漏。 */
+/** 面板重绘前清掉验证码实例，避免 SDK 句柄泄漏。
+ *
+ * 注意**不**清 RACCOON_CLAIM_STATE：重绘后要把「✓ 领取成功」回填到新卡片上。
+ * 结果的有效期由服务端签到状态兜底——账号真签上了，卡片会被重新渲染成
+ * 「已签到」，而那个号已经不在 accounts 里带 claimable，框本身就不再出现。
+ */
 function raccoonCloseClaimBoxes() {
   for (const [accountId, inst] of RACCOON_CAPTCHA_INSTANCES.entries()) {
     if (inst && typeof inst.destroyCaptcha === 'function') {
