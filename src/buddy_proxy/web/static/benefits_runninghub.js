@@ -315,7 +315,7 @@
     `;
     const foot = `
       <button class="ghost" onclick="closeModal()">取消</button>
-      <button id="rh-modal-submit">验证并导入</button>
+      <button class="primary" id="rh-modal-submit">验证并导入</button>
     `;
     const titleEl = document.getElementById('modal-title');
     const bodyEl = document.getElementById('modal-body');
@@ -1020,7 +1020,7 @@
     `;
     footEl.innerHTML = `
       <button class="ghost" onclick="closeModal()">关闭</button>
-      <button id="rh-wf-run-btn">发起调用</button>
+      <button class="primary" id="rh-wf-run-btn">发起调用</button>
     `;
     overlayEl.classList.add('show');
 

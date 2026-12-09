@@ -406,7 +406,7 @@ function raccoonChangePassword(id) {
       </div>
     </div>`;
   setModalFoot(
-    '<button id="raccoon-change-password-cancel" onclick="closeModal()">取消</button>' +
+    '<button class="ghost" id="raccoon-change-password-cancel" onclick="closeModal()">取消</button>' +
     `<button id="raccoon-change-password-submit" class="primary" onclick="raccoonChangePasswordSubmit()">确认修改</button>`);
   document.getElementById('overlay').classList.add('show');
 

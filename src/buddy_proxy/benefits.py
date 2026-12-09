@@ -500,6 +500,7 @@ class BenefitsManager:
                 "providers": set(d["providers"]),
                 "credits": dict(d.get("credits") or {}),
                 "status_credits": {},
+                "accounts": {k: list(v) for k, v in (d.get("accounts") or {}).items()},
             }
             day_order.append(d["date"])
         for entry in provider_entries:
@@ -522,7 +523,10 @@ class BenefitsManager:
             {"date": d,
              "providers": sorted(day_map[d]["providers"]),
              "credits": day_map[d]["credits"],
-             "status_credits": day_map[d]["status_credits"]}
+             "status_credits": day_map[d]["status_credits"],
+             # 账号级明细（小浣熊手动领取）：日历「今日明细」按号显示「已领」。
+             # 以前这里没带出去，"accounts" 一直在 history.calendar 里、没人用。
+             "accounts": day_map[d]["accounts"]}
             for d in day_order
         ]
 

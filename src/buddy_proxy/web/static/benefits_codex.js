@@ -110,8 +110,8 @@ function openCodexImport() {
     `<span class="mono">buddy login codex</span> 直接走 OpenAI 授权页登录，成功后自动落到这里。</p>` +
     `<textarea id="codex-import-text" class="mono" style="width:100%;height:180px;resize:vertical" ` +
     `placeholder='{"tokens": {"access_token": "...", "refresh_token": "...", "id_token": "..."}}'></textarea>`;
-  setModalFoot('<button onclick="closeModal()">取消</button>' +
-    '<button onclick="codexImportSubmit()">导入</button>');
+  setModalFoot('<button class="ghost" onclick="closeModal()">取消</button>' +
+    '<button class="primary" onclick="codexImportSubmit()">导入</button>');
   document.getElementById('overlay').classList.add('show');
   const ta = document.getElementById('codex-import-text');
   if (ta) ta.focus();

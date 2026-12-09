@@ -113,8 +113,8 @@ function openCopilotImport() {
     `<textarea id="copilot-import-text" class="mono" style="width:100%;height:90px;resize:vertical" ` +
     `placeholder="gho_xxxxxxxxxxxxxxxxxxxx"></textarea>` +
     `<div id="copilot-gh-list" style="margin-top:8px"></div>`;
-  setModalFoot('<button onclick="closeModal()">取消</button>' +
-    '<button onclick="copilotImportSubmit()">导入</button>');
+  setModalFoot('<button class="ghost" onclick="closeModal()">取消</button>' +
+    '<button class="primary" onclick="copilotImportSubmit()">导入</button>');
   document.getElementById('overlay').classList.add('show');
   const ta = document.getElementById('copilot-import-text');
   if (ta) ta.focus();

@@ -51,7 +51,7 @@ function confirmAccountDelete(opts) {
       `<p style="margin:0 0 6px">确定删除 <b>${esc(opts.name)}</b>？</p>` +
       `<p class="muted" style="margin:0;font-size:12px">${opts.extra}</p>`;
     setModalFoot(
-      `<button onclick="closeModal()">取消</button>` +
+      `<button class="ghost" onclick="closeModal()">取消</button>` +
       `<button class="danger" onclick="globalThis.__acctDelYes()">${esc(opts.yes || '删除该账号')}</button>`);
     const prevClose = globalThis.closeModal;
     globalThis.closeModal = () => {
@@ -148,8 +148,8 @@ function acctRenamePrompt(pid, id, current) {
     `<input id="acct-rename-input" type="text" maxlength="64" value="${esc(current || '')}" ` +
     `style="width:100%" placeholder="留空则恢复默认名">` +
     `<p class="muted" style="margin:8px 0 0;font-size:12px">清空并保存 = 恢复默认名（邮箱 / 官方昵称）。</p>`;
-  setModalFoot('<button onclick="closeModal()">取消</button>' +
-    `<button onclick="acctRenameSubmit('${pid}','${id}')">保存</button>`);
+  setModalFoot('<button class="ghost" onclick="closeModal()">取消</button>' +
+    `<button class="primary" onclick="acctRenameSubmit('${pid}','${id}')">保存</button>`);
   document.getElementById('overlay').classList.add('show');
   const input = document.getElementById('acct-rename-input');
   if (input) {

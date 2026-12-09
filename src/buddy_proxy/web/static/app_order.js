@@ -12,7 +12,7 @@ function openScheduleModal(provider, model, windows) {
     <div id="sched-rows">${rows}</div>
     <button class="ghost" style="margin-top:8px" onclick="addScheduleRow()">+ 添加时段</button>`;
   setModalFoot(`
-    <button onclick="closeModal()">取消</button>
+    <button class="ghost" onclick="closeModal()">取消</button>
     <button class="primary" onclick="saveSchedule()">保存</button>`);
   document.getElementById('overlay').classList.add('show');
 }
@@ -487,7 +487,7 @@ function orderAddModel() {
     </div>
     <input id="order-new-search" placeholder="搜索模型名…" style="width:100%;margin-bottom:8px">
     <div id="order-new-list" class="order-new-list"></div>`;
-  setModalFoot('<button onclick="closeModal()">取消</button>');
+  setModalFoot('<button class="ghost" onclick="closeModal()">取消</button>');
   const draw = (q) => {
     const kw = (q || '').trim().toLowerCase();
     const hit = names.filter(n => !kw || n.toLowerCase().includes(kw));

@@ -535,24 +535,36 @@ def test_claim_entry_lives_in_the_account_card():
     assert "mount.insertAdjacentHTML('beforeend', raccoonClaimBoxHtml(accountId))" in body
 
 
-def test_claimed_entry_is_judged_per_account_not_by_name():
-    """「已领」入口按账号的 checked_in 判，不靠名字去对 claimed_accounts。
+def test_claimed_entries_show_no_button_and_use_the_primary_component():
+    """签完到的号不再展示「验证并领取」按钮；按钮走全局 .primary 组件。
 
-    ``claimed_accounts`` 只记**本机手动领过**的号；别处/自动巡检签到的号
-    不在里面，靠它判断的话账号行根本不出「已领」。更要命的是它记的是名字：
-    改过备注名之后上游推来的 name 变了，比对全断（今天已领的号又出现可点
-    的「验证并领取」，点下去拿着一个领不了的号去换验证码）。checked_in 是
-    上游按账号给的，改名不影响。
+    2026-12-10 实报：「签完到的不用再展示按钮」「按钮的样式也太原始了吧」。
+    已到账的卡上本来就是「已签到」，旁边再挂一个点了没用的按钮会让人怀疑
+    点错；而自己写一套 ghost 小按钮，和卡里其它按钮（刷新用 .ghost、
+    领取用 .primary）是两套皮肤。
     """
     claim = _CLAIM_JS.read_text(encoding="utf-8")
-    can = claim.split("function canClaimRaccoon(a)", 1)[1].split("\nfunction ", 1)[0]
-    assert "a.checked_in === true" in can, "已到账的号也要出入口（显示「已领」）"
-    click = claim.split("function _raccoonClaimClick(ev)", 1)[1].split("\nfunction ", 1)[0]
-    assert "raccoonAccountCheckedIn(accountId)" in click, \
-        "已到账的号再点不能去 prepare，要提示「今天已经到账」"
-    assert "raccoonClaimStart(accountId)" in click
-    # 只有在没到账时才会走到 prepare
-    assert click.index("raccoonAccountCheckedIn") < click.index("else raccoonClaimStart")
+    entry = claim.split("function raccoonClaimEntryHtml(accountId, a)", 1)[1]
+    entry = entry.split("\nfunction ", 1)[0]
+    # 按钮只出现在「还需要领」的分支里，且是 .primary
+    assert "if (!raccoonNeedsClaim(a))" in entry
+    assert entry.index("raccoonNeedsClaim(a)") < entry.index('class="primary rc-claim-btn"')
+    assert 'class="ghost rc-claim-btn"' not in entry, "别再自造一套 ghost 按钮"
+    # 已到账分支里没有按钮，只有挂载点（+ 可选的「已领」文字）：
+    # 截到 if 块闭合：按钮在后面的「还要领」分支里
+    claimed_branch = entry.split("if (!raccoonNeedsClaim(a)) {", 1)[1]
+    claimed_branch = claimed_branch.split("\n  }\n", 1)[0] + "\n  }\n"
+    assert "<button" not in claimed_branch, "已到账的号不能挂按钮"
+    assert "return mount" in claimed_branch, \
+        "已到账的号也要留挂载点：重绘时验证码区/状态行要能搬回去"
+    needs = claim.split("function raccoonNeedsClaim(a)", 1)[1].split("\nfunction ", 1)[0]
+    assert "a.checked_in" in needs and "a.claimable" in needs
+    assert "claimed_accounts" not in needs, "到没到账只认 checked_in，不靠名字比对"
+    css = (_STATIC / "style.css").read_text(encoding="utf-8")
+    btn_rule = css.split(".rc-claim-btn {", 1)[1].split("}", 1)[0]
+    assert "background" not in btn_rule and "color" not in btn_rule, \
+        ".rc-claim-btn 只收尺寸，配色交给全局 .primary"
+
 
 
 def test_checkin_grid_no_longer_wipes_cards():
@@ -875,3 +887,27 @@ def test_today_calendar_lists_raccoon_when_only_some_accounts_landed():
     assert "raccoon" in today["providers"], (
         "今天查过上游状态，已签的通道必须在今日明细里")
     assert today["status_credits"]["raccoon"] == 300.0
+    # 日历每一行自己的金额也跟着走 status_credits：前端今天优先读它，
+    # 只写进字典里、calendar 不带上，通道行永远是「—」而右下角有数。
+    # 账号级明细同理——history.calendar 早就产出 "accounts"，但这里以前
+    # 不往外带，子行从来没渲染过。
+    assert "accounts" in today
+    assert today["accounts"] == {}
+
+
+def test_calendar_carries_account_names_from_manual_claims():
+    """手动领取记下的账号名要一路带到日历，不然「按号显示已领」是空的。"""
+    import pathlib
+    import tempfile
+    from types import SimpleNamespace
+
+    from buddy_proxy import benefits as B
+
+    path = pathlib.Path(tempfile.mkdtemp()) / "checkin.jsonl"
+    mgr = B.BenefitsManager(path, SimpleNamespace(providers={}))
+    mgr.history.append("raccoon", ok=True, message="手动领取成功",
+                       credits=300.0, accounts=["乙", "甲"])
+    mgr.history.append("raccoon", ok=True, message="手动领取成功",
+                       credits=300.0, accounts=["乙"])
+    today = next(d for d in mgr.history.calendar(35) if d["date"] == B._today())
+    assert today["accounts"] == {"raccoon": ["乙", "甲"]}, "同名账号只出现一次"
