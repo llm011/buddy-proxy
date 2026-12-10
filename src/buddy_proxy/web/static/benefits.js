@@ -505,7 +505,12 @@ function checkinDetailToggle(btn) {
 /** 单通道今日状态归一：卡片配色、概览计数、页签角标共用这一套口径。 */
 function checkinChannelState(p) {
   const c = p.checkin || {};
+  // 还在等上游（后端 fast=1 首屏拿不到缓存时会标 ``loading``，随后由前端的
+  // 子请求补数据）：这是「加载中」，不是「状态未知」。以前两者混成一个红色的
+  // 「状态未知」，用户分不清是没查完还是查失败了（2026-12-11 实报）。
+  // 放在 error 之前判：error 是已经查完的结论，能先判掉就别画 spinner。
   if (c.error || c.query_failed) return 'unknown';
+  if (p.loading) return 'loading';
   if (c.inactive) return 'inactive';
   if (c.unavailable) return 'unavailable';
   const accounts = c.accounts || [];
@@ -528,6 +533,9 @@ function checkinChannelState(p) {
 
 const CK_STATE_LABEL = {
   done: '已签到', pending: '待签到', unknown: '状态未知',
+  // 加载中不在标签表里用文字表达：checkinCardHtml 画 spinner + 「查询中」，
+  // 这里留一项只为兼容按 state 查表的调用方。
+  loading: '查询中',
   inactive: '无活动', unavailable: '无可领奖励', failed: '领取失败',
   // 档位制通道（Loomy）的「今天还在攒分」，既不是已签也不是待签
   progress: '进行中',
@@ -579,6 +587,8 @@ function renderCheckin(opts) {
     const n = checkinPendingAccounts(p);
     if (n > 0) { pendingChannels++; pendingAccounts += n; }
     else if (st === 'done') doneChannels++;
+    // 加载中的通道还没有 daily_credit，不能算作「已完成」，也不能进每日合计
+    if (st === 'loading') return;
     if (p.checkin.daily_credit > 0 && !p.checkin.inactive) {
       dailyTotal += Number(p.checkin.daily_credit) || 0;
     }
@@ -756,8 +766,14 @@ function selectCalDay(date) {
 function checkinCardHtml(p) {
   const c = p.checkin || {};
   const state = checkinChannelState(p);
+  const loading = state === 'loading';
   const label = c.record_only && state === 'done'
     ? '今日已尝试' : CK_STATE_LABEL[state] || '状态未知';
+  // 加载中的徽标：灰底 + 转圈的 spinner + 「查询中」。不能复用「状态未知」的
+  // 红徽标——那是查完之后的失败结论，两者要一眼分得开（2026-12-11 用户要求）。
+  const statusBadge = state === 'loading'
+    ? `<span class="ck-status ck-loading"><span class="ck-spin" aria-hidden="true"></span>查询中</span>`
+    : `<span class="ck-status ck-${state}"${(c.error || c.message) ? ` title="${esc(c.error || c.message)}"` : ''}>${esc(label)}</span>`;
   const accounts = c.accounts || [];
   const pending = checkinPendingAccounts(p);
 
@@ -827,13 +843,15 @@ function checkinCardHtml(p) {
           <h3>${esc(p.name || p.id)}</h3>
           <div class="ck-card-meta">${reward ? `<span>${esc(reward)}</span>` : ''}${streak ? `<span>${esc(streak)}</span>` : ''}</div>
         </div>
-        <span class="ck-status ck-${state}"${(c.error || c.message) ? ` title="${esc(c.error || c.message)}"` : ''}>${esc(label)}</span>
+        ${statusBadge}
         <span class="chev ck-unknown-chev" aria-hidden="true">▾</span>
       </div>
       <div class="ck-unknown-body" id="checkin-unknown-body-${esc(p.id)}">${unknownBody}</div>
     </article>`;
   }
-  const disabled = unknown || pending === 0;
+  // 加载中同样不可点：这时按钮上的「打卡」其实还不知道今天领没领，点下去
+  // 拿到的只是一次多打上游。数据补上来后卡片重绘，按钮自然恢复。
+  const disabled = unknown || loading || pending === 0;
 
   return `<article class="ck-card ck-${state}" id="checkin-card-${esc(p.id)}">
     <div class="ck-card-top">
@@ -842,7 +860,7 @@ function checkinCardHtml(p) {
         <h3>${esc(p.name || p.id)}</h3>
         <div class="ck-card-meta">${reward ? `<span>${esc(reward)}</span>` : ''}${streak ? `<span>${esc(streak)}</span>` : ''}</div>
       </div>
-      <span class="ck-status ck-${state}"${(c.error || c.message) ? ` title="${esc(c.error || c.message)}"` : ''}>${esc(label)}</span>
+      ${statusBadge}
     </div>
     ${showMessage}
     ${pills ? `<div class="ck-card-accounts">${pills}</div>` : ''}

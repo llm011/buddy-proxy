@@ -139,14 +139,14 @@ def test_checkin_cards_have_state_classes():
     for cls in ("ck-card", "ck-status", "ck-card-accounts", "ck-card-foot", "ck-actions"):
         assert cls in fn, f"卡片缺少 {cls}"
     css = _read("style.css")
-    for state in ("ck-done", "ck-pending", "ck-unknown"):
+    for state in ("ck-done", "ck-pending", "ck-unknown", "ck-loading"):
         assert f".ck-status.{state}" in css, f"状态样式缺 {state}"
 
 
 def test_unknown_state_cannot_be_claimed_from_card():
     js = _read("benefits.js")
     fn = js[js.index("function checkinCardHtml("):js.index("function renderBenefits(")]
-    assert "const disabled = unknown || pending === 0;" in fn
+    assert "const disabled = unknown || loading || pending === 0;" in fn
     assert "${disabled ? 'disabled' : ''}" in fn
 
 
