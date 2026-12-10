@@ -484,6 +484,38 @@ def _join_base(base_url: str, suffix: str) -> str:
     return base + "/v1" + suffix
 
 
+def _anthropic_error_payload(status_code: int, payload: Any) -> dict[str, Any]:
+    """Normalize upstream error bodies for Anthropic-message clients."""
+    if isinstance(payload, dict) and payload.get("type") == "error" and isinstance(payload.get("error"), dict):
+        return payload
+
+    message = ""
+    error = payload.get("error") if isinstance(payload, dict) else None
+    if isinstance(error, dict):
+        message = str(error.get("message") or error.get("type") or "")
+    elif isinstance(error, str):
+        message = error
+    elif isinstance(payload, dict):
+        message = str(payload.get("message") or payload.get("detail") or "")
+    if not message:
+        message = f"upstream request failed with HTTP {status_code}"
+
+    kind_by_status = {
+        400: "invalid_request_error",
+        401: "authentication_error",
+        403: "permission_error",
+        404: "not_found_error",
+        408: "timeout_error",
+        409: "invalid_request_error",
+        422: "invalid_request_error",
+        429: "rate_limit_error",
+        504: "timeout_error",
+        529: "overloaded_error",
+    }
+    kind = kind_by_status.get(status_code, "api_error" if status_code >= 500 else "invalid_request_error")
+    return {"type": "error", "error": {"type": kind, "message": message[:1000]}}
+
+
 class GenericRelayProvider(BaseProvider):
     """One configured generic downstream gateway."""
 
@@ -691,6 +723,8 @@ class GenericRelayProvider(BaseProvider):
                 }
             finally:
                 await response.aclose()
+            if convert_to_anthropic:
+                payload = _anthropic_error_payload(response.status_code, payload)
             return JSONResponse(status_code=response.status_code, content=payload)
 
         if stream:
