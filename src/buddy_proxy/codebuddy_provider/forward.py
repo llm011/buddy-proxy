@@ -29,7 +29,9 @@ import asyncio
 import collections.abc
 import functools
 import json
+import logging
 import pathlib
+import time
 from typing import Any
 
 import httpx
@@ -56,6 +58,8 @@ from .provider import (
     _note_channel_block,
     _target_blocked,
 )
+
+log = logging.getLogger(__name__)
 
 #: 允许换档的 HTTP 状态码：上游不可用/过载，换个通道有意义。
 #:
@@ -100,6 +104,142 @@ def _exc_is_empty_content(exc: HTTPException) -> bool:
     if not isinstance(err, dict):
         return False
     return str(err.get("type") or "") in _EMPTY_CONTENT_TYPES
+
+
+def _detail_message(detail: Any) -> str:
+    """把异常/响应的 ``detail`` 还原成一段可搜索的文本。
+
+    ``detail`` 三种形状都要能读：``dict``（多数通道，错误文案在
+    ``error.message``）、``str``（``HTTPException(status, "xxx")``）、以及已经
+    序列化过的 JSON 字符串（raccoon 的带内错误就是这样）。
+    """
+    if isinstance(detail, str):
+        return detail
+    if isinstance(detail, dict):
+        err = detail.get("error")
+        if isinstance(err, dict):
+            msg = err.get("message")
+            if isinstance(msg, str) and msg:
+                return msg
+        for key in ("message", "detail"):
+            msg = detail.get(key)
+            if isinstance(msg, str) and msg:
+                return msg
+        return json.dumps(detail, ensure_ascii=False)
+    return ""
+
+
+#: 表示「这是本代理自己总结出来的错误，不是上游原样回包」的 ``error.type``。
+#:
+#: 换档层给通道打**长冷却**（5 分钟 / 1 小时）前会问通道内部还有没有账号
+#: （见 :func:`_provider_accounts_left`）。但本代理自己产出的错误也带
+#: 429/502/504，它们的意思是「我们这边这轮没成功」，**不代表**通道的上游账号
+#: 都坏了——raccoon 的「所有账号均不可用」「并发排队超时」都属于这种。
+#: 这类错误必须仍然问一次通道；只有上游**原样**透传的失败才自动算数。
+_LOCAL_ERROR_TYPES = frozenset({
+    "upstream_unavailable",   # 换档层自己总结（本函数末尾的 502）
+    "channel_blocked",        # 换档层自己的
+    "rate_limit_error",       # 各通道「本地限流/并发/预算」总结出来的
+    "timeout",                # 各通道上游超时后的统一出口
+})
+
+
+#: 「通道内部还有没有账号」的缓存，键 ``(provider_id, model)``。
+#:
+#: 这个探针会被**每一次**可重试失败调用，而多账号通道的实现通常要遍历整个
+#: 账号池并查冷却表；上游持续 5xx 时每条请求都白遍历一遍。冷却标记一旦落下
+#: 至少也是几十秒级，2 秒陈旧对判定没有影响。存成 ``(时刻, 结果)`` 而不是
+#: ``functools.lru_cache``：后者没有 TTL，且测试里 patch 掉 `provider` 后
+#: 会因为对象身份不同而永远命中不到/永不失效，反而更难懂。
+_ACCOUNTS_LEFT_TTL_S = 2.0
+_accounts_left_cache: dict[tuple[str, str], tuple[float, bool | None]] = {}
+
+
+def _provider_accounts_left(provider: Any, model: str) -> bool | None:
+    """通道内部还有没有后备（多账号池里的其它账号）。
+
+    ``True`` = 还有；``False`` = 确实没了；``None`` = 这个问题对通道不成立
+    （单账号通道没实现 :meth:`BaseProvider.cooldown_probe`，或模型名不认识）。
+    """
+    probe = getattr(provider, "cooldown_probe", None)
+    if not callable(probe):
+        return None
+    provider_id = str(getattr(provider, "id", "?"))
+    key = (provider_id, model)
+    now = time.monotonic()
+    cached = _accounts_left_cache.get(key)
+    if cached is not None and now - cached[0] < _ACCOUNTS_LEFT_TTL_S:
+        return cached[1]
+    try:
+        left = probe(model)
+    except Exception as exc:  # noqa: BLE001 - 探路失败不能反过来弄挂转发
+        log.warning("cooldown_probe 失败（%s / %s）：%s: %s",
+                    provider_id, model, type(exc).__name__, exc)
+        left = None
+    # 缓存不设上限：键空间是「通道 × 模型」，本来就有界；顺手清掉过期项，
+    # 免得长时间运行下模型上下线攒出无用条目。
+    if len(_accounts_left_cache) > 256:
+        for k in [k for k, (t, _v) in _accounts_left_cache.items()
+                  if now - t >= _ACCOUNTS_LEFT_TTL_S]:
+            _accounts_left_cache.pop(k, None)
+    _accounts_left_cache[key] = (now, left)
+    return left
+
+
+def _reset_accounts_left_cache() -> None:
+    """清缓存。测试用：同一个 provider_id 在不同用例里语义不同。"""
+    _accounts_left_cache.clear()
+
+
+def _should_mark_target_failed(
+    exc: HTTPException | BaseException | None,
+    provider: Any,
+    model: str,
+    *,
+    upstream_float: bool,
+) -> bool:
+    """给通道打**长冷却**前最后一道闸：通道内部还有账号就不用打。
+
+    **为什么**：raccoon 有 9 个账号。2026-12-10 01:14 实测：4 个号依次 60s
+    超时，换档层就给整个 ``raccoon/sn-minimax-m4`` 目标打了 5 分钟冷却，
+    接下来 70 条请求被 ``model_order_skip reason=cooldown`` 直接挡掉，池子里
+    剩下 5 个健康号一次都没试过。一个**账号**的失败被升级成**整条通道**下线，
+    这才是用户看到的「我有好多账号却切到了 qoder」。
+
+    判定顺序（任何一条不成立都回到老行为，宁可多冷却也不要漏掉真故障）：
+
+    1. 通道没答 ``cooldown_probe``（``None``）→ 老行为；
+    2. 通道内部没有后备账号（``False``）→ 老行为；
+    3. 错误对象来自本代理总结的（``_LOCAL_ERROR_TYPES`` / 非 ``HTTPException``
+       的传输层异常）→ 仍打冷却。这类错误几乎都发生在「所有号都试过了」之后，
+       它本身就是「池子用完」的证据：如果只看 2，一个账号超时后账号级冷却还
+       没生效的瞬间会读到「还有 5 个号」，于是连真故障也不冷却了；
+    4. 其余（上游原样透传的 4xx/5xx）→ **不打**。上游原样回 5xx/429 往往只是
+       当前这个号的问题，其它号仍值得一试。
+    """
+    left = _provider_accounts_left(provider, model)
+    if not left:
+        return True
+    if not upstream_float:
+        return True
+    return False
+
+
+def _exc_is_upstream_float(exc: BaseException) -> bool:
+    """这个失败是否是**上游原样回包**（而不是本代理总结出来的）。
+
+    见 :data:`_LOCAL_ERROR_TYPES` 与 :func:`_should_mark_target_failed`。
+    """
+    if not isinstance(exc, HTTPException):
+        # 传输层异常（httpx.HTTPError / OSError）：通道连回包都没拿到，
+        # 区分不了是「这条通道的线路问题」还是「这个账号的问题」。
+        return False
+    detail = exc.detail
+    if isinstance(detail, dict):
+        err = detail.get("error")
+        if isinstance(err, dict) and str(err.get("type") or "") in _LOCAL_ERROR_TYPES:
+            return False
+    return True
 
 
 @functools.lru_cache(maxsize=1)
@@ -645,6 +785,8 @@ async def _forward_with_order(
             # __cause__ 链判断（见 core.errors.is_local_dns_failure）。
             dns_failure = is_local_dns_failure(exc)
             empty_content = _exc_is_empty_content(exc)
+            # 通道内部还有账号时，单号失败不该升级成通道级冷却。
+            pool_skip = False
             if empty_content:
                 # 上游 200 但没产出真负载：账号/通道本身健康，只走软退避。
                 cooldown_mod.mark_empty_content(provider_id, model)
@@ -652,10 +794,16 @@ async def _forward_with_order(
                 # 同上：通道不可用不打冷却。这个分支在 channel_unavailable 的
                 # continue 之后本不该被走到，但 _RETRYABLE_STATUS 里若有 4xx
                 # 就会先落到这里——留个显式判断，别依赖执行顺序。
-                cooldown_mod.mark_failed(provider_id, model, status=exc.status_code)
+                # 通道内部还有后备账号时也不冷却（见 _should_mark_target_failed）。
+                if _should_mark_target_failed(
+                        exc, state.providers.get(provider_id), model,
+                        upstream_float=_exc_is_upstream_float(exc)):
+                    cooldown_mod.mark_failed(provider_id, model, status=exc.status_code)
+                else:
+                    pool_skip = True
             diagnostic("model_order_failover", model=key, target=target,
                        status=exc.status_code, cooldown_skipped=dns_failure,
-                       empty_content=empty_content)
+                       empty_content=empty_content, pool_skip=pool_skip)
             continue
         except _RETRYABLE_EXC as exc:  # httpx 传输层 / OSError：上游不可达
             # 注意：asyncio.CancelledError 是 BaseException 子类，不被这里捕获——
@@ -667,6 +815,9 @@ async def _forward_with_order(
             # 通道没把 httpx 异常包装成 HTTPException 时走的就是这条路（见
             # core.errors.is_local_dns_failure）。
             dns_failure = is_local_dns_failure(exc)
+            # 传输层异常**不**走「池里还有号就不冷却」：见
+            # _should_mark_target_failed 的第 3 条——raccoon 已经把每个号都试过
+            # 才抛到这里，它本身就是「池子用完」的证据。
             if not dns_failure:
                 cooldown_mod.mark_failed(provider_id, model)
             diagnostic("model_order_failover", model=key, target=target,
@@ -683,10 +834,17 @@ async def _forward_with_order(
         # 或权益问题，冷却只会让它在窗口过后还要多等一轮，而换档已经解决了这次
         # 请求。真正需要冷却的是上游过载/限流那类（429/5xx）。
         channel_unavailable = _response_is_channel_unavailable(resp)
+        pool_skip = False
         if not channel_unavailable:
-            cooldown_mod.mark_failed(provider_id, model, status=status)
+            if _should_mark_target_failed(
+                    None, state.providers.get(provider_id), model,
+                    upstream_float=True):
+                cooldown_mod.mark_failed(provider_id, model, status=status)
+            else:
+                pool_skip = True
         diagnostic("model_order_failover", model=key, target=target,
-                   status=status, cooldown_skipped=channel_unavailable)
+                   status=status, cooldown_skipped=channel_unavailable,
+                   pool_skip=pool_skip)
 
     if last_exc is not None:
         raise last_exc

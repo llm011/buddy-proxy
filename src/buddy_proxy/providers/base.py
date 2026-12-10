@@ -68,6 +68,21 @@ class BaseProvider(abc.ABC):
         """本地状态是否允许尝试此模型；账号冷却等由通道自行判断。"""
         return True
 
+    def cooldown_probe(self, model: str) -> bool | None:
+        """通道内部**还有没有后备**（多账号池里的其它账号、多 key 等）。
+
+        换档层（``codebuddy_provider.forward._forward_with_order``）在给整个
+        通道打长冷却（5 分钟 / 1 小时）之前会问一次：``True`` = 内部还有别的
+        账号可以顶上，这一档的失败**不代表通道坏了**，不该冷却整条通道；
+        ``False`` = 内部确实没备胎了，可以按通道级故障处理。
+
+        默认 ``None`` = 通道没有「内部后备」的概念，换档层按老行为处理。
+        不复用 :meth:`has_model_capacity`：那个方法回答的是「现在能不能试」，
+        单账号通道在 429 时它也可能是 ``False``，读成「没备胎」就会把本通道
+        真实故障误判成「还有账号」。
+        """
+        return None
+
     def accepts_model(self, model: str, aliases: bool = True) -> bool:
         """客户端传来的 ``model`` 是否属于本通道（用于自动路由）。
 
