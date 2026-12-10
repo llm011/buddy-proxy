@@ -305,15 +305,25 @@ async def _balance_within_deadline(provider, access_token: str,
         return None
 
 
-async def _acquire_lease(account_id: str, deadline: _Deadline):
+#: 「队列太满：这一轮不排队了」。与 ``None``（排了队、排队超时）分开：
+#: 前者说明**其它账号的请求正在占满闸门**，继续换号只会一个个排队；
+#: 后者说明这个号自己的队列堵了，换号合理。
+_QUEUE_SKIP = object()
+
+
+async def _acquire_lease(account_id: str, deadline: _Deadline, *,
+                         limit: float | None = None):
     """拿并发闸门的 lease；排队时间也算进本请求的 60s 预算。
 
-    返回 ``None`` 表示排队超时（调用方按 429 处理、换下一个账号）。
+    返回 ``None`` = 排队超时，``_QUEUE_SKIP`` = 剩余预算不够排队（调用方
+    据此结束整轮：换号也只会再排一次），否则是 lease。
     """
     limiter = rate_limit.limiter()
     left = deadline.remaining()
     if left <= 0:
-        return None
+        return _QUEUE_SKIP
+    if limit is not None:
+        left = min(left, limit)
     acquire = limiter.acquire
     try:
         # ``timeout_s`` 是闸门自己的排队上限（默认 90s，被 60s 总时限盖住了）。
@@ -512,9 +522,13 @@ class RaccoonProvider(BaseProvider):
             if not budget.has_capacity(acct.id):
                 budget_limited.append(acct.id)
                 continue
-            # 总时限：还没开始试就已经用完了 → 不会再有任何尝试能完成。
-            # （上面两个 skip 不消耗时间，所以放在这里判，而不是循环开头。）
-            if deadline.expired() or timed_out > _MAX_EXTRA_TRIES_AFTER_TIMEOUT:
+            # 总时限检查。**还没打过上游**的尝试允许继续：预算可能耗在 token
+            # 刷新 / 余额快照 / 设备绑定这些本地准备动作上，这时上游一个字节都
+            # 没发，下一个号完全可能立刻成功（而且它本身就是拿 60s 兜底——
+            # 真慢的号由发送阶段的 read 超时挡）。已经打过上游的才 break，见
+            # 下面「总时限用尽、但这一轮打的是上游」那条；超时过的号另由
+            # _MAX_EXTRA_TRIES_AFTER_TIMEOUT 限。
+            if timed_out > _MAX_EXTRA_TRIES_AFTER_TIMEOUT:
                 last_status = last_status or 504
                 last_detail = last_detail or "请求总时限（60s）用尽"
                 break
@@ -573,9 +587,18 @@ class RaccoonProvider(BaseProvider):
                 continue
 
             # 并发闸门：上游上限约 5，超了会停摆 25 分钟，必须本地卡住。
-            # 排队超时取 min(闸门默认 90s, 本请求剩余预算)：闸门的 90s 早被
-            # 60s 总时限盖过去了，不传的话排队本身就能把请求拖过上限。
-            lease = await _acquire_lease(acct.id, deadline)
+            # 排队上限取 min(闸门默认 90s, 本请求剩余预算)——闸门的 90s 早被
+            # 60s 总时限盖过去了。但**第一次**只给一小段（_SIDE_CALL_BUDGET_S）：
+            # 闸门是**全局**门（上游就 5 个并发位），排队久 = 别的请求正占着
+            # 它，不是这个号坏了，换号也只会再排一次。
+            first_try = tried == 1
+            lease = await _acquire_lease(
+                acct.id, deadline,
+                limit=_SIDE_CALL_BUDGET_S if first_try else None)
+            if lease is _QUEUE_SKIP:
+                last_status, last_detail = (
+                    429, f"账号 {acct.id} 并发排队超出剩余预算")
+                break
             if lease is None:
                 last_status, last_detail = 429, f"账号 {acct.id} 并发排队超时"
                 continue
@@ -616,12 +639,23 @@ class RaccoonProvider(BaseProvider):
                 last_status, last_detail = 504, "请求总时限（60s）用尽，未发出"
                 break
             try:
+                if deadline.expired():
+                    # 预算已经耗在本地准备动作上（token 刷新 / 余额 / 设备绑定）。
+                    # 这时**不发送**——但也不能 break：上游一个字节都没发，
+                    # 池里其它号完全健康，换号正是解法（上面循环开头的注释）。
+                    # 只有已经打过上游的尝试才会在总时限用尽时终止整轮。
+                    lease.release()
+                    last_status, last_detail = 504, "请求总时限（60s）用尽，未发出"
+                    continue
                 req = client.build_request(
                     "POST", url, json=upstream_body, headers=headers,
                     # 非流式上游的超时用 _TIMEOUT_NONSTREAM，收进剩余总预算。
                     timeout=send_timeout)
                 # 永远 stream=False：上游就是非流式，不需要 httpx 的流式接收
                 resp = await client.send(req, stream=False)
+                # 从这一刻起错误就是「上游原样透传」的了：再遇到总时限用尽
+                # 说明上游确实慢，换号只会再等一次，才值得 break。
+                sent_upstream = True
             except httpx.TimeoutException as exc:
                 lease.release()
                 last_status, last_detail = 504, f"upstream timeout: {exc}"

@@ -71,8 +71,13 @@ def _isolated(monkeypatch, tmp_path):
     """隔离设置文件 + 清空模块级冷却标记（单例，必须逐个测试清）。"""
     monkeypatch.setenv("BUDDY_PROXY_SETTINGS", str(tmp_path / "settings.json"))
     cooldown_mod._reset_for_tests()
+    # 「通道还有没有后备账号」的探针带 2s TTL：不同用例复用同一个 provider id
+    # （pa/pb），不清缓存会让上一个用例的结果漏进来。
+    from buddy_proxy.codebuddy_provider.forward import _reset_accounts_left_cache
+    _reset_accounts_left_cache()
     yield
     cooldown_mod._reset_for_tests()
+    _reset_accounts_left_cache()
 
 
 class _Provider(BaseProvider):
@@ -1236,3 +1241,23 @@ def test_local_raccoon_errors_still_cool_even_with_pool_left(tmp_path, monkeypat
 def test_base_provider_cooldown_probe_defaults_to_none():
     """基类默认 ``None``：单账号通道不该被当成「一定还有后备」而不冷却。"""
     assert _Provider("px", ["m1"]).cooldown_probe("m1") is None
+
+
+def test_accounts_left_probe_is_cached_within_ttl(tmp_path, monkeypatch):
+    """探针结果在 TTL 内不重复问通道（上游持续 5xx 时不能让请求都去遍历池子）。"""
+    from buddy_proxy.codebuddy_provider import forward as fwd_mod
+
+    client, a, _b = _pool_env(tmp_path, monkeypatch, ["pa/m1", "pb/m1"],
+                              "raise502", accounts_left=1)
+    _post(client)
+    first = len(a.probe_calls)
+    assert first >= 1
+    _post(client)
+    assert len(a.probe_calls) == first, "TTL 内第二次请求不该再问一次"
+
+    # TTL 过期后重新问
+    real = fwd_mod.time.monotonic()
+    monkeypatch.setattr(fwd_mod.time, "monotonic",
+                        lambda: real + fwd_mod._ACCOUNTS_LEFT_TTL_S + 1)
+    _post(client)
+    assert len(a.probe_calls) > first

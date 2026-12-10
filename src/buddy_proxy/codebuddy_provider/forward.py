@@ -31,6 +31,7 @@ import functools
 import json
 import logging
 import pathlib
+import time
 from typing import Any
 
 import httpx
@@ -143,6 +144,17 @@ _LOCAL_ERROR_TYPES = frozenset({
 })
 
 
+#: 「通道内部还有没有账号」的缓存，键 ``(provider_id, model)``。
+#:
+#: 这个探针会被**每一次**可重试失败调用，而多账号通道的实现通常要遍历整个
+#: 账号池并查冷却表；上游持续 5xx 时每条请求都白遍历一遍。冷却标记一旦落下
+#: 至少也是几十秒级，2 秒陈旧对判定没有影响。存成 ``(时刻, 结果)`` 而不是
+#: ``functools.lru_cache``：后者没有 TTL，且测试里 patch 掉 `provider` 后
+#: 会因为对象身份不同而永远命中不到/永不失效，反而更难懂。
+_ACCOUNTS_LEFT_TTL_S = 2.0
+_accounts_left_cache: dict[tuple[str, str], tuple[float, bool | None]] = {}
+
+
 def _provider_accounts_left(provider: Any, model: str) -> bool | None:
     """通道内部还有没有后备（多账号池里的其它账号）。
 
@@ -152,13 +164,31 @@ def _provider_accounts_left(provider: Any, model: str) -> bool | None:
     probe = getattr(provider, "cooldown_probe", None)
     if not callable(probe):
         return None
+    provider_id = str(getattr(provider, "id", "?"))
+    key = (provider_id, model)
+    now = time.monotonic()
+    cached = _accounts_left_cache.get(key)
+    if cached is not None and now - cached[0] < _ACCOUNTS_LEFT_TTL_S:
+        return cached[1]
     try:
-        return probe(model)
+        left = probe(model)
     except Exception as exc:  # noqa: BLE001 - 探路失败不能反过来弄挂转发
         log.warning("cooldown_probe 失败（%s / %s）：%s: %s",
-                    getattr(provider, "id", "?"), model,
-                    type(exc).__name__, exc)
-        return None
+                    provider_id, model, type(exc).__name__, exc)
+        left = None
+    # 缓存不设上限：键空间是「通道 × 模型」，本来就有界；顺手清掉过期项，
+    # 免得长时间运行下模型上下线攒出无用条目。
+    if len(_accounts_left_cache) > 256:
+        for k in [k for k, (t, _v) in _accounts_left_cache.items()
+                  if now - t >= _ACCOUNTS_LEFT_TTL_S]:
+            _accounts_left_cache.pop(k, None)
+    _accounts_left_cache[key] = (now, left)
+    return left
+
+
+def _reset_accounts_left_cache() -> None:
+    """清缓存。测试用：同一个 provider_id 在不同用例里语义不同。"""
+    _accounts_left_cache.clear()
 
 
 def _should_mark_target_failed(

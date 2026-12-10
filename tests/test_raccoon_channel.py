@@ -2250,3 +2250,69 @@ def test_raccoon_cooldown_probe_reflects_pool(monkeypatch):
     # 一个账号都没有：交给 ensure_auth 报登录提示，同样不给判据
     monkeypatch.setattr(failover, "list_accounts", lambda: [])
     assert p.cooldown_probe("raccoon/sn-glm-5-3") is None
+
+
+def test_deadline_spent_before_send_fails_over_instead_of_breaking(monkeypatch):
+    """预算耗在本地准备动作上（还没打过上游）→ 继续换号，不终止整轮。
+
+    失败场景：token 刷新慢到把 60s 吃掉。此时上游一个字节都没发，池里其它
+    账号完全健康，break 掉等于因为「本地查了一次 token」就让整条通道失败，
+    换档层还会给它打 5 分钟通道冷却。只有**打过上游**的尝试才该终止整轮。
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from buddy_proxy.raccoon import provider as prov_mod
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    _setup_forward_env(monkeypatch, n_accounts=3)
+    provider = RaccoonProvider()
+    sent: list[str] = []
+
+    class _Client:
+        def build_request(self, method, url, json=None, headers=None,
+                          timeout=None, **kw):
+            return {"headers": headers or {}}
+
+        async def send(self, req, stream=False):
+            sent.append("sent")
+            raise AssertionError("预算用尽时不该发送")
+
+    # 时钟前移：第一次建 deadline，下一次判过期
+    fake_now = [0.0]
+
+    def _advancing_monotonic():
+        fake_now[0] += 1000.0
+        return fake_now[0]
+
+    monkeypatch.setattr(prov_mod.time, "monotonic", _advancing_monotonic)
+    monkeypatch.setattr(provider, "_get_client", lambda: _AsyncReturn(_Client()))
+    provider._balance_now = lambda tok: 100.0  # type: ignore[method-assign]
+
+    body = {"model": "raccoon/sn-kimi-k3-1-pro",
+            "messages": [{"role": "user", "content": "hello"}]}
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(provider.forward(body, "openai"))
+    # 3 个号都「没打上游」，所以都该被**走到**（逐一因预算不足停在 token
+    # 刷新那一步），而不是第一个号就 break 掉整轮。
+    assert ei.value.status_code == 504
+    assert "token 刷新超出请求总时限" in str(ei.value.detail)
+    assert sent == []
+
+
+def test_stream_settle_deadline_restarts_from_now():
+    """合成流的结算预算从「现在」重起，不复用请求开始的绝对时刻。
+
+    失败场景：慢客户端读到最后一帧时 ``forward`` 的 60s 早过了，直接复用那个
+    deadline 会让余额查询永远被跳过、面板积分列一直是「—」。
+    """
+    from buddy_proxy.raccoon.synthesize import _STREAM_SETTLE_BUDGET_S, stream_deadline
+
+    before = time.monotonic()
+    d = stream_deadline(before - 1.0)   # 请求的 deadline 已经过期 1s
+    assert d is not None
+    assert d > before, "必须重新起算，而不是沿用已过期的绝对时刻"
+    assert d - time.monotonic() <= _STREAM_SETTLE_BUDGET_S + 0.05
+    # 没传 deadline 时保持「不限时」语义（None），由 _settle_within 用默认预算
+    assert stream_deadline(None) is None

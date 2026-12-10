@@ -31,12 +31,14 @@ async def _settle_within(provider: Any, access_token: str,
     """收尾结算积分：读余额，超出剩余预算就跳过。
 
     ``deadline`` 是 ``forward`` 里 ``time.monotonic() + 60s`` 的绝对时刻
-    （不是剩余秒数）。用 ``asyncio.wait_for`` 而不是 ``asyncio.timeout``：项目
-    要跑在 3.10。超时**只跳过结算**、不抛——内容已经发给客户端了，记账失败
-    不该变成流错误；``after=None`` 时 ``_settle_credit`` 会记「—」，不编数字。
+    （不是剩余秒数），在**整次请求**上恒定——见 :func:`stream_deadline` 为什么
+    合成流收尾要换一个。
+
+    超时**只跳过结算**、不抛：内容已经发给客户端了，记账失败不该变成流错误；
+    ``after=None`` 时 ``_settle_credit`` 会记「—」，不编数字。
     """
     if deadline is None:
-        left = _DEFAULT_SETTLE_BUDGET_S
+        left = _STREAM_SETTLE_BUDGET_S
     else:
         left = deadline - time.monotonic()
     if left <= 0:
@@ -60,10 +62,27 @@ async def _settle_within(provider: Any, access_token: str,
                     type(exc).__name__, exc)
 
 
-#: 没拿到 ``deadline`` 时的结算预算。与 provider 的 ``_SIDE_CALL_BUDGET_S``
+def stream_deadline(deadline: float | None) -> float | None:
+    """合成流自己的收尾预算：从**现在**（第一帧吐出的时刻）重新起算。
+
+    不能直接复用 ``forward`` 的那个绝对时刻：``forward`` 返回
+    ``StreamingResponse`` 之后才轮到客户端消费，慢客户端读到最后一帧时，
+    「发送前 + 60s」早就过去了，于是余额查询被整个跳掉、面板积分列一直是
+    「—」。合成本身完全是本地动作，本该给「流本身」一份预算。
+
+    先做完接收，再查余额——上游的所有延迟都已经发生在 ``forward`` 里，
+    这里要限的只是收尾那次同步 HTTP。所以重新起算**不会**把上游的慢
+    重新算进来，60s 上限仍然成立。
+    """
+    if deadline is None:
+        return None
+    return time.monotonic() + _STREAM_SETTLE_BUDGET_S
+
+
+#: 合成流收尾（读余额 + 结算）的预算。与 provider 的 ``_SIDE_CALL_BUDGET_S``
 #: 同值：余额查询本来就是「最好有」的旁路动作。这里**不** import provider
 #: 常量——provider 反过来 import 本模块，运行时循环依赖会炸。
-_DEFAULT_SETTLE_BUDGET_S = 10.0
+_STREAM_SETTLE_BUDGET_S = 10.0
 
 
 def _iter_usable_tool_calls(
@@ -243,7 +262,8 @@ async def _synthesize_openai_stream(
             if isinstance(meta, dict):
                 meta["usage"] = usage
         if provider and access_token:
-            await _settle_within(provider, access_token, balance_before, deadline)
+            await _settle_within(provider, access_token, balance_before,
+                                 stream_deadline(deadline))
     finally:
         if lease is not None:
             lease.release()
@@ -329,7 +349,8 @@ async def _synthesize_anthropic_stream(
             if isinstance(meta, dict):
                 meta["usage"] = usage
         if provider and access_token:
-            await _settle_within(provider, access_token, balance_before, deadline)
+            await _settle_within(provider, access_token, balance_before,
+                                 stream_deadline(deadline))
     except asyncio.CancelledError:
         # 客户端断连必须原样往上抛。下面的 ``except Exception`` 吞不到它
         # （CancelledError 是 BaseException），但写上是为了让「这里也考虑过
