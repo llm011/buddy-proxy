@@ -481,6 +481,17 @@ Enable with `--yuntoken` (or `YUNTOKEN_ENABLED=1`).
 
 **Bare names do not hijack existing traffic.** The gateway catalog carries **public model names** such as `glm-5` or `deepseek-3.2` that collide with other channels' static tables here. The channel declares `route_priority = 50` (below CodeBuddy's 100), so a colliding bare name still resolves to **the channel that already declares it**; write `yuntoken/<model>` — e.g. `yuntoken/claude-opus-4.6` — to pin the gateway explicitly. That way adding `--yuntoken` never silently reroutes existing bare-name traffic onto another billing path.
 
+### Config-driven generic upstream channels
+
+The settings dialog (the gear in the top bar) includes **Generic upstream channels** for any OpenAI Chat Completions or Anthropic Messages-compatible service. Choose **Add channel**, enter the channel ID, base URL, protocol, authentication mode, API key, and model catalog. Saving atomically writes local configuration and hot-registers the provider without restarting the proxy.
+
+- Config file: `~/.buddy-proxy/generic_relays.json` (no keys; mode 0600)
+- Key file: `~/.buddy-proxy/generic_relays/<channel-id>.key` (mode 0600); `api_key_env` is also supported
+- Each model can expose a public alias while `upstream_id` keeps the real downstream model name in local configuration
+- Address a model as `<channel-id>/<public-model-id>`, e.g. `custom-relay/chat-model`
+- Forwarding remains a thin passthrough: OpenAI uses `/v1/chat/completions`, Anthropic uses `/v1/messages`; streaming, error statuses, and response bodies are passed through unchanged
+- The code ships no concrete URL, model, or credential; admin APIs remain local-only
+
 ### Ark provider interface (`providers/ark.py`)
 
 `ArkProvider` does exactly three things: **read local config → pick the upstream endpoint → translate per client protocol**. It ships **no default model table and no key** — Ark bills per custom inference endpoint (`ep-...`), and endpoint IDs are account-private, so baking them into code would be both over-reaching and unmaintainable.

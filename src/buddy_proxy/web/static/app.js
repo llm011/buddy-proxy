@@ -444,7 +444,23 @@ async function openUiSettings() {
                  onchange='toggleProvider(${jsq(p.id)}, this.checked)'>
           <span class="prov-name">${esc(p.name)}</span>
         </label>`).join('')}
-    </div>`;
+    </div>
+    <div class="gr-head">
+      <div>
+        <div style="font-weight:600">通用下游渠道</div>
+        <div class="muted" style="font-size:12px;margin-top:4px">
+          接入 OpenAI Chat Completions 或 Anthropic Messages 兼容网关；配置和密钥只保存在本机。
+        </div>
+      </div>
+      <button type="button" class="primary" onclick="openGenericRelayForm()">添加渠道</button>
+    </div>
+    <div id="generic-relay-list" class="gr-list"><div class="muted">加载中…</div></div>`;
+  if (typeof loadGenericRelays === 'function') {
+    loadGenericRelays().catch(e => {
+      const box = document.getElementById('generic-relay-list');
+      if (box) box.innerHTML = `<div class="error">渠道列表加载失败：${esc(e.message)}</div>`;
+    });
+  }
 }
 
 syncRunningHubVisibility();

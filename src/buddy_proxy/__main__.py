@@ -888,6 +888,29 @@ def main():
     else:
         print("[yuntoken] Disabled (pass --yuntoken or YUNTOKEN_ENABLED=1 to enable)")
 
+    # 配置驱动的通用下游中继：~/.buddy-proxy/generic_relays.json 里每个 relay
+    # 注册成一个独立 provider。代码只提供机制，不内置任何地址/模型/凭据。
+    from buddy_proxy.providers.generic_relay import build_generic_relay_providers
+
+    for generic_relay in build_generic_relay_providers():
+        try:
+            if not provider_disabled(generic_relay.id):
+                generic_relay.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("generic relay %s auth not ready: %s", generic_relay.id, exc.detail)
+        providers[generic_relay.id] = generic_relay
+        health = generic_relay.health()
+        logger.info(
+            "generic relay enabled (%s, wire=%s, models=%s)",
+            generic_relay.id,
+            health.get("wire_api"),
+            ",".join(health.get("models") or []),
+        )
+        print(
+            f"[generic-relay] Enabled {generic_relay.id} ({generic_relay.config.wire_api}; "
+            f"{len(health.get('models') or [])} 个静态模型)"
+        )
+
     # kiro：AWS CodeWhisperer 直连。与 yuntoken 同款——缺登录只告警不阻断启动
     # （用户可能刚装好还没登录，转发时 ensure_auth 会再报一次可操作的 401）。
     if args.qwenpc:

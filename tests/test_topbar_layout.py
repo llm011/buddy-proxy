@@ -17,7 +17,10 @@ class TopbarParser(HTMLParser):
         if "topbar-row" in attrs.get("class", "").split():
             self.controls.append("row")
         if self.stack and self.stack[-1] == ("div", "topbar-row"):
-            self.controls.append(attrs.get("id") or tag)
+            label = attrs.get("id") or (
+                attrs.get("class", "").split()[0] if tag == "div" and attrs.get("class") else tag
+            )
+            self.controls.append(label)
         if tag not in {"meta", "link", "input", "br", "hr", "img", "stop", "path", "rect", "circle"}:
             self.stack.append((tag, attrs.get("class", "")))
 
@@ -28,8 +31,13 @@ class TopbarParser(HTMLParser):
 
 def test_settings_is_last_topbar_control_outside_header():
     parser = TopbarParser()
-    parser.feed((STATIC / "index.html").read_text())
-    assert parser.controls == ["row", "header", "nav", "ui-settings-toggle"]
+    html = (STATIC / "index.html").read_text()
+    parser.feed(html)
+    assert parser.controls == ["row", "header", "nav", "topbar-actions"]
+    assert 'id="ui-settings-toggle"' in html
+    assert 'href="https://github.com/llm011/buddy-proxy"' in html
+    assert 'target="_blank"' in html
+    assert 'rel="noopener noreferrer"' in html
 
 
 def test_topbar_centers_menu_and_keeps_settings_in_mobile_first_row():
@@ -39,5 +47,5 @@ def test_topbar_centers_menu_and_keeps_settings_in_mobile_first_row():
     assert "justify-self: center" in tabs and "overflow-x: auto" in tabs
     assert "max-width: 100%" in tabs and "min-width: 0" in tabs
     mobile = css[css.index("@media (max-width: 1000px)"):]
-    assert "#ui-settings-toggle { grid-column: 2; grid-row: 1; }" in mobile
+    assert ".topbar-actions { grid-column: 2; grid-row: 1; }" in mobile
     assert ".topbar-row .tabs { grid-column: 1 / -1; grid-row: 2; }" in mobile

@@ -621,6 +621,21 @@ buddy login yuntoken      # 打印要配哪两样、怎么验证
 `yuntoken/<模型>`，例如 `yuntoken/claude-opus-4.6`。这样加一个 `--yuntoken` 不会
 把既有裸名流量静默改道到另一条计费链路上。
 
+### 12.1 配置驱动的通用下游渠道（设置 UI）
+
+设置弹窗（右上角 ⚙️）里的「通用下游渠道」支持接入任意 OpenAI Chat Completions 或
+Anthropic Messages 兼容服务。点「添加渠道」填写渠道 ID、Base URL、协议、鉴权方式、
+API Key 和模型目录；保存后原子写入本机配置并热注册，不需要重启网关。
+
+- 配置文件：`~/.buddy-proxy/generic_relays.json`（不含密钥，权限 0600）
+- 密钥文件：`~/.buddy-proxy/generic_relays/<渠道 ID>.key`（权限 0600）；也可使用
+  `api_key_env` 引用环境变量
+- 模型可配置对外 ID 与 `upstream_id`：客户端只看到中性别名，真实下游模型名留在本机配置
+- 寻址方式：`<渠道 ID>/<对外模型 ID>`，例如 `custom-relay/chat-model`
+- 转发保持薄直通：OpenAI 协议发 `/v1/chat/completions`，Anthropic 协议发 `/v1/messages`；
+  流式、错误状态和响应体原样透传
+- 代码不内置任何具体地址、模型或凭据；管理接口仍只允许本机访问
+
 ### 13. 联网检索 / 抓取（`web/tools_api.py`，固定走 DeepSeek 官方）
 
 `POST /v1/tools/search` 与 `POST /v1/tools/fetch` 是 **DeepSeek 独有的私有接口**：不在

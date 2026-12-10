@@ -35,11 +35,12 @@
   .topbar-row .tabs { margin: 0; display: flex; gap: 2px; min-width: 0;
                       overflow-x: auto; align-items: stretch; justify-self: center;
                       max-width: 100%; }
-  #ui-settings-toggle { align-self: center; justify-self: end; }
+  .topbar-actions { display: flex; align-items: center; gap: 6px; justify-self: end; }
+  #ui-settings-toggle { align-self: center; }
   @media (max-width: 1000px) {
     .topbar-row { grid-template-columns: minmax(0, 1fr) auto; }
     .topbar-row header { grid-column: 1; grid-row: 1; }
-    #ui-settings-toggle { grid-column: 2; grid-row: 1; }
+    .topbar-actions { grid-column: 2; grid-row: 1; }
     .topbar-row .tabs { grid-column: 1 / -1; grid-row: 2; }
   }
   .tab { border: none; background: transparent; color: var(--muted); padding: 8px 14px 9px;
@@ -1752,3 +1753,53 @@ button.ghost {
 .acct-menu .opick-item.danger { color: var(--err); }
 .acct-menu .opick-item[aria-disabled="true"] { opacity: .45; cursor: default; }
 .acct-menu .opick-item.danger:hover { background: rgba(248, 113, 113, .12); }
+
+/* 通用下游渠道设置 */
+.topbar-icon-link { display: inline-flex; align-items: center; justify-content: center;
+  width: 30px; height: 30px; padding: 0; color: var(--text); text-decoration: none; }
+.topbar-icon-link:hover { color: var(--gold); }
+.gr-head { display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-top: 24px; }
+.gr-list { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.gr-card { border: 1px solid var(--line); background: var(--card2);
+  border-radius: 10px; padding: 10px 12px; }
+.gr-card-head { display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 10px; }
+.gr-card-title { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.gr-card-actions { display: flex; gap: 6px; flex: 0 0 auto; }
+.gr-url { margin-top: 4px; font-size: 12px; overflow: hidden; text-overflow: ellipsis;
+  white-space: nowrap; }
+.gr-badge { display: inline-flex; align-items: center; border: 1px solid var(--line);
+  border-radius: 999px; padding: 1px 8px; font-size: 11px; color: var(--muted); }
+.gr-badge.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.gr-badge.bad { color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, var(--line)); }
+.gr-models { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.gr-model-chip { display: inline-flex; align-items: center; gap: 6px;
+  border: 1px solid var(--line); border-radius: 8px; padding: 3px 6px 3px 8px;
+  background: var(--card); font-size: 12px; }
+.gr-mini { padding: 1px 7px !important; font-size: 11px !important; }
+.gr-form { display: flex; flex-direction: column; gap: 12px; }
+.gr-field { display: flex; flex-direction: column; gap: 5px; font-size: 13px; }
+.gr-field small { color: var(--muted); line-height: 1.45; }
+.gr-input { width: 100%; box-sizing: border-box; padding: 8px 10px; border-radius: 8px;
+  border: 1px solid var(--line); background: var(--card2); color: var(--text); }
+.gr-input:disabled { opacity: .65; }
+.gr-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.gr-models-head { display: flex; align-items: center; justify-content: space-between;
+  font-weight: 600; margin-top: 2px; }
+.gr-model-rows { display: flex; flex-direction: column; gap: 8px; }
+.gr-model-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+  padding: 8px; border: 1px solid var(--line); border-radius: 9px; background: var(--card2); }
+.gr-model-row .gr-input { padding: 6px 8px; font-size: 12px; }
+.gr-model-row .gr-m-id,
+.gr-model-row .gr-m-upstream,
+.gr-model-row .gr-m-name { flex: 1 1 150px; min-width: 0; }
+.gr-model-row .gr-m-ctx,
+.gr-model-row .gr-m-max { flex: 0 1 110px; min-width: 90px; }
+.gr-check { display: inline-flex; align-items: center; gap: 3px; font-size: 12px;
+  white-space: nowrap; }
+.gr-check input { margin: 0; }
+button.danger { color: var(--err) !important; }
+@media (max-width: 760px) {
+  .gr-grid2 { grid-template-columns: 1fr; }
+}
