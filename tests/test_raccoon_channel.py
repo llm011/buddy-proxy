@@ -1903,3 +1903,350 @@ def test_forward_creates_account_meta_so_credit_still_settles(monkeypatch):
     assert isinstance(frame, dict), "forward 没有建立 ACCOUNT_META frame"
     assert frame.get("account") == "acct-fwd0"
     assert frame.get("ag_credit") == 2.0
+
+
+# ---------------------------------------------------------------------------
+# 零余额账号：``400 + 1000007`` 必须走额度级冷却，不能每分钟白撞
+# ---------------------------------------------------------------------------
+# 2026-12-10 日志复核：39 次「账号 400」全部是
+# ``{"error":{"code":1000007,"message":"积分余额不足，请充值后重试"}}``，
+# 但 ``is_credit_exhausted`` 不认这个码，于是进了兜底分支的 **60s** 冷却——
+# 零余额账号每分钟被捞回来撞一次，一条请求能把 9 个号依次撞完。
+
+def _no_credit_response():
+    import httpx
+
+    body = json.dumps({"error": {"code": 1000007,
+                                 "message": "积分余额不足，请充值后重试"}}).encode()
+    return httpx.Response(400, content=body,
+                          request=httpx.Request("POST", "https://example/chat"))
+
+
+def test_extract_code_digs_into_error_dict():
+    """错误码在 ``error`` 字典里时必须抠得出来（这是上面那条冷却的前提）。"""
+    from buddy_proxy.raccoon.provider import _extract_code
+
+    assert _extract_code(json.dumps(
+        {"error": {"code": 1000007, "message": "x"}})) == "1000007"
+    assert _extract_code(json.dumps({"code": 200108})) == "200108"
+    # 两层嵌套 / 非 dict / 非法 JSON 都要兜住
+    assert _extract_code(json.dumps(
+        {"error": {"error": {"code": 200109}}})) == "200109"
+    assert _extract_code("not json") == ""
+    assert _extract_code(json.dumps([1, 2])) == ""
+    # bool 不是码（``{"code": true}`` 若被当成码会变成 "True" 去撞集合）
+    assert _extract_code(json.dumps({"code": True})) == ""
+
+
+def test_is_credit_exhausted_recognizes_1000007():
+    """零余额码与文案都要认；模型限流 / 风控不能被误判成积分耗尽。"""
+    assert failover.is_credit_exhausted(400, "1000007", "积分余额不足，请充值后重试")
+    assert failover.is_credit_exhausted(400, "", "积分余额不足，请充值后重试")
+    assert failover.is_credit_exhausted(402, "", "") is True
+    assert failover.is_credit_exhausted(400, "100041", "inappropriate") is False
+    assert failover.is_credit_exhausted(429, "user_model_rate_limited", "") is False
+    assert failover.is_credit_exhausted(400, "200108", "异常调用") is False
+
+
+def test_no_credit_account_gets_quota_cooldown_not_60s(monkeypatch):
+    """端到端：零余额账号冷却时长必须是额度级（≥300s），不是兜底的 60s。
+
+    只断言分类器的测试拦不住这条——问题出在 ``forward`` 传进去的 ``code``
+    来自 ``_extract_code``，那一步抠不出来时分类器再对也没用。
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from buddy_proxy.raccoon import failover as fo
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    _setup_forward_env(monkeypatch, n_accounts=1)
+    provider = RaccoonProvider()
+    fake = _make_fake_client([_no_credit_response()])
+    monkeypatch.setattr(provider, "_get_client", lambda: _AsyncReturn(fake))
+    monkeypatch.setattr(provider, "_balance_now", lambda tok: 100.0)
+
+    marks: list[dict] = []
+    monkeypatch.setattr(fo, "_tracker", fo._new_tracker())
+    orig = fo.mark_cooldown
+
+    def _spy(account_id, **kw):
+        marks.append({"account_id": account_id, **kw})
+        return orig(account_id, **kw)
+
+    monkeypatch.setattr(fo, "mark_cooldown", _spy)
+
+    body = {"model": "raccoon/sn-kimi-k3-1-pro",
+            "messages": [{"role": "user", "content": "hello"}]}
+    with pytest.raises(HTTPException):
+        asyncio.run(provider.forward(body, "openai"))
+
+    assert marks, "零余额必须落冷却"
+    assert marks[0].get("quota") is True, f"应走额度级冷却，实际 {marks[0]}"
+    left, _kind = failover.cooldown_left("acct-fwd0")
+    assert left >= 299, f"额度级冷却应 ≥300s（实测 60s 会导致每分钟白撞），实际 {left}"
+
+
+# ---------------------------------------------------------------------------
+# 60s 硬总时限
+# ---------------------------------------------------------------------------
+
+def test_timeout_constants_are_coherent():
+    """单次 read 超时、请求总时限的数值关系必须保持。
+
+    60s 是用户 2026-12-10 定的上限（「超过 60s 就扔掉，遇到 badcase 再调」）。
+    read 若回到 60 或更大，单个号就能把预算吃光、总时限永远等不到触发点。
+    """
+    from buddy_proxy.raccoon import provider
+
+    assert provider._REQUEST_DEADLINE_S == 60.0
+    assert provider._TIMEOUT_NONSTREAM.read <= provider._REQUEST_DEADLINE_S
+    assert provider._SIDE_CALL_BUDGET_S < provider._REQUEST_DEADLINE_S
+
+
+def test_upstream_timeout_does_not_try_second_account(monkeypatch):
+    """上游超时后**不再换号**：60s 是整条请求的上限，换号只是再等 60s。
+
+    2026-12-10 实测 225s 的请求就是「4 个号依次 60s 超时」堆出来的。
+    """
+    import asyncio
+
+    import httpx
+    from fastapi import HTTPException
+
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    _setup_forward_env(monkeypatch, n_accounts=4)
+    provider = RaccoonProvider()
+    sent: list[str] = []
+
+    class _TimeoutClient:
+        def build_request(self, method, url, json=None, headers=None,
+                          timeout=None, **kw):
+            return {"headers": headers or {}}
+
+        async def send(self, req, stream=False):
+            sent.append(str((req.get("headers") or {}).get("xhx_token") or ""))
+            raise httpx.ReadTimeout("read timed out")
+
+    monkeypatch.setattr(provider, "_get_client",
+                        lambda: _AsyncReturn(_TimeoutClient()))
+    monkeypatch.setattr(provider, "_balance_now", lambda tok: 100.0)
+
+    body = {"model": "raccoon/sn-kimi-k3-1-pro",
+            "messages": [{"role": "user", "content": "hello"}]}
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(provider.forward(body, "openai"))
+
+    assert ei.value.status_code == 504
+    assert len(sent) == 1, f"超时后不该再换号重试（实际打了 {len(sent)} 个号）"
+
+
+def test_deadline_exhaustion_breaks_before_sending(monkeypatch):
+    """预算在准备阶段就用完 → 不再发送，直接 504。
+
+    失败场景：token 刷新/余额快照都是同步 HTTP，以前各自独立超时，串起来能把
+    单条请求拖到分钟级；现在它们共享同一个 60s 预算，用完就停。
+    为了让预算「用完」这件事可复现，这里把时钟整体前移：``time.monotonic``
+    每调一次就往前跳 1000s，第一次建 deadline、下一次判过期就成立。
+    """
+    import asyncio
+
+    from fastapi import HTTPException
+
+    from buddy_proxy.raccoon import provider as prov_mod
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    _setup_forward_env(monkeypatch, n_accounts=3)
+    provider = RaccoonProvider()
+    sent: list[str] = []
+
+    class _Client:
+        def build_request(self, method, url, json=None, headers=None,
+                          timeout=None, **kw):
+            return {"headers": headers or {}}
+
+        async def send(self, req, stream=False):
+            sent.append("sent")
+            raise AssertionError("预算已用尽时不该发送")
+
+    fake_now = [0.0]
+
+    def _advancing_monotonic():
+        fake_now[0] += 1000.0
+        return fake_now[0]
+
+    monkeypatch.setattr(prov_mod.time, "monotonic", _advancing_monotonic)
+    monkeypatch.setattr(provider, "_get_client", lambda: _AsyncReturn(_Client()))
+    provider._balance_now = lambda tok: 100.0  # type: ignore[method-assign]
+
+    body = {"model": "raccoon/sn-kimi-k3-1-pro",
+            "messages": [{"role": "user", "content": "hello"}]}
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(provider.forward(body, "openai"))
+    assert ei.value.status_code == 504
+    assert "总时限" in str(ei.value.detail)
+    assert sent == []
+
+
+# ---------------------------------------------------------------------------
+# 60s 时限的组件单测（不跑完整 forward，失败时定位更直接）
+# ---------------------------------------------------------------------------
+
+def test_call_with_deadline_times_out_and_marks_exhausted():
+    """同步旁路调用超预算 → 抛 ``_DeadlineExceeded``。
+
+    注意这里的断言**只看异常类型**：``to_thread`` 的工作线程 cancel 不掉，
+    ``asyncio.run`` 收尾时 event loop 的 executor 会被 shutdown(wait=True)，
+    所以测试进程里实际耗时仍等于线程跑完的时间（1s）。生产里这不是问题——
+    请求已经放弃了，那个线程会自然结束；下一轮请求也不等它。断言「返回得快」
+    在这里是**测不出来的**，写成那样只会逼出一个错误的心智模型。
+    """
+    import asyncio
+
+    from buddy_proxy.raccoon import provider as prov_mod
+
+    def _slow():
+        time.sleep(0.3)
+        return "late"
+
+    d = prov_mod._Deadline(seconds=0.02)
+    with pytest.raises(prov_mod._DeadlineExceeded):
+        asyncio.run(prov_mod._call_with_deadline(_slow, deadline=d))
+
+
+def test_call_with_deadline_refuses_when_already_expired():
+    """预算已用完时不启动线程（启动就是白花一分钟的工作）。"""
+    import asyncio
+
+    from buddy_proxy.raccoon import provider as prov_mod
+
+    ran: list[int] = []
+
+    def _fn():
+        ran.append(1)
+        return 1
+
+    d = prov_mod._Deadline(seconds=-1.0)
+    with pytest.raises(prov_mod._DeadlineExceeded):
+        asyncio.run(prov_mod._call_with_deadline(_fn, deadline=d))
+    assert ran == []
+
+
+def test_timeout_until_shrinks_read_to_remaining_budget():
+    """发送超时按剩余预算收紧：剩 5s 就不能再给 60s 的 read。"""
+    import httpx
+
+    from buddy_proxy.raccoon import provider as prov_mod
+
+    d = prov_mod._Deadline(seconds=5.0)
+    t = prov_mod._timeout_until(d, prov_mod._TIMEOUT_NONSTREAM)
+    assert t.read is not None and t.read <= 5.0
+    assert t.read < httpx.Timeout(60.0).read
+
+    # 预算用尽 → 直接拒绝，而不是给出一个 0 超时（那会变成「立刻连不上」的假故障）
+    expired = prov_mod._Deadline(seconds=-1.0)
+    with pytest.raises(prov_mod._DeadlineExceeded):
+        prov_mod._timeout_until(expired, prov_mod._TIMEOUT_NONSTREAM)
+
+
+def test_acquire_lease_passes_remaining_budget_only_when_supported(monkeypatch):
+    """并发排队时间也要收进预算，并且不往不支持 ``timeout`` 的桩里硬塞。"""
+    import asyncio
+
+    from buddy_proxy.raccoon import provider as prov_mod
+    from buddy_proxy.raccoon import rate_limit as rl
+
+    seen: dict = {}
+
+    class _Limiter:
+        async def acquire(self, account_id, *, timeout_s=None):
+            seen["timeout_s"] = timeout_s
+            return "lease"
+
+    monkeypatch.setattr(rl, "limiter", lambda: _Limiter())
+    d = prov_mod._Deadline(seconds=10.0)
+    assert asyncio.run(prov_mod._acquire_lease("a1", d)) == "lease"
+    assert seen["timeout_s"] is not None and seen["timeout_s"] <= 10.0
+
+    class _OldLimiter:
+        async def acquire(self, account_id):
+            return "lease-old"
+
+    seen.clear()
+    monkeypatch.setattr(rl, "limiter", lambda: _OldLimiter())
+    assert asyncio.run(prov_mod._acquire_lease("a1", d)) == "lease-old"
+
+
+def test_settle_within_skips_when_deadline_passed():
+    """流式收尾时预算已用尽 → 跳过积分结算，不抛（内容已经发出去了）。"""
+    import asyncio
+
+    from buddy_proxy.raccoon.synthesize import _settle_within
+
+    calls: list[str] = []
+
+    class _P:
+        def _balance_now(self, tok):
+            calls.append("balance")
+            return 1.0
+
+        def _settle_credit(self, frame, before, after):
+            calls.append("settle")
+
+    asyncio.run(_settle_within(_P(), "tok", 100.0, time.monotonic() - 1))
+    assert calls == []
+
+
+def test_settle_within_writes_difference_when_budget_left():
+    """预算充足时照常结算（别把超时保护做成「永不结算」）。"""
+    import asyncio
+
+    from buddy_proxy.raccoon.synthesize import _settle_within
+
+    calls: list[tuple] = []
+
+    class _P:
+        def _balance_now(self, tok):
+            return 97.5
+
+        def _settle_credit(self, frame, before, after):
+            calls.append((before, after))
+
+    asyncio.run(_settle_within(_P(), "tok", 100.0, time.monotonic() + 5))
+    assert calls == [(100.0, 97.5)]
+
+
+def test_request_deadline_is_sixty_seconds():
+    """用户定的硬上限就是 60s；改它等于改产品决策，必须同步这条测试。"""
+    from buddy_proxy.raccoon import provider as prov_mod
+
+    assert prov_mod._REQUEST_DEADLINE_S == 60.0
+    assert prov_mod._MAX_EXTRA_TRIES_AFTER_TIMEOUT == 1
+
+
+def test_raccoon_cooldown_probe_reflects_pool(monkeypatch):
+    """``cooldown_probe`` 回答的是「池里还有没有号」，不是「现在能不能试」。
+
+    换档层用它决定「单号失败要不要升级成整条通道冷却」。报错方向必须是保守的：
+    未知模型 / 没账号时返回 ``None``（= 不能当判据），不能返回 ``True``。
+    """
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    accts = [creds.AccountRef(id="a1", name="a1", priority=0, added_at=0)]
+    monkeypatch.setattr(failover, "list_accounts", lambda: accts)
+    p = RaccoonProvider()
+
+    monkeypatch.setattr(failover, "available_accounts", lambda model: [accts[0]])
+    assert p.cooldown_probe("raccoon/sn-glm-5-3") is True
+
+    monkeypatch.setattr(failover, "available_accounts", lambda model: [])
+    assert p.cooldown_probe("raccoon/sn-glm-5-3") is False
+
+    # 未知模型：属于参数错误，不给判据
+    assert p.cooldown_probe("raccoon/does-not-exist") is None
+
+    # 一个账号都没有：交给 ensure_auth 报登录提示，同样不给判据
+    monkeypatch.setattr(failover, "list_accounts", lambda: [])
+    assert p.cooldown_probe("raccoon/sn-glm-5-3") is None

@@ -270,6 +270,11 @@ CODE_CLIENT_BLOCKED = "200109"
 #: 让我用」。实际上账号一个都没坏，只是这段内容上游不收。
 CODE_CONTENT_REJECTED = "100041"
 
+#: 零余额账号的业务码（``400 + 1000007``，文案「积分余额不足，请充值后重试」）。
+#: 实测不是文档里的 402——认不出来就会落进 60s 兜底冷却，见
+#: :func:`is_credit_exhausted` 的说明。
+CODE_NO_CREDIT = "1000007"
+
 #: ``200109`` 的退避档位（秒）。上游只说「几小时」，没有给具体时长，所以取
 #: 4h 起步（「几小时」的下沿），连续命中翻倍到 24h。比 200108 短是因为它的
 #: 文案明确限定在「几小时」，而 200108 的实测中位数就有 6.5h。
@@ -323,12 +328,28 @@ def is_content_rejected(code: int, error_code: str = "", message: str = "") -> b
 
 
 def is_credit_exhausted(code: int, error_code: str = "", message: str = "") -> bool:
-    """积分是否耗尽（整号停摆，不是单模型限流）。"""
-    if code == 402:
+    """积分是否耗尽（整号停摆，不是单模型限流）。
+
+    必读 ``CODE_NO_CREDIT``（``1000007``）：真实上游的零余额账号回的是
+    **HTTP 400 + 业务码 1000007 +「积分余额不足，请充值后重试」**，不是文档里
+    的 402。2026-12-10 的日志里 39 次「账号 400」全部是这个码，但因为这里
+    不认，它们全落进了兜底分支的**短冷却 60s**——账号每分钟被捞回来撞一次，
+    一条请求能把 9 个号依次撞完，最后报成「通道故障」。
+    """
+    if code == 402 or str(code) == "402":
+        return True
+    if str(error_code) in _NO_CREDIT_CODES:
         return True
     text = (message or "").lower()
     return (error_code in ("insufficient_credits", "credits_exhausted", "no_credit")
-            or "积分不足" in text or "insufficient credit" in text)
+            or "积分不足" in text or "积分余额不足" in text
+            or "insufficient credit" in text)
+
+
+#: 「零余额」的业务码。``1000007`` 是实测（见 :func:`is_credit_exhausted`）；
+#: 另外两个是上游文档/历史版本里出现过的写法，留着无额外风险。
+_NO_CREDIT_CODES = frozenset({CODE_NO_CREDIT, "insufficient_credits",
+                              "credits_exhausted", "no_credit"})
 
 
 def _client_blocked_seconds(account_id: str) -> float:

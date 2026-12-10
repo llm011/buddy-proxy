@@ -1134,3 +1134,105 @@ def test_enabled_channel_prefix_still_routes(tmp_path, monkeypatch):
     r = _post(client, model="pa/m1")
     assert r.status_code == 200, r.text
     assert a.calls[0]["model"] == "m1", "前缀要被剥掉再转发"
+
+
+# --- 多账号通道：单号失败不该升级成通道级冷却 -------------------------------
+#
+# 2026-12-10 01:14 实测事故：raccoon（9 个号）里 4 个号依次 60s 超时，换档层
+# 给整个 `raccoon/sn-minimax-m4` 目标打了 5 分钟冷却，之后 70 条请求直接被
+# `model_order_skip reason=cooldown` 挡掉，池子里另外 5 个健康号一次都没试过。
+# 下面这组测试锁的是「通道说自己还有后备 → 不打长冷却」这条规则。
+
+
+class _PoolProvider(_Provider):
+    """多账号池通道：``cooldown_probe`` 返回池里剩余账号数 > 0。"""
+
+    def __init__(self, pid, models, behavior="ok", *, accounts_left=3):
+        super().__init__(pid, models, behavior)
+        self.accounts_left = accounts_left
+        self.probe_calls: list[str] = []
+
+    def cooldown_probe(self, model):
+        self.probe_calls.append(model)
+        return bool(self.accounts_left)
+
+
+def _pool_env(tmp_path, monkeypatch, order, a_behavior, *, accounts_left=3,
+              b_behavior="ok"):
+    a = _PoolProvider("pa", ["m1"], a_behavior, accounts_left=accounts_left)
+    b = _Provider("pb", ["m1"], b_behavior)
+    state = _make_state({"pa": a, "pb": b}, tmp_path,
+                        model_order={"pa/m1": order})
+    monkeypatch.setattr(st, "proxy_state", state)
+    return TestClient(m.app), a, b
+
+
+def test_upstream_failure_with_pool_left_does_not_cool_target(tmp_path, monkeypatch):
+    """池里还有号 + 上游原样透传 5xx → 不给通道打冷却，但仍然换档。
+
+    失败场景（就是 01:14 事故）：不打这道闸的话，第一个号的上游 502 就把整条
+    raccoon 通道锁 5 分钟，剩下 8 个号全被 ``model_order_skip`` 跳过。
+    """
+    client, a, b = _pool_env(tmp_path, monkeypatch, ["pa/m1", "pb/m1"],
+                             "raise502", accounts_left=3)
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"] == "from-pb"
+    assert cooldown_mod.is_marked("pa", "m1") is False, \
+        "池里还有号时不该给整条通道打冷却"
+    assert a.probe_calls, "应该问过通道还剩几个号"
+
+
+def test_empty_content_with_pool_left_does_not_start_soft_backoff(tmp_path, monkeypatch):
+    """空内容 + 池里还有号 → 连软退避也不起步（只换档）。
+
+    空流是「这次上游没给内容」，池里换个号很可能就好了；退避计数是给
+    「整条通道持续空流」准备的，被单号失败喂计数会让好号提前进 60s 冷宫。
+    """
+    client, a, _b = _pool_env(tmp_path, monkeypatch, ["pa/m1", "pb/m1"],
+                              "raise502_empty_content", accounts_left=2)
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    assert cooldown_mod.is_marked("pa", "m1") is False
+
+
+def test_upstream_failure_without_pool_still_cools(tmp_path, monkeypatch):
+    """池里号全用完了 → 照旧 5 分钟冷却（不能因为「是多账号通道」就永不冷却）。
+
+    这是上面规则的边界：真故障必须还能被标记，否则一条坏通道会一直排在首位
+    每请求白撞一次。
+    """
+    client, _a, _b = _pool_env(tmp_path, monkeypatch, ["pa/m1", "pb/m1"],
+                               "raise502", accounts_left=0)
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    assert cooldown_mod.remaining("pa", "m1") > 240
+
+
+def test_local_raccoon_errors_still_cool_even_with_pool_left(tmp_path, monkeypatch):
+    """raccoon 自己总结的 429/504（``rate_limit_error`` / ``timeout``）仍然冷却。
+
+    这类错误是「池子这轮已经用完了」的产物（所有号都 401/429/超时）。只按
+    「池里还有号」判会读到「还有 5 个号」（账号级冷却写入之前/之后都有窗口），
+    于是真故障也永不冷却。
+    """
+    class _LocalErrorProvider(_PoolProvider):
+        async def forward(self, body, protocol, original=None):
+            self.calls.append(dict(body))
+            raise HTTPException(status_code=504, detail={"error": {
+                "message": "raccoon 所有账号均不可用（最后错误 HTTP 504: upstream timeout）",
+                "type": "timeout"}})
+
+    a = _LocalErrorProvider("pa", ["m1"], "ok", accounts_left=5)
+    b = _Provider("pb", ["m1"], "ok")
+    state = _make_state({"pa": a, "pb": b}, tmp_path,
+                        model_order={"pa/m1": ["pa/m1", "pb/m1"]})
+    monkeypatch.setattr(st, "proxy_state", state)
+    r = _post(TestClient(m.app))
+    assert r.status_code == 200, r.text
+    assert cooldown_mod.is_marked("pa", "m1") is True
+
+
+def test_base_provider_cooldown_probe_defaults_to_none():
+    """基类默认 ``None``：单账号通道不该被当成「一定还有后备」而不冷却。"""
+    assert _Provider("px", ["m1"]).cooldown_probe("m1") is None

@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from typing import TYPE_CHECKING, Any, AsyncIterator
 
 from ..core.metrics import ACCOUNT_META
@@ -22,6 +23,47 @@ if TYPE_CHECKING:  # 只为类型标注；运行时 provider 会反过来 import
     from .provider import RaccoonProvider
 
 log = logging.getLogger(__name__)
+
+
+async def _settle_within(provider: Any, access_token: str,
+                         balance_before: float | None,
+                         deadline: float | None) -> None:
+    """收尾结算积分：读余额，超出剩余预算就跳过。
+
+    ``deadline`` 是 ``forward`` 里 ``time.monotonic() + 60s`` 的绝对时刻
+    （不是剩余秒数）。用 ``asyncio.wait_for`` 而不是 ``asyncio.timeout``：项目
+    要跑在 3.10。超时**只跳过结算**、不抛——内容已经发给客户端了，记账失败
+    不该变成流错误；``after=None`` 时 ``_settle_credit`` 会记「—」，不编数字。
+    """
+    if deadline is None:
+        left = _DEFAULT_SETTLE_BUDGET_S
+    else:
+        left = deadline - time.monotonic()
+    if left <= 0:
+        log.info("raccoon 积分结算跳过：请求总时限已用尽")
+        return
+    try:
+        fut = asyncio.ensure_future(
+            asyncio.to_thread(provider._balance_now, access_token))
+        try:
+            after = await asyncio.wait_for(asyncio.shield(fut), timeout=left)
+        except asyncio.TimeoutError:
+            fut.cancel()
+            log.info("raccoon 积分结算跳过：余额查询超出请求总时限")
+            return
+        provider._settle_credit(ACCOUNT_META.get(), balance_before, after)
+    except Exception as exc:  # noqa: BLE001
+        # 结算失败不影响已经发出去的内容，但**必须留痕**：静默 pass 会
+        # 让「积分对不上」变成无从查起的问题（写这条测试时就踩过：
+        # time 没导入导致 NameError 被吞，表现成「结算瞬间完成」）。
+        log.warning("raccoon 积分结算失败（合成流）: %s: %s",
+                    type(exc).__name__, exc)
+
+
+#: 没拿到 ``deadline`` 时的结算预算。与 provider 的 ``_SIDE_CALL_BUDGET_S``
+#: 同值：余额查询本来就是「最好有」的旁路动作。这里**不** import provider
+#: 常量——provider 反过来 import 本模块，运行时循环依赖会炸。
+_DEFAULT_SETTLE_BUDGET_S = 10.0
 
 
 def _iter_usable_tool_calls(
@@ -128,6 +170,7 @@ async def _synthesize_openai_stream(
     provider: "RaccoonProvider | None" = None,
     access_token: str = "",
     balance_before: float | None = None,
+    deadline: float | None = None,
 ) -> AsyncIterator[str]:
     """把非流式 OpenAI 响应拆成 SSE 帧。
 
@@ -200,15 +243,7 @@ async def _synthesize_openai_stream(
             if isinstance(meta, dict):
                 meta["usage"] = usage
         if provider and access_token:
-            try:
-                after = await asyncio.to_thread(provider._balance_now, access_token)
-                provider._settle_credit(ACCOUNT_META.get(), balance_before, after)
-            except Exception as exc:  # noqa: BLE001
-                # 结算失败不影响已经发出去的内容，但**必须留痕**：静默 pass 会
-                # 让「积分对不上」变成无从查起的问题（写这条测试时就踩过：
-                # time 没导入导致 NameError 被吞，表现成「结算瞬间完成」）。
-                log.warning("raccoon 积分结算失败（合成流）: %s: %s",
-                            type(exc).__name__, exc)
+            await _settle_within(provider, access_token, balance_before, deadline)
     finally:
         if lease is not None:
             lease.release()
@@ -222,6 +257,7 @@ async def _synthesize_anthropic_stream(
     provider: "RaccoonProvider | None" = None,
     access_token: str = "",
     balance_before: float | None = None,
+    deadline: float | None = None,
 ) -> AsyncIterator[str]:
     """把非流式 OpenAI 响应转成 Anthropic Messages 事件流。
 
@@ -293,15 +329,12 @@ async def _synthesize_anthropic_stream(
             if isinstance(meta, dict):
                 meta["usage"] = usage
         if provider and access_token:
-            try:
-                after = await asyncio.to_thread(provider._balance_now, access_token)
-                provider._settle_credit(ACCOUNT_META.get(), balance_before, after)
-            except Exception as exc:  # noqa: BLE001
-                # 结算失败不影响已经发出去的内容，但**必须留痕**：静默 pass 会
-                # 让「积分对不上」变成无从查起的问题（写这条测试时就踩过：
-                # time 没导入导致 NameError 被吞，表现成「结算瞬间完成」）。
-                log.warning("raccoon 积分结算失败（合成流）: %s: %s",
-                            type(exc).__name__, exc)
+            await _settle_within(provider, access_token, balance_before, deadline)
+    except asyncio.CancelledError:
+        # 客户端断连必须原样往上抛。下面的 ``except Exception`` 吞不到它
+        # （CancelledError 是 BaseException），但写上是为了让「这里也考虑过
+        # 断连」这件事可见，而不是靠读者记得 Python 的类层级。
+        raise
     except Exception as exc:  # noqa: BLE001
         log.warning("raccoon anthropic synthesize aborted: %s: %s",
                     type(exc).__name__, exc)
