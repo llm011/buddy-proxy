@@ -293,6 +293,23 @@ def test_upstream_error_body_passthrough():
     assert json.loads(response.body)["error"]["message"] == "bad key"
 
 
+def test_openai_error_is_normalized_for_anthropic_client():
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(429, json={"error": {"message": "rate limited"}})
+
+    provider = _provider(handler)
+    response = asyncio.run(provider.forward(
+        {"model": "m", "stream": False},
+        "anthropic",
+        {"model": "relay-a/m"},
+    ))
+    assert response.status_code == 429
+    payload = json.loads(response.body)
+    assert payload["type"] == "error"
+    assert payload["error"]["type"] == "rate_limit_error"
+    assert payload["error"]["message"] == "rate limited"
+
+
 def test_public_model_alias_maps_to_upstream_id():
     seen = {}
     cfg = _relay_config(models=[{

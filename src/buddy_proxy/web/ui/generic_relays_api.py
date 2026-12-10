@@ -16,6 +16,7 @@ from buddy_proxy.providers.generic_relay import (
     GenericRelayConfigError,
     GenericRelayProvider,
     _ID_RE,
+    config_to_dict,
     delete_api_key,
     load_relay_configs,
     public_config,
@@ -58,17 +59,29 @@ async def _sync_providers() -> list[Any]:
 
     configured_ids = {cfg.id for cfg in configs}
     old_providers: list[GenericRelayProvider] = []
-    for pid in list(providers):
-        provider = providers[pid]
-        if isinstance(provider, GenericRelayProvider) and pid not in configured_ids:
-            old_providers.append(providers.pop(pid, None))
+    next_providers: dict[str, GenericRelayProvider] = {}
+
+    for pid, provider in list(providers.items()):
+        if not isinstance(provider, GenericRelayProvider):
+            continue
+        if pid not in configured_ids:
+            old_providers.append(provider)
+            providers.pop(pid, None)
 
     for cfg in configs:
         existing = providers.get(cfg.id)
+        if (
+            isinstance(existing, GenericRelayProvider)
+            and config_to_dict(existing.config) == config_to_dict(cfg)
+        ):
+            # 没变化就复用实例和连接池，避免保存 A 渠道时掐断 B/C 的进行中 SSE。
+            next_providers[cfg.id] = existing
+            continue
         if isinstance(existing, GenericRelayProvider):
             old_providers.append(existing)
-        providers[cfg.id] = GenericRelayProvider(cfg)
+        next_providers[cfg.id] = GenericRelayProvider(cfg)
 
+    providers.update(next_providers)
     for provider in old_providers:
         await provider.aclose()
     return configs
@@ -115,6 +128,11 @@ async def generic_relays_save(request: Request):
             api_key_file=cfg.api_key_file or old.api_key_file,
             headers=cfg.headers or old.headers,
         )
+
+    if api_key:
+        # UI 明确录入新 key 后，默认 key 文件应成为权威来源；否则合并保留下来的
+        # env/custom file 会继续优先，导致新 key 写了却不生效。
+        cfg = replace(cfg, api_key_env=None, api_key_file=None)
 
     state = get_state()
     current_provider = (getattr(state, "providers", {}) or {}).get(cfg.id)

@@ -110,7 +110,7 @@ def test_delete_removes_provider_and_key(env):
     assert client.get("/ui/api/generic-relays").json()["relays"] == []
 
 
-def test_ui_save_preserves_advanced_fields(env):
+def test_ui_save_without_key_preserves_advanced_fields(env):
     tmp_path, _, client = env
     config_path = tmp_path / "generic_relays.json"
     config_path.write_text(json.dumps({"version": 1, "relays": [{
@@ -126,7 +126,7 @@ def test_ui_save_preserves_advanced_fields(env):
     }]}), encoding="utf-8")
 
     payload = _payload(name="Renamed")
-    payload["api_key"] = "new-secret"
+    payload["api_key"] = ""
     r = client.post("/ui/api/generic-relays/save", json=payload)
     assert r.status_code == 200, r.text
     saved = json.loads(config_path.read_text())["relays"][0]
@@ -134,6 +134,42 @@ def test_ui_save_preserves_advanced_fields(env):
     assert saved["api_key_env"] == "RELAY_A_TOKEN"
     assert saved["api_key_file"] == "custom.key"
     assert saved["headers"] == {"X-Test-Header": "kept"}
+
+
+def test_ui_save_with_new_key_makes_default_file_authoritative(env):
+    tmp_path, state, client = env
+    config_path = tmp_path / "generic_relays.json"
+    config_path.write_text(json.dumps({"version": 1, "relays": [{
+        "id": "relay-a",
+        "name": "Old",
+        "base_url": "http://gw.test",
+        "api": "openai-chat",
+        "auth": "bearer",
+        "api_key_env": "RELAY_A_TOKEN",
+        "api_key_file": "custom.key",
+        "models": [{"id": "old"}],
+    }]}), encoding="utf-8")
+
+    payload = _payload(name="Renamed")
+    payload["api_key"] = "new-secret"
+    r = client.post("/ui/api/generic-relays/save", json=payload)
+    assert r.status_code == 200, r.text
+    saved = json.loads(config_path.read_text())["relays"][0]
+    assert "api_key_env" not in saved
+    assert "api_key_file" not in saved
+    assert (tmp_path / "generic_relays" / "relay-a.key").read_text().strip() == "new-secret"
+
+    provider = state.providers["relay-a"]
+    assert isinstance(provider, GenericRelayProvider)
+    assert provider._resolve_api_key() == "new-secret"
+
+
+def test_unchanged_relay_provider_instance_is_reused(env):
+    _, state, client = env
+    assert client.post("/ui/api/generic-relays/save", json=_payload()).status_code == 200
+    first = state.providers["relay-a"]
+    assert client.post("/ui/api/generic-relays/save", json=_payload()).status_code == 200
+    assert state.providers["relay-a"] is first
 
 
 def test_save_rejects_reserved_and_live_builtin_ids(env):
