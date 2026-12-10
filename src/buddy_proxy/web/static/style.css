@@ -1465,8 +1465,11 @@
 .ck-card .ck-account-grid { margin-top: 2px; }
 
 /* ---- 日历卡 ---- */
+/* 下边距与 .ck-grid 的上文间距对齐：日历和第一张通道卡是两块独立卡片，
+   贴在一起看着像日历里长出了一张通道卡（用户 2026-12-10 实报「跟第一个
+   provider 贴到一起了」）。 */
 .ck-cal-card { background: var(--card); border: 1px solid var(--line);
-               border-radius: 12px; padding: 14px 16px; }
+               border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
 .ck-cal-head { display: flex; align-items: center; justify-content: space-between;
                gap: 12px; flex-wrap: wrap; margin-bottom: 10px; }
 /* 左日历 / 右当天明细。日历固定 460px（7 列方块的本体宽度），剩下的全给
