@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from dataclasses import replace
@@ -248,6 +249,128 @@ async def generic_relays_discover(request: Request):
         ) from exc
 
     return {"ok": True, "models": models}
+
+
+def _draft_test_content(payload: dict[str, Any], wire_api: str) -> str:
+    if wire_api == "anthropic-messages":
+        blocks = payload.get("content") or []
+        return "\n".join(
+            str(block.get("text", ""))
+            for block in blocks
+            if isinstance(block, dict) and block.get("type") == "text"
+        ).strip()
+    choices = payload.get("choices") or []
+    message = (choices[0] or {}).get("message") or {} if choices else {}
+    content = message.get("content") or ""
+    if isinstance(content, list):
+        content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    return str(content).strip()
+
+
+@app.post("/ui/api/generic-relays/test-draft")
+async def generic_relays_test_draft(request: Request):
+    """Test an unsaved form draft so users can verify protocol/header/key/model."""
+    _ensure_ui_request(request)
+    body = await request.json()
+    raw = body.get("relay") if isinstance(body, dict) and isinstance(body.get("relay"), dict) else body
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 relay 配置对象"}})
+
+    api_key = str(body.get("api_key") or raw.get("api_key") or "").strip() if isinstance(body, dict) else ""
+    old_id = str(body.get("old_id") or raw.get("old_id") or "").strip().lower() if isinstance(body, dict) else ""
+    model = str(body.get("model") or "").strip() if isinstance(body, dict) else ""
+
+    try:
+        draft = {**raw, "discover_models": True}
+        cfg = _parse_and_validate(draft)
+        existing = {item.id: item for item in load_relay_configs()}
+        old = existing.get(old_id or cfg.id)
+        if old is not None and not api_key:
+            cfg = replace(
+                cfg,
+                api_key_env=cfg.api_key_env or old.api_key_env,
+                api_key_file=cfg.api_key_file or old.api_key_file,
+                headers=cfg.headers or old.headers,
+            )
+            if cfg.api_key_file is None and key_file_path(old.id).exists():
+                cfg = replace(cfg, api_key_file=key_file_path(old.id))
+        provider = GenericRelayProvider(cfg, api_key=api_key)
+
+        if not model:
+            model = str((cfg.models[0] or {}).get("id") or "") if cfg.models else ""
+        started = time.time()
+        if not model:
+            models = await provider.fetch_remote_models()
+            await provider.aclose()
+            return {
+                "ok": True,
+                "mode": "models",
+                "latency_ms": _ms(started),
+                "model_count": len(models),
+                "content": f"连接成功，拉到 {len(models)} 个模型",
+            }
+
+        prompt = "只回复两个字：可用"
+        if cfg.wire_api == "anthropic-messages":
+            test_body = {
+                "model": model,
+                "max_tokens": 32,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+            response = await asyncio.wait_for(
+                provider.forward(test_body, "anthropic", test_body), timeout=45
+            )
+        else:
+            test_body = {
+                "model": model,
+                "max_tokens": 32,
+                "stream": False,
+                "messages": [{"role": "user", "content": prompt}],
+            }
+            response = await asyncio.wait_for(
+                provider.forward(test_body, "openai"), timeout=45
+            )
+        latency_ms = _ms(started)
+        status_code = getattr(response, "status_code", 200)
+        raw_body = getattr(response, "body", b"")
+        if isinstance(raw_body, bytes):
+            raw_body = raw_body.decode("utf-8", "replace")
+        try:
+            payload = json.loads(raw_body) if raw_body else {}
+        except json.JSONDecodeError:
+            payload = {}
+        await provider.aclose()
+
+        if status_code >= 400 or payload.get("error"):
+            error = payload.get("error")
+            message = error.get("message") if isinstance(error, dict) else str(error or raw_body[:300])
+            return {
+                "ok": False,
+                "mode": "chat",
+                "status": status_code,
+                "latency_ms": latency_ms,
+                "error": str(message or f"HTTP {status_code}")[:500],
+            }
+        content = _draft_test_content(payload, cfg.wire_api)
+        return {
+            "ok": True,
+            "mode": "chat",
+            "status": status_code,
+            "latency_ms": latency_ms,
+            "model": payload.get("model") or model,
+            "content": content or "(上游返回空内容)",
+            "usage": payload.get("usage") or {},
+        }
+    except GenericRelayConfigError as exc:
+        raise _bad_config(exc) from exc
+    except asyncio.TimeoutError as exc:
+        return {"ok": False, "mode": "chat", "error": "测试超时（45s），请检查地址/网络或模型 ID"}
+    except HTTPException as exc:
+        detail = exc.detail
+        message = detail.get("error", {}).get("message") if isinstance(detail, dict) else str(detail)
+        return {"ok": False, "mode": "chat", "status": exc.status_code, "error": str(message)[:500]}
+    except Exception as exc:  # noqa: BLE001 - UI needs readable draft test failure
+        return {"ok": False, "mode": "chat", "error": f"测试失败：{str(exc)[:500]}"}
 
 
 @app.post("/ui/api/generic-relays/save")

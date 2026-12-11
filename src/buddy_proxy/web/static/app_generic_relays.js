@@ -198,9 +198,11 @@ async function openGenericRelayForm(relayId) {
       <datalist id="gr-upstream-options"></datalist>
       <div id="gr-models" class="gr-model-rows"></div>
       <div class="muted" style="font-size:12px">勾选能力会影响客户端是否发送图片/工具/思考相关参数；不确定时可保留拉取结果或全部关闭。</div>
+      <div id="gr-test-result" class="gr-test-result" aria-live="polite"></div>
     </div>`;
   setModalFoot(`
     <button type="button" class="ghost" onclick="openUiSettings()">取消</button>
+    <button type="button" class="ghost" id="gr-test-btn" onclick="testGenericRelayDraft()">测试连接</button>
     <button type="button" class="primary" id="gr-save-btn" onclick="saveGenericRelayForm()">保存并热生效</button>`);
 
   const models = relay?.models?.length ? relay.models : [{}];
@@ -352,6 +354,56 @@ function addAllDiscoveredModels() {
     added += 1;
   }
   toast(added ? `已添加 ${added} 个模型` : '这些模型已在目录中');
+}
+
+async function testGenericRelayDraft() {
+  const payload = readGenericRelayForm();
+  const { relay, api_key } = payload;
+  const resultBox = document.getElementById('gr-test-result');
+  const btn = document.getElementById('gr-test-btn');
+  if (!/^https?:\/\/[^\s]+$/.test(relay.base_url)) {
+    if (resultBox) resultBox.className = 'gr-test-result error';
+    if (resultBox) resultBox.textContent = '请先填写合法的 Base URL。';
+    toast('请先填写合法的 Base URL', true);
+    return;
+  }
+  if (!GR_FORM_OLD_ID && !api_key) {
+    if (resultBox) resultBox.className = 'gr-test-result error';
+    if (resultBox) resultBox.textContent = '新渠道请先填写 API Key；已保存渠道可留空。';
+    toast('请先填写 API Key', true);
+    return;
+  }
+  const model = relay.models?.[0]?.id || relay.models?.[0]?.upstream_id || '';
+  if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
+  if (resultBox) {
+    resultBox.className = 'gr-test-result pending';
+    resultBox.textContent = model ? `正在用 ${model} 发最小请求…` : '正在请求模型列表…';
+  }
+  try {
+    const result = await api('/ui/api/generic-relays/test-draft', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, model }),
+    });
+    if (!resultBox) return;
+    if (result.ok) {
+      resultBox.className = 'gr-test-result ok';
+      resultBox.innerHTML = `✓ 连接成功（${fmtMs(result.latency_ms)}）${result.model ? `，模型：${esc(result.model)}` : ''}<br>${esc(result.content || '')}`;
+      toast('测试连接成功');
+    } else {
+      resultBox.className = 'gr-test-result error';
+      resultBox.textContent = `✗ ${result.error || '测试失败'}${result.status ? `（HTTP ${result.status}）` : ''}`;
+      toast('测试连接失败', true);
+    }
+  } catch (e) {
+    if (resultBox) {
+      resultBox.className = 'gr-test-result error';
+      resultBox.textContent = `✗ ${e.message}`;
+    }
+    toast(`测试失败：${e.message}`, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '测试连接'; }
+  }
 }
 
 async function saveGenericRelayForm() {

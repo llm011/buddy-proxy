@@ -1823,6 +1823,13 @@ button.ghost {
 .gr-check input { margin: 0; }
 .gr-help { border: 1px solid var(--line); background: var(--card2); border-radius: 9px;
   padding: 9px 10px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.gr-test-result { display: none; border-radius: 9px; padding: 9px 10px; font-size: 12px;
+  line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+.gr-test-result.pending { display: block; border: 1px solid var(--line); background: var(--card2); color: var(--muted); }
+.gr-test-result.ok { display: block; border: 1px solid color-mix(in srgb, var(--ok) 45%, var(--line));
+  background: color-mix(in srgb, var(--ok) 10%, var(--card2)); color: var(--ok); }
+.gr-test-result.error { display: block; border: 1px solid color-mix(in srgb, var(--err) 45%, var(--line));
+  background: color-mix(in srgb, var(--err) 8%, var(--card2)); color: var(--err); }
 .gr-model-actions { display: inline-flex; gap: 6px; align-items: center; }
 .gr-discover-panel { border: 1px solid var(--line); border-radius: 10px; padding: 10px;
   background: var(--card2); display: flex; flex-direction: column; gap: 8px; }
