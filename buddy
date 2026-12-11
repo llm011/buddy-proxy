@@ -36,7 +36,16 @@
 set -euo pipefail
 
 # 仓库根目录：开发态 = 脚本所在目录；通过 `buddy install` 安装后由 wrapper 注入
-BUDDY_HOME="${BUDDY_HOME:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)}"
+_src="${BASH_SOURCE[0]}"
+# 不同平台的 readlink 对相对链接和 -f 支持不一致；相对链接必须按链接所在目录逐层解析。
+if [[ -z "${BUDDY_HOME:-}" ]]; then
+    while [[ -L "$_src" ]]; do
+        _dir="$(cd "$(dirname "$_src")" && pwd)"
+        _src="$(readlink "$_src")"
+        [[ "$_src" == /* ]] || _src="$_dir/$_src"
+    done
+fi
+BUDDY_HOME="${BUDDY_HOME:-$(cd "$(dirname "$_src")" && pwd)}"
 PROXY_SH="$BUDDY_HOME/proxy.sh"
 
 PROXY_HOST="${PROXY_HOST:-127.0.0.1}"
