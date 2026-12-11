@@ -1810,7 +1810,19 @@ button.ghost {
 .gr-check { display: inline-flex; align-items: center; gap: 3px; font-size: 12px;
   white-space: nowrap; }
 .gr-check input { margin: 0; }
+.gr-help { border: 1px solid var(--line); background: var(--card2); border-radius: 9px;
+  padding: 9px 10px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+.gr-model-actions { display: inline-flex; gap: 6px; align-items: center; }
+.gr-discover-panel { border: 1px solid var(--line); border-radius: 10px; padding: 10px;
+  background: var(--card2); display: flex; flex-direction: column; gap: 8px; }
+.gr-discover-panel[hidden] { display: none; }
+.gr-discover-row { display: grid; grid-template-columns: minmax(0, 1fr) 118px; gap: 8px; }
+.gr-discover-select { font-size: 12px; padding: 6px; }
+.gr-discover-buttons { display: flex; flex-direction: column; gap: 6px; }
+.gr-discover-buttons button { padding: 6px 8px; font-size: 12px; }
 button.danger { color: var(--err) !important; }
 @media (max-width: 760px) {
   .gr-grid2 { grid-template-columns: 1fr; }
+  .gr-discover-row { grid-template-columns: 1fr; }
+  .gr-discover-buttons { flex-direction: row; }
 }

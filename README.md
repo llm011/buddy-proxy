@@ -488,6 +488,8 @@ The settings dialog (the gear in the top bar) includes **Generic upstream channe
 - Config file: `~/.buddy-proxy/generic_relays.json` (no keys; mode 0600)
 - Key file: `~/.buddy-proxy/generic_relays/<channel-id>.key` (mode 0600); `api_key_env` is also supported
 - Each model can expose a public alias while `upstream_id` keeps the real downstream model name in local configuration
+- The form can fetch candidates from the upstream `/models` endpoint and add them in one click; image/tool/reasoning checkboxes declare capabilities, not reasoning effort levels
+- Renaming a channel ID migrates its key file and references in default model, disabled providers, and model order
 - Address a model as `<channel-id>/<public-model-id>`, e.g. `custom-relay/chat-model`
 - Forwarding remains a thin passthrough: OpenAI uses `/v1/chat/completions`, Anthropic uses `/v1/messages`; streaming, error statuses, and response bodies are passed through unchanged
 - The code ships no concrete URL, model, or credential; admin APIs remain local-only

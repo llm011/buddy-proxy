@@ -2,6 +2,8 @@
 // 依赖全局 helper：api / esc / jsq / toast / setModalFoot / openUiSettings。
 
 let GENERIC_RELAYS_CACHE = [];
+let GR_FORM_OLD_ID = '';
+let GR_DISCOVERED_MODELS = [];
 
 async function loadGenericRelays() {
   const data = await api('/ui/api/generic-relays');
@@ -34,7 +36,7 @@ function renderGenericRelays() {
             <span class="gr-badge ${r.has_api_key ? 'ok' : 'bad'}">${r.has_api_key ? '密钥已保存' : '缺密钥'}</span>
           </div>
           <div class="gr-card-actions">
-            <button type="button" class="ghost" onclick="openGenericRelayForm(${jsq(r.id)})">编辑</button>
+            <button type="button" class="ghost" onclick="openGenericRelayForm(${jsq(r.id)})">编辑/改名</button>
             <button type="button" class="ghost danger" onclick="deleteGenericRelay(${jsq(r.id)})">删除</button>
           </div>
         </div>
@@ -48,15 +50,27 @@ function genericModelRow(model = {}) {
   const row = document.createElement('div');
   row.className = 'gr-model-row';
   row.innerHTML = `
-    <input class="gr-m-id" placeholder="对外模型 ID，如 fast-test" value="${esc(model.id || '')}">
-    <input class="gr-m-upstream" placeholder="上游模型 ID（留空=同上）" value="${esc(model.upstream_id && model.upstream_id !== model.id ? model.upstream_id : '')}">
-    <input class="gr-m-name" placeholder="显示名称" value="${esc(model.name || '')}">
-    <input class="gr-m-ctx" type="number" min="1" placeholder="上下文窗口" value="${esc(model.context_window || '')}">
-    <input class="gr-m-max" type="number" min="1" placeholder="最大输出" value="${esc(model.max_output || '')}">
-    <label class="gr-check"><input type="checkbox" class="gr-m-image" ${model.images ? 'checked' : ''}>图片</label>
-    <label class="gr-check"><input type="checkbox" class="gr-m-tool" ${model.tool_call ? 'checked' : ''}>工具</label>
-    <label class="gr-check"><input type="checkbox" class="gr-m-reason" ${model.reasoning ? 'checked' : ''}>推理</label>
-    <button type="button" class="ghost gr-mini" onclick="this.closest('.gr-model-row').remove()">移除</button>`;
+    <input class="gr-m-id gr-input" placeholder="对外别名，如 fast-test"
+           title="客户端看到的模型名；调用时是 渠道ID/这个名字"
+           aria-label="对外模型 ID" value="${esc(model.id || '')}">
+    <input class="gr-m-upstream gr-input" list="gr-upstream-options"
+           placeholder="上游真实 ID，可从模型接口选择"
+           title="真正发给上游的模型 ID；留空则和对外别名相同"
+           aria-label="上游模型 ID" value="${esc(model.upstream_id && model.upstream_id !== model.id ? model.upstream_id : '')}">
+    <input class="gr-m-name gr-input" placeholder="显示名称（可选）"
+           title="只在管理页/模型列表展示，不影响请求"
+           aria-label="显示名称" value="${esc(model.name || '')}">
+    <input class="gr-m-ctx gr-input" type="number" min="1" placeholder="上下文"
+           title="上下文窗口 token 数；不知道可留空，拉取模型时会自动填充"
+           aria-label="上下文窗口" value="${esc(model.context_window || '')}">
+    <input class="gr-m-max gr-input" type="number" min="1" placeholder="最大输出"
+           title="单次最大输出 token；不知道可留空，拉取模型时会自动填充"
+           aria-label="最大输出" value="${esc(model.max_output || '')}">
+    <label class="gr-check" title="声明支持图片输入"><input type="checkbox" class="gr-m-image" ${model.images ? 'checked' : ''}>图片</label>
+    <label class="gr-check" title="声明支持 function/tool calling"><input type="checkbox" class="gr-m-tool" ${model.tool_call ? 'checked' : ''}>工具</label>
+    <label class="gr-check" title="只表示支持 reasoning/thinking；不是思考档位，档位在客户端推理设置里选"><input type="checkbox" class="gr-m-reason" ${model.reasoning ? 'checked' : ''}>推理</label>
+    <button type="button" class="ghost gr-mini" title="移除这一行" onclick="this.closest('.gr-model-row').remove()">移除</button>`;
+  row.querySelector('.gr-m-upstream').addEventListener('change', () => applyGenericModelCandidate(row));
   return row;
 }
 
@@ -65,8 +79,49 @@ function addGenericModelRow(model) {
   if (host) host.appendChild(genericModelRow(model || {}));
 }
 
+function modelCandidateToForm(candidate) {
+  return {
+    id: candidate.id || '',
+    upstream_id: candidate.upstream_id || candidate.id || '',
+    name: candidate.name || candidate.display_name || '',
+    context_window: candidate.context_window || candidate.contextWindow || '',
+    max_output: candidate.max_output || candidate.maxOutput || candidate.max_tokens || '',
+    images: Boolean(candidate.images || candidate.input?.includes?.('image')),
+    tool_call: Boolean(candidate.tool_call || candidate.supports_tool_calls),
+    reasoning: Boolean(candidate.reasoning || candidate.thinking || candidate.supports_reasoning),
+  };
+}
+
+function applyGenericModelCandidate(row) {
+  const upstream = row.querySelector('.gr-m-upstream').value.trim();
+  const candidate = GR_DISCOVERED_MODELS.find(m => m.id === upstream || m.upstream_id === upstream);
+  if (!candidate) return;
+  const value = modelCandidateToForm(candidate);
+  if (!row.querySelector('.gr-m-id').value.trim()) row.querySelector('.gr-m-id').value = value.id;
+  if (value.name) row.querySelector('.gr-m-name').value = value.name;
+  if (value.context_window) row.querySelector('.gr-m-ctx').value = value.context_window;
+  if (value.max_output) row.querySelector('.gr-m-max').value = value.max_output;
+  row.querySelector('.gr-m-image').checked = value.images;
+  row.querySelector('.gr-m-tool').checked = value.tool_call;
+  row.querySelector('.gr-m-reason').checked = value.reasoning;
+}
+
+function renderDiscoveryOptions() {
+  const select = document.getElementById('gr-discover-select');
+  const datalist = document.getElementById('gr-upstream-options');
+  if (!select || !datalist) return;
+  select.innerHTML = GR_DISCOVERED_MODELS.map((m, i) =>
+    `<option value="${i}">${esc(m.id)}${m.name && m.name !== m.id ? ` — ${esc(m.name)}` : ''}</option>`
+  ).join('');
+  datalist.innerHTML = GR_DISCOVERED_MODELS.map(m =>
+    `<option value="${esc(m.id)}">${esc(m.name || '')}</option>`
+  ).join('');
+}
+
 async function openGenericRelayForm(relayId) {
   let relay = null;
+  GR_FORM_OLD_ID = '';
+  GR_DISCOVERED_MODELS = [];
   if (relayId) {
     if (!GENERIC_RELAYS_CACHE.length) await loadGenericRelays();
     relay = GENERIC_RELAYS_CACHE.find(x => x.id === relayId) || null;
@@ -74,20 +129,28 @@ async function openGenericRelayForm(relayId) {
       const data = await api('/ui/api/generic-relays');
       relay = (data.relays || []).find(x => x.id === relayId) || null;
     }
+    GR_FORM_OLD_ID = relayId;
   }
   const isEdit = Boolean(relay);
-  document.getElementById('modal-title').textContent = isEdit ? '编辑通用渠道' : '添加通用渠道';
+  document.getElementById('modal-title').textContent = isEdit ? '编辑 / 改名通用渠道' : '添加通用渠道';
   document.getElementById('modal-body').innerHTML = `
     <div class="gr-form">
-      <label class="gr-field">
-        <span>渠道 ID</span>
-        <input id="gr-id" class="gr-input" placeholder="relay-a" value="${esc(relay?.id || '')}" ${isEdit ? 'disabled' : ''}>
-        <small>小写字母、数字和连字符；会成为模型前缀 <span class="mono">渠道ID/模型ID</span>。</small>
-      </label>
-      <label class="gr-field">
-        <span>显示名称</span>
-        <input id="gr-name" class="gr-input" placeholder="例如：Custom Relay A" value="${esc(relay?.name || '')}">
-      </label>
+      <div class="gr-help">
+        先填 Base URL、协议和 Key，然后点「拉取模型」；也可以手动添加。第二列是上游真实模型 ID，
+        第一列是客户端看到的别名。「推理」只表示支持思考能力，不是思考档位。
+      </div>
+      <div class="gr-grid2">
+        <label class="gr-field">
+          <span>渠道 ID${isEdit ? '（可改名）' : ''}</span>
+          <input id="gr-id" class="gr-input" placeholder="relay-a" value="${esc(relay?.id || '')}">
+          <small>小写字母、数字和连字符；调用前缀为 <span class="mono">渠道ID/模型ID</span>。${isEdit ? '改名会迁移本机密钥、默认模型和模型顺序引用。' : ''}</small>
+        </label>
+        <label class="gr-field">
+          <span>显示名称</span>
+          <input id="gr-name" class="gr-input" placeholder="例如：Custom Relay A" value="${esc(relay?.name || '')}">
+          <small>只用于管理页展示，不参与请求。</small>
+        </label>
+      </div>
       <label class="gr-field">
         <span>Base URL</span>
         <input id="gr-base" class="gr-input" placeholder="https://gateway.example" value="${esc(relay?.base_url || '')}">
@@ -116,10 +179,24 @@ async function openGenericRelayForm(relayId) {
       </label>
       <div class="gr-models-head">
         <span>模型目录</span>
-        <button type="button" class="ghost" onclick="addGenericModelRow()">+ 添加模型</button>
+        <span class="gr-model-actions">
+          <button type="button" class="ghost" id="gr-discover-btn" onclick="discoverGenericModels()">拉取模型</button>
+          <button type="button" class="ghost" onclick="addGenericModelRow()">+ 添加模型</button>
+        </span>
       </div>
+      <div id="gr-discover-panel" class="gr-discover-panel" hidden>
+        <div class="muted" id="gr-discover-status" style="font-size:12px"></div>
+        <div class="gr-discover-row">
+          <select id="gr-discover-select" class="gr-input" size="5"></select>
+          <div class="gr-discover-buttons">
+            <button type="button" class="primary" onclick="addDiscoveredModel()">添加选中</button>
+            <button type="button" class="ghost" onclick="addAllDiscoveredModels()">全部加入</button>
+          </div>
+        </div>
+      </div>
+      <datalist id="gr-upstream-options"></datalist>
       <div id="gr-models" class="gr-model-rows"></div>
-      <div class="muted" style="font-size:12px">对外模型 ID 可使用中性别名；真实上游模型名填在第二列，只保存在本机配置中。</div>
+      <div class="muted" style="font-size:12px">勾选能力会影响客户端是否发送图片/工具/思考相关参数；不确定时可保留拉取结果或全部关闭。</div>
     </div>`;
   setModalFoot(`
     <button type="button" class="ghost" onclick="openUiSettings()">取消</button>
@@ -129,7 +206,7 @@ async function openGenericRelayForm(relayId) {
   models.forEach(m => addGenericModelRow(m));
 }
 
-function collectGenericRelayForm() {
+function readGenericRelayForm() {
   const id = document.getElementById('gr-id').value.trim().toLowerCase();
   const name = document.getElementById('gr-name').value.trim() || id;
   const base_url = document.getElementById('gr-base').value.trim().replace(/\/+$/, '');
@@ -155,12 +232,90 @@ function collectGenericRelayForm() {
       tool_call: row.querySelector('.gr-m-tool').checked,
       reasoning: row.querySelector('.gr-m-reason').checked,
     };
-  }).filter(m => m.id);
-  return { relay: { id, name, base_url, api, auth, models }, api_key };
+  }).filter(m => m.id || m.upstream_id);
+  return {
+    relay: { id, name, base_url, api, auth, models },
+    api_key,
+    old_id: GR_FORM_OLD_ID || undefined,
+  };
+}
+
+async function discoverGenericModels() {
+  const payload = readGenericRelayForm();
+  const { relay, api_key } = payload;
+  if (!relay.id) relay.id = 'discover-temp';
+  if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(relay.id)) {
+    toast('渠道 ID 需为 2-63 位小写字母、数字或连字符；也可以先留空', true);
+    return;
+  }
+  if (!/^https?:\/\/[^\s]+$/.test(relay.base_url)) {
+    toast('请先填写合法的 Base URL', true);
+    return;
+  }
+  if (!GR_FORM_OLD_ID && !api_key) {
+    toast('请先填写 API Key（已保存渠道可留空）', true);
+    return;
+  }
+  const btn = document.getElementById('gr-discover-btn');
+  const panel = document.getElementById('gr-discover-panel');
+  const status = document.getElementById('gr-discover-status');
+  if (btn) { btn.disabled = true; btn.textContent = '拉取中…'; }
+  if (panel) panel.hidden = false;
+  if (status) status.textContent = '正在请求模型接口…';
+  try {
+    const result = await api('/ui/api/generic-relays/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ relay, api_key, old_id: payload.old_id }),
+    });
+    GR_DISCOVERED_MODELS = Array.isArray(result.models) ? result.models : [];
+    renderDiscoveryOptions();
+    if (status) status.textContent = `拉到 ${GR_DISCOVERED_MODELS.length} 个模型；可选中后添加，或直接填入上游 ID 输入框。`;
+    toast(`已拉取 ${GR_DISCOVERED_MODELS.length} 个模型`);
+  } catch (e) {
+    if (status) status.textContent = `拉取失败：${e.message}`;
+    toast(`拉取失败：${e.message}`, true);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '重新拉取'; }
+  }
+}
+
+function addDiscoveredModel() {
+  const select = document.getElementById('gr-discover-select');
+  const index = Number(select?.value ?? -1);
+  const candidate = GR_DISCOVERED_MODELS[index];
+  if (!candidate) {
+    toast('请先选择一个模型', true);
+    return;
+  }
+  addGenericModelRow(modelCandidateToForm(candidate));
+}
+
+function addAllDiscoveredModels() {
+  if (!GR_DISCOVERED_MODELS.length) {
+    toast('请先拉取模型', true);
+    return;
+  }
+  const existing = new Set();
+  document.querySelectorAll('.gr-model-row').forEach(row => {
+    existing.add(row.querySelector('.gr-m-id').value.trim());
+    existing.add(row.querySelector('.gr-m-upstream').value.trim());
+  });
+  let added = 0;
+  for (const candidate of GR_DISCOVERED_MODELS) {
+    const publicId = candidate.id || '';
+    const upstream = candidate.upstream_id || candidate.id;
+    if (existing.has(publicId) || existing.has(upstream)) continue;
+    addGenericModelRow(modelCandidateToForm(candidate));
+    existing.add(publicId);
+    existing.add(upstream);
+    added += 1;
+  }
+  toast(added ? `已添加 ${added} 个模型` : '这些模型已在目录中');
 }
 
 async function saveGenericRelayForm() {
-  const payload = collectGenericRelayForm();
+  const payload = readGenericRelayForm();
   const { relay, api_key } = payload;
   if (!/^[a-z0-9][a-z0-9-]{1,62}$/.test(relay.id)) {
     toast('渠道 ID 需为 2-63 位小写字母、数字或连字符', true);
@@ -171,23 +326,24 @@ async function saveGenericRelayForm() {
     return;
   }
   if (!relay.models.length) {
-    toast('至少填写一个模型的对外 ID', true);
+    toast('至少填写一个模型的对外 ID 或上游 ID', true);
     return;
   }
-  const editing = Boolean(GENERIC_RELAYS_CACHE.find(x => x.id === relay.id));
-  if (!editing && !api_key) {
+  const isEdit = Boolean(GR_FORM_OLD_ID);
+  const idChanged = isEdit && GR_FORM_OLD_ID !== relay.id;
+  if (!isEdit && !api_key) {
     toast('新渠道必须填写 API Key', true);
     return;
   }
   const btn = document.getElementById('gr-save-btn');
   if (btn) { btn.disabled = true; btn.textContent = '保存中…'; }
   try {
-    await api('/ui/api/generic-relays/save', {
+    const result = await api('/ui/api/generic-relays/save', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
     });
-    toast('渠道已保存并立即生效');
+    toast(result?.renamed ? '渠道已改名并立即生效' : '渠道已保存并立即生效');
     await openUiSettings();
     if (typeof refreshAll === 'function') refreshAll();
   } catch (e) {

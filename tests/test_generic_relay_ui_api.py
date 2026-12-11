@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import pathlib
 import stat
 from types import SimpleNamespace
 
@@ -190,3 +191,133 @@ def test_cross_origin_post_is_rejected(env):
         headers={"Origin": "https://evil.example"},
     )
     assert r.status_code == 403
+
+
+def test_discover_renamed_draft_uses_old_default_key(env, monkeypatch):
+    _, _, client = env
+    assert client.post("/ui/api/generic-relays/save", json=_payload(id="old-a")).status_code == 200
+
+    async def fake_fetch(self):
+        assert self._resolve_api_key() == "sk-test-secret"
+        return [{"id": "m1", "name": "M1"}]
+
+    monkeypatch.setattr(GenericRelayProvider, "fetch_remote_models", fake_fetch)
+    r = client.post(
+        "/ui/api/generic-relays/discover",
+        json={
+            "relay": {
+                "id": "new-a",
+                "base_url": "http://gw.test",
+                "api": "openai-chat",
+                "models": [],
+            },
+            "api_key": "",
+            "old_id": "old-a",
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["models"][0]["id"] == "m1"
+
+
+def test_discovery_ui_keeps_old_id_and_hidden_rule():
+    root = pathlib.Path(__file__).resolve().parents[1]
+    js = (root / "src/buddy_proxy/web/static/app_generic_relays.js").read_text(encoding="utf-8")
+    css = (root / "src/buddy_proxy/web/static/style.css").read_text(encoding="utf-8")
+    assert "old_id: payload.old_id" in js
+    assert ".gr-discover-panel[hidden]" in css
+
+
+def test_discover_draft_models_without_saving(env, monkeypatch):
+    _, _, client = env
+
+    async def fake_fetch(self):
+        return [
+            {
+                "id": "upstream-model",
+                "name": "Upstream Model",
+                "context_window": 128000,
+                "images": True,
+                "tool_call": True,
+            }
+        ]
+
+    monkeypatch.setattr(GenericRelayProvider, "fetch_remote_models", fake_fetch)
+    r = client.post(
+        "/ui/api/generic-relays/discover",
+        json={
+            "relay": {
+                "id": "draft",
+                "base_url": "http://gw.test",
+                "api": "openai-chat",
+                "models": [],
+            },
+            "api_key": "sk-test",
+        },
+    )
+    assert r.status_code == 200, r.text
+    models = r.json()["models"]
+    assert models[0]["id"] == "upstream-model"
+    assert models[0]["context_window"] == 128000
+    assert models[0]["tool_call"] is True
+
+    config_path = env[0] / "generic_relays.json"
+    assert not config_path.exists()
+
+
+def test_rename_migrates_key_config_and_settings(env):
+    tmp_path, state, client = env
+    from buddy_proxy.core import settings as settings_mod
+
+    initial = _payload(id="old-a")
+    assert client.post("/ui/api/generic-relays/save", json=initial).status_code == 200
+    settings_mod.save_settings({
+        "disabled_providers": ["old-a"],
+        "default_provider": "old-a",
+        "default_model": "old-a/fast",
+        "model_order": {"old-a/fast": ["old-a/fast"]},
+    })
+
+    renamed = _payload(id="new-a")
+    renamed["old_id"] = "old-a"
+    renamed["api_key"] = ""
+    r = client.post("/ui/api/generic-relays/save", json=renamed)
+    assert r.status_code == 200, r.text
+    assert r.json()["renamed"] is True
+
+    config = json.loads((tmp_path / "generic_relays.json").read_text())
+    assert [item["id"] for item in config["relays"]] == ["new-a"]
+    assert not (tmp_path / "generic_relays" / "old-a.key").exists()
+    assert (tmp_path / "generic_relays" / "new-a.key").read_text().strip() == "sk-test-secret"
+
+    saved_settings = settings_mod.load_settings()
+    assert saved_settings["disabled_providers"] == ["new-a"]
+    assert saved_settings["default_provider"] == "new-a"
+    assert saved_settings["default_model"] == "new-a/fast"
+    assert saved_settings["model_order"] == {"new-a/fast": ["new-a/fast"]}
+    assert "old-a" not in state.providers
+    assert isinstance(state.providers["new-a"], GenericRelayProvider)
+
+
+def test_rename_with_new_key_removes_old_key_file(env):
+    tmp_path, _, client = env
+    assert client.post("/ui/api/generic-relays/save", json=_payload(id="old-a")).status_code == 200
+
+    payload = _payload(id="new-a")
+    payload["old_id"] = "old-a"
+    payload["api_key"] = "new-secret"
+    r = client.post("/ui/api/generic-relays/save", json=payload)
+    assert r.status_code == 200, r.text
+    assert not (tmp_path / "generic_relays" / "old-a.key").exists()
+    assert (tmp_path / "generic_relays" / "new-a.key").read_text().strip() == "new-secret"
+
+
+def test_rename_to_existing_id_is_rejected(env):
+    _, _, client = env
+    assert client.post("/ui/api/generic-relays/save", json=_payload(id="old-a")).status_code == 200
+    assert client.post("/ui/api/generic-relays/save", json=_payload(id="new-a")).status_code == 200
+
+    payload = _payload(id="new-a")
+    payload["old_id"] = "old-a"
+    payload["api_key"] = ""
+    r = client.post("/ui/api/generic-relays/save", json=payload)
+    assert r.status_code == 400

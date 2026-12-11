@@ -631,6 +631,8 @@ API Key 和模型目录；保存后原子写入本机配置并热注册，不需
 - 密钥文件：`~/.buddy-proxy/generic_relays/<渠道 ID>.key`（权限 0600）；也可使用
   `api_key_env` 引用环境变量
 - 模型可配置对外 ID 与 `upstream_id`：客户端只看到中性别名，真实下游模型名留在本机配置
+- 表单支持调用上游 `/models` 拉取候选并一键加入；能力复选框只声明图片/工具/推理支持，不是推理档位
+- 渠道 ID 可在编辑时改名，会同步迁移密钥文件、默认模型、停用开关和模型顺序中的旧前缀引用
 - 寻址方式：`<渠道 ID>/<对外模型 ID>`，例如 `custom-relay/chat-model`
 - 转发保持薄直通：OpenAI 协议发 `/v1/chat/completions`，Anthropic 协议发 `/v1/messages`；
   流式、错误状态和响应体原样透传

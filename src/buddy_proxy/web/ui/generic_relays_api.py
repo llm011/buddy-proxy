@@ -18,8 +18,10 @@ from buddy_proxy.providers.generic_relay import (
     _ID_RE,
     config_to_dict,
     delete_api_key,
+    key_file_path,
     load_relay_configs,
     public_config,
+    rename_api_key,
     write_api_key,
     write_relay_configs,
 )
@@ -43,6 +45,109 @@ def _ensure_ui_request(request: Request) -> None:
             status_code=403,
             detail={"error": {"message": "拒绝跨站管理请求"}},
         )
+
+
+def _replace_provider_ref(value: Any, old_id: str, new_id: str) -> Any:
+    if not isinstance(value, str):
+        return value
+    if value == old_id:
+        return new_id
+    for prefix in (old_id + "/", old_id + ":"):
+        if value.startswith(prefix):
+            return new_id + value[len(old_id):]
+    return value
+
+
+def _migrate_renamed_provider(old_id: str, new_id: str) -> None:
+    """Rewrite saved routing references when a generic provider id changes."""
+    saved = settings_mod.load_settings()
+    update: dict[str, Any] = {}
+
+    exact_list_fields = (
+        "disabled_providers",
+        "load_balance",
+        "session_rotation",
+    )
+    for field in exact_list_fields:
+        raw = saved.get(field)
+        if not isinstance(raw, list):
+            continue
+        changed = False
+        out: list[str] = []
+        for item in raw:
+            new_item = _replace_provider_ref(item, old_id, new_id)
+            changed |= new_item != item
+            if isinstance(new_item, str):
+                out.append(new_item)
+        if changed:
+            update[field] = list(dict.fromkeys(out))
+
+    prefixed_list_fields = (
+        "disabled_models",
+        "hidden_models",
+        "disabled_accounts",
+    )
+    for field in prefixed_list_fields:
+        raw = saved.get(field)
+        if not isinstance(raw, list):
+            continue
+        changed = False
+        out: list[str] = []
+        for item in raw:
+            new_item = _replace_provider_ref(item, old_id, new_id)
+            changed |= new_item != item
+            if isinstance(new_item, str):
+                out.append(new_item)
+        if changed:
+            update[field] = sorted(set(out))
+
+    if isinstance(saved.get("default_model"), str):
+        new_default = _replace_provider_ref(saved["default_model"], old_id, new_id)
+        if new_default != saved["default_model"]:
+            update["default_model"] = new_default
+
+    if saved.get("default_provider") == old_id:
+        update["default_provider"] = new_id
+
+    for dict_field in ("model_order", "model_schedules"):
+        raw = saved.get(dict_field)
+        if not isinstance(raw, dict):
+            continue
+        changed = False
+        new_dict: dict[str, Any] = {}
+        for key, value in raw.items():
+            new_key = _replace_provider_ref(key, old_id, new_id)
+            if new_key != key:
+                changed = True
+            if dict_field == "model_order" and isinstance(value, list):
+                new_value = []
+                for target in value:
+                    new_target = _replace_provider_ref(target, old_id, new_id)
+                    changed |= new_target != target
+                    new_value.append(new_target)
+                value = new_value
+            new_dict[new_key] = value
+        if changed:
+            update[dict_field] = new_dict
+
+    if not update:
+        return
+
+    saved_settings = settings_mod.save_settings(update)
+    state = get_state()
+    for field in exact_list_fields + prefixed_list_fields:
+        if field in update and hasattr(state, field):
+            value = update[field]
+            setattr(state, field, set(value) if field in prefixed_list_fields or field == "disabled_providers" else set(value))
+    if "default_model" in update:
+        state.default_model = update["default_model"] or None
+    if "default_provider" in update and hasattr(state, "default_provider"):
+        state.default_provider = update["default_provider"]
+    for dict_field in ("model_order", "model_schedules"):
+        if dict_field in update and hasattr(state, dict_field):
+            setattr(state, dict_field, update[dict_field])
+    # settings save returns merged document; keep state aligned if future fields differ.
+    _ = saved_settings
 
 
 async def _sync_providers() -> list[Any]:
@@ -97,6 +202,54 @@ async def generic_relays_get(request: Request):
     return {"relays": [public_config(cfg) for cfg in configs]}
 
 
+@app.post("/ui/api/generic-relays/discover")
+async def generic_relays_discover(request: Request):
+    _ensure_ui_request(request)
+    body = await request.json()
+    raw = body.get("relay") if isinstance(body, dict) and isinstance(body.get("relay"), dict) else body
+    if not isinstance(raw, dict):
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 relay 配置对象"}})
+
+    api_key = ""
+    old_id = ""
+    if isinstance(body, dict):
+        api_key = str(body.get("api_key") or raw.get("api_key") or "").strip()
+        old_id = str(body.get("old_id") or raw.get("old_id") or "").strip().lower()
+
+    try:
+        # 发现阶段允许模型目录为空；真正保存时仍要求至少一个模型。
+        draft = {**raw, "discover_models": True}
+        cfg = _parse_and_validate(draft)
+        existing = {item.id: item for item in load_relay_configs()}
+        old = existing.get(old_id or cfg.id)
+        if old is not None and not api_key:
+            cfg = replace(
+                cfg,
+                api_key_env=cfg.api_key_env or old.api_key_env,
+                api_key_file=cfg.api_key_file or old.api_key_file,
+                headers=cfg.headers or old.headers,
+            )
+            # UI-managed keys live at <old-id>.key while the parsed old config has
+            # api_key_file=None. A renamed draft must still authenticate with it
+            # before the rename is saved and the file is moved.
+            if cfg.api_key_file is None and key_file_path(old.id).exists():
+                cfg = replace(cfg, api_key_file=key_file_path(old.id))
+        provider = GenericRelayProvider(cfg, api_key=api_key)
+        models = await provider.fetch_remote_models()
+        await provider.aclose()
+    except GenericRelayConfigError as exc:
+        raise _bad_config(exc) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 - UI needs readable discovery failure
+        raise HTTPException(
+            status_code=502,
+            detail={"error": {"message": f"拉取模型失败：{str(exc)[:300]}"}},
+        ) from exc
+
+    return {"ok": True, "models": models}
+
+
 @app.post("/ui/api/generic-relays/save")
 async def generic_relays_save(request: Request):
     _ensure_ui_request(request)
@@ -109,8 +262,10 @@ async def generic_relays_save(request: Request):
         )
 
     api_key = ""
+    old_id = ""
     if isinstance(body, dict):
         api_key = str(body.get("api_key") or raw.get("api_key") or "").strip()
+        old_id = str(body.get("old_id") or raw.get("old_id") or "").strip().lower()
 
     try:
         cfg = _parse_and_validate(raw)
@@ -118,7 +273,16 @@ async def generic_relays_save(request: Request):
     except GenericRelayConfigError as exc:
         raise _bad_config(exc) from exc
 
-    old = existing.get(cfg.id)
+    if old_id and not _ID_RE.fullmatch(old_id):
+        raise HTTPException(status_code=400, detail={"error": {"message": "原渠道 ID 非法"}})
+    source_id = old_id or cfg.id
+    renamed = bool(old_id and old_id != cfg.id)
+    if renamed and old_id not in existing:
+        raise HTTPException(status_code=400, detail={"error": {"message": f"原渠道 {old_id} 不存在"}})
+    if cfg.id in existing and cfg.id != source_id:
+        raise HTTPException(status_code=400, detail={"error": {"message": f"渠道 ID {cfg.id} 已存在"}})
+
+    old = existing.get(source_id)
     if old is not None:
         # 表单只暴露常用字段；手改配置里的环境变量、自定义 key 文件和请求头不能
         # 因为一次 UI 保存被抹掉。
@@ -159,12 +323,22 @@ async def generic_relays_save(request: Request):
                 detail={"error": {"message": "新渠道需要填写 API Key"}},
             )
 
-    configs = [item for item in load_relay_configs() if item.id != cfg.id]
+    configs = [
+        item
+        for item in load_relay_configs()
+        if item.id != cfg.id and item.id != source_id
+    ]
     configs.append(cfg)
     configs.sort(key=lambda item: item.id)
     try:
         write_relay_configs(configs)
         await _sync_providers()
+        if renamed:
+            if api_key:
+                delete_api_key(source_id)
+            else:
+                rename_api_key(source_id, cfg.id)
+            _migrate_renamed_provider(source_id, cfg.id)
     except GenericRelayConfigError as exc:
         raise _bad_config(exc) from exc
     except OSError as exc:
@@ -174,7 +348,7 @@ async def generic_relays_save(request: Request):
         ) from exc
 
     saved = next(item for item in load_relay_configs() if item.id == cfg.id)
-    return {"ok": True, "relay": public_config(saved)}
+    return {"ok": True, "relay": public_config(saved), "renamed": renamed}
 
 
 @app.post("/ui/api/generic-relays/delete")
