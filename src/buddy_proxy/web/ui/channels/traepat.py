@@ -109,9 +109,9 @@ async def ui_traepat_accounts_rename(request: Request):
 
 @app.post("/ui/api/traepat/accounts/internal")
 async def ui_traepat_accounts_internal(request: Request):
-    """切换账号的内网通道开关（copilot-cn.bytedance.net）。
+    """切换账号的内部通道开关（网关地址由本地环境配置）。
 
-    字节员工号走内网不扣 standard 日额度，但需连办公网/VPN；关闭后回外网。
+    内部账号走私有额度池，不扣 standard 日额度，但需连办公网/VPN；关闭后回外网。
     """
     _ensure_local(request)
     try:

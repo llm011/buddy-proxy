@@ -8,10 +8,10 @@
 一律 30s 超时——因为代理连上了却转发不过去。额度页因此一直显示「PAT 额度
 网关不可达」，看起来像上游挂了，实际是本地代理挡的。
 
-为什么是「一律直连」而不是「加例外域名」：PAT 的三个上游
-（``copilot-cn.bytedance.net``、``trae-api-cn.mchost.guru``、``api.trae.ai``）
-都不需要代理就能访问；反过来，让它们走代理只会引入一个额外的失败点和一层
-不确定性。代理是给人浏览外网用的，不该插在服务到上游的这条链路里。
+为什么是「一律直连」而不是「加例外域名」：PAT 的多个上游网关
+（内部 Copilot、CN 聊天、国际 API）都不需要本机 Clash 代理；反过来，
+让它们走代理只会引入一个额外的失败点和一层不确定性。代理是给人浏览
+外网用的，不该插在服务到上游的这条链路里。
 
 ## 两个逃生口
 
@@ -19,10 +19,9 @@
 是「网络不可达」——第一反应会去查上游。所以留了两个口，优先级高 → 低：
 
 1. ``TRAE_PAT_PROXY=http://host:port`` —— **只给 PAT 用**的代理，不碰其它通道。
-   2026-12-04 加的：家里的 macmini 连不到字节内网（``cloud.bytedance.net`` /
-   ``ide.byted.org`` / ``copilot-cn.bytedance.net`` 都是 10.8.x.x），但公司里的
-   MacBook 能连。于是 MacBook 起一个 HTTP CONNECT 代理，``mtun push`` 经
-   ssh -R 推到 macmini 的 ``127.0.0.1:28080``，macmini 的 ``.env`` 写
+   2026-12-04 加的：家用机器连不到公司内网网关，但办公网机器能连。于是办公网
+   机器起一个 HTTP CONNECT 代理，``mtun push`` 经 ssh -R 推到家用机器的
+   ``127.0.0.1:28080``，家用机器的 ``.env`` 写
    ``TRAE_PAT_PROXY=http://127.0.0.1:28080``。
    为什么不复用 ``BUDDY_PAT_USE_PROXY``：那个口走的是**环境代理**，而 macmini
    的 shell 里 ``https_proxy`` 已经指向 Clash 的 7890（翻墙用），内网域名在

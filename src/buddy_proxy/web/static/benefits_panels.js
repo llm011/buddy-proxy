@@ -248,15 +248,15 @@ function traepatAcctMenu(btn, id) {
   if (a) acctMenuOpen(btn, traepatAccountMenuItems(a));
 }
 
-/** 切换账号内网通道（copilot-cn.bytedance.net）。
- *  字节员工号走内网不扣 standard 日额度，但需连办公网/VPN——断开时该号会失败，
+/** 切换账号内部通道（私有网关地址由本地环境配置）。
+ *  内部账号走私有额度池、不扣 standard 日额度，但需连办公网/VPN——断开时该号会失败，
  *  不影响其他外网账号。 */
 async function setTraepatInternal(id, on) {
   try {
     await api('/ui/api/traepat/accounts/internal', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({id, internal: !!on})});
-    toast(on ? `${id} 已切到内网通道（copilot-cn，需连办公网）`
+    toast(on ? `${id} 已切到内部通道（需连办公网/VPN）`
              : `${id} 已切回外网通道`);
     refreshAll();
   } catch (e) { toast('切换失败: ' + e.message, true); }

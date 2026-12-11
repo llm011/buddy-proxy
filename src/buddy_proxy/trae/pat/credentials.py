@@ -29,6 +29,7 @@ from .config import (
     _REFRESH_MARGIN_S,
     _TOKEN_URL,
     ensure_pat_config,
+    pat_user_agent,
 )
 from .store import _account_state, _ensure_fingerprint, _mutate_account, _refresh_lock
 from . import net
@@ -51,7 +52,7 @@ def _exchange(bearer: str) -> tuple[str, str, float]:
     request = urllib.request.Request(
         auth_url, data=b"", method="GET",
         headers={"Authorization": f"Bearer {bearer}", "Accept": "application/json",
-                 "User-Agent": "ByteDanceCLI/1.0"},
+                 "User-Agent": pat_user_agent()},
     )
     with net.open_direct(request, timeout=_EXCHANGE_TIMEOUT_S) as response:
         jwt = (response.headers.get("x-jwt-token") or "").strip()
@@ -60,7 +61,7 @@ def _exchange(bearer: str) -> tuple[str, str, float]:
     request = urllib.request.Request(
         token_url, data=b"{}", method="POST",
         headers={"x-jwt-token": jwt, "Accept": "application/json",
-                 "Content-Type": "application/json", "User-Agent": "ByteDanceCLI/1.0"},
+                 "Content-Type": "application/json", "User-Agent": pat_user_agent()},
     )
     with net.open_direct(request, timeout=_EXCHANGE_TIMEOUT_S) as response:
         payload = json.loads(response.read().decode("utf-8", errors="replace"))

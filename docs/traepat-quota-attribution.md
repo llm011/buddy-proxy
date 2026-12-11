@@ -70,7 +70,7 @@ gemini-3-flash      余额Δ=0.0  包Δ={}
 
 **这一档最容易标错**，因为它们三个特征全都指向「在花钱」：
 
-- 都走 **plus 网关**（`copilot-cn.bytedance.net`）
+- 都走 **plus 网关**（由 `TRAE_PAT_PLUS_GATEWAY` / `TRAE_PAT_INTERNAL_GATEWAY` 配置）
 - 响应里的 `account_type` 报 `ptu` 或 `paygo`
 - 其中 `gpt-5.4` / `gpt-5.5-max` / `gpt-5.6-sol` 共用 `gpt-5.6-sol` 这个
   `provider_model_name`
@@ -82,7 +82,7 @@ gemini-3-flash      余额Δ=0.0  包Δ={}
 因为 PAT 和 `trae` 通道**用的是同一个账号**（uid 相同），账是同一本。证据：
 
 ```
-plus 网关（copilot-cn）返回的 5 个包
+plus 网关（私有内部网关）返回的 5 个包
 → 国产模型一个都不动（连发 3 次，basic_usage_amount 全程为 0）
 
 trae work 接口（api.trae.com.cn）的 balance_summary
@@ -141,7 +141,7 @@ def bal():     # Trae work 余额（api.trae.com.cn）
     r = fetch_ent_usage(token=..., region="cn")
     return r["balance_summary"][0]["total_balance"]
 
-def packs():   # PAT 侧额度包（copilot-cn.bytedance.net）
+def packs():   # PAT 侧额度包（私有 plus 网关，地址来自本地环境配置）
     r = json.loads(open_direct(req, timeout=20).read())
     return {p["entitlement_base_info"]["entitlement_id"]: p["usage"]["basic_usage_amount"] ...}
 
@@ -166,7 +166,7 @@ after = (bal(), packs())
 
 ### 3.4 陷阱
 
-- **公共模型走 `trae-api-cn.mchost.guru`，plus 模型走 `copilot-cn.bytedance.net`**。
+- **公共模型走公共 CN 网关，plus/内部模型走 `TRAE_PAT_PLUS_GATEWAY` / `TRAE_PAT_INTERNAL_GATEWAY` 指定的私有网关**。
   发错网关一律 `4001 param is invalid`，看起来像模型不存在。
 - **小写名不一定能用**。`deepseek-v4-pro` 直接发会 4001，要走 `MODEL_MAP` 的
   `DeepSeek-V4-Pro`。同一批探测里差点因此误删。

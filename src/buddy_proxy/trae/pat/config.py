@@ -56,12 +56,20 @@ _CONTEXT_OVERFLOW_SKIP_TTL_S = 60.0
 # 额度耗尽。首个语义事件前撞到即换号（见 pacing），全部账号都限频时报 429
 # 让 model_order 换备选通道，而不是当 502 透传成带内错误。
 _RATE_LIMIT_SSE_CODES = frozenset({3004, 4050, 4051})
-# 字节内网 Copilot 通道：员工号（如 lingyibin.jason@bytedance.com）的 IDE 走这里，
-# 不消耗 standard 日额度（内部福利池）。2026-12-03 实测：同一 token 打外网
-# trae-api-cn.mchost.guru 对 glm-5.4 返回 1005/4031，打内网 copilot-cn 直接出流。
-# 内网 IP 10.8.x.x，只有连字节办公网/VPN 时可达——不可达时该账号按普通失败处理，
-# 不阻塞其余外网账号。
-_INTERNAL_CHAT_BASE = "https://copilot-cn.bytedance.net"
+# 内部 Copilot 通道只应在本地私有环境配置网关地址；仓库不内置可识别的内网域名。
+_INTERNAL_GATEWAY_ENV = "TRAE_PAT_INTERNAL_GATEWAY"
+_USER_AGENT_ENV = "TRAE_PAT_USER_AGENT"
+_DEFAULT_USER_AGENT = "TraeCLI/1.0"
+
+
+def internal_chat_base() -> str:
+    """返回私有内部通道基址；未配置时为空，调用方决定是否降级或报错。"""
+    return os.environ.get(_INTERNAL_GATEWAY_ENV, "").strip().rstrip("/")
+
+
+def pat_user_agent() -> str:
+    """PAT 交换请求 UA；默认使用通用名称，私有客户端指纹由本地环境覆盖。"""
+    return os.environ.get(_USER_AGENT_ENV, _DEFAULT_USER_AGENT).strip() or _DEFAULT_USER_AGENT
 
 
 @dataclass(frozen=True, slots=True)
@@ -74,7 +82,7 @@ class PatProfile:
     uid: str = ""
     expires_at: float = 0.0
     alias: str = ""
-    # 字节内网员工号：请求走 copilot-cn.bytedance.net 而不是外网 trae-api-cn。
+    # 内部员工号：请求走私有内部网关而不是公共外网网关。
     internal: bool = False
 
     @property
@@ -124,7 +132,7 @@ def _load_profiles() -> tuple[PatProfile, ...]:
         ids: set[str] = set()
         secrets: set[str] = set()
         # alias 是管理页 ✎ 写的显示名（见 rename_profile），不参与凭据/排序。
-        # internal 标记字节内网员工号（走 copilot-cn.bytedance.net），见 _INTERNAL_CHAT_BASE。
+        # internal 标记内部员工号（走私有内部网关），见 internal_chat_base。
         allowed = {"bearer", "cloud_ide_token", "uid", "expires_at", "id", "priority",
                    "alias", "internal"}
         for index, item in enumerate(parsed):
@@ -323,10 +331,10 @@ def rename_profile(account_id: str, alias: str) -> list[dict[str, Any]]:
 
 
 def set_profile_internal(account_id: str, internal: bool) -> list[dict[str, Any]]:
-    """切换账号的内网通道开关（管理页）。
+    """切换账号的内部通道开关（管理页）。
 
-    内网号走 copilot-cn.bytedance.net（字节员工福利池，不扣 standard 日额度），
-    只有连办公网/VPN 时可达；关闭后回外网 trae-api-cn。凭据与顺位不动。
+    内部账号走私有网关福利池，不扣 standard 日额度；通常需要办公网/VPN。
+    关闭后回公共外网通道。凭据与顺位不动。
     """
     account_id = str(account_id or "").strip()
     items = _read_profiles_items()
