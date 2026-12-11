@@ -13,6 +13,8 @@ APP_JS = (
     pathlib.Path(__file__).resolve().parents[1]
     / "src/buddy_proxy/web/static/app_state.js"
 )
+CHART_LOG_JS = APP_JS.parent / "chart_log.js"
+STYLE_CSS = APP_JS.parent / "style.css"
 
 pytestmark = pytest.mark.skipif(
     shutil.which("node") is None, reason="需要 node 跑前端 JS（CI 有，本机可选）"
@@ -129,3 +131,147 @@ console.log(JSON.stringify({
         "customRange": None,
         "finalHash": "#log",
     }
+
+
+def test_missing_url_model_renders_warning_chip_and_banner():
+    """URL 里的模型不在当前范围候选中时，仍要给出可点击的删除入口。
+
+    2026-12-11 用户实报：``model=glm-5.4`` 已不在今天的模型候选里，旧实现只按
+    候选渲染按钮，于是这个选中态完全消失；用户不点地址栏就无法取消筛选，还会
+    误以为今天没有日志。
+    """
+    data = _run_state_js(
+        "https://example.test/ui?range=today&model=glm-5.4",
+        """
+globalThis.RANGE_MODELS = [
+  {provider: 'relay', model: 'ssd'},
+  {provider: 'codebuddy', model: 'deepseek-v4.1-flash'},
+];
+renderLogFilters();
+const html = element('log-filters').innerHTML;
+console.log(JSON.stringify({html}));
+""",
+    )
+    html = data["html"]
+    stale_btn = re.search(
+        r'<button[^>]*class="rb-btn active lf-stale"[^>]*data-kind="model"[^>]*'
+        r'data-val="glm-5\.4"[^>]*>',
+        html,
+    )
+    assert stale_btn, "失效模型必须渲染成带 lf-stale 的选中胶囊"
+    assert "当前日期范围的模型候选中没有" in stale_btn.group(0)
+    assert "lf-stale-x" in html
+    assert "lf-stalebar" in html
+    assert "清除失效筛选" in html
+    assert "glm-5.4" in html
+
+    valid_btn = re.search(
+        r'<button[^>]*data-kind="model"[^>]*data-val="ssd"[^>]*>', html
+    )
+    assert valid_btn, "有效模型候选仍要正常渲染"
+    assert "lf-stale" not in valid_btn.group(0), "有效候选不能被误标成失效"
+
+
+def test_clicking_stale_chip_removes_only_that_url_filter():
+    data = _run_state_js(
+        "https://example.test/ui?range=today&model=glm-5.4",
+        """
+globalThis.RANGE_MODELS = [{provider: 'relay', model: 'ssd'}];
+renderLogFilters();
+listeners.get('toolbar:click')({
+  target: { closest: () => ({ dataset: {kind: 'model', val: 'glm-5.4'} }) },
+});
+console.log(JSON.stringify({
+  model: new URL(location.href).searchParams.get('model'),
+  html: element('log-filters').innerHTML,
+}));
+""",
+    )
+    assert data["model"] is None
+    assert "glm-5.4" not in data["html"]
+    assert "lf-stalebar" not in data["html"]
+
+
+def test_clear_stale_button_preserves_valid_filters():
+    data = _run_state_js(
+        "https://example.test/ui?range=today&model=glm-5.4,ssd",
+        """
+globalThis.RANGE_MODELS = [{provider: 'relay', model: 'ssd'}];
+renderLogFilters();
+listeners.get('toolbar:click')({
+  target: { closest: () => ({ dataset: {clearStale: '1'} }) },
+});
+console.log(JSON.stringify({
+  model: new URL(location.href).searchParams.get('model'),
+  html: element('log-filters').innerHTML,
+}));
+""",
+    )
+    assert data["model"] == "ssd"
+    assert "glm-5.4" not in data["html"]
+    assert 'data-val="ssd"' in data["html"]
+    assert "lf-stalebar" not in data["html"]
+
+
+def test_all_missing_filter_kinds_render_removable_chips_even_without_candidates():
+    data = _run_state_js(
+        "https://example.test/ui?provider=ghost-provider&model=ghost-model"
+        "&client=ghost-client&account=ghost-account",
+        """
+globalThis.RANGE_MODELS = [];
+globalThis.RANGE_CLIENTS = [];
+globalThis.RANGE_ACCOUNTS = [];
+renderLogFilters();
+console.log(JSON.stringify({html: element('log-filters').innerHTML}));
+""",
+    )
+    html = data["html"]
+    for value in (
+        "ghost-provider", "ghost-model", "ghost-client", "ghost-account",
+    ):
+        assert f'data-val="{value}"' in html
+        assert "lf-stale" in html
+    assert html.count("lf-stalebar") == 1
+
+
+def test_client_filter_is_neutral_before_log_candidates_load():
+    data = _run_state_js(
+        "https://example.test/ui?client=legacy-client",
+        """
+globalThis.RANGE_CLIENTS = null;
+globalThis.RANGE_ACCOUNTS = null;
+renderLogFilters();
+console.log(JSON.stringify({html: element('log-filters').innerHTML}));
+""",
+    )
+    html = data["html"]
+    assert 'data-val="legacy-client"' in html
+    assert "lf-stalebar" not in html
+    assert "lf-stale" not in html
+
+
+def test_clear_all_log_filters_resets_boolean_and_sets():
+    data = _run_state_js(
+        "https://example.test/ui?model=glm-5.4&only_error=1",
+        """
+clearAllLogFilters();
+const url = new URL(location.href);
+console.log(JSON.stringify({
+  model: url.searchParams.get('model'),
+  onlyError: url.searchParams.get('only_error'),
+  html: element('log-filters').innerHTML,
+}));
+""",
+    )
+    assert data["model"] is None
+    assert data["onlyError"] is None
+    assert "lf-stalebar" not in data["html"]
+
+
+def test_stale_filter_ui_has_styles_and_empty_state_action():
+    css = STYLE_CSS.read_text(encoding="utf-8")
+    chart_js = CHART_LOG_JS.read_text(encoding="utf-8")
+    assert ".lf-stalebar" in css
+    assert ".rb-btn.lf-stale" in css
+    assert "clearAllLogFilters()" in chart_js
+    assert "清除全部筛选条件" in chart_js

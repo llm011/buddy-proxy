@@ -370,7 +370,10 @@ async function renderRecent() {
       && !LOG_FILTERS.model.size && !LOG_FILTERS.client.size && !LOG_FILTERS.account.size
       ? '所选范围内没有异常请求 🎉'
       : (filtered ? '当前筛选条件下没有请求记录' : (total ? '所选范围内没有请求记录' : '还没有请求记录'));
-    el.innerHTML = `<tr><td colspan="9" class="empty">${empty}</td></tr>`;
+    const clearFiltersBtn = filtered
+      ? `<br><button type="button" class="ghost" onclick="clearAllLogFilters()">清除全部筛选条件</button>`
+      : '';
+    el.innerHTML = `<tr><td colspan="9" class="empty">${empty}${clearFiltersBtn}</td></tr>`;
     // 空结果也要保留「共 0 条」：否则界面与「请求失败」（catch 分支同样清空
     // pager）长得一模一样，用户没法区分「真的没有异常」和「接口挂了」。
     // 后端在这个响应里本来就给了 total / credit_total，信息是有的，别丢掉。
