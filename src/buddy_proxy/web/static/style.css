@@ -1053,7 +1053,9 @@
            width: min(620px, calc(100vw - 40px)); max-height: 80vh; padding: 20px 22px;
            display: flex; flex-direction: column; overflow: hidden; }
   .modal h3 { margin: 0 0 12px; font-size: 15px; padding-right: 30px; flex-shrink: 0; }
-  #modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+  #modal-body { flex: 1 1 auto; min-height: 0; overflow-y: auto;
+    scrollbar-width: none; -ms-overflow-style: none; }
+  #modal-body::-webkit-scrollbar { width: 0; height: 0; display: none; }
   /* 右上角关闭。绝对定位到弹窗内角，不占标题行的高度；padding-right 给标题让位，
      避免长标题压到叉上。点击区域 28px 见方，比视觉上那点叉好点。 */
   .modal .modal-x { position: absolute; top: 10px; right: 10px; width: 28px; height: 28px;
