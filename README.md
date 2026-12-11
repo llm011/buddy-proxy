@@ -235,8 +235,9 @@ Endpoints authenticate with the local session; no extra token is needed.
 > `/v1/tools/*` is the exception: every other endpoint routes by model name,
 > these two take only a query/URL, and DeepSeek's API is **private** (OpenAI /
 > Anthropic have no equivalent and no other channel implements it), so it is
-> hardwired to the official endpoint. **Billed per successful request**
-> ($0.75 / 1000; failures, empty results and timeouts are free) — which is
+> hardwired to the official endpoint. **Billed per successful request** (failures,
+> empty results and timeouts are free — the current price is upstream's to
+> change, see `tools_api.py`) — which is
 > also why it is **deliberately uncached**: a cache would decouple the bill
 > from real behavior.
 

@@ -171,7 +171,8 @@ providers:
 
 它们是 **DeepSeek 独有的私有 API**（OpenAI / Anthropic 没有对应物，别的通道也没实现），
 所以写死走 `https://api.deepseek.com/v1/tools/*`，用同一把 DeepSeek key。
-**按成功请求计费**（$0.75 / 1000；失败、空结果、超时都免费）—— 这也正是
+**按成功请求计费**（失败、空结果、超时都免费；单价以上游为准，数字只在
+`tools_api.py` 的注释里）—— 这也正是
 **刻意不做缓存**的原因：缓存会让账单和实时行为脱钩。
 
 > ⚠ 它们**不受 `--deepseek` 开关管**。只要配了 `DEEPSEEK_API_KEY` /
