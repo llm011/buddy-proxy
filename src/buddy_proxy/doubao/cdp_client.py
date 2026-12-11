@@ -313,13 +313,17 @@ class CDPDoubaoClient:
             )
 
     def _launch_main_app(self) -> bool:
-        """``open -a DoubaoWork --args --remote-debugging-port=<port>``。
+        """``open -g -a DoubaoWork --args --remote-debugging-port=<port>``。
+
+        ``-g`` 是关键：对已运行的 App，裸 ``open -a`` 会把它激活到前台；
+        后台签到/轮询/代理补启动都不该打断用户当前工作。冷启动时也尽量在
+        后台启动，不主动抢焦点。
 
         返回是否可能拉起成功；``open`` 自身报错（App 未注册等）时为 False。
         """
         try:
             r = subprocess.run(
-                ["open", "-a", "DoubaoWork", "--args",
+                ["open", "-g", "-a", "DoubaoWork", "--args",
                  f"--remote-debugging-port={self.port}"],
                 capture_output=True,
                 timeout=10,

@@ -213,7 +213,7 @@ def claimable_now(status: Any) -> bool:
     return bool(status.get("claimable")) and not status.get("checked_in")
 
 
-async def _call(fn: Callable, *args):
+async def _call(fn: Callable, *args, **kwargs):
     """调用 provider 的打卡/额度方法，同步异步都支持。
 
     provider 多为同步实现（urllib/httpx 同步），经 ``asyncio.to_thread`` 跑，
@@ -222,8 +222,8 @@ async def _call(fn: Callable, *args):
     故按函数类型分派。
     """
     if inspect.iscoroutinefunction(fn):
-        return await fn(*args)
-    return await asyncio.to_thread(fn, *args)
+        return await fn(*args, **kwargs)
+    return await asyncio.to_thread(fn, *args, **kwargs)
 
 
 def read_checkin_settings() -> dict[str, Any]:
@@ -852,9 +852,15 @@ class BenefitsManager:
         # 自动打卡循环的拦截在 :meth:`_claim_and_record`（它不经过这里）。
         if provider_id in _MANUAL_CAPTCHA_PROVIDERS:
             return _manual_captcha_result(provider)
-        return await self._claim_and_record(provider_id, provider)
+        return await self._claim_and_record(provider_id, provider, allow_launch=True)
 
-    async def _claim_and_record(self, provider_id: str, provider: Any) -> dict[str, Any]:
+    async def _claim_and_record(
+        self,
+        provider_id: str,
+        provider: Any,
+        *,
+        allow_launch: bool = True,
+    ) -> dict[str, Any]:
         # 人机验证通道在**这条公用路径**上收口：_tick（自动）与 claim_now
         # （手动）都经过这里，只堵 claim_now 的话自动巡检照样每轮撞验证码。
         # 不记历史、不累计失败次数——这是「需要人工」而不是「签到失败」，
@@ -864,7 +870,9 @@ class BenefitsManager:
         # 领完就作废状态缓存：_tick 现在也走这份缓存，不清掉的话界面要等满
         # TTL（300s）才会从「立即打卡」翻成「已签到」。手动与自动共用这条路径。
         self._cache.pop(f"checkin:{provider_id}", None)
-        result = await self._claim_and_record_inner(provider_id, provider)
+        result = await self._claim_and_record_inner(
+            provider_id, provider, allow_launch=allow_launch
+        )
         self._track_claim_failure(provider_id, result)
         return result
 
@@ -923,9 +931,30 @@ class BenefitsManager:
             hour=0, minute=5, second=0, microsecond=0)
         return max(60.0, (tomorrow - now).total_seconds())
 
-    async def _claim_and_record_inner(self, provider_id: str, provider: Any) -> dict[str, Any]:
+    async def _claim_and_record_inner(
+        self,
+        provider_id: str,
+        provider: Any,
+        *,
+        allow_launch: bool = True,
+    ) -> dict[str, Any]:
         try:
-            status = await _call(provider.checkin_claim)
+            claim_fn = provider.checkin_claim
+            try:
+                parameters = inspect.signature(claim_fn).parameters
+                accepts_allow_launch = (
+                    "allow_launch" in parameters
+                    or any(
+                        parameter.kind is inspect.Parameter.VAR_KEYWORD
+                        for parameter in parameters.values()
+                    )
+                )
+            except (TypeError, ValueError):
+                accepts_allow_launch = False
+            if accepts_allow_launch:
+                status = await _call(claim_fn, allow_launch=allow_launch)
+            else:
+                status = await _call(claim_fn)
         except Exception as exc:
             message = str(exc)[:300]
             # 上游返回"已签到"类提示视为成功（幂等补记录）
@@ -940,6 +969,10 @@ class BenefitsManager:
             message = "打卡未执行（通道启动失败或连接不可用）"
             self.history.append(provider_id, ok=False, message=message)
             return {"ok": False, "message": message}
+        if status.get("skipped"):
+            message = str(status.get("message") or "后台打卡跳过：需要 App 已在运行并开启 CDP")
+            self.history.append(provider_id, ok=False, message=message)
+            return {"ok": False, "skipped": True, "message": message}
         # 金额取值链：实领（extra_credits）→ 上游回告（credits）→ 每日额
         # （daily_credit，dumate 是均值口径）。replay（重复轮询已领过）拿不到
         # 金额时保持 None——别把「未知」记成 0，日历会被 +0 糊掉真实值。
@@ -1098,4 +1131,5 @@ class BenefitsManager:
                 continue
             if status.get("claimable") is False:
                 continue  # 当天无签到活动（如 CodeBuddy 档期未开），保持轻量轮询
-            await self._claim_and_record(pid, provider)
+            # 后台自动打卡不得为了领取把桌面 App 激活到前台；只复用已有 CDP。
+            await self._claim_and_record(pid, provider, allow_launch=False)
