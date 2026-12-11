@@ -1,6 +1,6 @@
 """``trae/pat/net.py`` 的代理选择：``TRAE_PAT_PROXY`` > ``BUDDY_PAT_USE_PROXY`` > 直连。
 
-背景（2026-12-04）：家里的 macmini 连不到字节内网，PAT 的 token 刷新一律
+背景（2026-12-04）：家里的机器连不到公司内部网络，PAT 的 token 刷新一律
 ``URLError``。修法是 MacBook 起一个 HTTP CONNECT 代理、``mtun push`` 推到
 macmini 的 ``127.0.0.1:28080``，``.env`` 写 ``TRAE_PAT_PROXY``。
 

@@ -45,9 +45,9 @@ from .config import (
     _CONNECT_RETRY_DELAYS_S,
     _CONNECT_RETRY_ERRNOS,
     _FAILOVER_SSE_CODES,
-    _INTERNAL_CHAT_BASE,
     _PLUS_GATEWAY,
     _RATE_LIMIT_SSE_CODES,
+    internal_chat_base,
 )
 from .cooldown import (
     _filter_model_available,
@@ -196,11 +196,17 @@ def _chat_base(model: str, profile: PatProfile | None = None) -> str:
         if not base:
             raise HTTPException(status_code=503, detail="PAT 模型服务未配置")
         return base
-    # 字节内网员工号走内部 Copilot 通道：不消耗 standard 日额度，但只有连办公网
-    # /VPN 时可达（内网 IP 10.8.x.x）。不可达时该账号按普通网络失败处理，其余
-    # 外网账号照常——见 config._INTERNAL_CHAT_BASE 的实测记录。
+    # 内部员工号走私有内部通道：通常有独立额度池，但需要办公网/VPN。
+    # 网关地址只来自本地环境配置；不可达时该账号按普通网络失败处理，其余
+    # 外网账号照常。
     if profile is not None and profile.internal:
-        return _INTERNAL_CHAT_BASE
+        base = internal_chat_base()
+        if not base:
+            raise HTTPException(
+                status_code=503,
+                detail="内部 PAT 通道未配置 TRAE_PAT_INTERNAL_GATEWAY",
+            )
+        return base
     # PAT（服务账号）只有 CN 一套，不参与 cn/global 分区：bearer 是国内版
     # WorkBuddy 签发的，拿到海外网关必 401。海外走 traeintl 通道（个人账号）。
     return str(BASE_URL_CN).rstrip("/")
@@ -437,7 +443,7 @@ def stream_pat_native(
     upstream_model, config = _ns.PAT_MODELS[model]
     body = _build_pat_body(native_msgs, upstream_model, config, True, tools, model_id=model)
     payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    # url 不能在循环外算死：内网员工号（profile.internal）走 copilot-cn，其余走外网。
+    # url 不能在循环外算死：内部账号走私有网关，其余走公共网关。
     stop = stop or threading.Event()
     last_status: int | None = None
     empty_retries = 0
@@ -652,7 +658,7 @@ def send_pat_native(native_msgs: list[dict[str, Any]], model: str, stream: bool,
     # 必须在账号循环外构造一次，保证 messages/tools/request_id/session_id 完全相同。
     body = _build_pat_body(native_msgs, upstream_model, config, stream, tools, model_id=model)
     payload = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-    # url 按账号算（内网员工号走 copilot-cn），见 stream_pat_native。
+    # url 按账号算（内部账号走私有网关），见 stream_pat_native。
     last_status: int | None = None
     empty_retries = 0
     # 见 stream_pat_native：空响应每次换不同账号，预算须覆盖所有可用账号，

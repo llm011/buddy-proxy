@@ -2562,15 +2562,16 @@ def test_import_from_ide_preserves_priority_and_alias(monkeypatch, tmp_path):
 
 
 # ---------------------------------------------------------------------------
-# 内网员工号路由（copilot-cn.bytedance.net）
+# 内部员工号路由（私有网关由 TRAE_PAT_INTERNAL_GATEWAY 配置）
 # ---------------------------------------------------------------------------
 
 def test_internal_profile_routes_to_internal_base(monkeypatch):
-    """internal=true 的账号必须打 copilot-cn，其余打外网 trae-api-cn。
+    """internal=true 的账号必须打私有内部网关，其余打公共网关。
 
-    2026-12-03 实测：同一 token 打外网对 glm-5.4 返回 1005/4031，打内网直接出流
-    ——员工号走内部 Copilot 通道，不消耗 standard 日额度。
+    2026-12-03 实测：同一 token 打外网对 glm-5.4 返回 1005/4031，打内部网关直接出流
+    ——内部账号走专属通道，不消耗 standard 日额度。
     """
+    monkeypatch.setenv("TRAE_PAT_INTERNAL_GATEWAY", "https://internal-gateway.example")
     monkeypatch.setenv(
         "TRAE_PAT_BEARER_PROFILES",
         _profiles(
@@ -2585,10 +2586,22 @@ def test_internal_profile_routes_to_internal_base(monkeypatch):
     assert normal.internal is False
 
     from buddy_proxy.trae.pat.chat import _chat_base
-    assert _chat_base("standard-model", staff) == "https://copilot-cn.bytedance.net"
+    assert _chat_base("standard-model", staff) == "https://internal-gateway.example"
     assert _chat_base("standard-model", normal) == "https://trae-api-cn.mchost.guru"
     # 不传 profile 时保持原行为（外网）
     assert _chat_base("standard-model") == "https://trae-api-cn.mchost.guru"
+
+
+def test_internal_gateway_and_user_agent_use_local_env(monkeypatch):
+    from buddy_proxy.trae.pat.config import internal_chat_base, pat_user_agent
+
+    monkeypatch.setenv("TRAE_PAT_INTERNAL_GATEWAY", "https://internal-gateway.example/")
+    assert internal_chat_base() == "https://internal-gateway.example"
+
+    monkeypatch.delenv("TRAE_PAT_USER_AGENT", raising=False)
+    assert pat_user_agent() == "TraeCLI/1.0"
+    monkeypatch.setenv("TRAE_PAT_USER_AGENT", "PrivateCLI/9")
+    assert pat_user_agent() == "PrivateCLI/9"
 
 
 def test_internal_flag_must_be_bool(monkeypatch):
@@ -2603,7 +2616,8 @@ def test_internal_flag_must_be_bool(monkeypatch):
 
 
 def test_internal_account_used_when_listed_first(monkeypatch):
-    """内网号在顺位靠前时，请求打内网 base 且成功。"""
+    """内部号在顺位靠前时，请求打内部 base 且成功。"""
+    monkeypatch.setenv("TRAE_PAT_INTERNAL_GATEWAY", "https://internal-gateway.example")
     monkeypatch.setenv(
         "TRAE_PAT_BEARER_PROFILES",
         _profiles(
@@ -2619,7 +2633,7 @@ def test_internal_account_used_when_listed_first(monkeypatch):
 
     monkeypatch.setattr(pat, "_post_chat", post)
     assert pat.send_pat_native([], "standard-model", False) == _OK
-    assert seen and seen[0].startswith("https://copilot-cn.bytedance.net")
+    assert seen and seen[0].startswith("https://internal-gateway.example")
 
 
 # ---------------------------------------------------------------------------
