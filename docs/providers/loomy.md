@@ -1,5 +1,7 @@
 # Loomy 通道调研与实现记录
 
+<img src="../assets/logos/loomy.png" width="56" align="right" alt="Loomy" />
+
 > 实测日期 2026-11-29，Loomy 0.9.39，生产网关 `loomyad.xunfei.cn`。
 > 本文记录**逆向结论**与**实现取舍**，代码见 `src/buddy_proxy/loomy/`。
 

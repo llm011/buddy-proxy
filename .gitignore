@@ -51,23 +51,20 @@ build/
 !README.md
 !README_zh.md
 !docs/architecture.md
-# docs/antigravity-bench.md 是 README 直接链过去的公开实测报告（已抹掉账号
-# 邮箱，只留 eth/slay 代号），同属"该入库的公开文档"。
-!docs/antigravity-bench.md
+# docs/ 下这批是 README 直接链过去的公开文档（实测报告、事故排查、通道详情），
+# 文中只有模型名 / 倍率 / 协议字段，不含 token、uid、账号邮箱。
+# 局部笔记 / 分析记录仍然默认不入库，所以只按路径逐个放行，不整体放开 docs/。
+!docs/README.md
+!docs/models.md
+!docs/cli.md
+!docs/clients.md
+!docs/ui.md
+!docs/providers/*.md
+!docs/benchmarks/*.md
+!docs/investigations/*.md
 # AGENTS.md 是给 agent / 协作者的公开工作约定（分支策略、worktree 规则、
 # 新通道检查清单），和 README 同属"该入库的公开文档"——不是本地分析记录。
 !AGENTS.md
-# 豆包签到的排查全记录：这是一份**未解决**事故的交接文档，里面记着已排除
-# 的全部可能、被证伪的三次"修复"，以及一个专门骗过验证的接口行为
-# （idempotent:true 是幂等空操作，不是领取成功）。它必须入库——否则下一个人
-# 会把同样的实验再跑一遍，而这份记录存在的唯一理由就是防止那个。
-# 文中不含任何凭据明文（抓包存档走 tools/capture_doubao_checkin.py 统一脱敏）。
-!docs/doubao-checkin-investigation.md
-# PAT 额度归属与费率实测：README 的 PAT 段落直接链过去。三档归属（日包 /
-# Trae 账号余额 / 免费）、费率倍数表、以及"重测时怎么避开代理和量化误差"
-# 全在里面——上游一调价就得凭它重跑，不入库等于逼下一个人重新发明一遍。
-# 文中只出现模型名、倍数和包的容量，不含 token / uid / 账号邮箱。
-!docs/traepat-quota-attribution.md
 # skills/ 是给 AI agent 读的操作指引（怎么加账号等），入库才能让任何人的 agent
 # 拿到同一份做法。约定：里面只写流程和占位符，绝不出现真实手机号 / 密码 / token。
 !skills/
