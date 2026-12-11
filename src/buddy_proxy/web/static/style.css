@@ -258,6 +258,40 @@
     border: 1px solid var(--line); border-radius: 999px; padding: 2px 10px; flex: none; }
   .log-filters .rb-btn { display: inline-flex; align-items: center; }
   .log-filters .lf-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; margin-right: 6px; }
+  /* URL/旧链接里的筛选值在当前范围候选中不存在：仍显示成虚线警示胶囊，
+     点击即可移除。否则按钮根本不渲染，用户只能手动改地址栏。 */
+  .log-filters .rb-btn.lf-stale {
+    border-style: dashed; border-color: rgba(240, 180, 41, .65);
+    color: var(--warn); background: rgba(240, 180, 41, .10); font-weight: 600;
+  }
+  .log-filters .rb-btn.lf-stale:hover {
+    color: var(--warn); border-color: var(--warn); background: rgba(240, 180, 41, .18);
+  }
+  .log-filters .rb-btn.lf-stale.active {
+    color: var(--warn); background: rgba(240, 180, 41, .16);
+    border-color: var(--warn);
+  }
+  .lf-stale-x { margin-left: 5px; font-size: 13px; line-height: 1; opacity: .82; }
+  .lf-stalebar {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 8px 12px; padding: 7px 10px;
+    border: 1px solid rgba(240, 180, 41, .42); border-radius: 10px;
+    background: rgba(240, 180, 41, .10); color: var(--warn);
+    font-size: 12.5px; line-height: 1.5;
+  }
+  .lf-stalebar .lf-stale-text { min-width: 0; }
+  .lf-stalebar .mono { font-size: 12px; }
+  .lf-stale-clear { flex: none; min-height: 26px; padding: 2px 10px;
+                    border-color: rgba(240, 180, 41, .55); color: var(--warn); }
+  .lf-stale-clear:hover { border-color: var(--warn); background: rgba(240, 180, 41, .18); }
+  [data-theme="light"] .lf-stalebar {
+    border-color: rgba(217, 119, 6, .38); background: rgba(217, 119, 6, .08);
+  }
+  [data-theme="light"] .log-filters .rb-btn.lf-stale,
+  [data-theme="light"] .log-filters .rb-btn.lf-stale.active {
+    border-color: rgba(217, 119, 6, .62); color: #b45309;
+    background: rgba(217, 119, 6, .10);
+  }
   .rb-sep { width: 1px; height: 18px; background: var(--line); margin: 0 2px; }
   .rb-dash { color: var(--muted); font-size: 12px; }
   .rangebar input[type="date"] { background: var(--card2); border: 1px solid var(--line);

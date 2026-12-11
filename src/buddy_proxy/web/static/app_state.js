@@ -123,6 +123,46 @@ function syncUrlFromState() {
 // 重建 innerHTML + 每次点按钮都重渲本函数，挂 DOM 上的状态会被冲掉。
 let LOG_FILTERS_OPEN = false;
 
+const LOG_FILTER_KIND_LABELS = {
+  provider: '通道', model: '模型', client: '客户端', account: '账号',
+};
+
+// 候选只表示「当前日期范围里出现过」，不代表全局目录中不存在。URL 或旧链接
+// 可能带着已不在这个范围的筛选值；这些值也必须渲染成可点击的失效胶囊，否则
+// 用户只能手动改 URL，甚至会把“筛选无结果”误判成“今天没有日志”。
+function logFilterCandidates() {
+  const providers = [...new Set((RANGE_MODELS || []).map(m => m.provider).filter(Boolean))];
+  const models = [...new Set((RANGE_MODELS || []).map(m => m.model).filter(Boolean))];
+  // null 表示日志候选尚未加载；[] 表示接口已返回但当前范围没有候选。两者不能
+  // 混为一谈，否则 /ui/api/logs 慢扫描时会先闪一条“筛选失效”的假告警。
+  const clients = Array.isArray(RANGE_CLIENTS) ? new Set(RANGE_CLIENTS) : null;
+  const accountRows = LOG_FILTERS.provider.size ? (RANGE_ACCOUNTS || []) : [];
+  const accounts = LOG_FILTERS.provider.size && Array.isArray(RANGE_ACCOUNTS)
+    ? new Set(accountRows.map(a => a.id))
+    : null;
+  return {
+    provider: new Set(providers),
+    model: new Set(models),
+    client: clients,
+    account: accounts,
+    accountNames: new Map(accountRows.map(a => [a.id, a.name || a.id])),
+  };
+}
+
+function staleLogFilterValues(candidates) {
+  const stale = {};
+  for (const kind of Object.keys(LOG_FILTER_KIND_LABELS)) {
+    const available = candidates[kind];
+    // 候选来源还没加载时不做“失效”判定；选中值仍由 extraButtons 渲染。
+    if (!available) {
+      stale[kind] = [];
+      continue;
+    }
+    stale[kind] = [...LOG_FILTERS[kind]].filter(v => v && !available.has(v));
+  }
+  return stale;
+}
+
 function renderLogFilters() {
   const el = document.getElementById('log-filters');
   if (!el) return;
@@ -131,11 +171,27 @@ function renderLogFilters() {
   // 放进去就是列表里一个空白按钮。
   const provs = [...new Set(RANGE_MODELS.map(m => m.provider).filter(Boolean))];
   const models = [...new Set(RANGE_MODELS.map(m => m.model).filter(Boolean))];
-  const clients = RANGE_CLIENTS;
-  const accounts = LOG_FILTERS.provider.size ? RANGE_ACCOUNTS : [];
-  const btn = (kind, val, inner) =>
-    `<button class="rb-btn${LOG_FILTERS[kind].has(val) ? ' active' : ''}" data-kind="${kind}" data-val="${esc(val)}">${inner}</button>`;
-  // 各组占一行（.lf-row）：组名徽章 + 该组按钮；空组整行不渲染
+  const clients = RANGE_CLIENTS || [];
+  const accounts = LOG_FILTERS.provider.size ? (RANGE_ACCOUNTS || []) : [];
+  const candidates = logFilterCandidates();
+  const stale = staleLogFilterValues(candidates);
+  const btn = (kind, val, inner, isStale = false) => {
+    const title = isStale
+      ? `当前日期范围的${LOG_FILTER_KIND_LABELS[kind]}候选中没有「${val}」；点击移除该筛选`
+      : '';
+    return `<button type="button" class="rb-btn${LOG_FILTERS[kind].has(val) ? ' active' : ''}` +
+      `${isStale ? ' lf-stale' : ''}" data-kind="${kind}" data-val="${esc(val)}"` +
+      (title ? ` title="${esc(title)}"` : '') + `>${inner}` +
+      (isStale ? '<span class="lf-stale-x" aria-hidden="true">×</span>' : '') + '</button>';
+  };
+  const extraButtons = kind => [...LOG_FILTERS[kind]]
+    .filter(v => !candidates[kind] || !candidates[kind].has(v))
+    .map(v => btn(
+      kind, v, esc(candidates.accountNames.get(v) || v),
+      Boolean(candidates[kind] && !candidates[kind].has(v)),
+    ));
+  // 各组占一行（.lf-row）：组名徽章 + 该组按钮；空组整行不渲染。不在当前候选
+  // 中的选中值也拼在对应组里，因此即使正常候选为空，这一组仍有可点掉的按钮。
   const row = (label, buttons) =>
     buttons.length ? `<div class="lf-row"><span class="lf-label">${label}</span>${buttons.join('')}</div>` : '';
   // 内容放进 .lf-main，外面包一层 .lf-clip（限高）与展开按钮。折叠与否由
@@ -155,16 +211,32 @@ function renderLogFilters() {
     `<button type="button" class="rb-btn err-toggle${LOG_ONLY_ERROR ? ' active' : ''}"` +
     ` data-only-error="1" title="只显示失败请求：上游返回 4xx/5xx，或网关把上游异常折成 200 但 error 字段非空">` +
     `⚠ 只看异常</button>`;
+  const staleEntries = Object.keys(LOG_FILTER_KIND_LABELS).flatMap(kind =>
+    stale[kind].map(value => ({ kind, value })));
+  const staleBar = staleEntries.length
+    ? `<div class="lf-stalebar" role="status">` +
+        `<span class="lf-stale-text">⚠ ${staleEntries.length} 个筛选不在当前范围的候选中，可能导致表格为空：` +
+        staleEntries.map(e =>
+          `${LOG_FILTER_KIND_LABELS[e.kind]} <b class="mono">${esc(e.value)}</b>`).join('、') +
+        `</span>` +
+        `<button type="button" class="rb-btn lf-stale-clear" data-clear-stale="1">清除失效筛选</button>` +
+      `</div>`
+    : '';
   el.innerHTML =
     `<div class="lf-clip${LOG_FILTERS_OPEN ? ' open' : ''}" data-lffold="log">` +
       `<div class="lf-main">` +
         row('通道', provs.map(p => btn('provider', p,
-          `<i class="lf-dot" style="background:${pcolor(p)}"></i>${esc(p)}`))) +
-        row('账号', accounts.map(a => btn('account', a.id, esc(a.name || a.id)))) +
-        row('模型', models.map(m => btn('model', m, esc(m)))) +
-        row('客户端', clients.map(c => btn('client', c, esc(c)))) +
+          `<i class="lf-dot" style="background:${pcolor(p)}"></i>${esc(p)}`))
+          .concat(extraButtons('provider'))) +
+        row('账号', accounts.map(a => btn('account', a.id, esc(a.name || a.id)))
+          .concat(extraButtons('account'))) +
+        row('模型', models.map(m => btn('model', m, esc(m)))
+          .concat(extraButtons('model'))) +
+        row('客户端', clients.map(c => btn('client', c, esc(c)))
+          .concat(extraButtons('client'))) +
       `</div>` +
     `</div>` +
+    staleBar +
     `<button type="button" class="rb-btn lf-more" data-lffold="log" onclick="toggleLogFilterFold()" hidden></button>`;
   // 「只看异常」写进日期行的右侧旁槽（#log-toolbar-aside，在 index.html 里，
   // 与 .range-slot 同一行）。**不是**写进 #log-filters 内部：那样它会坐进
@@ -199,6 +271,50 @@ function toggleLogFilterFold() {
   LOG_FILTERS_OPEN = !LOG_FILTERS_OPEN;
   syncLogFilterFold();
 }
+
+// 只删除当前范围候选里不存在的白名单值，保留仍有效的筛选。账号候选依附于通道，
+// 所以最后一个通道也被清掉时，账号筛选必须一起清，避免留下一个无法生成候选的
+// 孤儿条件。
+function clearStaleLogFilters() {
+  const candidates = logFilterCandidates();
+  let changed = false;
+  for (const kind of Object.keys(LOG_FILTERS)) {
+    const available = candidates[kind];
+    if (!available) continue;
+    for (const value of [...LOG_FILTERS[kind]]) {
+      if (!available.has(value)) {
+        LOG_FILTERS[kind].delete(value);
+        changed = true;
+      }
+    }
+  }
+  if (!LOG_FILTERS.provider.size && LOG_FILTERS.account.size) {
+    LOG_FILTERS.account.clear();
+    changed = true;
+  }
+  if (!changed) return;
+  RANGE_ACCOUNTS = [];
+  syncUrlFromState();
+  RECENT_PAGE = 1;
+  renderLogFilters();
+  renderRecent();
+}
+
+// 空结果页的「清除全部筛选」入口：白名单和只看异常都重置，让用户一次回到
+// 未筛选视图。
+function clearAllLogFilters() {
+  let changed = Boolean(LOG_ONLY_ERROR);
+  for (const set of Object.values(LOG_FILTERS)) {
+    if (set.size) { set.clear(); changed = true; }
+  }
+  LOG_ONLY_ERROR = false;
+  RANGE_ACCOUNTS = [];
+  if (!changed) return;
+  syncUrlFromState();
+  RECENT_PAGE = 1;
+  renderLogFilters();
+  renderRecent();
+}
 // 事件委托挂在 .log-toolbar 这**共同父节点**上，而不是 #log-filters：
 // 「只看异常」按钮渲染在日期那一行的右侧旁槽（#log-toolbar-aside），它在
 // #log-filters 之外——还挂原来的容器就收不到它的点击（用户点了没反应，
@@ -215,6 +331,14 @@ document.querySelector('.log-toolbar').addEventListener('click', ev => {
     RECENT_PAGE = 1;
     renderLogFilters();
     renderRecent();
+    return;
+  }
+  if (b.dataset.clearStale) {
+    clearStaleLogFilters();
+    return;
+  }
+  if (b.dataset.clearAllFilters) {
+    clearAllLogFilters();
     return;
   }
   const kind = b.dataset.kind;
@@ -238,9 +362,10 @@ document.querySelector('.log-toolbar').addEventListener('click', ev => {
 // 结构与后端 STATS.models 一致（供 Top10、平均耗时图、悬停共用）。
 let RANGE_MODELS = [];
 // 客户端筛选候选（按出现次数降序），由 /ui/api/logs 响应带回（见 renderRecent）。
-let RANGE_CLIENTS = [];
+// null 表示日志候选尚未加载；不能初始化成 []，否则慢接口返回前会误报失效。
+let RANGE_CLIENTS = null;
 // 账号筛选候选（[{id, name}, ...]），选中通道时由 /ui/api/logs 响应带回。
-let RANGE_ACCOUNTS = [];
+let RANGE_ACCOUNTS = null;
 // 只统计**真实有请求**的桶：count=0 的桶是「该渠道当天的账号级积分」，不是某个
 // 模型的请求——前端为补上 dumate 的积分图，后端会往 model_daily 里塞
 // {provider:'dumate', model:'', count:0} 的合成桶（见 queries._inject_dumate_credits）。
