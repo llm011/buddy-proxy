@@ -122,6 +122,9 @@ function syncUrlFromState() {
 // 筛选区折叠状态（默认收起超过一行的部分）。存模块变量而非 DOM：整页每 30s
 // 重建 innerHTML + 每次点按钮都重渲本函数，挂 DOM 上的状态会被冲掉。
 let LOG_FILTERS_OPEN = false;
+// 用户手动折叠后，轮询重渲不能又被“有失效筛选”自动展开；只在首次发现失效项
+// 时帮用户把被裁剪的胶囊露出来。
+let LOG_FILTERS_USER_TOGGLED = false;
 
 const LOG_FILTER_KIND_LABELS = {
   provider: '通道', model: '模型', client: '客户端', account: '账号',
@@ -213,6 +216,7 @@ function renderLogFilters() {
     `⚠ 只看异常</button>`;
   const staleEntries = Object.keys(LOG_FILTER_KIND_LABELS).flatMap(kind =>
     stale[kind].map(value => ({ kind, value })));
+  if (staleEntries.length && !LOG_FILTERS_USER_TOGGLED) LOG_FILTERS_OPEN = true;
   const staleBar = staleEntries.length
     ? `<div class="lf-stalebar" role="status">` +
         `<span class="lf-stale-text">⚠ ${staleEntries.length} 个筛选不在当前范围的候选中，可能导致表格为空：` +
@@ -268,16 +272,18 @@ function syncLogFilterFold() {
 }
 
 function toggleLogFilterFold() {
+  LOG_FILTERS_USER_TOGGLED = true;
   LOG_FILTERS_OPEN = !LOG_FILTERS_OPEN;
   syncLogFilterFold();
 }
 
 // 只删除当前范围候选里不存在的白名单值，保留仍有效的筛选。账号候选依附于通道，
-// 所以最后一个通道也被清掉时，账号筛选必须一起清，避免留下一个无法生成候选的
-// 孤儿条件。
+// 但 account-only 也是后端支持的合法查询：只有本次确实删掉了最后一个失效通道时，
+// 才清理它带出的账号；进来时 provider 本来就为空不能顺手删账号。
 function clearStaleLogFilters() {
   const candidates = logFilterCandidates();
   let changed = false;
+  let providerRemoved = false;
   for (const kind of Object.keys(LOG_FILTERS)) {
     const available = candidates[kind];
     if (!available) continue;
@@ -285,10 +291,11 @@ function clearStaleLogFilters() {
       if (!available.has(value)) {
         LOG_FILTERS[kind].delete(value);
         changed = true;
+        if (kind === 'provider') providerRemoved = true;
       }
     }
   }
-  if (!LOG_FILTERS.provider.size && LOG_FILTERS.account.size) {
+  if (providerRemoved && !LOG_FILTERS.provider.size && LOG_FILTERS.account.size) {
     LOG_FILTERS.account.clear();
     changed = true;
   }

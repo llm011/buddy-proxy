@@ -213,6 +213,72 @@ console.log(JSON.stringify({
     assert "lf-stalebar" not in data["html"]
 
 
+def test_clear_stale_keeps_account_only_filter_when_provider_was_absent():
+    """account-only 是后端支持的合法筛选，不能被别的失效项连带清掉。
+
+    2026-12-11 review：旧孤儿清理只看 ``provider.size === 0``，于是 URL 里本来就
+    没有 provider、只有 account 的场景，在清除另一个失效 model 时也会误删账号。
+    """
+    data = _run_state_js(
+        "https://example.test/ui?model=ghost-model&account=acc-1",
+        """
+globalThis.RANGE_MODELS = [];
+globalThis.RANGE_CLIENTS = [];
+globalThis.RANGE_ACCOUNTS = [];
+renderLogFilters();
+listeners.get('toolbar:click')({
+  target: { closest: () => ({ dataset: {clearStale: '1'} }) },
+});
+const url = new URL(location.href);
+console.log(JSON.stringify({
+  model: url.searchParams.get('model'),
+  account: url.searchParams.get('account'),
+  html: element('log-filters').innerHTML,
+}));
+""",
+    )
+    assert data["model"] is None
+    assert data["account"] == "acc-1"
+    assert 'data-val="acc-1"' in data["html"]
+
+
+def test_clearing_stale_provider_still_clears_its_orphan_account():
+    data = _run_state_js(
+        "https://example.test/ui?provider=ghost-provider&account=acc-1",
+        """
+globalThis.RANGE_MODELS = [];
+globalThis.RANGE_ACCOUNTS = [];
+renderLogFilters();
+listeners.get('toolbar:click')({
+  target: { closest: () => ({ dataset: {clearStale: '1'} }) },
+});
+const url = new URL(location.href);
+console.log(JSON.stringify({
+  provider: url.searchParams.get('provider'),
+  account: url.searchParams.get('account'),
+}));
+""",
+    )
+    assert data["provider"] is None
+    assert data["account"] is None
+
+
+def test_stale_filters_auto_expand_but_user_collapse_is_respected():
+    data = _run_state_js(
+        "https://example.test/ui?model=ghost-model",
+        """
+globalThis.RANGE_MODELS = [];
+renderLogFilters();
+const firstOpen = LOG_FILTERS_OPEN;
+toggleLogFilterFold();
+renderLogFilters();
+console.log(JSON.stringify({firstOpen, afterUserCollapse: LOG_FILTERS_OPEN}));
+""",
+    )
+    assert data["firstOpen"] is True
+    assert data["afterUserCollapse"] is False
+
+
 def test_all_missing_filter_kinds_render_removable_chips_even_without_candidates():
     data = _run_state_js(
         "https://example.test/ui?provider=ghost-provider&model=ghost-model"
@@ -229,8 +295,9 @@ console.log(JSON.stringify({html: element('log-filters').innerHTML}));
     for value in (
         "ghost-provider", "ghost-model", "ghost-client", "ghost-account",
     ):
-        assert f'data-val="{value}"' in html
-        assert "lf-stale" in html
+        btn = re.search(rf'<button\b[^>]*data-val="{re.escape(value)}"[^>]*>', html)
+        assert btn, f"缺少失效胶囊: {value}"
+        assert "lf-stale" in btn.group(0), f"{value} 胶囊没有各自的 lf-stale 类"
     assert html.count("lf-stalebar") == 1
 
 
@@ -271,7 +338,12 @@ console.log(JSON.stringify({
 def test_stale_filter_ui_has_styles_and_empty_state_action():
     css = STYLE_CSS.read_text(encoding="utf-8")
     chart_js = CHART_LOG_JS.read_text(encoding="utf-8")
+    app_js = APP_JS.read_text(encoding="utf-8")
     assert ".lf-stalebar" in css
     assert ".rb-btn.lf-stale" in css
     assert "clearAllLogFilters()" in chart_js
     assert "清除全部筛选条件" in chart_js
+    # Node 切片测试的桩会预置数组，真实文件必须保留 null 初始值，否则慢日志
+    # 候选返回前会把客户端/账号误报成失效。
+    assert "let RANGE_CLIENTS = null;" in app_js
+    assert "let RANGE_ACCOUNTS = null;" in app_js
