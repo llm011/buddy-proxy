@@ -137,7 +137,13 @@ def _normalize_auth_mode(value: Any, wire_api: str, *, auth_header: bool = False
 def _normalize_model(provider_id: str, item: Any) -> dict[str, Any]:
     if not isinstance(item, dict):
         raise GenericRelayConfigError(f"relay {provider_id!r}: model entries must be objects")
-    model_id = str(item.get("id") or item.get("model") or "").strip()
+    model_id = str(
+        item.get("id")
+        or item.get("model")
+        or item.get("upstream_id")
+        or item.get("upstreamId")
+        or ""
+    ).strip()
     if not model_id:
         raise GenericRelayConfigError(f"relay {provider_id!r}: model id is required")
     # id 是客户端可见的稳定别名；upstream_id 才是真发给下游的模型名。
@@ -148,6 +154,9 @@ def _normalize_model(provider_id: str, item: Any) -> dict[str, Any]:
         _as_positive_int(item.get("contextWindow"))
         or _as_positive_int(item.get("context_window"))
         or _as_positive_int(item.get("max_input"))
+        or _as_positive_int(item.get("max_input_tokens"))
+        or _as_positive_int(item.get("input_token_limit"))
+        or _as_positive_int(item.get("context_length"))
     )
     max_output = (
         _as_positive_int(item.get("maxTokens"))
@@ -155,7 +164,13 @@ def _normalize_model(provider_id: str, item: Any) -> dict[str, Any]:
         or _as_positive_int(item.get("max_output"))
         or _as_positive_int(item.get("max_output_tokens"))
     )
-    input_modalities = item.get("input") or item.get("inputModalities") or item.get("modalities")
+    input_modalities = (
+        item.get("input")
+        or item.get("inputModalities")
+        or item.get("input_modalities")
+        or item.get("supported_input_modalities")
+        or item.get("modalities")
+    )
     if isinstance(input_modalities, str):
         input_modalities = [input_modalities]
     if isinstance(input_modalities, list):
@@ -165,9 +180,23 @@ def _normalize_model(provider_id: str, item: Any) -> dict[str, Any]:
     images = _as_bool(item.get("images"), "image" in modalities) or _as_bool(
         item.get("supportsImages"), False
     )
-    tool_call = _as_bool(item.get("tool_call"), _as_bool(item.get("supportsToolCall"), False))
-    reasoning = _as_bool(item.get("reasoning"), _as_bool(item.get("supportsReasoning"), False))
-    name = str(item.get("name") or item.get("displayName") or model_id).strip()
+    tool_call = _as_bool(
+        item.get("tool_call"),
+        _as_bool(item.get("supportsToolCall"), _as_bool(item.get("supports_tool_calls"), False)),
+    )
+    reasoning = _as_bool(
+        item.get("reasoning"),
+        _as_bool(
+            item.get("supportsReasoning"),
+            _as_bool(item.get("supports_reasoning"), _as_bool(item.get("thinking"), False)),
+        ),
+    )
+    name = str(
+        item.get("name")
+        or item.get("displayName")
+        or item.get("display_name")
+        or model_id
+    ).strip()
 
     model: dict[str, Any] = {
         "id": model_id,
@@ -441,6 +470,17 @@ def delete_api_key(provider_id: str) -> None:
         key_file_path(provider_id).unlink()
     except FileNotFoundError:
         pass
+
+
+def rename_api_key(old_provider_id: str, new_provider_id: str) -> None:
+    """Move the UI-managed key file when a provider id is renamed."""
+    old_path = key_file_path(old_provider_id)
+    new_path = key_file_path(new_provider_id)
+    if not old_path.exists():
+        return
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    os.replace(old_path, new_path)
+    os.chmod(new_path, 0o600)
 
 
 def public_config(cfg: RelayConfig) -> dict[str, Any]:
@@ -759,6 +799,51 @@ class GenericRelayProvider(BaseProvider):
             payload = chat_completion_to_anthropic_message(payload, original)
         return JSONResponse(content=payload)
 
+    async def fetch_remote_models(self) -> list[dict[str, Any]]:
+        """Fetch and normalize the gateway's model catalog without saving it."""
+        self.ensure_auth()
+        client = await self._get_client()
+        try:
+            response = await client.get(self._endpoint("models"), headers=self._auth_headers(stream=False))
+        except httpx.HTTPError as exc:
+            raise GenericRelayConfigError(f"模型接口请求失败：{describe_exception(exc)}") from exc
+        if response.status_code >= 400:
+            await response.aread()
+            detail = response.text[:300]
+            raise GenericRelayConfigError(f"模型接口返回 HTTP {response.status_code}：{detail}")
+        try:
+            payload = response.json()
+        except Exception as exc:
+            raise GenericRelayConfigError("模型接口返回的不是 JSON") from exc
+
+        entries: Any = payload.get("data") if isinstance(payload, dict) else None
+        if not isinstance(entries, list):
+            models_obj = payload.get("models") if isinstance(payload, dict) else None
+            entries = list(models_obj.values()) if isinstance(models_obj, dict) else models_obj
+        if not isinstance(entries, list):
+            raise GenericRelayConfigError("模型接口格式不支持：缺少 data 或 models 列表")
+
+        discovered: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_id = entry.get("id") or entry.get("model") or entry.get("name")
+            if not raw_id:
+                continue
+            model = _normalize_model(self.id, {**entry, "id": raw_id})
+            model_id = str(model["id"])
+            if model_id in seen:
+                continue
+            seen.add(model_id)
+            # Discovery candidates use the upstream id as both public alias and
+            # upstream id; the form can later give it a neutral public alias.
+            model["upstream_id"] = model_id
+            discovered.append(model)
+        if not discovered:
+            raise GenericRelayConfigError("模型接口没有返回可用模型")
+        return discovered
+
     async def refresh_models(self, force: bool = False) -> list[dict[str, Any]]:
         """Discover models from the configured endpoint.
 
@@ -768,34 +853,11 @@ class GenericRelayProvider(BaseProvider):
         del force
         if not self.config.discover_models:
             return list(self._models)
-        self.ensure_auth()
-        client = await self._get_client()
         try:
-            response = await client.get(self._endpoint("models"), headers=self._auth_headers(stream=False))
-        except httpx.HTTPError as exc:
-            self._models_error = describe_exception(exc)
-            raise RuntimeError(f"generic relay {self.id} model discovery failed: {self._models_error}") from exc
-        if response.status_code >= 400:
-            await response.aread()
-            self._models_error = f"HTTP {response.status_code}"
-            raise RuntimeError(f"generic relay {self.id} model discovery {self._models_error}")
-        payload = response.json()
-        entries = payload.get("data") if isinstance(payload, dict) else None
-        if not isinstance(entries, list):
-            models_obj = payload.get("models") if isinstance(payload, dict) else None
-            entries = list(models_obj.values()) if isinstance(models_obj, dict) else models_obj
-        if not isinstance(entries, list):
-            self._models_error = "响应格式不支持"
-            raise RuntimeError(f"generic relay {self.id} {self._models_error}")
-
-        discovered = [
-            _normalize_model(self.id, {"id": entry.get("id") or entry.get("name"), **entry} if isinstance(entry, dict) else entry)
-            for entry in entries
-            if isinstance(entry, dict) and (entry.get("id") or entry.get("name"))
-        ]
-        if not discovered:
-            self._models_error = "没有可用条目"
-            raise RuntimeError(f"generic relay {self.id} {self._models_error}")
+            discovered = await self.fetch_remote_models()
+        except GenericRelayConfigError as exc:
+            self._models_error = str(exc)
+            raise RuntimeError(exc) from exc
         self._models = discovered
         self._models_error = ""
         return list(self._models)
