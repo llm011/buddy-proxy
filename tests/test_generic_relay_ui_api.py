@@ -353,3 +353,53 @@ def test_auth_default_linkage_is_present():
     assert "api.anthropic.com" in js
     assert "authTouched" in js
     assert "gr-auth-hint" in js
+    assert "testGenericRelayDraftRow" in js
+    assert "gr-row-test-btn" in js
+    assert "/ui/api/generic-relays/test-draft" in js
+
+
+def test_test_draft_openai_chat_success(env, monkeypatch):
+    from fastapi.responses import JSONResponse
+
+    _, _, client = env
+    relay = _payload()["relay"]
+    relay["api"] = "openai-chat"
+
+    async def fake_forward(self, body, protocol, original=None):
+        assert protocol == "openai"
+        assert body["model"] == "fast"
+        return JSONResponse({
+            "choices": [{"message": {"content": "可用"}}],
+            "usage": {"total_tokens": 12},
+        })
+
+    monkeypatch.setattr(GenericRelayProvider, "forward", fake_forward)
+    r = client.post(
+        "/ui/api/generic-relays/test-draft",
+        json={"relay": relay, "api_key": "sk-test", "model": "fast"},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["ok"] is True
+    assert data["mode"] == "chat"
+    assert data["content"] == "可用"
+
+
+def test_test_draft_without_model_discovers_models(env, monkeypatch):
+    _, _, client = env
+    relay = _payload()["relay"]
+    relay["models"] = []
+
+    async def fake_fetch(self):
+        return [{"id": "m1"}, {"id": "m2"}]
+
+    monkeypatch.setattr(GenericRelayProvider, "fetch_remote_models", fake_fetch)
+    r = client.post(
+        "/ui/api/generic-relays/test-draft",
+        json={"relay": relay, "api_key": "sk-test"},
+    )
+    assert r.status_code == 200, r.text
+    data = r.json()
+    assert data["ok"] is True
+    assert data["mode"] == "models"
+    assert data["model_count"] == 2
