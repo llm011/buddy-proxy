@@ -28,11 +28,16 @@ buddy service install | status | uninstall   # 注册成 macOS launchd 服务
 ### `buddy login` 支持的通道
 
 ```
-codebuddy (=workbuddy, =codebuddyintl 海外)   trae (=traeintl 海外)   qoder (=qoderintl 海外)
-zcode    glm    zcode-start    ark    doubao    dumate    comate    qwenpc    mimo
-gemini   antigravity   kimi   raccoon   codex   copilot   deepseek   yuntoken
-kiro     loomy    inkstone   joycode    aistudio    codearts    runninghub
+codebuddy (=workbuddy, =cb, =codebuddyintl 海外)   trae (=traeintl 海外)   qoder (=qoderintl 海外)
+zcode    glm    ark    doubao    dumate    comate    joycode    qwenpc    mimo
+gemini (=gemini-cli)   antigravity   kimi   raccoon   codex   copilot   deepseek   yuntoken
+kiro     loomy    inkstone    codearts
 ```
+
+**三个通道没有 `login` 子命令**：AI Studio 与 ZCode Start 用 API key（`GEMINI_API_KEY` /
+`ZCODE_API_KEY`），RunningHub 靠自己的 key —— 它们不走交互式登录，敲 `buddy login aistudio`
+只会被 shell 白名单拒掉。`inkstone` 能敲但**不是登录**：网页登录强制阿里云验证码，脚本过不去，
+这条命令只是读桌面端已登录的凭据做体检。
 
 `trae` / `qoder` / `codebuddy` 接受 `--region cn|global`（两个区的账号各自独立）；
 `traeintl` / `qoderintl` / `codebuddyintl` 就是 `--region global` 的别名 —— 登了海外账号
@@ -187,6 +192,7 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 | `--ark` | 火山方舟 |
 | `--deepseek` | DeepSeek 官方 API |
 | `--yuntoken` | 自建聚合网关 |
+| （无开关） | RunningHub —— 启动时无条件注册，只能在管理页的通道开关里停用 |
 
 > **易变信息（模型名、单价、套餐内容）刻意不列在这张表里** —— 查
 > [docs/README.md](README.md) 对应的通道页。
