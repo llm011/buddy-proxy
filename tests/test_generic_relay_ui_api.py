@@ -353,7 +353,8 @@ def test_auth_default_linkage_is_present():
     assert "api.anthropic.com" in js
     assert "authTouched" in js
     assert "gr-auth-hint" in js
-    assert "testGenericRelayDraft" in js
+    assert "testGenericRelayDraftRow" in js
+    assert "gr-row-test-btn" in js
     assert "/ui/api/generic-relays/test-draft" in js
 
 

@@ -69,7 +69,9 @@ function genericModelRow(model = {}) {
     <label class="gr-check" title="声明支持图片输入"><input type="checkbox" class="gr-m-image" ${model.images ? 'checked' : ''}>图片</label>
     <label class="gr-check" title="声明支持 function/tool calling"><input type="checkbox" class="gr-m-tool" ${model.tool_call ? 'checked' : ''}>工具</label>
     <label class="gr-check" title="只表示支持 reasoning/thinking；不是思考档位，档位在客户端推理设置里选"><input type="checkbox" class="gr-m-reason" ${model.reasoning ? 'checked' : ''}>推理</label>
-    <button type="button" class="ghost gr-mini" title="移除这一行" onclick="this.closest('.gr-model-row').remove()">移除</button>`;
+    <button type="button" class="gr-row-test-btn" title="测试当前这一行模型" onclick="testGenericRelayDraftRow(this)"><span class="gr-row-test-dot"></span>测试</button>
+    <button type="button" class="ghost gr-mini gr-row-remove" title="移除这一行" onclick="this.closest('.gr-model-row').remove()">移除</button>
+    <div class="gr-test-result gr-row-test" aria-live="polite"></div>`.trim();
   row.querySelector('.gr-m-upstream').addEventListener('change', () => applyGenericModelCandidate(row));
   return row;
 }
@@ -202,7 +204,6 @@ async function openGenericRelayForm(relayId) {
     </div>`;
   setModalFoot(`
     <button type="button" class="ghost" onclick="openUiSettings()">取消</button>
-    <button type="button" class="ghost" id="gr-test-btn" onclick="testGenericRelayDraft()">测试连接</button>
     <button type="button" class="primary" id="gr-save-btn" onclick="saveGenericRelayForm()">保存并热生效</button>`);
 
   const models = relay?.models?.length ? relay.models : [{}];
@@ -356,53 +357,66 @@ function addAllDiscoveredModels() {
   toast(added ? `已添加 ${added} 个模型` : '这些模型已在目录中');
 }
 
-async function testGenericRelayDraft() {
+async function testGenericRelayDraftRow(button) {
+  const row = button.closest('.gr-model-row');
+  const resultBox = row?.querySelector('.gr-row-test');
+  if (!row || !resultBox) return;
+
   const payload = readGenericRelayForm();
   const { relay, api_key } = payload;
-  const resultBox = document.getElementById('gr-test-result');
-  const btn = document.getElementById('gr-test-btn');
+  const model = row.querySelector('.gr-m-id').value.trim()
+    || row.querySelector('.gr-m-upstream').value.trim();
+
+  const fail = (message) => {
+    resultBox.className = 'gr-test-result gr-row-test error';
+    resultBox.textContent = `✗ ${message}`;
+  };
+
+  if (!model) {
+    fail('请先填写这个模型的对外 ID 或上游 ID。');
+    toast('请先填写要测试的模型', true);
+    return;
+  }
   if (!/^https?:\/\/[^\s]+$/.test(relay.base_url)) {
-    if (resultBox) resultBox.className = 'gr-test-result error';
-    if (resultBox) resultBox.textContent = '请先填写合法的 Base URL。';
+    fail('请先填写合法的 Base URL。');
     toast('请先填写合法的 Base URL', true);
     return;
   }
   if (!GR_FORM_OLD_ID && !api_key) {
-    if (resultBox) resultBox.className = 'gr-test-result error';
-    if (resultBox) resultBox.textContent = '新渠道请先填写 API Key；已保存渠道可留空。';
+    fail('新渠道请先填写 API Key；已保存渠道可留空。');
     toast('请先填写 API Key', true);
     return;
   }
-  const model = relay.models?.[0]?.id || relay.models?.[0]?.upstream_id || '';
-  if (btn) { btn.disabled = true; btn.textContent = '测试中…'; }
-  if (resultBox) {
-    resultBox.className = 'gr-test-result pending';
-    resultBox.textContent = model ? `正在用 ${model} 发最小请求…` : '正在请求模型列表…';
-  }
+  if (!relay.id) relay.id = 'draft-test';
+
+  const oldHtml = button.innerHTML;
+  button.disabled = true;
+  button.classList.add('is-loading');
+  button.textContent = '测试中';
+  resultBox.className = 'gr-test-result gr-row-test pending';
+  resultBox.textContent = `正在测试 ${model}…`;
   try {
     const result = await api('/ui/api/generic-relays/test-draft', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, model }),
     });
-    if (!resultBox) return;
     if (result.ok) {
-      resultBox.className = 'gr-test-result ok';
-      resultBox.innerHTML = `✓ 连接成功（${fmtMs(result.latency_ms)}）${result.model ? `，模型：${esc(result.model)}` : ''}<br>${esc(result.content || '')}`;
-      toast('测试连接成功');
+      resultBox.className = 'gr-test-result gr-row-test ok';
+      resultBox.innerHTML = `✓ 可用（${fmtMs(result.latency_ms)}）${result.model ? `，上游：${esc(result.model)}` : ''}<br>${esc(result.content || '')}`;
+      toast(`模型 ${model} 测试成功`);
     } else {
-      resultBox.className = 'gr-test-result error';
+      resultBox.className = 'gr-test-result gr-row-test error';
       resultBox.textContent = `✗ ${result.error || '测试失败'}${result.status ? `（HTTP ${result.status}）` : ''}`;
-      toast('测试连接失败', true);
+      toast(`模型 ${model} 测试失败`, true);
     }
   } catch (e) {
-    if (resultBox) {
-      resultBox.className = 'gr-test-result error';
-      resultBox.textContent = `✗ ${e.message}`;
-    }
+    fail(e.message);
     toast(`测试失败：${e.message}`, true);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = '测试连接'; }
+    button.disabled = false;
+    button.classList.remove('is-loading');
+    button.innerHTML = oldHtml;
   }
 }
 
