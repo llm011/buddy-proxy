@@ -283,6 +283,7 @@ async def generic_relays_save(request: Request):
         raise HTTPException(status_code=400, detail={"error": {"message": f"渠道 ID {cfg.id} 已存在"}})
 
     old = existing.get(source_id)
+    uses_default_key_file = True
     if old is not None:
         # 表单只暴露常用字段；手改配置里的环境变量、自定义 key 文件和请求头不能
         # 因为一次 UI 保存被抹掉。
@@ -292,6 +293,14 @@ async def generic_relays_save(request: Request):
             api_key_file=cfg.api_key_file or old.api_key_file,
             headers=cfg.headers or old.headers,
         )
+        old_default_key = key_file_path(source_id)
+        uses_default_key_file = (
+            old.api_key_file is None or old.api_key_file == old_default_key
+        )
+        if renamed and not api_key and old.api_key_file == old_default_key:
+            # 旧配置可能显式写着 generic_relays/<old-id>.key。文件会迁移到
+            # <new-id>.key；继续保留旧路径会让界面误报“缺密钥”。
+            cfg = replace(cfg, api_key_file=None)
 
     if api_key:
         # UI 明确录入新 key 后，默认 key 文件应成为权威来源；否则合并保留下来的
@@ -336,7 +345,7 @@ async def generic_relays_save(request: Request):
         if renamed:
             if api_key:
                 delete_api_key(source_id)
-            else:
+            elif uses_default_key_file:
                 rename_api_key(source_id, cfg.id)
             _migrate_renamed_provider(source_id, cfg.id)
     except GenericRelayConfigError as exc:
