@@ -298,6 +298,29 @@ def test_rename_migrates_key_config_and_settings(env):
     assert isinstance(state.providers["new-a"], GenericRelayProvider)
 
 
+def test_rename_updates_explicit_default_key_file_reference(env):
+    tmp_path, _, client = env
+    assert client.post("/ui/api/generic-relays/save", json=_payload(id="old-a")).status_code == 200
+
+    config_path = tmp_path / "generic_relays.json"
+    config = json.loads(config_path.read_text())
+    config["relays"][0]["api_key_file"] = "generic_relays/old-a.key"
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+
+    payload = _payload(id="new-a")
+    payload["old_id"] = "old-a"
+    payload["api_key"] = ""
+    r = client.post("/ui/api/generic-relays/save", json=payload)
+    assert r.status_code == 200, r.text
+    assert r.json()["relay"]["has_api_key"] is True
+
+    saved = json.loads(config_path.read_text())["relays"][0]
+    assert saved["id"] == "new-a"
+    assert "api_key_file" not in saved
+    assert (tmp_path / "generic_relays" / "new-a.key").exists()
+    assert not (tmp_path / "generic_relays" / "old-a.key").exists()
+
+
 def test_rename_with_new_key_removes_old_key_file(env):
     tmp_path, _, client = env
     assert client.post("/ui/api/generic-relays/save", json=_payload(id="old-a")).status_code == 200
