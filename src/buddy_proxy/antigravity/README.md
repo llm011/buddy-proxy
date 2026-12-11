@@ -470,7 +470,7 @@ upstream base（有单测 `test_refresh_blocks_stale_families_and_pins_verified_
 
 ## 延迟、限频与可用性（2026-11-15 实测）
 
-完整表格见仓库根 `docs/antigravity-bench.md`，复测脚本 `tools/bench_antigravity.py`。
+完整表格见仓库根 `docs/benchmarks/antigravity-bench.md`，复测脚本 `tools/bench_antigravity.py`。
 要点：
 
 - **TTFT**（上游名、短 prompt、`maxOutputTokens=4096`）：`gemini-2.5-flash` /

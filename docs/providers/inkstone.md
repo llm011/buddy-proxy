@@ -1,5 +1,7 @@
 # 书生·端砚（inkstone）通道调研与实现记录
 
+<img src="../assets/logos/inkstone.png" width="56" align="right" alt="书生·端砚" />
+
 > 实测日期 2026-11-29，书生·端砚 0.2.13（bundle id `cn.internai.inkstone`），
 > 生产网关 `discovery.intern-ai.org.cn`。
 > 本文记录**逆向结论**与**实现取舍**，代码见 `src/buddy_proxy/inkstone/`。
@@ -58,7 +60,7 @@ plain = AES-128-CBC(key, iv=b" " * 16).decrypt(blob[3:])
  "credential":{"token":"eyJ0eXBlIjoiSldUIiwiYWxnIjoiSFM1MTIifQ...",
                "environment":"production",
                "expiresAtMs":1797100526000,
-               "user":{"ssoUid":"24000318","username":"...","nickname":"..."}}}
+               "user":{"ssoUid":"<8 位数字>","username":"...","nickname":"..."}}}
 ```
 
 `token` 是 JWT（`iss=OpenXLab`，`rol=ROLE_REGISTER`，`jti` 就是 `ssoUid`），
@@ -182,7 +184,7 @@ POST {base}/local-agent/messages          发推理（**只支持 SSE**）
 
 ```json
 {"protocol_version":"2.0",        // 必填，字面量
- "chat_id":2754185,               // 必填
+ "chat_id":<整数>,               // 必填
  "turn_id":"<uuid4>",             // 必填，**小写规范 UUID**
  "request_id":"<uuid4>",          // 必填
  "inference_kind":"turn",         // 必填，turn | detached

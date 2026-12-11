@@ -439,7 +439,7 @@ def _conclude(capture: dict[str, Any]) -> str:
     if replay.get("signature_auto_added") is False and not click.get("clicked"):
         return ("我们复刻的领取请求**没有带上签名**（最终 URL 无 msToken/a_bogus）。"
                 "这是 ``Runtime.evaluate`` 里构造请求的固有差异，不一定是根因"
-                "（带上签名后实测同样失败，见 docs/doubao-checkin-investigation.md）。"
+                "（带上签名后实测同样失败，见 docs/investigations/doubao-checkin.md）。"
                 "要判定上游是否也坏，请加 --click 拿页面官方代码的对照。")
 
     if click.get("clicked"):
