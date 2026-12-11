@@ -793,15 +793,16 @@ class DoubaoProvider(BaseProvider):
             return "豆包签到接口未能识别（已登录，详见代理日志 doubao checkin）"
         return "豆包登录态未确认（探针未下结论），详见代理日志 doubao checkin"
 
-    def checkin_claim(self) -> dict[str, Any] | None:
+    def checkin_claim(self, *, allow_launch: bool = True) -> dict[str, Any] | None:
         from . import checkin as doubao_checkin
 
         # 先走一遍**被动**状态查询：已签到时直接返回，绝不进入
         # ``allow_launch=True`` 的启动链路。否则用户在已签到当天点一次
         # 「立即打卡」，``open -a DoubaoWork`` 就会把正在用的豆包工作
         # 激活到前台（2026-11-30 用户实测投诉「签到成功了都没必要做这个
-        # 事了吧」）。被动路径连不上（App 没开 CDP）时才继续走原路径——
-        # 那是用户明确点击后的动作，拉起 App 是文档写明的行为。
+        # 事了吧」）。被动路径连不上（App 没开 CDP）时，只有用户明确点击的
+        # 手动领取才允许继续原路径；后台自动巡检传 ``allow_launch=False``，
+        # 绝不替用户拉起/激活桌面 App。
         def _query(client: Any) -> dict[str, Any] | None:
             status, _path = doubao_checkin.fetch_checkin_status(client)
             return status
@@ -812,6 +813,15 @@ class DoubaoProvider(BaseProvider):
                 if passive.get("checked_in"):
                     return {**passive, "message": "今日已签到（上游记录）"}
                 raise RuntimeError("豆包今日暂无可领签到")
+
+        if not allow_launch:
+            return {
+                "checked_in": False,
+                "claimable": False,
+                "query_failed": True,
+                "skipped": True,
+                "message": "豆包工作未运行或未开启 CDP；后台签到不拉起 App",
+            }
 
         def _claim(client: Any) -> dict[str, Any] | None:
             status, path = doubao_checkin.fetch_checkin_status(client)
@@ -826,7 +836,7 @@ class DoubaoProvider(BaseProvider):
                 raise RuntimeError("豆包签到领取失败（上游未确认）")
             return {**claimed, "message": "签到成功"}
 
-        return self._run_checkin(_claim)
+        return self._run_checkin(_claim, allow_launch=allow_launch)
 
     def quota(self) -> dict[str, Any]:
         """订阅月度用量；与签到一样只搭现有 App 的便车，不被动拉起。"""

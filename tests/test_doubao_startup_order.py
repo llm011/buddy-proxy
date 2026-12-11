@@ -102,6 +102,21 @@ def test_reuses_existing_cdp_without_launching(monkeypatch: pytest.MonkeyPatch):
     assert h.popen_cmds == []
 
 
+def test_open_app_uses_background_flag_to_avoid_foreground(monkeypatch: pytest.MonkeyPatch):
+    """后台/自动链路即使需要拉起 App，也不能用裸 open -a 抢焦点。"""
+    client = cdp_client.CDPDoubaoClient(port=19223, helper_bin="/fake/Helper")
+    seen: dict[str, Any] = {}
+
+    def fake_run(cmd: list[str], *a: Any, **kw: Any):
+        seen["cmd"] = cmd
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(cdp_client.subprocess, "run", fake_run)
+    assert client._launch_main_app() is True
+    assert seen["cmd"][:4] == ["open", "-g", "-a", "DoubaoWork"]
+    assert "--remote-debugging-port=19223" in seen["cmd"]
+
+
 def test_open_app_first_and_reuse_its_cdp(monkeypatch: pytest.MonkeyPatch):
     """主 App 起得来时：只走 open -a，绝不另起 Helper。"""
     h = _Harness(monkeypatch, cdp_after_open=True)
