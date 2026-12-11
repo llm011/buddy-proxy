@@ -321,3 +321,12 @@ def test_rename_to_existing_id_is_rejected(env):
     payload["api_key"] = ""
     r = client.post("/ui/api/generic-relays/save", json=payload)
     assert r.status_code == 400
+
+
+def test_auth_default_linkage_is_present():
+    root = pathlib.Path(__file__).resolve().parents[1]
+    js = (root / "src/buddy_proxy/web/static/app_generic_relays.js").read_text(encoding="utf-8")
+    assert "function recommendedGenericAuth" in js
+    assert "api.anthropic.com" in js
+    assert "authTouched" in js
+    assert "gr-auth-hint" in js

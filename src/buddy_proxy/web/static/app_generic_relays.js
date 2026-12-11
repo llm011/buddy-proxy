@@ -170,6 +170,7 @@ async function openGenericRelayForm(relayId) {
             <option value="bearer" ${(relay?.auth || 'bearer') === 'bearer' ? 'selected' : ''}>Authorization: Bearer</option>
             <option value="x-api-key" ${relay?.auth === 'x-api-key' ? 'selected' : ''}>x-api-key</option>
           </select>
+          <small id="gr-auth-hint"></small>
         </label>
       </div>
       <label class="gr-field">
@@ -204,6 +205,45 @@ async function openGenericRelayForm(relayId) {
 
   const models = relay?.models?.length ? relay.models : [{}];
   models.forEach(m => addGenericModelRow(m));
+
+  const apiSel = document.getElementById('gr-api');
+  const authSel = document.getElementById('gr-auth');
+  const baseInput = document.getElementById('gr-base');
+  const authHint = document.getElementById('gr-auth-hint');
+  // 编辑已有渠道时，保存的鉴权方式视为用户明确选择；新建渠道才自动给默认值。
+  let authTouched = Boolean(isEdit);
+  const syncAuthHint = () => {
+    if (!authHint) return;
+    if (authSel.value === 'x-api-key') {
+      authHint.textContent = 'Anthropic 原生头：x-api-key + anthropic-version；Anthropic 官方 API 常用。';
+    } else if (apiSel.value === 'anthropic-messages') {
+      authHint.textContent = '多数 Anthropic 兼容网关/中转接受 Bearer；若上游文档明确要求 x-api-key，再手动切换。';
+    } else {
+      authHint.textContent = 'OpenAI Chat Completions 兼容接口的标准鉴权头。';
+    }
+  };
+  const applyRecommendedAuth = () => {
+    if (authTouched) return;
+    authSel.value = recommendedGenericAuth(apiSel.value, baseInput.value);
+    syncAuthHint();
+  };
+  authSel.addEventListener('change', () => {
+    authTouched = true;
+    syncAuthHint();
+  });
+  apiSel.addEventListener('change', applyRecommendedAuth);
+  baseInput.addEventListener('change', applyRecommendedAuth);
+  syncAuthHint();
+}
+
+function recommendedGenericAuth(api, baseUrl) {
+  try {
+    const host = new URL(baseUrl).hostname.toLowerCase();
+    if (api === 'anthropic-messages' && host === 'api.anthropic.com') return 'x-api-key';
+  } catch (_) {
+    // Base URL 还没填完时保持通用默认 Bearer。
+  }
+  return 'bearer';
 }
 
 function readGenericRelayForm() {
