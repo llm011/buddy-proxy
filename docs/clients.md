@@ -1,13 +1,14 @@
-# 接入客户端
+# Client Setup
 
-所有客户端都连同一个端点：`http://127.0.0.1:8787/v1`（Anthropic 协议是 `/v1/messages`）。
-API Key 留空（或填你的 `--api-key`），`model` 填 `/v1/models` 里任意 id。
+Every client connects to the same endpoint: `http://127.0.0.1:8787/v1` (for the Anthropic protocol, it's `/v1/messages`).
+
+Leave the API Key empty (or set it to your `--api-key`), and set `model` to any id listed by `/v1/models`.
 
 ---
 
 ## Codex CLI
 
-`~/.codex/config.toml`：
+`~/.codex/config.toml`:
 
 ```toml
 [model_providers.codebuddy]
@@ -38,32 +39,33 @@ codex --profile codebuddy "your task"
 }
 ```
 
-### 推理强度会正确传下去
+### Reasoning effort is now passed through correctly
 
-Anthropic 客户端用 `thinking: {type: "enabled", budget_tokens: N}` 表达强度，
-而网关后面的通道（qoder / codebuddy / ark / dumate）说的是 chat 的 `reasoning_effort`。
-`/v1/messages` 现在会**先把预算映射成档位**再转发：
+Anthropic clients express effort as `thinking: {type: "enabled", budget_tokens: N}`,
+while the channels behind the gateway (qoder / codebuddy / ark / dumate) speak the chat-style `reasoning_effort`.
 
-| budget_tokens | 档位 |
+`/v1/messages` now **maps the budget to a tier first**, then forwards it:
+
+| budget_tokens | Tier |
 |---|---|
 | ≤ 2048 | `low` |
 | ≤ 8192 | `medium` |
-| 更高 | `high` |
+| higher | `high` |
 | `type: "disabled"` | `none` |
 
-2026-11-04 之前这个字段是**直接丢掉**的 —— 客户端里设了，等于静默没生效。
-客户端若在 Anthropic body 里直接写 `reasoning_effort`，它优先于 `thinking`；两者都没有就什么都不加。
-不支持 effort 的上游会自己忽略。
+Before 2026-11-04 this field was **silently dropped** — you could set it in the client and it simply never took effect.
 
-`/v1/responses` 也有同一个洞：Codex CLI 发的 Responses 原生形状
-`reasoning: {effort: ...}` 被丢掉、只有 `reasoning_effort` 会转发 —— 现在两者都映射，
-显式 `reasoning_effort` 仍优先，`reasoning.effort: null` 表示「用默认」（什么都不写）。
+If a client puts `reasoning_effort` directly in the Anthropic body, it takes precedence over `thinking`. If neither is present, nothing is added. Upstreams that don't support effort ignore it on their own.
+
+`/v1/responses` had the same hole: Codex CLI sends the native Responses shape
+`reasoning: {effort: ...}`, which was dropped, and only `reasoning_effort` was forwarded. Now both are mapped,
+an explicit `reasoning_effort` still wins, and `reasoning.effort: null` means "use the default" (send nothing).
 
 ---
 
 ## OpenCode
 
-`opencode.json`：
+`opencode.json`:
 
 ```json
 {
@@ -87,7 +89,7 @@ Anthropic 客户端用 `thinking: {type: "enabled", budget_tokens: N}` 表达强
 
 ## Grok CLI
 
-`~/.grok/config.toml`：
+`~/.grok/config.toml`:
 
 ```toml
 [models]
@@ -110,7 +112,7 @@ api_key = "noop"
 
 ## Oh My Pi (OMP)
 
-`~/.omp/agent/models.yml`：
+`~/.omp/agent/models.yml`:
 
 ```yaml
 providers:
@@ -133,49 +135,51 @@ providers:
 
 ---
 
-## 其它 OpenAI 兼容客户端
+## Other OpenAI-compatible clients
 
-| 项 | 值 |
+| Item | Value |
 |---|---|
 | Base URL | `http://127.0.0.1:8787/v1` |
-| API Key | 留空（或你的 `--api-key`） |
-| Model | `/v1/models` 里的任意 id |
+| API Key | Leave empty (or your `--api-key`) |
+| Model | Any id from `/v1/models` |
 
-不知道模型名？管理页每个模型行都有一个复制按钮，复制出来的就是
-**带通道前缀**的完整字符串（如 `trae/gpt-6`、`ark/ds-flash`）—— 正是客户端
-`model` 字段该填的东西。
+Not sure about the model name? Every model row on the admin page has a copy button, and what it copies is
+the full string **with the channel prefix** (e.g. `trae/gpt-6`, `ark/ds-flash`) — exactly what belongs in
+the client's `model` field.
 
 ---
 
-## 三个协议端点
+## The three protocol endpoints
 
-| 协议 | 端点 | 谁在用 |
+| Protocol | Endpoint | Used by |
 |---|---|---|
-| OpenAI Chat Completions | `POST /v1/chat/completions` | 绝大多数客户端 |
+| OpenAI Chat Completions | `POST /v1/chat/completions` | Most clients |
 | Responses | `POST /v1/responses` | Codex CLI |
 | Anthropic Messages | `POST /v1/messages` | Claude Code / CC Switch |
 
-同一个模型可以走任意一个协议，每个通道负责把响应转回客户端要的那个形状。
-注意个别通道有协议限制（见各通道页，例如 AI Studio 的 `/v1/responses` 在发请求前就回 501）。
+The same model can be reached over any of the three protocols; each channel is responsible for translating the response back into the shape the client asked for.
+
+Note that some channels have protocol restrictions (see the individual channel pages — for example, AI Studio returns 501 on `/v1/responses` before the request is even sent).
 
 ---
 
-## 联网检索 / 抓取
+## Web search / fetch
 
-两个**非路由**端点：
+Two **non-routed** endpoints:
 
-| 端点 | 作用 |
+| Endpoint | Purpose |
 |---|---|
-| `POST /v1/tools/search` | 排序过的网页搜索结果 |
-| `POST /v1/tools/fetch` | 抓页面转 Markdown |
+| `POST /v1/tools/search` | Ranked web search results |
+| `POST /v1/tools/fetch` | Fetch a page and convert it to Markdown |
 
-它们是 **DeepSeek 独有的私有 API**（OpenAI / Anthropic 没有对应物，别的通道也没实现），
-所以写死走 `https://api.deepseek.com/v1/tools/*`，用同一把 DeepSeek key。
-**按成功请求计费**（失败、空结果、超时都免费；单价以上游为准，数字只在
-`tools_api.py` 的注释里）—— 这也正是
-**刻意不做缓存**的原因：缓存会让账单和实时行为脱钩。
+They are **DeepSeek's own private API** — OpenAI and Anthropic have no equivalent, and no other channel implements it.
+So they are hard-wired to `https://api.deepseek.com/v1/tools/*`, using the same DeepSeek key.
 
-> ⚠ 它们**不受 `--deepseek` 开关管**。只要配了 `DEEPSEEK_API_KEY` /
-> `~/.buddy-proxy/deepseek_api_key`，网关一启动就在（`/health` 的 `tools` 字段会报就绪状态）。
+**Billing is per successful request** — failures, empty results and timeouts are all free. The unit price follows upstream;
+the actual numbers only appear in the comments of `tools_api.py`. This is also exactly why caching is
+**deliberately not implemented**: caching would decouple the bill from real-time behavior.
 
-调用方应把 408 / 429 / 5xx 当可重试，其它 4xx 当确定性错误；上游错误体原样透传。
+> ⚠ They are **not governed by the `--deepseek` switch**. As soon as `DEEPSEEK_API_KEY` /
+> `~/.buddy-proxy/deepseek_api_key` is configured, they are live from gateway startup (the `tools` field of `/health` reports readiness).
+
+Callers should treat 408 / 429 / 5xx as retryable and other 4xx as deterministic errors; upstream error bodies are passed through unchanged.

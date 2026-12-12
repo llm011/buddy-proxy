@@ -1,87 +1,96 @@
-# 模型目录与路由
+# Model Catalog and Routing
 
-> 具体的模型 id、倍率、单价**一律不写进文档** —— 上游随时会调，写死只会过时。
-> 运行时真值永远在 `GET /v1/models` 和管理界面。
+> Concrete model ids, rate multipliers and unit prices **never go into this document** — upstreams
+> change them at any time, and hardcoding them here would only make the docs go stale.
+> The runtime truth always lives in `GET /v1/models` and in the admin UI.
 
 ---
 
-## 目录从哪来
+## Where the catalog comes from
 
-| 来源 | 通道 | 说明 |
+| Source | Channels | Notes |
 |---|---|---|
-| 随包静态表 | CodeBuddy、Trae PAT | `src/buddy_proxy/web/models_config.json`，改完重启生效 |
-| provider 自带 | Trae Work 等 | 由 provider 自己的配置提供 |
-| 上游实时拉取 | Qoder / Kimi / Antigravity / DeepSeek / yuntoken | 管理页「↻ 重新拉取」触发 |
-| 本地私有文件 | 火山方舟 Ark | `~/.buddy-proxy/ark.json`（接入点 id **不进代码**） |
+| Static table shipped with the package | CodeBuddy, Trae PAT | `src/buddy_proxy/web/models_config.json`; takes effect after a restart |
+| Provided by the provider | Trae Work and others | Supplied by the provider's own configuration |
+| Pulled from upstream live | Qoder / Kimi / Antigravity / DeepSeek / yuntoken | Triggered by "↻ Re-fetch" on the admin page |
+| Local private file | Volcengine Ark | `~/.buddy-proxy/ark.json` (endpoint ids **never enter the code**) |
 
-`GET /v1/models` 返回 OpenAI 兼容的模型列表，外加每模型的元信息：上下文窗口、
-积分倍率（`credits`）、输入模态 / 是否支持图片。被管理页隐藏的模型在
-`/v1/models`、管理页目录、模型顺序候选里**一致地消失**，但显式写
-`<通道>/<模型>` 仍然可调。
-
----
-
-## 路由规则
-
-1. **带前缀的显式指定**：`codebuddy/glm-5.3`、`trae/gpt-6` —— 直接命中该通道，最确定。
-2. **裸模型名**：按通道注册顺序匹配第一个声明它的通道。
-3. **都没命中**：走 `--default-provider`（默认 `codebuddy`）。
-
-### 撞名让位（安全设计，不是排序偏好）
-
-聚合 / 网关型通道（DeepSeek 官方、yuntoken、qwenpc）设了 `route_priority = 50`，
-裸名撞车时**让位给原生通道**。理由是安全而非美观：
-
-> 加一个 `--deepseek` 开关，**不应该**把原本走免费订阅额度的流量静默改道到按 token 计费的官方 API。
-
-要显式走它们，写全前缀：`deepseek/deepseek-v4-pro`。
+`GET /v1/models` returns an OpenAI-compatible model list, plus per-model metadata: the context
+window, the credit multiplier (`credits`), and the input modality / whether images are supported.
+A model hidden from the admin page disappears **consistently** from `/v1/models`, from the admin
+page catalog, and from the model-order candidates — but an explicit `<channel>/<model>` request
+still reaches it.
 
 ---
 
-## 模型顺序（候选 failover）
+## Routing rules
 
-管理页的「模型顺序」页给**一个裸模型名**配一串候选通道，请求按顺序自上而下尝试：
+1. **Explicit prefix**: `codebuddy/glm-5.3`, `trae/gpt-6` — hits that channel directly. This is the most deterministic option.
+2. **Bare model name**: matched against channels in registration order; the first channel that declares it wins.
+3. **No match at all**: falls through to `--default-provider` (default `codebuddy`).
 
-| 情况 | 处置 |
+### Yielding on name collisions (a safety design, not a preference about ordering)
+
+Aggregator / gateway channels (official DeepSeek, yuntoken, qwenpc) set `route_priority = 50`, so
+when a bare name collides they **yield to the native channel**. The reason is safety, not aesthetics:
+
+> Adding a `--deepseek` switch should **not** silently redirect traffic that was running on a free
+> subscription quota to a per-token official API.
+
+To reach them explicitly, write the full prefix: `deepseek/deepseek-v4-pro`.
+
+---
+
+## Model order (candidate failover)
+
+The "Model order" page in the admin UI lets you attach a list of candidate channels to **one bare
+model name**. Requests try them top to bottom:
+
+| Situation | Handling |
 |---|---|
-| 通道在**写给客户端之前**失败 | 换下一个候选，失败的那个冷却 5 分钟（连续失败升到 1 小时） |
-| **本地 DNS 解析失败** | 换下一个，但**不冷却** —— 这是你机器的问题，不是上游的 |
-| ≥2 个通道 60 秒内对同一模型失败 | 判定机器级抖动，只冷却 **30 秒**且永不升级 |
-| 上游 `400 + code 11128`（风控拒绝客户端） | **整条通道**冷却 5 分钟并跳过（管理页显示 ⛔ 通道封禁） |
-| 代理自己抛的「未知模型」400 | 换下一个候选 —— 一条通道的目录陈旧不该锁死整个别名 |
-| **流已经写出去了** | **不 failover** —— 上游会重复计费 |
-| 候选被停用 / 不在时间窗内 | 跳过；全部不可用时 502 里点名原因并指向 /ui |
+| The channel fails **before anything is written to the client** | Move to the next candidate; the failed one cools down for 5 minutes (escalating to 1 hour after repeated failures) |
+| **Local DNS resolution failure** | Move to the next candidate, but **no cooldown** — this is your machine's problem, not upstream's |
+| ≥2 channels fail on the same model within 60 seconds | Treated as machine-level jitter: cooldown is only **30 seconds** and never escalates |
+| Upstream `400 + code 11128` (risk control rejected the client) | The **entire channel** cools down for 5 minutes and is skipped (the admin page shows ⛔ channel banned) |
+| A 400 "unknown model" thrown by the proxy itself | Move to the next candidate — one channel's stale catalog should not lock down the whole alias |
+| **The stream has already been written out** | **No failover** — upstream would bill you twice |
+| The candidate is disabled / outside its time window | Skipped; when none are available, the 502 names the reason and points at /ui |
 
-只有网络类失败（传输错误、5xx）参与「机器级抖动」判定；429 是上游自己的状态，
-两个通道同时 429 照常吃满冷却。
-
----
-
-## 模型开关与时间窗
-
-- **停用**某个 `(通道, 模型)` 对 → 请求快速失败。
-- **时间窗**限制 → 例如只在 `22:00–08:00` 或 `12:00–14:00` 放行。
-- **隐藏** → 从目录和选择器里拿掉，但显式请求仍可调（比停用弱一档）。
-
-三者都持久化在 `~/.buddy-proxy/settings.json`。
+Only network-class failures (transport errors, 5xx) take part in the "machine-level jitter"
+determination. A 429 is upstream's own state: two channels returning 429 at the same time still
+take the full cooldown as usual.
 
 ---
 
-## 积分（credits）
+## Model switches and time windows
 
-倍率与单价**从上游实时取，不写进文档**。`/v1/models` 的 `data[].credits` 是运行时真值。
+- **Disabling** a `(channel, model)` pair → requests fail fast.
+- **Time window** restrictions → for example, only allow it during `22:00–08:00` or `12:00–14:00`.
+- **Hidden** → removed from the catalog and the selectors, but an explicit request still reaches it (one notch weaker than disabled).
 
-日志里的 Credit 列有三种来源，界面上**明确区分**：
+All three are persisted in `~/.buddy-proxy/settings.json`.
 
-| 标记 | 含义 |
+---
+
+## Credits
+
+Rate multipliers and unit prices are **fetched from upstream live and never written into this
+document**. `data[].credits` from `/v1/models` is the runtime truth.
+
+The Credit column in the logs has three possible sources, and the UI **distinguishes them
+explicitly**:
+
+| Marker | Meaning |
 |---|---|
-| 实心数字 | 上游报的真实扣费（CodeBuddy、Qoder、DuMate 对账后） |
-| `≈` / 45% 透明 | 本地按 token × 单价估算的，**不是账单** |
-| `—` | 该通道没有积分概念（DeepSeek 预付费余额、yuntoken 等），不编造 |
+| Solid number | The real charge reported by upstream (CodeBuddy, Qoder, DuMate after reconciliation) |
+| `≈` / 45% opacity | Estimated locally as tokens × unit price — **not a bill** |
+| `—` | The channel has no concept of credits (DeepSeek prepaid balance, yuntoken, etc.); we do not invent one |
 
-> **缓存 token 几乎不要钱**：实测 164k 输入、99% 命中缓存的请求花了 0.12 积分；
-> 而 12k 输入、无缓存的请求花了 0.31 —— 输入列大不等于账单大。
+> **Cached tokens are nearly free**: a measured request with 164k input tokens and a 99% cache hit
+> rate cost 0.12 credits, while a 12k-input request with no cache cost 0.31 — a large input column
+> does not mean a large bill.
 
-DuMate 比较特殊：它每条响应的 `usage` 里**不带积分**，但账号有一份真实的逐条
-消费流水（`records/usage`，秒级时间戳）。日志按时间戳 1:1 匹配（容差 ≤5s），
-匹配上的是**真实扣费**而不是估算；匹配不上的行显示 `—`，绝不摊派。
+DuMate is a special case: its per-response `usage` carries **no credits**, but the account does keep
+a real, per-request consumption ledger (`records/usage`, with second-level timestamps). The logs
+match entries 1:1 by timestamp (tolerance ≤5s). A matched row shows the **real charge**, not an
+estimate; an unmatched row shows `—` — we never apportion the cost.

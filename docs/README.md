@@ -1,106 +1,119 @@
-# buddy-proxy 文档索引
+# buddy-proxy documentation index
 
-本目录是 [buddy-proxy](../README.md) 的全部延伸文档。主 README 只讲「怎么跑起来」，
-**每条通道的特色、踩过的坑、为什么这么写，全在这里**。
+This directory holds every document that extends the main
+[buddy-proxy](../README.md) README. The main README only covers how to get the
+proxy running. **What makes each provider different, the pitfalls we hit along
+the way, and the reasoning behind the design all live here.**
+
+> The in-depth provider pages are currently Chinese-only. This English index
+> covers what each provider is and why it exists, so you can decide which page
+> is worth opening; expect to read the linked page in Chinese.
 
 ---
 
-## 目录
+## Contents
 
 ```
 docs/
-├── README.md           ← 本页（导航）
-├── architecture.md     ← 整体架构与不变量
-├── models.md           ← 模型目录、路由规则、候选 failover、积分口径
-├── cli.md              ← buddy / proxy.sh / 命令行参数 / 环境变量 / 状态目录
-├── clients.md          ← Codex CLI、Claude Code、OpenCode、Grok、OMP 接入
-├── ui.md               ← 管理界面 /ui 的全部功能
-├── providers/          ← 27 条通道的详情页
-├── benchmarks/         ← 性能 / 配额实测记录
-├── investigations/     ← 事故与逆向排查记录
-└── assets/logos/       ← 通道 logo（入库存放，不外链）
+├── README.md           ← this page (navigation)
+├── architecture.md     ← overall architecture and invariants
+├── models.md           ← model catalog, routing rules, candidate failover, credit accounting
+├── cli.md              ← buddy / proxy.sh / CLI flags / environment variables / state directory
+├── clients.md          ← Codex CLI, Claude Code, OpenCode, Grok, OMP integration
+├── ui.md               ← everything in the /ui admin console
+├── providers/          ← detail pages for the 27 providers
+├── benchmarks/         ← measured performance and quota records
+├── investigations/     ← incident reports and reverse-engineering investigations
+└── assets/logos/       ← provider logos (vendored in-repo, never hot-linked)
 ```
 
 ---
 
-## 基础
+## Basics
 
-| 文档 | 内容 |
+| Document | What it covers |
 |---|---|
-| [architecture.md](architecture.md) | 三协议入口、provider 抽象接口、路由与 failover、状态目录 |
-| [models.md](models.md) | 模型目录来源、裸名 / 前缀路由、候选 failover、积分口径 |
-| [cli.md](cli.md) | `buddy` / `proxy.sh` / 命令行参数 / 环境变量 / 状态目录 |
-| [clients.md](clients.md) | Codex CLI、Claude Code、OpenCode、Grok CLI、Oh My Pi 接入 |
-| [ui.md](ui.md) | 管理界面 `/ui`：模型、模型顺序、打卡 & 额度、统计、请求日志、对账 |
+| [architecture.md](architecture.md) | The three protocol entry points, the provider abstraction, routing and failover, the state directory |
+| [models.md](models.md) | Where the model catalog comes from, bare-name vs. prefixed routing, candidate failover, credit accounting |
+| [cli.md](cli.md) | `buddy` / `proxy.sh` / CLI flags / environment variables / state directory |
+| [clients.md](clients.md) | Codex CLI, Claude Code, OpenCode, Grok CLI, Oh My Pi integration |
+| [ui.md](ui.md) | The `/ui` admin console: models, model ordering, check-in & quota, stats, request logs, reconciliation |
 
-所有通道都实现同一套 provider 抽象（`models()` / `ensure_auth()` / `forward()` /
-`health()` / `has_model_capacity()` / `accepts_model()` / `checkin_status()` /
-`checkin_claim()` / `quota()` / `refresh_models()`），差异只在各自的上游协议与凭据链。
-
----
-
-## 通道（27）
-
-### 订阅额度 / 免费额度
-
-| 通道 | 一句话特色 | 详情 |
-|---|---|---|
-| CodeBuddy | 默认通道；**客户端身份做成硬风控**，核心工作量在身份脱敏与错误四档分类 | [codebuddy.md](providers/codebuddy.md) |
-| Trae | 一条通道拆三个独立 provider（CN / 海外 / PAT）；解密 IDE 本地登录态 | [trae.md](providers/trae.md) |
-| Qoder | COSY 签名**纯 Python 从零复刻**，不加载厂商 wasm | [qoder.md](providers/qoder.md) |
-| Kimi | 仓库 failover 结构的模板，`CooldownTracker` 的源头 | [kimi.md](providers/kimi.md) |
-| Antigravity | **防封号实践最密集**的通道，一次 OAuth 解锁三族模型 | [antigravity.md](providers/antigravity.md) |
-| Gemini CLI | 指纹**逐字节对齐本机真实 CLI**；与 gemini CLI 双向互通 | [gemini.md](providers/gemini.md) |
-| Codex | 唯一上游不是 Chat Completions 的通道，自带 Responses 双向投影 | [codex.md](providers/codex.md) |
-| GitHub Copilot | 三端点 × 三协议出口矩阵 + 工具 schema 收敛层 | [copilot.md](providers/copilot.md) |
-| CodeArts | 上游只有加密 SSE，**传输层加密栈自己实现**（HMAC + ECDH + SM4-GCM） | [codearts.md](providers/codearts.md) |
-| Comate | 纯 Python 直连，不跑厂商 Node 插件 / wasm | [comate.md](providers/comate.md) |
-| Kiro | 唯一上游回 **AWS EventStream 二进制帧**（不是 SSE）的通道 | [kiro.md](providers/kiro.md) |
-| 小浣熊 Raccoon | **防封号工程最重**：并发闸门 / token 预算 / 设备台账三个机制 | [raccoon.md](providers/raccoon.md) |
-| 豆包 Doubao | 复用 App 内置 Chromium，**纯 stdlib CDP 零依赖**；不支持 tool use | [doubao.md](providers/doubao.md) |
-| 百度搭子 DuMate | 直连桌面 App 的本地 OpenAI 兼容代理，**无需云端 token** | [dumate.md](providers/dumate.md) |
-| JoyCode | 复用桌面端自己拉起的本地 sidecar（Responses API） | [joycode.md](providers/joycode.md) |
-| 千问办公 QwenPC | 原生双协议零转换；凭证架构经过三次试错 | [qwenpc.md](providers/qwenpc.md) |
-| MiMo | OpenAI 直通，登录只能走官方长轮询 | [mimo.md](providers/mimo.md) |
-| 书生·端砚 Inkstone | Electron 桌面 Agent，**自研模型调用协议**（非 OpenAI 兼容） | [inkstone.md](providers/inkstone.md) |
-| Loomy | Electron 桌面 Agent，内核是 OpenCode，标准 OpenAI 兼容协议 | [loomy.md](providers/loomy.md) |
-
-### 按量计费 / 官方 API
-
-| 通道 | 一句话特色 | 详情 |
-|---|---|---|
-| DeepSeek | 三协议**全部原生直通零转换**；预付费余额，无积分倍率概念 | [deepseek.md](providers/deepseek.md) |
-| 火山方舟 Ark | 模型名与 key **一律不进代码**，模型表全来自本地 `ark.json` | [ark.md](providers/ark.md) |
-| Google AI Studio | 默认走 **flex 半价档**，被拒自动回退 standard | [aistudio.md](providers/aistudio.md) |
-| ZCode | anthropic 零转换；openai 端点**必须带 `/coding` 前缀** | [zcode.md](providers/zcode.md) |
-| GLM | 与 ZCode 同源但**凭据链刻意分家**，两条 key 两个套餐 | [glm.md](providers/glm.md) |
-| ZCode Start Plan | 风控要求一整套身份字段，**缺一个就 3012** | [zcode-start.md](providers/zcode-start.md) |
-
-### 自建 / 非对话
-
-| 通道 | 一句话特色 | 详情 |
-|---|---|---|
-| YunToken | 自建聚合网关直通；**基址刻意不硬编码默认值** | [yuntoken.md](providers/yuntoken.md) |
-| RunningHub | 唯一**不做对话**的通道：生图 / 生视频 / 跑工作流 | [runninghub.md](providers/runninghub.md) |
+Every provider implements the same abstraction (`models()` / `ensure_auth()` /
+`forward()` / `health()` / `has_model_capacity()` / `accepts_model()` /
+`checkin_status()` / `checkin_claim()` / `quota()` / `refresh_models()`). They
+differ only in the upstream protocol they speak and the credential chain they
+use to authenticate.
 
 ---
 
-## 实测与排查记录
+## Providers (27)
 
-| 文档 | 内容 |
+### Subscription credits / free tier
+
+| Provider | One-line summary | Details |
+|---|---|---|
+| CodeBuddy | The default provider. **Client identity is treated as a hard risk-control surface**; most of the work is identity sanitization plus a four-tier error taxonomy | [codebuddy.md](providers/codebuddy.md) [中文] |
+| Trae | One channel split into three independent providers (CN / overseas / PAT); decrypts the IDE's local login state | [trae.md](providers/trae.md) [中文] |
+| Qoder | The COSY signature **reimplemented from scratch in pure Python**, with no vendor wasm loaded | [qoder.md](providers/qoder.md) [中文] |
+| Kimi | The template for the repo's failover structure, and the origin of `CooldownTracker` | [kimi.md](providers/kimi.md) [中文] |
+| Antigravity | The provider with the **densest anti-ban practice**; a single OAuth flow unlocks three model families | [antigravity.md](providers/antigravity.md) [中文] |
+| Gemini CLI | Fingerprints **matched byte-for-byte against the real local CLI**; interoperates with the gemini CLI in both directions | [gemini.md](providers/gemini.md) [中文] |
+| Codex | The only provider whose upstream is not Chat Completions; ships its own two-way Responses projection | [codex.md](providers/codex.md) [中文] |
+| GitHub Copilot | A three-endpoint × three-protocol egress matrix plus a tool-schema convergence layer | [copilot.md](providers/copilot.md) [中文] |
+| CodeArts | The upstream offers nothing but encrypted SSE, so **the transport encryption stack is implemented in-house** (HMAC + ECDH + SM4-GCM) | [codearts.md](providers/codearts.md) [中文] |
+| Comate | Pure-Python direct connection; no vendor Node plugin or wasm | [comate.md](providers/comate.md) [中文] |
+| Kiro | The only provider whose upstream replies with **AWS EventStream binary frames** rather than SSE | [kiro.md](providers/kiro.md) [中文] |
+| 小浣熊 Raccoon | **The heaviest anti-ban engineering**: a concurrency gate, a token budget, and a device ledger | [raccoon.md](providers/raccoon.md) [中文] |
+| 豆包 Doubao | Reuses the app's bundled Chromium with **pure-stdlib CDP and zero dependencies**; no tool use | [doubao.md](providers/doubao.md) [中文] |
+| 百度搭子 DuMate | Connects straight to the desktop app's local OpenAI-compatible proxy, **no cloud token required** | [dumate.md](providers/dumate.md) [中文] |
+| JoyCode | Reuses the local sidecar that the desktop client starts on its own (Responses API) | [joycode.md](providers/joycode.md) [中文] |
+| 千问办公 QwenPC | Native dual protocol with no conversion; the credential architecture took three attempts to get right | [qwenpc.md](providers/qwenpc.md) [中文] |
+| MiMo | A straight OpenAI passthrough; login only works through the official long-polling flow | [mimo.md](providers/mimo.md) [中文] |
+| 书生·端砚 Inkstone | An Electron desktop agent with a **proprietary model-invocation protocol** (not OpenAI-compatible) | [inkstone.md](providers/inkstone.md) [中文] |
+| Loomy | An Electron desktop agent built on OpenCode, speaking the standard OpenAI-compatible protocol | [loomy.md](providers/loomy.md) [中文] |
+
+### Pay-as-you-go / official APIs
+
+| Provider | One-line summary | Details |
+|---|---|---|
+| DeepSeek | **All three protocols pass through natively with no conversion**; prepaid balance, so there is no credit multiplier to speak of | [deepseek.md](providers/deepseek.md) [中文] |
+| 火山方舟 Ark | Model names and keys **never appear in code**; the whole model table comes from a local `ark.json` | [ark.md](providers/ark.md) [中文] |
+| Google AI Studio | Defaults to the **half-price flex tier**, falling back to standard automatically when rejected | [aistudio.md](providers/aistudio.md) [中文] |
+| ZCode | Zero-conversion anthropic; the openai endpoint **must carry the `/coding` prefix** | [zcode.md](providers/zcode.md) [中文] |
+| GLM | Shares an origin with ZCode but the **credential chains are deliberately kept separate**: two keys, two plans | [glm.md](providers/glm.md) [中文] |
+| ZCode Start Plan | Risk control demands a full set of identity fields; **miss one and you get 3012** | [zcode-start.md](providers/zcode-start.md) [中文] |
+
+### Self-hosted / non-chat
+
+| Provider | One-line summary | Details |
+|---|---|---|
+| YunToken | A passthrough to a self-hosted aggregation gateway; **the base URL deliberately has no hardcoded default** | [yuntoken.md](providers/yuntoken.md) [中文] |
+| RunningHub | The only provider that **does not do chat**: image generation, video generation, workflow execution | [runninghub.md](providers/runninghub.md) [中文] |
+
+---
+
+## Benchmarks and investigations
+
+| Document | What it covers |
 |---|---|
-| [benchmarks/antigravity-bench.md](benchmarks/antigravity-bench.md) | Antigravity 各模型配额与延迟实测 |
-| [investigations/doubao-checkin.md](investigations/doubao-checkin.md) | 豆包签到恒回 `710010702` 的四轮排查（含现场抓包存档） |
-| [investigations/traepat-quota-attribution.md](investigations/traepat-quota-attribution.md) | Trae PAT 额度归属问题 |
+| [benchmarks/antigravity-bench.md](benchmarks/antigravity-bench.md) | Measured quota and latency for each Antigravity model |
+| [investigations/doubao-checkin.md](investigations/doubao-checkin.md) | Four rounds of debugging why Doubao check-in always returns `710010702` (includes captured packet archives) |
+| [investigations/traepat-quota-attribution.md](investigations/traepat-quota-attribution.md) | The Trae PAT quota attribution problem |
 
 ---
 
-## 维护约定
+## Maintenance conventions
 
-- **新加通道**：`docs/providers/<id>.md` 一篇 + `docs/assets/logos/<id>.(svg|png)` 一个 logo + 本页表格加一行。
-- **logo 一律入库存放，不外链**。外链会失效，GitHub camo 缓存也会让图片看起来"加载中"。
-  SVG 去掉根 `width`/`height` 只留 `viewBox`；PNG 统一 `sips -z 64 64`。
-- **易变数据（倍率、单价、套餐额度）不写进文档** —— 上游随时会调，写死只会过时。
-  `/v1/models` 的 `credits` 字段才是运行时真值。
-- 通道页里的每条「特色」都应该能追溯到一次真实事故或一轮实测，否则它就不是特色，
-  只是代码的复述。
+- **Adding a provider**: one page at `docs/providers/<id>.md`, one logo at
+  `docs/assets/logos/<id>.(svg|png)`, and one new row in the table on this page.
+- **Logos are always vendored into the repo, never hot-linked.** External links
+  rot, and GitHub's camo cache can leave images stuck "loading". For SVG, strip
+  the root `width`/`height` and keep only `viewBox`; for PNG, normalize with
+  `sips -z 64 64`.
+- **Don't write volatile data (multipliers, unit prices, plan quotas) into the
+  docs** — upstream changes them at will, so anything hardcoded here goes stale.
+  The `credits` field of `/v1/models` is the runtime source of truth.
+- Every "feature" listed on a provider page should trace back to a real incident
+  or a round of measurements. Otherwise it isn't a feature — it's just a restatement
+  of the code.

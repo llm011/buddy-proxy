@@ -54,11 +54,18 @@ build/
 # docs/ 下这批是 README 直接链过去的公开文档（实测报告、事故排查、通道详情），
 # 文中只有模型名 / 倍率 / 协议字段，不含 token、uid、账号邮箱。
 # 局部笔记 / 分析记录仍然默认不入库，所以只按路径逐个放行，不整体放开 docs/。
+# 顶层文档双语：X.md 是英文、X_zh.md 是中文（与根目录 README 同一约定），
+# 两条都要放行，否则 *_zh.md 会被上面的 *.md 吃掉。
 !docs/README.md
+!docs/README_zh.md
 !docs/models.md
+!docs/models_zh.md
 !docs/cli.md
+!docs/cli_zh.md
 !docs/clients.md
+!docs/clients_zh.md
 !docs/ui.md
+!docs/ui_zh.md
 !docs/providers/*.md
 !docs/benchmarks/*.md
 !docs/investigations/*.md
