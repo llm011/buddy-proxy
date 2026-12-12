@@ -193,6 +193,50 @@ def test_provider_urlopen_rejects_socks(settings_file, monkeypatch):
         net.provider_urlopen("antigravity", req)
 
 
+def test_provider_urlopen_auto_uses_probed_port(settings_file, monkeypatch):
+    """``auto`` 必须先探测：原样交给 ProxyHandler 会把代理主机名当成字面量
+    ``auto``，实测 ``URLError: nodename nor servname provided``（2026-12-12 codex
+    token 刷新踩到）。"""
+    _write(settings_file, '{"provider_proxy": {"codex": "auto"}}')
+    monkeypatch.setattr(net, "probe_local_proxy",
+                        lambda ports=None: "http://127.0.0.1:7899")
+    seen: list[object] = []
+
+    def _fake_build_opener(*handlers):
+        seen.extend(handlers)
+        opener = urllib.request.OpenerDirector()
+
+        class _R:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        opener.open = lambda req, timeout=None: _R()
+        return opener
+
+    monkeypatch.setattr(urllib.request, "build_opener", _fake_build_opener)
+    req = urllib.request.Request("https://auth.openai.com/oauth/token")
+    net.provider_urlopen("codex", req, timeout=3)
+    assert seen, "auto 探到端口后应该挂 ProxyHandler"
+    handler = seen[0]
+    assert isinstance(handler, urllib.request.ProxyHandler)
+    assert handler.proxies.get("https") == "http://127.0.0.1:7899"
+
+
+def test_provider_urlopen_auto_direct_when_no_port(settings_file, monkeypatch):
+    """``auto`` 探不到端口（TUN 模式没有本地端口）→ 直连，不报错也不拿 auto 去连。"""
+    _write(settings_file, '{"provider_proxy": {"codex": "auto"}}')
+    monkeypatch.setattr(net, "probe_local_proxy", lambda ports=None: "")
+    called: list[str] = []
+    monkeypatch.setattr(net._DIRECT_OPENER, "open",
+                        lambda r, timeout=None: called.append("direct") or "D")
+    req = urllib.request.Request("https://example.invalid/")
+    assert net.provider_urlopen("codex", req) == "D"
+    assert called == ["direct"]
+
+
 # ---- CLI -----------------------------------------------------------------
 
 def test_cli_lists_antigravity_and_preserves_direct(settings_file, monkeypatch, capsys):

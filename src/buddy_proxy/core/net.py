@@ -355,6 +355,11 @@ def provider_urlopen(provider: str, request: urllib.request.Request,
                      timeout: float | None = None):
     """``urllib`` 这条路的按通道代理版本，签名与 :func:`urlopen` 一致。
 
+    ``"auto"`` 与 :func:`resolve_proxy_kwargs` 同语义：探到本地代理端口就用，
+    探不到就直连（TUN 模式没有本地端口，直连正是走隧道）。**不能把 ``"auto"``
+    原样交给** ``ProxyHandler``——那会把代理主机名当成字面量 ``auto``，表现为
+    ``URLError: nodename nor servname provided``，比直连失败更难查。
+
     ``socks5://`` 在这里明确报错：``urllib`` 的 ``ProxyHandler`` 只认 http
     代理。配置了代理就不能静默退回直连，否则必须走代理的上游仍会失败。
     需要 socks 的通道请走 :func:`provider_async_client`（httpx 支持）。
@@ -367,6 +372,8 @@ def provider_urlopen(provider: str, request: urllib.request.Request,
             f"provider {provider!r} 配置了 SOCKS 代理，但 urllib 路径不支持；"
             "请改用 http:// 代理或 httpx 路径"
         )
+    if target == _PROXY_AUTO:
+        target = probe_local_proxy()
     return _opener_for(target).open(request, timeout=timeout)
 
 

@@ -43,9 +43,6 @@ log = logging.getLogger(__name__)
 #: 整个登录流程的预算（浏览器操作 + 等待回调），与其它通道同级。
 LOGIN_TIMEOUT_S = 600.0
 
-#: Codex CLI 的凭据文件（导入来源）。
-CODEX_CLI_AUTH_PATH = "~/.codex/auth.json"
-
 
 class LoginError(RuntimeError):
     """登录/导入失败。"""
@@ -159,16 +156,6 @@ def import_cred_payload(raw: str | dict[str, Any] | bytes) -> dict[str, Any]:
         raise LoginError(str(exc)) from exc
     cred["account_id"] = ref.id
     return cred
-
-
-def _read_codex_cli_auth() -> dict[str, Any] | None:
-    """读本机 ``~/.codex/auth.json``；没有/损坏返回 None。"""
-    path = pathlib.Path(CODEX_CLI_AUTH_PATH).expanduser()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
-    return data if isinstance(data, dict) else None
 
 
 def _prompt_manual_callback() -> tuple[str, str]:

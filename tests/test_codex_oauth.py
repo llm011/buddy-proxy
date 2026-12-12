@@ -101,7 +101,11 @@ def test_parse_callback_input_surfaces_error_param():
 
 
 def _stub_post(monkeypatch, payload: dict, *, status: int = 200, capture=None):
-    """把 ``urllib.request.urlopen`` 换成返回固定 JSON 的桩。"""
+    """把 token 端点的出站调用换成返回固定 JSON 的桩。
+
+    出站走 ``core_net.provider_urlopen(provider, request, timeout=...)``（按通道
+    选代理），所以桩打在那一层；裸 ``urllib.request.urlopen`` 已不再被调用。
+    """
 
     class _Resp(io.BytesIO):
         def __enter__(self):
@@ -110,7 +114,8 @@ def _stub_post(monkeypatch, payload: dict, *, status: int = 200, capture=None):
         def __exit__(self, *a):
             return False
 
-    def _fake(req, timeout=None):
+    def _fake(provider, req, timeout=None):
+        assert provider == "codex", f"token 请求必须走 codex 通道的代理策略，实际 {provider!r}"
         if capture is not None:
             capture.append(urllib.parse.parse_qs(req.data.decode()))
         body = json.dumps(payload).encode()
@@ -119,7 +124,7 @@ def _stub_post(monkeypatch, payload: dict, *, status: int = 200, capture=None):
                 req.full_url, status, "err", {}, io.BytesIO(body))
         return _Resp(body)
 
-    monkeypatch.setattr(oauth.urllib.request, "urlopen", _fake)
+    monkeypatch.setattr(oauth.core_net, "provider_urlopen", _fake)
 
 
 def test_exchange_code_request_shape(monkeypatch):
