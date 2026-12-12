@@ -35,6 +35,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ..asyncutil import LoopSafeLock
 from ..core.account_store import quota_epoch_from
 from ..core import load_balance as lb_mod
+from ..core import net as core_net
 from ..core.metrics import ACCOUNT_META
 from ..providers.base import BaseProvider
 from . import failover
@@ -236,7 +237,9 @@ class CodexProvider(BaseProvider):
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=_TIMEOUT)
+            # 走 core_net 按通道选代理：裸构造的客户端既不认 provider_proxy，
+            # 也不受 trust_env=False 约束，chatgpt.com 被污染时只能干等到 connect 超时。
+            self._client = core_net.provider_async_client("codex", timeout=_TIMEOUT)
         return self._client
 
     # -- 转发 --
