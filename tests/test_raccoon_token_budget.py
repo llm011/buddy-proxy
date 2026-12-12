@@ -62,22 +62,69 @@ def test_tpm_5min_window_boundary():
     assert b.has_capacity("a", now=now + 250) is False, "4M/5min 到顶必须拦"
 
 
-def test_daily_disabled_by_default():
-    """2026-12-12 用户要求不限制日总量：默认预算没有日窗口。
+def test_daily_defaults_to_40m_hard_cap():
+    """2026-12-12 用户要求加 40M 日硬顶：默认预算带日窗口。
 
-    面板曾显示「token 预算 · 今日 20.1M/20.0M · 剩余 9.8 小时」，打满后整号
-    停 24h。现在默认 ``DEFAULT_DAILY=0``（不限），日窗口只在显式配置
-    ``RACCOON_DAILY_TOKENS`` 时才生效。
+    取值依据：实测单号最高一天 44.7M prompt（11-27 …2c85），而 12-10 之后短窗
+    闸门生效、稳定在 21–22M。40M 既留余量又不会误伤常态。设
+    ``RACCOON_DAILY_TOKENS=0`` 可显式关掉日窗口。
     """
-    assert DEFAULT_DAILY == 0
-    assert TokenBudget().daily == 0
-    b = TokenBudget(tpm=0, tpm_5min=0)  # 日窗口沿用默认 0
+    assert DEFAULT_DAILY == 40_000_000
+    assert TokenBudget().daily == 40_000_000
+    b = TokenBudget(tpm=0, tpm_5min=0)  # 日窗口沿用默认 40M
     now = 3000.0
-    # 一天内打 100M 也不因日累计停号
+    b.record("a", 39_999_999, now=now)
+    assert b.has_capacity("a", now=now) is True
+    assert b.stop_reason("a", now=now) is None
+    b.record("a", 1, now=now)
+    assert b.has_capacity("a", now=now) is False, "40M/天到顶必须拦"
+    assert b.stop_reason("a", now=now)["kind"] == "daily"
+
+
+def test_daily_disabled_by_env(monkeypatch):
+    """显式设 ``RACCOON_DAILY_TOKENS=0`` 时日窗口关闭，一天打多少都不因日累计停号。
+
+    走真实的 ``from_env()`` 路径：环境变量只在构造时读一次，改完要重启进程。
+    """
+    monkeypatch.setenv("RACCOON_DAILY_TOKENS", "0")
+    # 短窗也要关掉：from_env 同时读 TPM / 5min，单关日窗口时 10M 一条就会撞短窗
+    monkeypatch.setenv("RACCOON_TPM", "0")
+    monkeypatch.setenv("RACCOON_TPM_5MIN", "0")
+    b = TokenBudget.from_env()
+    assert b.daily == 0
+    now = 3000.0
     for _ in range(10):
         b.record("a", 10_000_000, now=now)
         assert b.has_capacity("a", now=now) is True
         assert b.stop_reason("a", now=now) is None
+
+
+def test_daily_env_override_takes_effect(monkeypatch):
+    """``RACCOON_DAILY_TOKENS`` 能把默认 40M 覆盖成别的值。"""
+    monkeypatch.setenv("RACCOON_DAILY_TOKENS", "5000")
+    assert TokenBudget.from_env().daily == 5000
+    monkeypatch.delenv("RACCOON_DAILY_TOKENS")
+    assert TokenBudget.from_env().daily == DEFAULT_DAILY == 40_000_000
+
+
+def test_daily_hit_does_not_report_downscale():
+    """命中日窗口时不得报「级联/慢启动减半」——日窗口不参与降档。
+
+    回归：面板 ``_raccoon_budget_text`` 只看 ``cascade`` 就拼「（池内有号被封，
+    阈值减半）」，日窗口重开后会出现「今日 40.0M/40.0M（阈值减半）」这种假说明。
+    """
+    b = TokenBudget(tpm=1_000_000, tpm_5min=4_000_000, daily=40_000_000)
+    now = 5000.0
+    b.note_client_blocked("bad", now=now)  # 触发级联
+    b.record("other", 40_000_000, now=now)
+    r = b.stop_reason("other", now=now)
+    assert r["kind"] == "daily"
+    assert r["limit"]["daily"] == 40_000_000, "日额度必须是原值"
+    assert r["cascade"] is False, "命中 daily 时不得报级联"
+    assert r["slow_start"] is False, "命中 daily 时不得报慢启动"
+    # 短窗仍如实降档，scale 保留给调用方按 kind 取用
+    assert r["scale"] == 0.5
+    assert r["limit"]["tpm"] == 500_000
 
 
 def test_daily_window_boundary():
