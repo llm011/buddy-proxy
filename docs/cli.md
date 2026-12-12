@@ -34,7 +34,7 @@ apply to both `start` and `service install`.
 ```
 codebuddy (=workbuddy, =cb, =codebuddyintl overseas)   trae (=traeintl overseas)   qoder (=qoderintl overseas)
 zcode    glm    ark    doubao    dumate    comate    joycode    qwenpc    mimo
-gemini (=gemini-cli)   antigravity   kimi   raccoon   codex   copilot   deepseek   yuntoken
+gemini (=gemini-cli)   antigravity   kimi   raccoon   codex   copilot   deepseek   minimax   yuntoken
 kiro     loomy    inkstone    codearts
 ```
 
@@ -214,6 +214,7 @@ Each flag has a matching environment variable `<PROVIDER>_ENABLED=1` (equivalent
 | `--zcode-start` | ZCode Start Plan |
 | `--ark` | Volcano Ark |
 | `--deepseek` | DeepSeek official API |
+| `--minimax` | MiniMax official API |
 | `--yuntoken` | Self-hosted aggregation gateway |
 | `(no flag)` | RunningHub — registered unconditionally at startup; there is no `--runninghub` and no `RUNNINGHUB_ENABLED`. To turn it off, disable it in the provider switches on the admin page, or add `"runninghub"` to `disabled_providers` in `~/.buddy-proxy/settings.json` |
 
@@ -238,6 +239,7 @@ risk**) / `PROXY_DEFAULT_PROVIDER` / `CODEBUDDY_ENDPOINT` / `CODEBUDDY_MODEL` /
 |---|---|
 | Ark | `ARK_API_KEY` / `~/.buddy-proxy/ark_api_key` |
 | DeepSeek | `DEEPSEEK_API_KEY` / `~/.buddy-proxy/deepseek_api_key` |
+| MiniMax | `MINIMAX_API_KEY` / `~/.buddy-proxy/minimax_api_key` |
 | GLM | `GLM_API_KEY` / `~/.buddy-proxy/glm_api_key` |
 | ZCode | `ZCODE_API_KEY` / `~/.zcode/...` |
 | yuntoken | `YUNTOKEN_API_KEY` + `YUNTOKEN_BASE_URL`, or `~/.buddy-proxy/yuntoken_api_key` + the `base_url` in `yuntoken.json` |
@@ -274,7 +276,7 @@ settings.json           Default model, disabled/hidden models, disabled provider
 trae_work.json          Trae Work credentials
 trae_pat_token.json     Trae PAT token cache
 ark.json                Volcano Ark endpoint table (model names stay out of the code)
-ark_api_key / deepseek_api_key / glm_api_key / yuntoken_api_key / aistudio_key
+ark_api_key / deepseek_api_key / minimax_api_key / glm_api_key / yuntoken_api_key / aistudio_key
 yuntoken.json           base_url of the self-hosted gateway
 buddy_client_names.json Client-name mapping
 ```

@@ -21,7 +21,7 @@ docs/
 ├── cli.md              ← buddy / proxy.sh / CLI flags / environment variables / state directory
 ├── clients.md          ← Codex CLI, Claude Code, OpenCode, Grok, OMP integration
 ├── ui.md               ← everything in the /ui admin console
-├── providers/          ← detail pages for the 27 providers
+├── providers/          ← detail pages for the 28 providers
 ├── benchmarks/         ← measured performance and quota records
 ├── investigations/     ← incident reports and reverse-engineering investigations
 └── assets/logos/       ← provider logos (vendored in-repo, never hot-linked)
@@ -78,6 +78,7 @@ use to authenticate.
 | Provider | One-line summary | Details |
 |---|---|---|
 | DeepSeek | **All three protocols pass through natively with no conversion**; prepaid balance, so there is no credit multiplier to speak of | [deepseek.md](providers/deepseek.md) [中文] |
+| MiniMax | All three protocols pass through natively; Coding Plan quota is **percentage-only** (upstream reports no absolute denominator) | [minimax.md](providers/minimax.md) [中文] |
 | 火山方舟 Ark | Model names and keys **never appear in code**; the whole model table comes from a local `ark.json` | [ark.md](providers/ark.md) [中文] |
 | Google AI Studio | Defaults to the **half-price flex tier**, falling back to standard automatically when rejected | [aistudio.md](providers/aistudio.md) [中文] |
 | ZCode | Zero-conversion anthropic; the openai endpoint **must carry the `/coding` prefix** | [zcode.md](providers/zcode.md) [中文] |
