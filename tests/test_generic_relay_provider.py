@@ -414,17 +414,36 @@ def test_quota_spec_parsed_and_round_tripped(isolated_state):
     assert gr._parse_relay(data).quota == cfg.quota
 
 
-def test_quota_spec_rejects_unusable_declarations(isolated_state):
-    with pytest.raises(gr.GenericRelayConfigError):
-        gr._parse_relay({"id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
-                         "quota": {"path": "coding_plan/remains", "windows": _MINIMAX_QUOTA["windows"]}})
-    with pytest.raises(gr.GenericRelayConfigError):
-        # 一条窗口只有标题、没有任何能量化的字段 → 渲染出来像查询失败
-        gr._parse_relay({"id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
-                         "quota": {"path": "/q", "windows": [{"label": "x"}]}})
-    with pytest.raises(gr.GenericRelayConfigError):
-        gr._parse_relay({"id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
-                         "quota": {"path": "/q", "windows": [{"label": "x", "typo": "y"}]}})
+def _bad_quota(quota):
+    return gr._parse_relay({"id": "relay-a", "base_url": "http://x",
+                            "models": [{"id": "m"}], "quota": quota})
+
+
+@pytest.mark.parametrize("quota, match", [
+    ({"path": "coding_plan/remains", "windows": _MINIMAX_QUOTA["windows"]}, "path"),
+    # 一条窗口只有标题、没有任何能量化的字段 → 渲染出来像查询失败
+    ({"path": "/q", "windows": [{"label": "x"}]}, "remaining_percent"),
+    ({"path": "/q", "windows": [{"label": "x", "typo": "y"}]}, "unknown keys"),
+    ({"path": "/q", "ok_path": "a.b", "ok_value": "zero",
+      "windows": [{"label": "x", "remaining_percent": "y"}]}, "ok_value"),
+    ({"path": "/q", "windows": []}, "non-empty"),
+])
+def test_bad_quota_declaration_degrades_instead_of_failing(isolated_state, quota, match):
+    """声明写错只降级成「不显示额度」，不能把整条渠道拖掉。
+
+    实测过抛异常的代价：``GET /ui/api/generic-relays`` 直接 400，设置弹窗里
+    整个渠道列表打不开；启动那边整条渠道被跳过。
+    """
+    cfg = _bad_quota(quota)
+    assert cfg.quota is None
+    assert cfg.quota_error and match in cfg.quota_error
+    assert provider_quota_is_none(cfg)
+    # 原声明要留着写回：界面上保存一次不能替用户把坏声明删掉
+    assert gr.config_to_dict(cfg)["quota"] == quota
+
+
+def provider_quota_is_none(cfg):
+    return gr.GenericRelayProvider(cfg, api_key="k").quota() is None
 
 
 def test_parse_quota_maps_percent_windows():
@@ -504,10 +523,57 @@ def test_parse_quota_raises_when_no_window_matches():
         gr.parse_quota(_MINIMAX_PAYLOAD, spec)
 
 
-def test_quota_spec_rejects_non_numeric_ok_value(isolated_state):
-    with pytest.raises(gr.GenericRelayConfigError, match="ok_value"):
-        gr._parse_relay({
-            "id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
-            "quota": {"path": "/q", "ok_path": "base_resp.status_code", "ok_value": "zero",
-                      "windows": [{"label": "x", "remaining_percent": "y"}]},
-        })
+
+
+def test_parse_quota_expands_every_row(isolated_state):
+    """上游按行分组时每行都要出条目：只读第一行会把其余行静默丢掉。"""
+    spec = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+        "quota": {"path": "/q", "items_path": "model_remains", "windows": [
+            {"label": "5 小时窗口", "remaining_percent": "pct",
+             "row_label": "model_name"},
+        ]},
+    }).quota
+    out = gr.parse_quota({"model_remains": [
+        {"model_name": "general", "pct": 100},
+        {"model_name": "vision", "pct": 5},
+    ]}, spec)
+    assert [(it["label"], it["remaining"]) for it in out["items"]] == [
+        ("general · 5 小时窗口", 100.0),
+        ("vision · 5 小时窗口", 5.0),
+    ]
+
+
+def test_parse_quota_row_prefix_never_looks_like_account_index(isolated_state):
+    """行标识不能用 ``#N``：那是「账号序号」的约定，会被误判成多账号。"""
+    spec = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+        "quota": {"path": "/q", "items_path": "rows",
+                  "windows": [{"label": "w", "remaining_percent": "pct"}]},
+    }).quota
+    out = gr.parse_quota({"rows": [{"pct": 100}, {"pct": 50}]}, spec)
+    for it in out["items"]:
+        assert "#" not in it["label"]
+    # load_balance 那边按 ``#N`` 前缀聚合账号，单账号通道不该分出第二个键
+    from buddy_proxy.core import load_balance as lb_mod
+
+    assert set(lb_mod.remaining_by_account(out["items"])) == {""}
+
+
+def test_quota_client_honours_provider_proxy(isolated_state, monkeypatch):
+    """额度查询的出站客户端要走 core_net，不吃环境代理。"""
+    from buddy_proxy.core import net as core_net
+
+    seen = {}
+
+    def fake_kwargs(provider, **kwargs):
+        seen["provider"] = provider
+        return dict(kwargs, trust_env=False)
+
+    monkeypatch.setattr(core_net, "provider_client_kwargs", fake_kwargs)
+    monkeypatch.setattr(httpx.Client, "get",
+                        lambda self, url, headers=None, **kw: httpx.Response(200, json=_MINIMAX_PAYLOAD))
+    cfg = gr._parse_relay({"id": "relay-a", "base_url": "http://gw.test",
+                           "models": [{"id": "m"}], "quota": _MINIMAX_QUOTA})
+    gr.GenericRelayProvider(cfg, api_key="sk-test").quota()
+    assert seen["provider"] == "relay-a"

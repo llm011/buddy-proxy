@@ -66,7 +66,14 @@ class RelayConfig:
     headers: dict[str, str]
     models: tuple[dict[str, Any], ...]
     discover_models: bool = False
+    #: 归一后的额度声明；没声明或声明写错都是 None（额度页不显示本通道）。
     quota: dict[str, Any] | None = None
+    #: 配置里**原样**的额度声明。写回时用它而不是 ``quota``：声明写错时
+    #: ``quota`` 已被降级成 None，若照它写回，用户在界面上保存一次就把自己的
+    #: 声明静默抹掉了（坏声明得回 JSON 里改，界面不该替他删）。
+    quota_raw: Any = None
+    #: 声明写错的原因（不含凭据）。设置弹窗据此标红，启动时打 warning。
+    quota_error: str | None = None
 
 
 def config_path() -> Path:
@@ -147,7 +154,50 @@ _QUOTA_WINDOW_FIELDS = (
     "reset",
     "unit",
     "note",
+    "row_label",
 )
+
+
+def _quota_declaration_error(provider_id: str, raw: Any) -> str | None:
+    """校验额度声明；返回错误文案，声明没问题返回 None。
+
+    抽成独立函数是为了让 :func:`_parse_relay` **不因额度声明写错而失败**：
+    声明是手改 JSON 的高级配置，写错的概率不低，而它一旦抛异常，整份
+    ``generic_relays.json`` 就加载不了——设置弹窗的渠道列表直接 400（实测），
+    启动那边整条渠道被跳过，用户看到的是渠道凭空消失、界面上查不出为什么。
+    所以这里只校验、错误交由调用方降级成「本渠道不显示额度」+ 告警。
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        return "quota must be an object"
+    path = str(raw.get("path") or "").strip()
+    if not path.startswith("/"):
+        return "quota.path must start with '/' (relative to base_url)"
+    windows = raw.get("windows")
+    if not isinstance(windows, list) or not windows:
+        return "quota.windows must be a non-empty list"
+
+    for i, win in enumerate(windows):
+        if not isinstance(win, dict):
+            return f"quota.windows[{i}] must be an object"
+        unknown = sorted(set(win) - set(_QUOTA_WINDOW_FIELDS))
+        if unknown:
+            return f"quota.windows[{i}] has unknown keys {unknown}"
+        entry = {k: str(win[k]).strip() for k in _QUOTA_WINDOW_FIELDS
+                 if isinstance(win.get(k), str) and str(win[k]).strip()}
+        if not entry.get("label"):
+            return f"quota.windows[{i}].label is required"
+        if not (entry.get("remaining_percent") or entry.get("remaining")
+                or (entry.get("used") and entry.get("total"))):
+            return (f"quota.windows[{i}] needs remaining_percent, remaining, "
+                    "or used+total")
+    if isinstance(raw.get("ok_path"), str) and raw["ok_path"].strip():
+        # ok_value 必须能当数字比：留个非数字在这里，查询时才会炸，那时错误
+        # 已经变成「额度查询失败」，看不出是配置写错了。
+        if _as_number(raw.get("ok_value", 0)) is None:
+            return "quota.ok_value must be a number"
+    return None
 
 
 def _parse_quota_spec(provider_id: str, raw: Any) -> dict[str, Any] | None:
@@ -171,37 +221,29 @@ def _parse_quota_spec(provider_id: str, raw: Any) -> dict[str, Any] | None:
 
     **``windows`` 的顺序即语义**：管理页标题行取 ``items[0]``，所以配置里
     把最容易撞到的那档放最前（见 ``providers.base.BaseProvider.quota``）。
+
+    校验已在 :func:`_quota_declaration_error` 里做过，这里只做归一；
+    声明本身写错时不会走到这里（调用方降级成不显示额度）。
     """
     if raw is None:
         return None
     if not isinstance(raw, dict):
-        raise GenericRelayConfigError(f"relay {provider_id}: quota must be an object")
+        return None
     path = str(raw.get("path") or "").strip()
-    if not path.startswith("/"):
-        raise GenericRelayConfigError(
-            f"relay {provider_id}: quota.path must start with '/' (relative to base_url)")
     windows = raw.get("windows")
-    if not isinstance(windows, list) or not windows:
-        raise GenericRelayConfigError(f"relay {provider_id}: quota.windows must be a non-empty list")
+    if not path or not isinstance(windows, list):
+        return None
 
     parsed_windows: list[dict[str, str]] = []
-    for i, win in enumerate(windows):
+    for win in windows:
         if not isinstance(win, dict):
-            raise GenericRelayConfigError(f"relay {provider_id}: quota.windows[{i}] must be an object")
-        unknown = sorted(set(win) - set(_QUOTA_WINDOW_FIELDS))
-        if unknown:
-            raise GenericRelayConfigError(
-                f"relay {provider_id}: quota.windows[{i}] has unknown keys {unknown}")
+            continue
         entry = {k: str(win[k]).strip() for k in _QUOTA_WINDOW_FIELDS
                  if isinstance(win.get(k), str) and str(win[k]).strip()}
-        if not entry.get("label"):
-            raise GenericRelayConfigError(f"relay {provider_id}: quota.windows[{i}].label is required")
-        if not (entry.get("remaining_percent") or entry.get("remaining")
-                or (entry.get("used") and entry.get("total"))):
-            raise GenericRelayConfigError(
-                f"relay {provider_id}: quota.windows[{i}] needs remaining_percent, "
-                "remaining, or used+total")
-        parsed_windows.append(entry)
+        if entry:
+            parsed_windows.append(entry)
+    if not parsed_windows:
+        return None
 
     spec: dict[str, Any] = {"path": path, "windows": parsed_windows}
     for key in ("items_path", "ok_path", "error_path", "level"):
@@ -209,13 +251,7 @@ def _parse_quota_spec(provider_id: str, raw: Any) -> dict[str, Any] | None:
         if isinstance(value, str) and value.strip():
             spec[key] = value.strip()
     if "ok_path" in spec:
-        # ok_value 必须能当数字比：留个非数字在这里，查询时才会炸，那时错误
-        # 已经变成「额度查询失败」，看不出是配置写错了。
-        ok_value = _as_number(raw.get("ok_value", 0))
-        if ok_value is None:
-            raise GenericRelayConfigError(
-                f"relay {provider_id}: quota.ok_value must be a number")
-        spec["ok_value"] = ok_value
+        spec["ok_value"] = _as_number(raw.get("ok_value", 0)) or 0.0
     return spec
 
 
@@ -367,6 +403,12 @@ def _parse_relay(item: Any) -> RelayConfig:
     display_name = str(
         item.get("display_name") or item.get("displayName") or item.get("name") or provider_id
     ).strip()
+    raw_quota = item.get("quota")
+    quota_error = _quota_declaration_error(provider_id, raw_quota)
+    if quota_error:
+        # 额度声明写错不该把整条渠道拖掉（转发、key、模型都是好的）：降级成
+        # 「本通道不显示额度」+ 告警，原声明留在 quota_raw 里供界面标红/写回。
+        log.warning("relay %s: quota declaration ignored: %s", provider_id, quota_error)
     return RelayConfig(
         id=provider_id,
         name=display_name or provider_id,
@@ -378,7 +420,9 @@ def _parse_relay(item: Any) -> RelayConfig:
         headers=headers,
         models=models,
         discover_models=discover_models,
-        quota=_parse_quota_spec(provider_id, item.get("quota")),
+        quota=None if quota_error else _parse_quota_spec(provider_id, raw_quota),
+        quota_raw=raw_quota,
+        quota_error=quota_error,
     )
 
 
@@ -496,10 +540,12 @@ def config_to_dict(cfg: RelayConfig) -> dict[str, Any]:
         data["headers"] = cfg.headers
     if cfg.discover_models:
         data["discover_models"] = True
-    if cfg.quota:
-        # 额度声明是纯机制数据（端点与字段名），不含凭据，原样写回。
-        # 不写回的话，UI 保存一次就把额度卡配置静默抹掉了。
-        data["quota"] = cfg.quota
+    if cfg.quota_raw is not None:
+        # 额度声明是纯机制数据（端点与字段名），不含凭据，**原样**写回。
+        # 不写回的话，UI 保存一次就把额度卡配置静默抹掉了；写回归一后的
+        # ``cfg.quota`` 同样不行——声明写错时它已被降级成 None，照它写回等于
+        # 替用户把坏声明删了（坏声明得回 JSON 里改，界面不该替他动）。
+        data["quota"] = cfg.quota_raw
     return data
 
 
@@ -604,6 +650,10 @@ def public_config(cfg: RelayConfig) -> dict[str, Any]:
         "has_api_key": bool(key),
         "models": models,
         "discover_models": cfg.discover_models,
+        # 声明写错时不静默降级：界面据此标红并提示改 JSON，否则用户只会看到
+        # 「额度页没有这个通道」，查不出是配置写错了。
+        "has_quota": bool(cfg.quota),
+        "quota_error": cfg.quota_error,
     }
 
 
@@ -974,12 +1024,18 @@ class GenericRelayProvider(BaseProvider):
         key = self._resolve_api_key()
         if not key:
             raise RuntimeError(f"通用中继 {self.id} 未配置 API key，无法查询额度")
-        return fetch_quota(self.config.base_url, spec, key, self.config.auth_mode,
-                           self.config.headers)
+        return fetch_quota(self.id, self.config.base_url, spec, key,
+                           self.config.auth_mode, self.config.headers)
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
-            self._client = httpx.AsyncClient(timeout=_TIMEOUT)
+            # 走 core_net：裸构造的客户端既不认 ``provider_proxy``（relay 的 id
+            # 就在那张表里，填了才会生效），``trust_env`` 也是 httpx 默认的
+            # True——本机 getproxies() 指着 127.0.0.1:7890，出站会被交给环境
+            # 代理，与 core/net.py「服务到上游默认直连」的约定相反。
+            from ..core import net as core_net
+
+            self._client = core_net.provider_async_client(self.id, timeout=_TIMEOUT)
         return self._client
 
     async def aclose(self) -> None:
@@ -1010,14 +1066,17 @@ def _as_number(value: Any) -> float | None:
     return None
 
 
-def fetch_quota(base_url: str, spec: dict[str, Any], api_key: str,
+def fetch_quota(provider_id: str, base_url: str, spec: dict[str, Any], api_key: str,
                 auth_mode: str = _AUTH_BEARER,
                 extra_headers: dict[str, str] | None = None) -> dict[str, Any]:
     """同步拉一次额度端点并归一成本仓库的 quota 结构。
 
     拆成独立函数是为了可测（``quota()`` 由 ``to_thread`` 调，签名里塞不进
-    mock transport）。
+    mock transport）。``provider_id`` 只用来查 ``provider_proxy``——relay 的
+    id 是用户自己起的，所以「按通道配代理」对通用中继同样有效。
     """
+    from ..core import net as core_net
+
     headers = {"Accept": "application/json"}
     if auth_mode == _AUTH_X_API_KEY:
         headers["x-api-key"] = api_key
@@ -1025,7 +1084,7 @@ def fetch_quota(base_url: str, spec: dict[str, Any], api_key: str,
         headers["Authorization"] = f"Bearer {api_key}"
     headers.update(extra_headers or {})
     url = _join_base(base_url, spec["path"])
-    with httpx.Client(timeout=15.0) as client:
+    with core_net.provider_client(provider_id, timeout=15.0) as client:
         resp = client.get(url, headers=headers)
     if resp.status_code >= 400:
         raise RuntimeError(f"额度接口 HTTP {resp.status_code}: {resp.text[:200]}")
@@ -1059,48 +1118,61 @@ def parse_quota(payload: Any, spec: dict[str, Any]) -> dict[str, Any]:
         raise RuntimeError("额度接口没有返回可用的窗口数据")
 
     items: list[dict[str, Any]] = []
-    for win in spec["windows"]:
-        item: dict[str, Any] = {"label": win["label"]}
-        # 上游只给比例时没有绝对分母：used/total 留 None，前端只渲染百分比。
-        # 拿 remaining_percent 反推 used 会让「已用 X%」看着像上游真报了数。
-        item["used"] = None
-        item["total"] = None
-        item["remaining"] = None
-        item["percent"] = None
-        remaining_pct = _as_number(_dig(rows[0], win["remaining_percent"])) \
-            if win.get("remaining_percent") else None
-        if remaining_pct is not None:
-            remaining_pct = max(0.0, min(100.0, remaining_pct))
-            # 本仓库约定 percent 是**已用**占比（见 codex.upstream.parse_usage），
-            # 上游给的是剩余占比，所以要翻过来。
-            item["percent"] = round(100.0 - remaining_pct, 1)
-            item["remaining"] = round(remaining_pct, 1)
-            item["unit"] = "percent"
-        for field in ("used", "total", "remaining"):
-            if not win.get(field):
+    row_list = [row for row in rows if isinstance(row, dict)]
+    # 上游按行分组时（MiniMax 现在只回一行，但这个声明是给任意中继用的），
+    # 每行 × 每个窗口展开成一条，label 带行标识——只读第一行会把其余行静默
+    # 丢掉，界面上不会有任何异样。行标识优先取声明的 ``row_label``，没声明就
+    # 用序号；**刻意不用 ``#N``**：那个形状是「账号序号」的约定（见
+    # ``benefits._quota_account_count`` / ``load_balance.remaining_by_account``），
+    # 用了会让单通道被误判成多账号、凭空多出负载均衡开关。
+    multi_row = len(row_list) > 1
+    for idx, row in enumerate(row_list, start=1):
+        for win in spec["windows"]:
+            prefix = ""
+            if multi_row:
+                ident = str(_dig(row, win["row_label"]) or "").strip() if win.get("row_label") else ""
+                prefix = f"{ident or f'第 {idx} 行'} · "
+            item: dict[str, Any] = {"label": prefix + win["label"]}
+            # 上游只给比例时没有绝对分母：used/total 留 None，前端只渲染百分比。
+            # 拿 remaining_percent 反推 used 会让「已用 X%」看着像上游真报了数。
+            item["used"] = None
+            item["total"] = None
+            item["remaining"] = None
+            item["percent"] = None
+            remaining_pct = _as_number(_dig(row, win["remaining_percent"])) \
+                if win.get("remaining_percent") else None
+            if remaining_pct is not None:
+                remaining_pct = max(0.0, min(100.0, remaining_pct))
+                # 本仓库约定 percent 是**已用**占比（见 codex.upstream.parse_usage），
+                # 上游给的是剩余占比，所以要翻过来。
+                item["percent"] = round(100.0 - remaining_pct, 1)
+                item["remaining"] = round(remaining_pct, 1)
+                item["unit"] = "percent"
+            for field in ("used", "total", "remaining"):
+                if not win.get(field):
+                    continue
+                number = _as_number(_dig(row, win[field]))
+                if number is not None:
+                    item[field] = number
+                    item["unit"] = win.get("unit") or "count"
+            reset = _as_number(_dig(row, win["reset"])) if win.get("reset") else None
+            if reset:
+                # 毫秒时间戳与秒都要认：声明只给字段名，不给单位。
+                item["reset_ts"] = int(reset / 1000) if reset > 1e11 else int(reset)
+            # 窗口周期重置，**不填 expire_ts**：填了会让横幅把「每 5 小时重置」误报
+            # 成「权益快到期」（见 BaseProvider.quota 的 reset_ts / expire_ts 说明）。
+            item["expire_ts"] = None
+            if win.get("note"):
+                item["note"] = win["note"]
+            # 一条窗口一个数都没取到（字段名写错、上游改版）：前端会把它渲染成
+            # 「只有标题、数字位空白」的一行，看着像查询失败又看不出为什么。
+            # 直接丢掉；全丢光说明声明和响应对不上，整体报错比画一屏空行诚实。
+            # 「used 有数但 total 没有」同样算没取到：没有分母前端既画不出水位也
+            # 推不出剩余，只能留一行空白。
+            if (item["percent"] is None and item["remaining"] is None
+                    and not (item["used"] is not None and item["total"] is not None)):
                 continue
-            number = _as_number(_dig(rows[0], win[field]))
-            if number is not None:
-                item[field] = number
-                item["unit"] = win.get("unit") or "count"
-        reset = _as_number(_dig(rows[0], win["reset"])) if win.get("reset") else None
-        if reset:
-            # 毫秒时间戳与秒都要认：声明只给字段名，不给单位。
-            item["reset_ts"] = int(reset / 1000) if reset > 1e11 else int(reset)
-        # 窗口周期重置，**不填 expire_ts**：填了会让横幅把「每 5 小时重置」误报
-        # 成「权益快到期」（见 BaseProvider.quota 的 reset_ts / expire_ts 说明）。
-        item["expire_ts"] = None
-        if win.get("note"):
-            item["note"] = win["note"]
-        # 一条窗口一个数都没取到（字段名写错、上游改版）：前端会把它渲染成
-        # 「只有标题、数字位空白」的一行，看着像查询失败又看不出为什么。
-        # 直接丢掉；全丢光说明声明和响应对不上，整体报错比画一屏空行诚实。
-        # 「used 有数但 total 没有」同样算没取到：没有分母前端既画不出水位也
-        # 推不出剩余，只能留一行空白。
-        if (item["percent"] is None and item["remaining"] is None
-                and not (item["used"] is not None and item["total"] is not None)):
-            continue
-        items.append(item)
+            items.append(item)
     if not items:
         raise RuntimeError("额度接口响应里没有取到声明的窗口字段（检查 quota 声明的字段名）")
 

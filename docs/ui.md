@@ -450,6 +450,16 @@ endpoint path and field names all come from the config; the code only provides t
   percentage bar only
 - The order of `windows` is semantics: the quota panel takes the first entry as the title row,
   so put the tier most likely to run out first
+- When `items_path` resolves to multiple rows, each row × each window becomes one entry, titled
+  with the `row_label` field (falls back to "第 N 行"); do **not** write the row identifier as
+  `#N` — that shape is the "account index" convention, and using it makes a single relay look
+  like a multi-account provider with a bogus load-balance toggle
+- A **malformed declaration never takes the whole relay down**: it degrades to "this relay is not
+  shown on the quota panel", the settings dialog badges that relay 「额度声明有误」 (hover for the
+  reason), and forwarding, the key, and the model catalog are all unaffected; the original
+  declaration stays in the JSON verbatim, and saving the relay from the UI will not delete it
+- Outbound goes through `core_net`, so an entry for the relay ID in `provider_proxy` gives it a
+  proxy (direct by default, environment proxies are not used)
 - The form does not expose this config; saving a relay from the UI will not wipe it
 
 ### Automated releases

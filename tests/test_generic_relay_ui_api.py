@@ -435,3 +435,31 @@ def test_ui_save_without_quota_declaration_keeps_it(env):
     assert saved["quota"] == quota
     # 热注册出来的 provider 也要带着声明，否则改完要重启才出额度卡
     assert state.providers["relay-a"].config.quota == quota
+
+
+def test_bad_quota_declaration_does_not_break_settings_ui(env):
+    """声明写错时设置弹窗要照常列出渠道，并标出「额度声明有误」。"""
+    tmp_path, state, client = env
+    bad = {"path": "coding_plan/remains", "windows": [{"label": "w", "remaining_percent": "p"}]}
+    (tmp_path / "generic_relays.json").write_text(json.dumps({"version": 1, "relays": [
+        {"id": "good", "base_url": "http://a.test", "api": "openai-chat",
+         "models": [{"id": "m"}]},
+        {"id": "typo", "base_url": "http://b.test", "api": "openai-chat",
+         "models": [{"id": "m"}], "quota": bad},
+    ]}), encoding="utf-8")
+
+    r = client.get("/ui/api/generic-relays")
+    assert r.status_code == 200, r.text
+    relays = {x["id"]: x for x in r.json()["relays"]}
+    assert set(relays) == {"good", "typo"}
+    assert relays["typo"]["has_quota"] is False
+    assert "path" in relays["typo"]["quota_error"]
+    assert relays["good"]["quota_error"] is None
+
+    # 界面上保存一次不能替用户把坏声明删掉
+    payload = {"relay": {"id": "typo", "name": "Renamed", "base_url": "http://b.test",
+                         "api": "openai-chat", "auth": "bearer", "models": [{"id": "m"}]},
+               "api_key": "", "old_id": "typo"}
+    assert client.post("/ui/api/generic-relays/save", json=payload).status_code == 200
+    saved = json.loads((tmp_path / "generic_relays.json").read_text())["relays"]
+    assert next(x for x in saved if x["id"] == "typo")["quota"] == bad
