@@ -419,9 +419,20 @@ def fetch_user_info(access_token: str) -> dict[str, Any]:
     这个接口同时是**会话健康度探针**：``trusted_device=false`` /
     ``needs_relogin=true`` 表示会话已失效，需要重新登录。失败返回空 dict
     而不是抛错——查信息失败不该阻断导入。
+
+    **必须同时带 ``Authorization: Bearer`` 与 ``xhx_token``**（与
+    ``upstream.build_headers`` 同口径）。只发 ``xhx_token`` 时上游一律回
+    ``401 {"code":200001,"message":"authorization_empty_error"}``，与 token
+    本身是否有效无关。2026-12-12 实测：账号 13340014911-2 的 token 还剩 23
+    天、设备已信任，却因为这里漏了 Authorization，`fetch_user_info` 静默返回
+    空 dict → 昵称为空；而 ``relogin_account`` 在「昵称为空」时会调本函数，
+    于是**密码登录已经成功之后**再抛 ``httpx.HTTPError``，表现成「自动续期
+    失败、请重新登录」——用户明明存了密码却还是被要求重登。登录（``_login_headers``）
+    与改密后的验证都补过 Authorization，只有这里漏了。
     """
     headers = _base_headers()
     headers["xhx_token"] = access_token
+    headers["Authorization"] = f"Bearer {access_token}"
     try:
         with _client() as c:
             resp = c.get(f"{endpoint()}{_USER_INFO_PATH}", headers=headers)

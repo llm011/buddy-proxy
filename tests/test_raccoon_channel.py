@@ -2316,3 +2316,69 @@ def test_stream_settle_deadline_restarts_from_now():
     assert d - time.monotonic() <= _STREAM_SETTLE_BUDGET_S + 0.05
     # 没传 deadline 时保持「不限时」语义（None），由 _settle_within 用默认预算
     assert stream_deadline(None) is None
+
+
+# ---------------------------------------------------------------------------
+# 认证头：所有会话接口都必须带 Authorization
+# ---------------------------------------------------------------------------
+# 2026-12-12 实测：账号 13340014911-2 的 token 还剩 23 天、设备已信任，却因为
+# ``fetch_user_info`` 只发了 ``xhx_token``，上游回
+# ``401 {"code":200001,"message":"authorization_empty_error"}``，本函数静默
+# 返回空 dict → 昵称为空；``relogin_account`` 在昵称为空时会调它，于是**密码登录
+# 成功之后**再抛 httpx.HTTPError，表现成「自动续期失败、请重新登录」。
+
+class _RecordingClient:
+    """记录请求头，按预置响应返回（只实现 get/post）。"""
+
+    def __init__(self, status=200, payload=None):
+        self.seen: list[dict[str, str]] = []
+        self._status = status
+        self._payload = payload if payload is not None else {
+            "code": 0, "data": {"name": "RaccoonAiden", "phone": "13340014911"}}
+
+    def get(self, url, headers=None, **kw):
+        import httpx
+        self.seen.append(dict(headers or {}))
+        return httpx.Response(
+            self._status, json=self._payload,
+            request=httpx.Request("GET", url))
+
+    def post(self, url, headers=None, json=None, **kw):
+        import httpx
+        self.seen.append(dict(headers or {}))
+        return httpx.Response(
+            self._status, json=self._payload,
+            request=httpx.Request("POST", url))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def test_fetch_user_info_sends_authorization_bearer(monkeypatch):
+    """``fetch_user_info`` 必须同时带 ``Authorization: Bearer`` 与 ``xhx_token``。
+
+    只发 ``xhx_token`` 时上游回 ``200001 authorization_empty_error``——与 token
+    是否有效无关。这条测试拦的就是「密码登录成功后仍被判续期失败」那个回归。
+    """
+    fake = _RecordingClient()
+    monkeypatch.setattr(raccoon_login, "_client", lambda: fake)
+
+    info = raccoon_login.fetch_user_info("tok-abc")
+    assert info.get("name") == "RaccoonAiden"
+    assert len(fake.seen) == 1
+    h = fake.seen[0]
+    assert h.get("Authorization") == "Bearer tok-abc", (
+        "缺 Authorization 上游会回 authorization_empty_error；"
+        f"实际头：{sorted(h)}")
+    assert h.get("xhx_token") == "tok-abc"
+
+
+def test_fetch_user_info_empty_when_upstream_rejects(monkeypatch):
+    """上游 401 时仍然返回空 dict 而不抛（查信息失败不该阻断导入）。"""
+    fake = _RecordingClient(status=401, payload={
+        "code": 200001, "message": "authorization_empty_error"})
+    monkeypatch.setattr(raccoon_login, "_client", lambda: fake)
+    assert raccoon_login.fetch_user_info("tok-abc") == {}
