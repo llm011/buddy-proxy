@@ -16,11 +16,11 @@ function run() {
     let pressed = false;
     for (let attempt = 0; attempt < 8; attempt++) {
         const buttons = win.entireContents().filter(e => e.role() === 'AXButton');
-        const label = e => e.description() || e.name() || '';
-        const panel = buttons.some(e => label(e) === '关闭签到');
-        if (panel && buttons.some(e => label(e) === '今日已签到')) return 'done';
+        const labels = e => [e.description(), e.name()];
+        const panel = buttons.some(e => labels(e).includes('关闭签到'));
+        if (panel && buttons.some(e => labels(e).includes('今日已签到'))) return 'done';
         if (!pressed) {
-            const targets = buttons.filter(e => /^签到得\s*\d[\d,]*$/.test(label(e)) && e.enabled());
+            const targets = buttons.filter(e => labels(e).some(t => /^签到得\s*\d[\d,]*$/.test(t)) && e.enabled());
             if (!panel || targets.length !== 1) return 'panel';
             targets[0].actions.byName('AXPress').perform();
             pressed = true;

@@ -33,7 +33,7 @@ for (const [time, expected] of [['14:59',false],['15:00',true],['00:59',true],['
   assert.equal(minimaxOffer(Date.parse(`2026-12-13T${time}:00Z`)).includes('当前闲时'), expected);
 }
 let presses = 0;
-const button = text => ({role:()=> 'AXButton', description:()=>text, enabled:()=>true,
+const button = text => ({role:()=> 'AXButton', description:()=> '按钮', name:()=>text, enabled:()=>true,
   actions:{byName:()=>({perform:()=>presses++})}});
 let controls = [button('签到得 400')];
 function Application() {return {processes:{whose:()=>()=>[{windows:[{entireContents:()=>controls}]}]}};}
