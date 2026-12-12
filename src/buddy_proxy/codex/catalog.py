@@ -39,9 +39,13 @@ log = logging.getLogger(__name__)
 CATALOG_CLIENT_VERSION = "0.159.0"
 
 #: 候选版本，**新 → 旧**。刷新时从最新的试起，上游对没发布的版本可能回空表，
-#: 空表就退到下一个版本（见 :func:`fetch_catalog`）。别把没验证过的高版本
-#: 单独钉死成一个常量——那正是「点重新获取也拿不到新模型」的成因。
-CATALOG_CLIENT_VERSIONS: tuple[str, ...] = ("0.200.0", "0.180.0", "0.159.0")
+#: 空表就退到下一个版本（见 :func:`fetch_catalog`）。
+#:
+#: 只放**实测验证过**的版本：0.180.0 已确认能拿到 gpt-6.3-astra（2026-12-13 实测
+#: 9 个可见模型）。0.200.0 当时返回与 0.180 完全相同的表——没有收益，却正好踩在
+#: 「伪造版本号」的风险上（上游对未发布版本可能回空表，甚至回一张非空但不对的表，
+#: 后者我们没有兜底）。要试更高的版本用 :data:`CATALOG_CLIENT_VERSION_ENV`。
+CATALOG_CLIENT_VERSIONS: tuple[str, ...] = ("0.180.0", "0.159.0")
 
 #: 手动指定优先版本（排到候选表最前，其余仍作兜底）。
 CATALOG_CLIENT_VERSION_ENV = "CODEX_CATALOG_CLIENT_VERSION"

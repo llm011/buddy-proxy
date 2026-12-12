@@ -192,6 +192,21 @@ def test_refresh_without_accounts_raises():
         asyncio.run(CodexProvider().refresh_models())
 
 
+def test_refresh_logs_newly_added_models(monkeypatch, two_accounts, caplog):
+    """新增模型要打日志：裸模型名不配 model_order 会落到默认通道，得让人知道。"""
+    prov, upstream = two_accounts
+    _patch_token(monkeypatch)
+    upstream.routes["tok-acct-a"] = lambda req: httpx.Response(200, json=_CATALOG)
+
+    with caplog.at_level("INFO", logger="buddy_proxy.codex.provider"):
+        asyncio.run(prov.refresh_models())
+
+    messages = [r.getMessage() for r in caplog.records]
+    assert any("本次新增模型" in m for m in messages), messages
+    # 随包快照里已有 gpt-6.1-sol，真正算「新增」的是上游独有的 old-model
+    assert any("old-model" in m for m in messages), messages
+
+
 def test_ui_refresh_endpoint_reports_added(monkeypatch, tmp_path):
     """模型页「↻ 重新拉取」走 /ui/api/models/refresh，codex 必须可刷新。"""
     from buddy_proxy.core import state as state_mod

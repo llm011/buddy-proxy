@@ -203,9 +203,11 @@ class CodexProvider(BaseProvider):
 
             # 旧目录（随包或上次快照）只用来补本地旗标，现读而不是用内存中的
             # self._models——那可能已经是刷新后的形态
+            local = _load_models()
+            before_ids = {str(m.get("id")) for m in local}
             entries = build_model_entries(
                 upstream, image_ids=[str(m["id"]) for m in self._images],
-                local=_load_models())
+                local=local)
             chat_entries = [e for e in entries if e.get("type") != "image"]
             path = _runtime_models_path()
             try:
@@ -216,6 +218,13 @@ class CodexProvider(BaseProvider):
             self._models = chat_entries
             log.info("codex 模型目录已刷新（client_version=%s，%d 个对话模型 + %d 个图片模型）",
                      used_version, len(chat_entries), len(self._images))
+            added = sorted({str(e.get("id")) for e in chat_entries} - before_ids)
+            if added:
+                # 裸模型名的路由是「显式前缀 → model_order → 兜底 default_provider」，
+                # 只有 codex 有的新模型不配顺序就会落到默认通道（多半 400）。
+                # 这里只提示、不替用户改 model_order——那是用户意图。
+                log.info("codex 本次新增模型：%s（要在顺序页给它们配 codex 目标，"
+                         "裸模型名才会路由到本通道）", "、".join(added))
             return self.models()
 
     def resolve_model(self, model: str) -> str | None:
