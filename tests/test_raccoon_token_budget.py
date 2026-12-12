@@ -62,12 +62,29 @@ def test_tpm_5min_window_boundary():
     assert b.has_capacity("a", now=now + 250) is False, "4M/5min 到顶必须拦"
 
 
-def test_daily_window_boundary():
-    """日窗口：DEFAULT_DAILY 放行，再多就拦。"""
-    assert DEFAULT_DAILY == 20_000_000
-    b = TokenBudget(tpm=0, tpm_5min=0, daily=DEFAULT_DAILY)
+def test_daily_disabled_by_default():
+    """2026-12-12 用户要求不限制日总量：默认预算没有日窗口。
+
+    面板曾显示「token 预算 · 今日 20.1M/20.0M · 剩余 9.8 小时」，打满后整号
+    停 24h。现在默认 ``DEFAULT_DAILY=0``（不限），日窗口只在显式配置
+    ``RACCOON_DAILY_TOKENS`` 时才生效。
+    """
+    assert DEFAULT_DAILY == 0
+    assert TokenBudget().daily == 0
+    b = TokenBudget(tpm=0, tpm_5min=0)  # 日窗口沿用默认 0
     now = 3000.0
-    b.record("a", DEFAULT_DAILY - 1, now=now)
+    # 一天内打 100M 也不因日累计停号
+    for _ in range(10):
+        b.record("a", 10_000_000, now=now)
+        assert b.has_capacity("a", now=now) is True
+        assert b.stop_reason("a", now=now) is None
+
+
+def test_daily_window_boundary():
+    """日窗口：显式开启时，到顶就拦。"""
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=20_000_000)
+    now = 3000.0
+    b.record("a", 20_000_000 - 1, now=now)
     assert b.has_capacity("a", now=now) is True
     b.record("a", 1, now=now)
     assert b.has_capacity("a", now=now) is False, "20M/天到顶必须拦"
