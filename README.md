@@ -212,7 +212,12 @@ to any id from `/v1/models`.
 | [cli.md](docs/cli.md) | `buddy` / `proxy.sh` / command-line flags / env vars / state directory |
 | [clients.md](docs/clients.md) | Per-client configuration |
 | [ui.md](docs/ui.md) | Everything in the `/ui` admin interface |
-| [docs/providers/](docs/providers/) | One page per channel (27) |
+| [docs/providers/](docs/providers/) | One page per channel (27) — **Chinese only** |
+
+> The five top-level docs and the index are available in both languages
+> (`X.md` English, `X_zh.md` Chinese). The 27 per-channel deep dives are
+> currently Chinese-only; the [docs index](docs/README.md) summarizes what each
+> channel is for so you can decide which page is worth opening.
 
 ---
 

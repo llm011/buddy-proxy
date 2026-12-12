@@ -6,7 +6,7 @@
 
 一个端点，按模型名路由，三种协议（OpenAI Chat Completions / Responses / Anthropic Messages）。
 
-[English](README.md) · [中文文档](README_zh.md) · [文档索引](docs/README.md)
+[English](README.md) · [中文文档](README_zh.md) · [文档索引](docs/README_zh.md)
 
 </div>
 
@@ -142,7 +142,7 @@ curl http://127.0.0.1:8787/v1/models    # 模型列表
 给一个裸模型名配一串候选通道，逐个尝试直到成功。
 流写出之前失败才 failover（否则上游会重复计费）；
 本地 DNS 失败不冷却；机器级抖动只冷却 30 秒。
-详见 [models.md](docs/models.md)。
+详见 [models_zh.md](docs/models_zh.md)。
 
 </td><td valign="top">
 
@@ -150,7 +150,7 @@ curl http://127.0.0.1:8787/v1/models    # 模型列表
 
 每日自动签到 + 35 天日历与当日明细；到期（作废）与重置（周期）
 是两个独立字段，不会混淆；7 天内到期和低余额两级告警，
-按积分 / 非积分单位分别判定阈值。详见 [ui.md](docs/ui.md)。
+按积分 / 非积分单位分别判定阈值。详见 [ui_zh.md](docs/ui_zh.md)。
 
 </td></tr>
 <tr><td valign="top">
@@ -184,7 +184,7 @@ DuMate 支持与上游账单逐条对账（严格一对一，平局不裁决）�
 | OpenCode / Grok CLI / Oh My Pi | `baseURL: http://127.0.0.1:8787/v1`，`apiKey: noop` |
 
 所有客户端都是同一个端点；API Key 留空，`model` 填 `/v1/models` 里任意 id。
-**完整配置示例见 [docs/clients.md](docs/clients.md)**。
+**完整配置示例见 [clients_zh.md](docs/clients_zh.md)**。
 
 > 不知道模型名？管理页每个模型行都有复制按钮，复制出来的就是
 > **带通道前缀**的完整字符串（`trae/gpt-6`、`ark/ds-flash`）——
@@ -196,13 +196,16 @@ DuMate 支持与上游账单逐条对账（严格一对一，平局不裁决）�
 
 | 文档 | 内容 |
 |---|---|
-| **[docs/README.md](docs/README.md)** | **文档索引** —— 从这里进 |
+| **[README_zh.md](docs/README_zh.md)** | **文档索引** —— 从这里进 |
 | [architecture.md](docs/architecture.md) | 整体架构与不变量 |
-| [models.md](docs/models.md) | 模型目录、路由规则、候选 failover、积分口径 |
-| [cli.md](docs/cli.md) | `buddy` / `proxy.sh` / 命令行参数 / 环境变量 / 状态目录 |
-| [clients.md](docs/clients.md) | 各客户端接入配置 |
-| [ui.md](docs/ui.md) | 管理界面 `/ui` 的全部功能 |
-| [docs/providers/](docs/providers/) | 27 条通道的详情页 |
+| [models_zh.md](docs/models_zh.md) | 模型目录、路由规则、候选 failover、积分口径 |
+| [cli_zh.md](docs/cli_zh.md) | `buddy` / `proxy.sh` / 命令行参数 / 环境变量 / 状态目录 |
+| [clients_zh.md](docs/clients_zh.md) | 各客户端接入配置 |
+| [ui_zh.md](docs/ui_zh.md) | 管理界面 `/ui` 的全部功能 |
+| [docs/providers/](docs/providers/) | 27 条通道的详情页（仅中文） |
+
+> 五篇顶层文档与索引都是双语（`X.md` 英文、`X_zh.md` 中文），英文读者从
+> [English README](README.md) 进入会落到英文版。27 篇通道详情页目前只有中文。
 
 ---
 

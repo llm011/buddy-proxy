@@ -1,321 +1,426 @@
-# 管理界面（`/ui`）
+# Admin UI (`/ui`)
 
-打开 <http://127.0.0.1:8787/ui>（或直接 `buddy start` / `buddy ui`）。
+Open <http://127.0.0.1:8787/ui> (or just run `buddy start` / `buddy ui`).
 
-> 安全：`/ui/api/*` **只允许 localhost (127.0.0.1)**。要从局域网管理需设
-> `BUDDY_PROXY_ADMIN_OPEN=1`（自担风险）；`/v1/*` 不受影响。
+> **Security:** `/ui/api/*` is **localhost-only (127.0.0.1)**. To manage from the LAN you
+> must set `BUDDY_PROXY_ADMIN_OPEN=1` (at your own risk). `/v1/*` is unaffected.
 >
-> 性能：各标签页**懒加载 + 并行**，各自显示骨架屏 —— 打开界面不会等最慢的请求日志
-> （它每次轮询都要读并解析整个 JSONL 尾部）。手动刷新会作废在途请求，
-> 迟到的旧响应永远盖不掉新响应。
+> **Performance:** every tab is **lazy-loaded and fetched in parallel**, each with its own
+> skeleton screen — opening the UI never waits on the slowest query (the request log, which
+> re-reads and parses the whole JSONL tail on every poll). A manual refresh invalidates
+> in-flight requests, so a late stale response can never overwrite a newer one.
 
 ---
 
-## 模型
+## Models
 
-| 功能 | 说明 |
+| Feature | Description |
 |---|---|
-| 按通道分组浏览 | 全部模型按 provider 分组 |
-| **设为默认** | 客户端**不带 `model` 字段**的请求自动路由到它。持久化在 `settings.json`；`--default-model` 只在首次启动时播种 |
-| **实时搜索** | 框在模型列表上方，按通道 id/名 或 模型 id/名 过滤（大小写不敏感、纯前端不发请求）。命中通道保留整张表、命中模型只留匹配行、无命中的通道整组消失；搜索时强制展开、禁用全部展开/收起按钮；清空后**原样恢复**你的展开布局。搜索不改持久化偏好，查询词能活过 30 秒自动刷新 |
-| **一键测试** | 每行一个「测试」按钮，真发一句 `hi` 上游，显示延迟、token、回复预览和**实际应答的通道/模型**（例如 `zcode/glm-5.3`，含模型顺序路由选中的情况）。非流式、`max_tokens=256` —— 一次**真实计费**的上游调用 |
-| **复制按钮** | 复制**带通道前缀**的完整名（`trae/gpt-6`），正是客户端 `model` 字段要填的字符串 |
-| **目录刷新** | 有实时目录能力的通道（Qoder / Kimi / Antigravity 等）组头有「↻ 重新拉取」：查所有账号（含被冷却排除的）取并集、原子更新内存目录。部分成功时**只增不删**（失败的账号可能是某些 id 的唯一来源）；全部失败保留上一份好目录 |
-| **隐藏** | 故意比停用弱一档：从模型页、选择器、`/v1/models` 两个数组里拿掉，但显式 `<通道>/<模型>` 请求仍可调。持久化为 `hidden_models`，上游把模型删了也能从「已隐藏」对话框恢复 |
-| **停用 / 时间窗** | 停用某个 `(通道, 模型)` 对 → 快速失败；时间窗如 `22:00–08:00`、`12:00–14:00` |
-| 双击行 | 切换浅色高亮，**仅内存态**，刷新即失效 |
+| Browse by provider | All models are grouped by provider |
+| **Set as default** | Requests that arrive **without a `model` field** are routed to it. Persisted in `settings.json`; `--default-model` only seeds it on first start |
+| **Live search** | The box sits above the model list and filters by provider id/name or model id/name (case-insensitive, purely front-end — no request is sent). A matching provider keeps its whole table, a matching model keeps only the matching rows, and providers with no match disappear entirely. Searching force-expands everything and disables the expand/collapse buttons; clearing the box **restores your exact expand layout**. Search never touches persisted preferences, and the query survives the 30-second auto-refresh |
+| **One-click test** | A 「测试」(Test) button on every row sends a real `hi` upstream and shows latency, tokens, a reply preview, and **the provider/model that actually answered** (e.g. `zcode/glm-5.3`, including the case where model-order failover picked it). Non-streaming, `max_tokens=256` — a **real billed** upstream call |
+| **Copy button** | Copies the **provider-prefixed** full name (`trae/gpt-6`) — exactly the string a client puts in its `model` field |
+| **Catalog refresh** | Providers with a live-catalog capability (Qoder / Kimi / Antigravity, …) show 「↻ 重新拉取」(↻ Refetch) in the group header: it queries every account (including ones excluded by cooldown), takes the union, and atomically swaps the in-memory catalog. On partial success it **only adds, never removes** (a failed account may be the only source of some ids); if everything fails, the last good catalog is kept |
+| **Hide** | Deliberately one notch weaker than disable: the model is removed from the models page, the pickers, and both `/v1/models` arrays, but an explicit `<provider>/<model>` request still works. Persisted as `hidden_models`; even if the upstream deletes the model, it can be restored from the 「已隐藏」(Hidden) dialog |
+| **Disable / time window** | Disable a `(provider, model)` pair → fail fast; time windows such as `22:00–08:00` or `12:00–14:00` |
+| Double-click a row | Toggles a light highlight, **in-memory only**, gone on refresh |
 
 ---
 
-## 模型顺序（候选 failover）
+## Model order (candidate failover)
 
-独立标签页。**配置里写了几个 key，页面就显示几张卡** —— 不从通道目录里展开。
+A separate tab. **However many keys are in the config, that's how many cards the page shows** — it does not expand the provider catalog.
 
-每张卡展开是一份可交互的候选上游列表：增、删、**拖拽 / ▲▼** 排序。请求自上而下尝试。
+Expanding a card gives you an interactive list of candidate upstreams: add, remove, **drag / ▲▼** to reorder. Requests are tried top to bottom.
 
-| 情况 | 处置 |
+| Situation | Handling |
 |---|---|
-| 写给客户端**之前**失败 | 换下一个，失败的候选冷却 5 分钟（连续失败升到 1 小时） |
-| **本地 DNS 解析失败** | 换下一个但**不冷却** —— 你机器的问题，不是上游的；三个候选同时被打上冷却会把 1 秒的网络抖动变成 5 分钟的「模型不可用」 |
-| ≥2 个通道 60 秒内对同一模型失败 | 判定机器级抖动：只冷却 **30 秒**（含回溯缩短最先失败的那个）且**永不升级** |
-| 上游 `400 + 11128`（风控拒绝客户端） | **整条通道**冷却 5 分钟并跳过，UI 显示 **⛔ 通道封禁**（与普通冷却区分，可点开清除）；全部候选都被封则直接失败 `channel_blocked` |
-| 代理自己抛的「未知模型」400 | 换下一个 —— 一条通道的目录陈旧不该锁死整个别名 |
-| 候选被停用 / 不在时间窗 | 跳过；**全部**不可用时 502 里点名原因并指向 /ui |
-| **流已经写出去了** | **不 failover** —— 上游会重复计费 |
+| Fails **before anything is written to the client** | Try the next one; the failed candidate cools down for 5 minutes (escalating to 1 hour on consecutive failures) |
+| **Local DNS resolution failure** | Try the next one but **do not cool it down** — that's your machine's problem, not the upstream's; cooling all three candidates would turn a 1-second network blip into 5 minutes of 「模型不可用」(model unavailable) |
+| ≥2 providers fail on the same model within 60 seconds | Treated as machine-level jitter: cool down for only **30 seconds** (retroactively shortening the one that failed first) and **never escalate** |
+| Upstream `400 + 11128` (risk control rejecting the client) | The **whole provider** cools down for 5 minutes and is skipped; the UI shows **⛔ 「通道封禁」** (⛔ Channel banned), distinct from an ordinary cooldown and clearable by clicking it. If every candidate is banned, the request fails with `channel_blocked` |
+| The proxy's own 「未知模型」(unknown model) 400 | Try the next one — one provider's stale catalog should not lock up the whole alias |
+| Candidate disabled / outside its time window | Skipped; when **all** of them are unavailable, the 502 names the reason and points at /ui |
+| **The stream has already been written** | **No failover** — the upstream would bill twice |
 
-> 「机器级抖动」只统计网络类失败（传输错误、5xx）。429 是上游自己的状态，
-> 两个通道同时额度耗尽**照常吃满冷却**。
+> 「机器级抖动」(machine-level jitter) counts network-class failures only (transport errors, 5xx).
+> 429 is the upstream's own state: two providers running out of quota at the same time
+> **still eat the full cooldown**.
 
-- 键是**裸模型名**（`deepseek-v4.1-flash`）—— 意思是「这个模型被请求时，按这个顺序试这些通道」，
-  所以一条配置覆盖所有发布这个名字的通道。候选写成 `provider/model`。
-- 空列表 = 回到历史行为（纯按模型 id 路由）。
-- 模型行的 **⇄ N** 徽标区分「本通道该模型的精确冷却」与「其它候选在冷却」；
-  悬停显示具体候选和剩余秒数。**清候选冷却** 按钮清除整条顺序上的目标级标记，
-  不动顺序、不动通道封禁。
+- The key is the **bare model name** (`deepseek-v4.1-flash`) — it means "when this model is requested, try these providers in this order", so one config entry covers every provider publishing that name. Candidates are written as `provider/model`.
+- An empty list = back to the historical behavior (route purely by model id).
+- The **⇄ N** badge on a model row distinguishes 「本通道该模型的精确冷却」(this provider's exact cooldown for this model) from 「其它候选在冷却」(other candidates are cooling down); hovering shows the specific candidates and the seconds remaining. The **清候选冷却** (Clear candidate cooldowns) button clears target-level marks across the whole order without touching the order itself or provider bans.
 
 ---
 
-## 打卡 & 额度
+## Check-in & quota
 
-### 自动打卡
+### Automatic check-in
 
-CodeBuddy / Trae / Qoder 暴露每日签到：勾「自动打卡」后每天定时领取
-（默认 09:30；服务起得晚就立即补签）。Qoder 海外账号走同一条继承来的活动签到链路，
-注册了 `qoderintl` 时单独一行。
+CodeBuddy / Trae / Qoder expose a daily check-in: tick 「自动打卡」(Auto check-in) and the
+claim runs on a schedule every day (09:30 by default; if the service started late, it
+catches up immediately). Overseas Qoder accounts go through the same inherited
+campaign check-in path, and get their own row when `qoderintl` is registered.
 
-最近 35 天显示为日历 —— **左日历、右当日明细**（哪些通道签了、各得多少、合计）；
-点任一格子切换，默认今天。选中日期存在 `CAL_SELECTED` 而不是 DOM 上，
-否则 30 秒的整页重渲染会把它弹回今天。金额显示 `—` 是**刻意的**：`credits` 只记录
-本地领取的金额，从上游签到历史合并进来的日子本来就没有。「立即打卡」手动领。
+The last 35 days are shown as a calendar — **calendar on the left, that day's detail on the
+right** (which providers checked in, how much each got, the total). Click any cell to
+switch; today is the default. The selected date lives in `CAL_SELECTED` rather than in the
+DOM, otherwise the 30-second full-page re-render would bounce it back to today. A `—` for
+the amount is **deliberate**: `credits` only records what was claimed locally, and days
+merged in from upstream check-in history never had one. 「立即打卡」(Check in now) claims
+manually.
 
-活动可能是季节性的 —— CodeBuddy 活动关闭时界面显示「今日无签到活动」并跳过。
-历史追加到 `logs/checkin.jsonl`。
+Campaigns can be seasonal — when the CodeBuddy campaign is off, the UI shows
+「今日无签到活动」(No check-in event today) and skips. History is appended to
+`logs/checkin.jsonl`.
 
-### 什么时候能领
+### When the next claim opens
 
-每行显示下次领取何时开启（**本地计算，不调上游**；每秒一次的心跳只在跨零点时把「今天」
-翻成「明天」，离开标签页或页面隐藏就停 —— 用户反馈说「21 小时 33 分后」的倒计时
-让第一行太挤，绝对时间已经够了）。
+Each row shows when the next claim opens (**computed locally, no upstream call**; the
+once-per-second heartbeat only flips 「今天」(today) to 「明天」(tomorrow) at midnight, and
+stops when you leave the tab or the page is hidden — users reported that an "in 21 h 33 min"
+countdown crowded the first row, and an absolute time is enough).
 
-三个通道**轮转时间各不相同**，所以时间戳来源不同：
+The three providers **rotate at different times**, so the timestamps come from different sources:
 
-| 通道 | 窗口 | 来源标记 |
+| Provider | Window | Source marker |
 |---|---|---|
-| Qoder | `10:00 → 次日 09:59` | `upstream`（上游返回 `startAt`/`endAt`） |
-| CodeBuddy / Trae | 本地零点 | `inferred` —— 上游根本没这个字段（CodeBuddy 只给整个活动季、Trae 完全没有时间字段），只能从 `checkin.jsonl` 的真实领取时间戳推断，UI 上用虚线边框 + 斜体时间戳标注 |
+| Qoder | `10:00 → 09:59 next day` | `upstream` (upstream returns `startAt`/`endAt`) |
+| CodeBuddy / Trae | Local midnight | `inferred` — upstream has no such field at all (CodeBuddy only gives the whole campaign season, Trae has no time fields whatsoever), so it can only be inferred from the real claim timestamps in `checkin.jsonl`; the UI marks it with a dashed border and an italic timestamp |
 
-Qoder 本轮还没领时，显示的是**本轮截止时间**（错过就没了），不是下轮开始。
-算不出下次时间（活动结束、季末、今天没有）就**不显示**，而不是显示一个陈旧时间戳。
+When Qoder's current round hasn't been claimed yet, what's shown is **this round's deadline**
+(miss it and it's gone), not the start of the next round. When the next time can't be
+computed (campaign over, end of season, nothing today) it is **not shown at all**, rather
+than showing a stale timestamp.
 
-时间戳翻转的那一刻，下一次轮询**立即**取到新状态 —— 同一时刻也是缓存快照的过期条件
-（否则轮转落在缓存 5 分钟 TTL 内，界面会一直显示「已签到」+ 灰按钮，而 5 分钟足够 Qoder
-丢掉整整一轮）。为防上游一直返回很久以前的值把缓存卡死，这个提前过期只在 1 小时宽限窗内生效。
+The moment the timestamp flips, the next poll picks up the new state **immediately** — the
+same instant is also the expiry condition for the cached snapshot (otherwise the rotation
+would land inside the cache's 5-minute TTL, the UI would keep showing 「已签到」(Checked in)
+with a greyed-out button, and 5 minutes is enough for Qoder to lose an entire round). To
+keep an upstream that keeps returning a long-ago value from pinning the cache, this early
+expiry only applies within a 1-hour grace window.
 
-### 「今天已签」以上游为准
+### 「今天已签」(Checked in today) is decided by the upstream
 
-本地历史按**自然日**去重，而 Qoder 按 10:00 轮转，两者对不上：清晨轮询会把**上一轮**的
-`checked_in` 记成今天的领取，于是 10:00 新活动开了、上游说 `claimable`，旧逻辑却整天跳过，
-界面还显示「已签到」+ 灰按钮。现在**凡是上游报 claimable 的就领**，按钮也不再错误地灰掉。
-零点轮转的 CodeBuddy / Trae 不受影响。
+Local history dedupes by **calendar day**, while Qoder rotates at 10:00, and the two don't
+line up: an early-morning poll would record **the previous round's** `checked_in` as today's
+claim, so when the new campaign opened at 10:00 and the upstream said `claimable`, the old
+logic skipped it all day while the UI still showed 「已签到」 with a greyed-out button. Now
+**anything the upstream reports as claimable gets claimed**, and the button is no longer
+wrongly greyed out. CodeBuddy / Trae, which rotate at midnight, are unaffected.
 
-### 「强刷」只刷签到
+### 「强刷」(Force refresh) refreshes check-in only
 
-它绕过缓存重新查该通道的签到状态并原地应用：签到行、日历、标签徽标重绘，别的都不动。
-（旧实现会强刷整个 `benefits` + 整页渲染，连带强刷 `stats`、重建每个 provider 面板
-各自再发一次 `accounts` GET、重查 Traepat 模型负载、重新探测 DuMate 本地状态 ——
-一次点击十几个请求，2026-11-01 报上来的。）
-其余内容老老实实等 30 秒轮询。账号快照加载器还**按通道合并在途请求**（`acctFetch`），
-轮询撞上整页重渲染时不会把同一个 `accounts` GET 并排发好几遍。
+It bypasses the cache, re-queries that provider's check-in state, and applies it in place:
+the check-in row, the calendar, and the tab badge repaint, and nothing else moves. (The old
+implementation force-refreshed the entire `benefits` payload and re-rendered the whole page,
+which dragged along a `stats` refresh, rebuilt every provider panel with its own `accounts`
+GET, re-queried Traepat model load, and re-probed DuMate's local state — a dozen-plus
+requests from one click, reported on 2026-11-01.)
+Everything else waits for the regular 30-second poll. The account snapshot loader also
+**coalesces in-flight requests per provider** (`acctFetch`), so a poll colliding with a
+full-page re-render doesn't fire the same `accounts` GET several times side by side.
 
-### 到期与低余额告警
+### Expiry and low-balance alerts
 
-横幅在「打卡 & 额度」标签页顶部，两类：
+The banner sits at the top of the 「打卡 & 额度」(Check-in & quota) tab. Two kinds:
 
-**到期**（有效期类的额度：套餐、资源包、签到积分、充值包）。`expire_ts`（到期作废）
-和 `reset_ts`（周期重置）现在是**两个独立字段** —— 以前共用一个，所以 Qoder 的 `expiresAt`
-被渲染成「10-30 重置」，看着像根本没记到期；现在只有前者驱动告警，
-ZCode 的 5 小时窗口、antigravity 的周池不会被误认成「快到期」。
+**Expiring** (validity-based quota: plans, resource packs, check-in credits, top-up packs).
+`expire_ts` (expiry → void) and `reset_ts` (periodic reset) are now **two independent
+fields** — they used to share one, which is why Qoder's `expiresAt` was rendered as
+"resets 10-30", making it look like expiry was never tracked at all. Now only the former
+drives the alert, so ZCode's 5-hour window and antigravity's weekly pool are no longer
+mistaken for "about to expire".
 
-7 天内到期时出现横幅：一行摘要（多少项、哪项最近）+ **两级列表**。
-一级每通道一行（余额低 / 几项将到期 / 最近日期），展开是二级（账号 `#N` / 资源包 /
-到期日 / 剩几天），已过期标红、4 天内标「N 天」。**一个通道无论多少资源包都只占一行**，
-账号归属也不会被聚合掉。展开状态存在 `EXPIRY_FOLD` 而不是 DOM 上（整页每 30 秒
-从 `innerHTML` 重建，DOM 上的状态会被抹掉，用户刚展开 30 秒后就自己合上了）。
+A banner appears when something expires within 7 days: a one-line summary (how many items,
+which is soonest) plus a **two-level list**. The first level is one row per provider (low
+balance / N items expiring / nearest date); expanding it reveals the second level (account
+`#N` / resource pack / expiry date / days left), with expired items in red and anything
+within 4 days marked 「N 天」(N days). **A provider takes exactly one row no matter how many
+resource packs it has**, and account attribution is never aggregated away. The expand state
+lives in `EXPIRY_FOLD` rather than in the DOM (the whole page is rebuilt from `innerHTML`
+every 30 seconds, which would wipe DOM state — a user would expand a row and watch it
+collapse by itself 30 seconds later).
 
-过滤逻辑只在后端一处（`benefits._expiring`），前端只渲染：除了 7 天窗口，
-积分类条目（`unit == "credit"`）还必须**剩余 > 300** 才算 —— 否则 200 积分的签到包
-一进窗口就把横幅塞满，把真正要紧的套餐淹掉；非积分单位（MiMo 的剩余天数、ZCode 的次数、
-antigravity 的千分比）跟 300 不可比，只按天数过滤。
+The filtering logic lives in exactly one place on the backend (`benefits._expiring`); the
+front end only renders. Beyond the 7-day window, credit-based entries (`unit == "credit"`)
+must also have **remaining > 300** to qualify — otherwise a 200-credit check-in pack entering
+the window would stuff the banner and bury the plans that actually matter. Non-credit units
+(MiMo's remaining days, ZCode's count, antigravity's per-mille) aren't comparable to 300, so
+they are filtered by days only.
 
-**4 天例外**（`EXPIRY_URGENT_DAYS = 4`）跳过金额过滤，因为马上要永久作废的额度
-不管多少都值得提醒。但**读起来像「剩 0」的一律不报**（2026-11-06 用户反馈：
-「一个快到期的 0 剩余资源包不需要告警，这不傻吗」）：4 天例外豁免的是**金额小**，
-不是**金额空** —— 抽干的包到期什么也带不走，报了纯属噪音，还会把真告警挤下去。
-「空」的定义是 `remaining < 0.05` 而不是 `== 0`：显示格式化是 `Math.round(x*10)/10`，
-低于 0.05 本来就渲染成「剩 0」，严格 `== 0` 会把 `0.004` 的舍入残渣也当成「剩 0」报出去。
-前后端持同一条线（前端再过滤一次作为老后端 / 缓存快照的兜底）；剩余**真正未知**
-（字段缺失、NaN、非金额单位）的条目仍然通过 —— 「未知」不等于「零」。
+The **4-day exception** (`EXPIRY_URGENT_DAYS = 4`) skips the amount filter, because quota
+about to be permanently voided is worth flagging no matter how small. But **anything that
+reads as "0 left" is never reported** (user feedback, 2026-11-06: "a resource pack about to
+expire with 0 remaining doesn't need an alert, that's just silly"). The 4-day exception
+waives the **small amount** case, not the **empty amount** case — a drained pack takes nothing
+with it when it expires, so reporting it is pure noise that pushes real alerts down. "Empty"
+is defined as `remaining < 0.05`, not `== 0`: display formatting is `Math.round(x*10)/10`, so
+anything below 0.05 already renders as 「剩 0」(0 left), and a strict `== 0` would report
+rounding residue like `0.004` as "0 left" too. Front end and backend hold the same line (the
+front end filters again as a fallback for an old backend or a cached snapshot); entries whose
+remaining is **genuinely unknown** (missing field, NaN, non-monetary unit) still pass —
+"unknown" is not "zero".
 
-**低余额**（2026-10-03）：离到期还远但余额快见底的通道，否则要到用光那天才暴露。
-阈值**按单位分开**：
+**Low balance** (2026-10-03): providers that are far from expiry but nearly out of balance,
+which would otherwise only surface on the day they run dry. The threshold is **per unit**:
 
-| 通道类型 | 判定 | 理由 |
+| Provider type | Criterion | Why |
 |---|---|---|
-| 按积分计费（CodeBuddy / Qoder / Trae） | 剩余总额 `< 300` 积分 | 950 就是 950，跟百分比无关 |
-| 不按积分计费（ZCode / MiMo / antigravity） | 剩余百分比 `< 8%` | 没有「积分」可数 |
+| Credit-based (CodeBuddy / Qoder / Trae) | Total remaining `< 300` credits | 950 is 950, percentages are irrelevant |
+| Not credit-based (ZCode / MiMo / antigravity) | Remaining percentage `< 8%` | There's no "credit" to count |
 
-求和口径与额度卡标题一致（卡上写「剩 X / Y」就按那个判）：带 `sum_items` 标志的通道先求和
-（Qoder 并存的多项额度），不带则只取第一项（Trae 的资源包是它已报总额的**拆分**，加起来会重复计算；
-CodeBuddy 自己把预计算总额放第一位，同理）。规则只在后端一处（`benefits._quota_low`），
-前端只渲染；**恰好等于**阈值（=300 / =8%）不算「低于」。
+The summation rule matches the quota card title (if the card says 「剩 X / Y」 (X of Y left) —
+that's what's judged): providers carrying the `sum_items` flag are summed first (Qoder's
+coexisting quota items), and those without it take only the first item (Trae's resource packs
+are a **breakdown** of the total it already reports, so adding them double-counts; CodeBuddy
+puts its own precomputed total first, same reasoning). The rule lives in exactly one place on
+the backend (`benefits._quota_low`); the front end only renders. **Exactly equal** to the
+threshold (=300 / =8%) does not count as "below".
 
-前端按通道分组，把低余额和到期折叠进**同一行**可展开（2026-11-04 用户要求）——
-旧的同通道去重会把 4 天内到期的包藏掉，现在是折叠而不是丢弃，两种细节展开后都还在。
+The front end groups by provider and folds low balance and expiry into **one expandable row**
+(user request, 2026-11-04) — the old per-provider dedupe hid packs expiring within 4 days;
+now they are folded rather than dropped, and both kinds of detail are still there once
+expanded.
 
-### 额度卡
+### Quota cards
 
-- 每个 provider 面板可**单独折叠**，状态存在 `localStorage`（`bp-quota-fold`），
-  跨页面重载和 30 秒自动刷新都能恢复；没碰过的 provider 在还有余额时默认展开、
-  耗尽或为空时默认折叠并标「无剩余额度」/「无额度数据」。
-  错误、未知余额、空数据、Free / 不限量提示**从不**被当成 0。
-- 标题行有**整条通道一个** ↻ 按钮（不是每账号一个），它作废并重查整个 provider，
-  直接应用返回的快照。
-- 卡片标题显示「剩 X / Y · 已用 N%」—— 标题加总与否由 provider 显式声明的
-  `sum_items` 决定：Qoder 的订阅额度 + 加成包 + 专属积分是**真正并存**的三份额度，
-  和就是账号总额（上游自己的 `totalUsagePercentage` 也是这么算的）；Trae 的权益包是
-  它已报总额的**拆分**，加了就是重复计算；ZCode / MiMo 单位根本不同（5 小时窗口 vs 月窗口；
-  百分比 vs 天数）。所以能加的必须显式 opt-in，默认关 —— 新通道永远不会被静默错加。
-- **用完的条目折叠走**：进底部的「已用完 N 项」块，默认收起，点开才显示，放在仍在用的
-  条目**之后**（它们是历史不是现状，用虚线分隔并压暗一档）。块高超过 **208px**
-  （`--qfold-max`，JS 读这个 CSS 变量让上限只存在一处）就加底部渐隐 + 「展开全部 N 项 ▾」；
-  展开后显示自然高度、按钮变「收起 ▴」。判定依据是**实测高度**不是条目数 ——
-  两栏布局下窄卡和通栏卡的可用高度不同，按条数裁会裁错东西。
-- **剩余未知的条目绝不被当成用完** —— PAT 的失败提示（`remaining` 里是
-  「2/9 个账号查询失败」这种文本）和 `reset_pending` 的「用量待确认」是**未知**不是**未用**，
-  按 0 折叠掉正好把用户最需要看到的故障藏了。主额度列表、Trae PAT 面板、antigravity 面板共用这一套实现。
-- 多池通道（antigravity 的 `Claude/GPT` + `Gemini` 池、Kimi 的 5h + 7d 池、Trae PAT 资源包）
-  跨账号按组对齐，按顺序列出每组剩余，用 `/` 分隔（每组按池着色、括号里是上限，
-  以区别于 `剩/总` 的分数形式），悬停看完整分组明细；只有百分比的账号和提示行**绝不**混进绝对总额。
-- 账号卡标题旁有 **✎** 改显示名（`alias`），只改名字 —— 凭据和 failover 优先级不动，
-  名称全链路共享（额度卡标题和签到行同一个名字）。alias 存在账号索引里，与凭据分离 ——
-  重新登录（upsert 只重写 `nickname`/`name`/`email` 这些具名字段）和索引自愈重写都保留它。
-- 账号副标题**去掉了「token 剩 Xh」**：access token 几小时内就自动刷新，这个数说明不了
-  账号还能用多久（qoder 甚至算出过 497759890.1h —— 毫秒纪元减了秒）。副标题只留有意义的：
-  区域 / 冷却（额度 / 账号 / 疑似封号）/ 缺项目。
-- Kimi 的额度行改报上游的**绝对积分**（`limits[]` / `usage` 的 limit/used/remaining 优先，
-  `used_ratio` 只作兜底）—— 老的「剩 93.31/100」其实是百分比穿了积分的衣服。
-- 额度响应缓存 5 分钟。Trae PAT 标准池**没有主动查询接口** —— 它的用量是被动从
-  `4031`（额度耗尽）错误体里收集的，而那个错误只在池子已满时才触发，
-  所以过了 `reset_ts` 的快照显示「重置 · 待确认」而不是过期的 100%。
-- 额度页是管理界面里唯一碰网络的端点，四重限界：先 DNS+TCP 探活网关（不通就整轮跳过、
-  喂各账号缓存）→ 每账号 6 秒超时 → 账号并发跑在共享线程池 → **整轮 8 秒封顶**
-  （超时的账号先回落缓存、请求在后台继续），所以延迟不会随账号数增长。
-  网关不通或部分账号失败时显示明确的「n/m 个账号无新数据」警示，失败只缓存 30 秒
-  （成功仍是 5 分钟），短暂网络抖动下一轮就自愈。
+- Each provider panel can be **collapsed individually**, with the state in `localStorage`
+  (`bp-quota-fold`), so it survives page reloads and the 30-second auto-refresh. A provider
+  you have never touched defaults to expanded while it still has balance, and to collapsed
+  with 「无剩余额度」(No quota left) / 「无额度数据」(No quota data) when it is exhausted or
+  empty. Errors, unknown balances, empty data, and Free / unlimited notices are **never**
+  treated as 0.
+- The title row has **one ↻ button for the whole provider** (not one per account). It
+  invalidates and re-queries the entire provider, applying the returned snapshot directly.
+- The card title shows 「剩 X / Y · 已用 N%」(X of Y left · N% used). Whether the title sums is
+  decided by the `sum_items` flag the provider explicitly declares: Qoder's subscription quota
+  + bonus pack + dedicated credits are **genuinely coexisting** quotas whose sum is the account
+  total (upstream's own `totalUsagePercentage` computes it the same way); Trae's benefit packs
+  are a **breakdown** of the total it already reports, so adding them double-counts; ZCode /
+  MiMo have fundamentally different units (5-hour window vs monthly window; percentage vs
+  days). So summing must be an explicit opt-in and is off by default — a new provider is never
+  silently mis-summed.
+- **Used-up entries are folded away**: they move into a 「已用完 N 项」(N used-up items) block
+  at the bottom, collapsed by default and shown on click, placed **after** the entries still
+  in use (they are history, not current state, so they are separated by a dashed line and
+  dimmed one notch). When the block exceeds **208px** (`--qfold-max` — JS reads this CSS
+  variable so the cap exists in exactly one place) a bottom fade plus 「展开全部 N 项 ▾」
+  (Expand all N items ▾) is added; once expanded it shows its natural height and the button
+  becomes 「收起 ▴」(Collapse ▴). The decision is based on **measured height**, not item count
+  — in a two-column layout a narrow card and a full-width card have different usable heights,
+  and cutting by count would cut the wrong thing.
+- **Entries with unknown remaining are never treated as used up** — PAT failure notices
+  (`remaining` holding text like 「2/9 个账号查询失败」, "2/9 accounts failed to query") and
+  `reset_pending`'s 「用量待确认」(Usage pending confirmation) are **unknown**, not **unused**.
+  Folding them away as 0 would hide exactly the failure the user most needs to see. The main
+  quota list, the Trae PAT panel, and the antigravity panel all share this implementation.
+- Multi-pool providers (antigravity's `Claude/GPT` + `Gemini` pools, Kimi's 5h + 7d pools,
+  Trae PAT resource packs) are aligned by group across accounts and list each group's remaining
+  in order, separated by `/` (each group is colored by pool, with the cap in parentheses, to
+  distinguish it from the `left/total` fraction form); hovering shows the full group breakdown.
+  Accounts that only have a percentage, and notice rows, are **never** mixed into the absolute
+  total.
+- A **✎** next to an account card title edits the display name (`alias`). It changes the name
+  only — credentials and failover priority are untouched — and the name is shared end to end
+  (the quota card title and the check-in row use the same name). The alias lives in the account
+  index, separate from credentials, so re-login (the upsert only rewrites named fields such as
+  `nickname`/`name`/`email`) and index self-healing rewrites both preserve it.
+- The account subtitle **no longer shows 「token 剩 Xh」(token Xh left)**: access tokens refresh
+  automatically within hours, so that number says nothing about how long the account stays
+  usable (qoder once computed 497759890.1h — milliseconds epoch minus seconds). The subtitle
+  keeps only what is meaningful: region / cooldown (quota / account / suspected ban) / missing
+  items.
+- Kimi's quota row now reports upstream's **absolute credits** (`limits[]` / `usage`
+  limit/used/remaining take priority, `used_ratio` is only a fallback) — the old
+  「剩 93.31/100」 was really a percentage wearing credits' clothes.
+- Quota responses are cached for 5 minutes. The Trae PAT standard pool has **no active query
+  API** — its usage is collected passively from `4031` (quota exhausted) error bodies, and that
+  error only fires when the pool is already full, so a snapshot past `reset_ts` shows
+  「重置 · 待确认」(Reset · pending confirmation) instead of a stale 100%.
+- The quota page is the only endpoint in the admin UI that touches the network, and it is
+  bounded four ways: first a DNS+TCP liveness probe of the gateway (if it's unreachable the
+  whole round is skipped and each account is served from cache) → a 6-second timeout per
+  account → accounts run concurrently on a shared thread pool → **an 8-second cap on the whole
+  round** (timed-out accounts fall back to cache first while their requests continue in the
+  background). So latency doesn't grow with the number of accounts. When the gateway is
+  unreachable or some accounts fail, an explicit 「n/m 个账号无新数据」("n/m accounts have no
+  fresh data") warning is shown; failures are cached for only 30 seconds (successes still for
+  5 minutes), so a brief network blip heals on the next round.
 
-### 多账号
+### Multiple accounts
 
-| 功能 | 说明 |
+| Feature | Description |
 |---|---|
-| **负载均衡**（默认关） | 账号数 >1 的通道在额度卡头部有勾选框。开启后按**剩余积分加权随机**排序，剩余多的更常被试。只在已通过冷却 / 区域 / 模型过滤的账号里重排，关掉即精确恢复原顺序；429/403 时 failover 照样走完剩下的。权重来自进程内额度读数（**绝不在请求路径上查**），无新鲜读数的账号给一个小的保底权重，全都没有读数时均匀随机。开启期间每 10 分钟后台预热刷新一次 |
-| **会话轮转** | 勾选后新显式会话 round-robin 分配账号，后续轮次粘在同一账号上。关闭则保持稳定的主备顺序（与负载均衡开关互相独立）。绑定按 `provider + model + session` 隔离、内存态、空闲 6 小时过期、上限 4096（会话 id 是哈希过的）。显式 id 优先；Kimi Code / DSH 这类不带 id 的客户端用「客户端产品名 + 首条用户消息」做匿名指纹，所以同一任务的后续轮次粘得住、不同任务会轮开（同一客户端、相同开场消息的新会话无法区分）。只有 failover 成功才把备份提正，过期的并发成功撤销不了这个选择。**已写出的流绝不重放** |
-| **账号状态** | 账号级错误（401 凭据失效 / 429 额度耗尽）冷却当前账号自动换下一个。CodeBuddy 读多账号 store（不是进程启动时的遗留会话），显示 CN 账号数，区分「未登录」与「凭据失效」；access token 过期但有 refresh token 仍算可用；海外账号绝不把 CN 默认通道标成已登录 |
-| **签到明细** | 多账号通道默认是紧凑的账号药丸，另有独立的展开按钮，展开成两栏网格（窄容器一栏），显示每账号真实状态、消息和失败原因。单账号行没有折叠控件；改名、刷新、领取都不触发折叠，选择在部分刷新和整页重绘后都保持 |
-| **置顶 📌** | 把账号直接提到优先级 #1 |
-| **小浣熊改密码** | 自动续期账号的「改密码」弹窗立刻用 Web Crypto 生成强密码，可改可重生成再提交。请求防重复提交、运行中不可关闭。结果只显示一次；重新登录失败时保留可复制的恢复密码，但不进 toast |
+| **Load balancing** (off by default) | Providers with more than one account get a checkbox in the quota card header. When on, accounts are ordered by **random selection weighted by remaining credits**, so accounts with more left are tried more often. Reordering only happens among accounts that already passed the cooldown / region / model filters; turning it off restores the exact original order, and 429/403 still walks the rest of the list via failover. Weights come from the in-process quota readings (**never queried on the request path**); accounts without a fresh reading get a small floor weight, and if none have readings the pick is uniform random. While enabled, a background warm-up refresh runs every 10 minutes |
+| **Session rotation** | When checked, each new explicit session gets an account round-robin, and later turns stick to that account. When off, the stable primary/backup order is kept (independent of the load-balancing switch). Bindings are isolated by `provider + model + session`, kept in memory, expire after 6 hours idle, and are capped at 4096 (session ids are hashed). An explicit id wins; clients without one (Kimi Code / DSH) use 「客户端产品名 + 首条用户消息」("client product name + first user message") as an anonymous fingerprint, so later turns of the same task stick while different tasks rotate apart (a new session from the same client with the same opening message is indistinguishable). Only a successful failover promotes the backup; a concurrent success that has already expired cannot undo the choice. **A stream that has been written is never replayed** |
+| **Account status** | Account-level errors (401 invalid credentials / 429 quota exhausted) cool down the current account and automatically switch to the next one. CodeBuddy reads the multi-account store (not the legacy session from process start), shows the CN account count, and distinguishes 「未登录」(Not logged in) from 「凭据失效」(Credentials invalid); an expired access token with a refresh token still counts as usable; an overseas account never marks the CN default provider as logged in |
+| **Check-in detail** | Multi-account providers default to compact account pills with a separate expand button that opens a two-column grid (one column in a narrow container) showing each account's real status, message, and failure reason. Single-account rows have no collapse control; renaming, refreshing, and claiming never trigger a collapse, and the choice survives both partial refreshes and full-page repaints |
+| **Pin 📌** | Moves the account straight to priority #1 |
+| **Raccoon password change** | The 「改密码」(Change password) dialog for auto-renewing accounts immediately generates a strong password with Web Crypto; you can edit it or regenerate before submitting. The request is protected against double submission and cannot be closed while running. The result is shown only once; if re-login fails, a copyable recovery password is kept, but it does not go into a toast |
 
-### Trae PAT 面板
+### Trae PAT panel
 
-每张额度卡标题 `PAT #N（profile id）`，标题行带该账号的本地 token / 冷却状态
-（**纯本地读，不碰网络**）。token 刷新按钮在面板头部，只补缺失 / 即将过期的 token。
-每模型负载区跟在账号卡后面，两栏网格（缓存 10 分钟），按负载降序、无负载的沉底。
-操作性的 Trae PAT 面板刻意排在**最后**。
-
----
-
-## 统计与图表
-
-- 每通道 / 每模型的请求数、错误数、平均延迟、token 用量：每日堆叠图、Top 模型条形榜、最新 50 条请求。
-- 图表跟随共享的日期范围选择器：「今天」只含今天，其它预设和自定义范围用对应日期。
-- 总览默认今天（保留显式 / 已保存的选择），优先级：通道积分消耗（可展开模型明细）→
-  通道分组的延迟 → 按通道拆分的实际模型用量 → 流量。延迟条用**共享对数刻度**，
-  免得离群值把小的压平；标签和 tooltip 保留真实平均值（含失败尝试）。
-- 积分趋势只在打开对话框时计算；每日请求趋势默认收起、展开时才算。
-- **上游实扣（实心）与本地估算（45% 透明）始终分开**，tooltip 各自标金额，含估算的合计会注明。
-  只有倍率、没有逐请求扣费的通道**被排除** —— 不拿「倍率 × 请求数」编造消耗。
-- **DuMate 也显示**：它的每请求 `usage` 不带积分，但账号有真实的每日账单，
-  所以总览按天注入一个账号级合成桶（来自 `dumate.billing`，逐日查询、后台线程缓存刷新 ——
-  宽窗口不可靠，实测会漏掉中间孤立的日子，30 天时甚至与逐日之和矛盾），
-  渲染成实心的「上游」条。**它是账号级的**，覆盖那天账号花掉的全部（包括你在 DuMate App 里直接用的），
-  不只是本代理转发的。
-- 积分聚合在重启后从 JSONL 日志恢复（含昨天的归档）。
-- 多账号通道（qoder / kimi / antigravity / trae / traepat）每条日志行标出**实际服务它的账号**
-  （failover 之后标成功的那个）。
-- 每条完成的请求追加一行到 `logs/metrics.jsonl`，启动时重读尾部所以历史跨重启存活（保留 30 天）。
-- 模型页的延迟列显示**最近 3 次实测的平均**（悬停看每个样本，旁附 14 天均值）——
-  14 天均值离「这条通道现在什么手感」太远。
+Each quota card is titled `PAT #N (profile id)`, and the title row carries that account's
+local token / cooldown state (**a purely local read, no network**). The token refresh button
+sits in the panel header and only fills in missing / about-to-expire tokens. The per-model
+load section follows the account cards in a two-column grid (cached 10 minutes), sorted by
+load descending with unloaded models sunk to the bottom. The operational Trae PAT panel is
+deliberately placed **last**.
 
 ---
 
-## 请求日志
+## Statistics and charts
 
-- 没有单独的「最近请求」标题行；日期 / 筛选工具栏里的「↻ 刷新」刷的是**全部仪表盘数据**，不再是全局顶栏上一个孤立按钮。
-- 分页读 `logs/metrics.jsonl` + 30 天归档，按日期范围、通道、模型、客户端过滤。
-  筛选和日期选择存在 **URL query** 里 —— 刷新或分享链接能还原同一视图。
-- 筛选按钮默认**最多一行**（统一工具栏按钮行高 28px）：通道/模型/客户端组超出一行就被裁切，
-  出现「更多筛选 ▾」展开到全高（「收起 ▴」）；是否有东西可展开按**实测高度**判定
-  （`--lffold-max` 是唯一来源），展开状态存在模块变量里，30 秒重建页面不会把它合上。
-- 页头有**按模型分组的环形图**，**默认收起**（只有标题 / 副标题 / 箭头；点箭头展开 —— 出错时自动展开，
-  免得错误信息被藏在折叠后面；折叠状态同样跨重绘存活）：切片按模型名分组（多通道服务的同名模型是一片，
-  悬停按通道拆开），显示请求数、占比和错误数，点图例行聚焦该模型。
-  > 它**刻意不复用日志查询路径** —— `query_logs` 每次调用都要重扫 JSONL 和归档（30 天约 38ms），
-  > 而环形图读 `MetricsCollector` 上的一张内存 `(日期, 通道, 模型)` 计数表，`record()` 时自增、
-  > 查询只按日期过滤（**0.023ms**，便宜约 1600 倍，30 秒轮询等于免费）。代价是启动时一次性
-  > 全量重读当前文件 + 30 天归档（真实行数下几百毫秒，只计数 —— token / 延迟聚合不受影响）。
-  > 它读**整个文件**而不是喂内存聚合的 2MB 尾部，所以超过 2MB 的归档不会悄悄丢掉前半截；
-  > 窗口起点早于最老归档时副标题标 `≈`。
-- 下面的通道 / 模型筛选按钮也会收窄这张图（**客户端筛选不行** —— 计数表没有客户端维度），
-  有筛选生效时副标题会说明。
-- **Credit 列**：上游报了就显示每请求金额（CodeBuddy、Qoder、任何填了 `usage` 的通道），
-  否则回落 `≈` 估算。Trae 用**实测的每 token 输入/输出费率**（`MEASURED_CREDIT_RATES`，
-  与官方用量记录对过账），再乘 `当前倍率 / 标定倍率` —— 这样改 `MODEL_CREDITS`
-  会自动跟着面板调价走；还没实测的模型用基于倍率的粗估。ZCode 用官方 Coding Plan
-  扣费系数（含缓存命中和时段折扣）。**DuMate 多一条路**：每条日志行按时间戳匹配最近的账单条目
-  （1:1，容差 ≤5s，实测约 87% 匹配、中位间隔 1.2s），显示的是**真实扣费**不是估算，
-  匹配不上的仍显示 `—`；只查当前页的时间跨度并做短缓存，翻页不会拖 30 天。
-  显示保留 2 位小数（与 Qoder 官网一致），原始值留在 `logs/metrics.jsonl`。
-
-### 🧾 对账
-
-「↻ 刷新」旁的按钮。勾一个通道 + 账号，把选定日期范围内**每一条记录**与上游的
-逐请求消费账本对账。
-
-只有**严格一对一**的证据才把一行从估算翻成精确值：每行取 ±5 秒内最近的官方条目，
-而那个条目反过来必须**只**认领这一行（互为最近邻）。**等距平局永不裁决** ——
-挑一个等于凭空造数。没有匹配条目的行、已被别行认领的条目、同秒歧义簇，全都保留估算并附原因。
-失败请求被排除（它们不产生官方扣费，认领一个等于凭空造消费）。
-
-目前只有 DuMate 走这条路（它的 `records/usage` 是真正的逐请求扣费）；CodeBuddy 本来就是精确的；
-Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请求**。
-
-对账是后台任务 —— 关掉弹窗不会停，重开恢复到同一进度，进度 / 结果持久化在
-`metrics.jsonl.reconciliation-job.json`，被重启进程留下的运行中任务报为失败而不是永远转圈。
-结果存在单独的 `metrics.jsonl.reconciliation.json`；**原始 JSONL 绝不重写**（它是只追加的审计线索）。
-行以 `record()` 写入的 `log_id`（uuid4）为键；老行没有它就派生一个
-「内容指纹 + 相同内容的序号」键（排除文件路径和 inode），所以结果能扛住按日归档改名。
-叠加层在日期过滤、合计和分页**之前**合并，所以表格和 `credit_total` 永远对得上。
+- Per-provider / per-model request count, error count, average latency, and token usage: a
+  daily stacked chart, a Top-models bar ranking, and the latest 50 requests.
+- Charts follow the shared date-range picker: 「今天」(Today) includes only today, while the
+  other presets and custom ranges use their corresponding dates.
+- The overview defaults to today (keeping an explicit / saved choice), in priority order:
+  provider credit consumption (expandable to model detail) → latency grouped by provider →
+  actual model usage split by provider → traffic. Latency bars use a **shared logarithmic
+  scale** so outliers don't flatten the small ones; labels and tooltips keep the true averages
+  (failed attempts included).
+- The credit trend is only computed when its dialog is opened; the daily request trend is
+  collapsed by default and computed on expand.
+- **Upstream actual charges (solid) and local estimates (45% opacity) are always kept apart**,
+  each labeled with its own amount in the tooltip, and any total that includes estimates says
+  so. Providers that have only a multiplier and no per-request charge are **excluded** — we
+  don't fabricate consumption out of "multiplier × request count".
+- **DuMate is shown too**: its per-request `usage` carries no credits, but the account has a
+  real daily bill, so the overview injects one account-level synthetic bucket per day (from
+  `dumate.billing`, queried day by day and refreshed in a background-thread cache — wide
+  windows are unreliable, they measurably miss isolated days in the middle, and at 30 days they
+  even contradict the sum of the individual days), rendered as a solid "upstream" bar. **It is
+  account-level**: it covers everything the account spent that day (including what you used
+  directly in the DuMate app), not just what this proxy forwarded.
+- Credit aggregation is rebuilt from the JSONL logs after a restart (yesterday's archive
+  included).
+- For multi-account providers (qoder / kimi / antigravity / trae / traepat), every log line is
+  tagged with **the account that actually served it** (after failover, the one that succeeded).
+- Every completed request appends a line to `logs/metrics.jsonl`; the tail is re-read at
+  startup so history survives restarts (kept for 30 days).
+- The latency column on the models page shows **the average of the last 3 real measurements**
+  (hover for each sample, with the 14-day mean alongside) — a 14-day mean is too far from
+  "what this provider feels like right now".
 
 ---
 
-## 设置
+## Request log
 
-| 功能 | 说明 |
+- There is no separate 「最近请求」 (Recent requests) heading row; the 「↻ 刷新」(↻ Refresh) in
+  the date / filter toolbar refreshes **all dashboard data**, and is no longer an isolated
+  button in the global top bar.
+- Paginates through `logs/metrics.jsonl` plus the 30-day archive, filterable by date range,
+  provider, model, and client. Filters and the date selection live in the **URL query** — a
+  refresh or a shared link restores the same view.
+- The filter buttons default to **at most one row** (the unified toolbar button row height is
+  28px): provider/model/client groups that exceed one row are clipped and a
+  「更多筛选 ▾」(More filters ▾) appears to expand to full height (「收起 ▴」, Collapse ▴).
+  Whether there is anything to expand is decided by **measured height** (`--lfold-max` is the
+  single source of truth), and the expand state lives in a module variable so the 30-second
+  page rebuild doesn't close it.
+- The header has a **donut chart grouped by model**, **collapsed by default** (only the title /
+  subtitle / arrow; click the arrow to expand — it auto-expands on error so an error message
+  isn't hidden behind a fold, and the collapsed state likewise survives repaints). Slices are
+  grouped by model name (the same model served by several providers is one slice; hover to
+  split by provider), showing request count, share, and error count, and clicking a legend row
+  focuses that model.
+  > It **deliberately does not reuse the log query path** — every `query_logs` call rescans the
+  > JSONL and the archive (~38ms for 30 days), whereas the donut reads an in-memory
+  > `(date, provider, model)` count table on `MetricsCollector` that is incremented in
+  > `record()` and filtered only by date at query time (**0.023ms**, about 1600× cheaper, so
+  > the 30-second poll is effectively free). The cost is a one-time full re-read of the current
+  > file plus the 30-day archive at startup (a few hundred milliseconds at real line counts,
+  > counting only — token / latency aggregation is unaffected). It reads the **entire file**
+  > rather than the 2MB tail fed to the in-memory aggregation, so archives larger than 2MB
+  > don't silently lose their first half; when the window starts before the oldest archive, the
+  > subtitle is marked `≈`.
+- The provider / model filter buttons below also narrow this chart (**the client filter does
+  not** — the count table has no client dimension), and the subtitle says so when a filter is
+  in effect.
+- **Credit column**: if the upstream reports it, the per-request amount is shown (CodeBuddy,
+  Qoder, any provider that fills in `usage`); otherwise it falls back to an `≈` estimate. Trae
+  uses **measured per-token input/output rates** (`MEASURED_CREDIT_RATES`, reconciled against
+  the official usage records) multiplied by `current multiplier / calibration multiplier` — so
+  changing `MODEL_CREDITS` automatically follows the panel's repricing; models not yet measured
+  use a multiplier-based rough estimate. ZCode uses the official Coding Plan deduction
+  coefficients (including cache hits and time-of-day discounts). **DuMate has one extra path**:
+  each log line is matched by timestamp to the nearest billing entry (1:1, tolerance ≤5s,
+  measured ~87% match rate with a 1.2s median gap) and shows the **real charge**, not an
+  estimate; lines that don't match still show `—`. Only the current page's time span is queried,
+  with a short cache, so paging doesn't drag in 30 days. Display keeps 2 decimal places
+  (matching Qoder's official site); the raw value stays in `logs/metrics.jsonl`.
+
+### 🧾 Reconciliation
+
+A button next to 「↻ 刷新」(↻ Refresh). Pick a provider + account, and it reconciles **every
+record** in the selected date range against the upstream's per-request consumption ledger.
+
+Only **strict one-to-one** evidence flips a row from estimate to exact: each row takes the
+nearest official entry within ±5 seconds, and that entry must in turn claim **only** this row
+(mutual nearest neighbors). **Equidistant ties are never adjudicated** — picking one would be
+inventing a number. Rows with no matching entry, entries already claimed by another row, and
+same-second ambiguity clusters all keep their estimate along with the reason. Failed requests
+are excluded (they produce no official charge, so claiming one would be inventing
+consumption).
+
+Today only DuMate goes down this path (its `records/usage` is a genuine per-request charge);
+CodeBuddy is already exact; Trae / Raccoon ledgers are session- / task-level and are
+**deliberately not amortized down to individual requests**.
+
+Reconciliation is a background job — closing the dialog doesn't stop it, reopening restores
+the same progress, and progress / results are persisted in
+`metrics.jsonl.reconciliation-job.json`. A job left running by a restarted process is reported
+as failed rather than spinning forever. Results live in a separate
+`metrics.jsonl.reconciliation.json`; **the original JSONL is never rewritten** (it is an
+append-only audit trail). Rows are keyed by the `log_id` (uuid4) written by `record()`; older
+rows without one get a derived key of 「内容指纹 + 相同内容的序号」("content fingerprint +
+ordinal among identical content"), excluding file path and inode, so results survive the
+day-based archive renaming. The overlay is merged **before** date filtering, totals, and
+pagination, so the table and `credit_total` always agree.
+
+---
+
+## Settings
+
+| Feature | Description |
 |---|---|
-| **通道开关** | 模型组头部和顶栏最右的设置对话框里都有，首次升级只启用 CodeBuddy / Trae（已有的 `disabled_providers` 保持原选择）。关掉后调用回 403（`provider_disabled`），跳过启动认证与额度 / 签到查询，模型从 `/v1/models` 消失，额度卡和告警隐藏，模型顺序页的行变灰 —— **账号和模型配置原样保留**，开回来即可。`codebuddy` 是默认兜底通道，**不可停用**。RunningHub 标签页在同一个对话框里另有一个纯本地显示偏好（默认隐藏），不影响它的 API。从任意标签页切通道会同时刷新模型和额度快照，模型顺序页不会留着过期的「通道已停用」徽标 |
-| **兜底通道** | 请求没匹配到任何模型时用哪个，存在同一个设置文件里 |
-| **设置健康横幅** | `load_settings()` **设计上**会吞掉损坏的设置文件（一个逗号写错不该把网关搞挂），代价是所有设置支撑的功能会**一次性静默消失**且毫无线索。界面加载时探测文件，存在但解析失败就在顶部显示红色横幅并引用原始 JSON 错误 |
-| **新版本提示** | 右下角卡片列出几条要点，带「知道了」/「不再提示」。**检测在服务端跑，浏览器从不访问 GitHub**：本地后台线程每 5 分钟 `git fetch origin main`（实测增量 3–5s），页面只问本地 `/ui/api/release`。仓库是公开的，但 GitHub 从中国大陆访问又慢又不稳 —— 让浏览器轮询 GitHub API 会卡住、要处理 CORS、私有 fork 还要 token，所以整条检测链留在本地。`fetch` 失败（离线 / 防火墙 / 凭据过期）只意味着「这一轮没检测到」，**绝不报一个幻影更新**。「不再提示」按**版本**存在 localStorage 里，所以静音 2.0.5 后 2.0.6 照样提示（布尔值会永久静音），同时它也停掉轮询 |
+| **Provider toggles** | Available both in the model group header and in the settings dialog at the far right of the top bar. On first upgrade only CodeBuddy / Trae are enabled (an existing `disabled_providers` keeps its previous selection). Turning one off makes calls return 403 (`provider_disabled`), skips startup auth and quota / check-in queries, removes its models from `/v1/models`, hides its quota card and alerts, and greys out its rows on the model order page — **account and model configuration are kept intact**, so switching it back restores everything. `codebuddy` is the default fallback provider and **cannot be disabled**. The RunningHub tab has a separate, purely local display preference in the same dialog (hidden by default) that does not affect its API. Switching providers from any tab refreshes both the model and quota snapshots, so the model order page never keeps a stale 「通道已停用」(Provider disabled) badge |
+| **Fallback provider** | Which provider handles a request that matched no model at all; stored in the same settings file |
+| **Settings health banner** | `load_settings()` **by design** swallows a corrupt settings file (one wrong comma should not take the gateway down), at the cost that every settings-backed feature **silently disappears at once** with no clue why. The UI probes the file on load, and if it exists but fails to parse it shows a red banner at the top quoting the original JSON error |
+| **New version notice** | A card in the bottom-right corner lists a few highlights, with 「知道了」(Got it) / 「不再提示」(Don't show again). **Detection runs on the server; the browser never touches GitHub**: a local background thread runs `git fetch origin main` every 5 minutes (measured 3–5s incrementally) and the page only asks the local `/ui/api/release`. The repo is public, but GitHub is slow and unreliable from mainland China — having the browser poll the GitHub API would hang, require CORS handling, and need a token for private forks, so the whole detection chain stays local. A failed `fetch` (offline / firewall / expired credentials) only means "nothing detected this round" and **never reports a phantom update**. 「不再提示」 is stored in localStorage **per version**, so muting 2.0.5 still shows 2.0.6 (a boolean would mute forever), and it also stops the polling |
 
-### 通用下游渠道（配置驱动）
+### Generic downstream relays (config-driven)
 
-设置弹窗（右上角 ⚙️）里的「通用下游渠道」支持接入任意 OpenAI Chat Completions 或
-Anthropic Messages 兼容服务。点「添加渠道」填写渠道 ID、Base URL、协议、鉴权方式、
-API Key 和模型目录；保存后原子写入本机配置并**热注册**，不需要重启网关。
+「通用下游渠道」(Generic downstream relays) in the settings dialog (⚙️ top right) lets you
+plug in any OpenAI Chat Completions or Anthropic Messages compatible service. Click
+「添加渠道」(Add relay) and fill in the relay ID, base URL, protocol, auth method, API key,
+and model catalog; on save it is atomically written to the local config and **hot-registered**,
+with no gateway restart.
 
-- 配置文件：`~/.buddy-proxy/generic_relays.json`（不含密钥，权限 0600）
-- 密钥文件：`~/.buddy-proxy/generic_relays/<渠道 ID>.key`（权限 0600）；也可使用
-  `api_key_env` 引用环境变量
-- 模型可配置对外 ID 与 `upstream_id`：客户端只看到中性别名，真实下游模型名留在本机配置
-- 表单支持调用上游 `/models` 拉取候选并一键加入；能力复选框只声明图片 / 工具 / 推理支持，**不是**推理档位
-- 渠道 ID 可在编辑时改名，会同步迁移密钥文件、默认模型、停用开关和模型顺序中的旧前缀引用
-- 寻址方式：`<渠道 ID>/<对外模型 ID>`，例如 `custom-relay/chat-model`
-- 转发保持薄直通：OpenAI 协议发 `/v1/chat/completions`，Anthropic 协议发 `/v1/messages`；
-  流式、错误状态和响应体原样透传
-- 代码**不内置任何具体地址、模型或凭据**；管理接口仍只允许本机访问
+- Config file: `~/.buddy-proxy/generic_relays.json` (no secrets, mode 0600)
+- Key file: `~/.buddy-proxy/generic_relays/<relay ID>.key` (mode 0600); you can also use
+  `api_key_env` to reference an environment variable
+- Models can configure an external ID and an `upstream_id`: clients only ever see the neutral
+  alias, while the real downstream model name stays in the local config
+- The form can call the upstream `/models` to pull candidates and add them with one click;
+  the capability checkboxes only declare image / tool / reasoning support — they are **not**
+  reasoning tiers
+- A relay ID can be renamed while editing, which migrates the key file, the default model, the
+  disable toggle, and the old prefixed references in model order along with it
+- Addressing: `<relay ID>/<external model ID>`, e.g. `custom-relay/chat-model`
+- Forwarding stays a thin passthrough: the OpenAI protocol posts to `/v1/chat/completions`, the
+  Anthropic protocol posts to `/v1/messages`; streaming, error statuses, and response bodies
+  are passed through verbatim
+- The code **hardcodes no concrete address, model, or credential**; the admin API still only
+  accepts local access
 
-### 自动发版
+### Automated releases
 
-每次合并进 `main`，CI 会递增 `pyproject.toml` 的补丁位、同步 `uv.lock`、提交回去、
-打 `v<版本>` 标签并用 commit 标题生成 Release Notes。要发 major / minor，
-直接改 `pyproject.toml` 里的 `version`（或本地 `uv version --bump minor`）再合并，
-CI 会在你设的值之上继续加补丁位。同名标签已存在则跳过，所以一个版本绝不会发两次。
+On every merge into `main`, CI bumps the patch component of `pyproject.toml`, syncs `uv.lock`,
+commits it back, tags `v<version>`, and generates Release Notes from the commit titles. To ship
+a major / minor, edit `version` in `pyproject.toml` directly (or run `uv version --bump minor`
+locally) and merge — CI keeps incrementing the patch on top of the value you set. If a tag of
+the same name already exists the step is skipped, so a version is never released twice.
