@@ -1208,7 +1208,8 @@ def main():
     metrics = MetricsCollector(args.log_file.parent / "metrics.jsonl")
     if "raccoon" in providers:
         # 风控窗口按 24h 滑动，不能只记本进程生命周期；重启时从同一份请求
-        # 日志恢复，否则每天重启一次就把日预算清零。启动一次，不在热路径扫盘。
+        # 日志恢复，否则 TPM / 5 分钟短窗和轮转顺序每次重启都被清零。启动一次，
+        # 不在热路径扫盘。（日窗口默认已关闭，回灌对短窗仍必要。）
         from .raccoon import failover as raccoon_failover
 
         since = time.strftime("%Y-%m-%d", time.localtime(time.time() - 86400))

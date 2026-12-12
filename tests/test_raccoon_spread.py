@@ -27,15 +27,19 @@ def test_spread_uses_least_recently_used_healthy_accounts(monkeypatch):
 
 
 def test_restore_usage_recovers_daily_budget_and_rotation(monkeypatch):
-    """服务重启不能把 24h 预算清零；当天历史必须继续计入。"""
+    """服务重启不能把 24h 预算清零；当天历史必须继续计入。
+
+    日窗口默认已关闭（2026-12-12 用户要求不限制日总量），但记账/回灌路径
+    保留：这里显式打开日上限，验证重启后回灌的历史仍能挡住已到顶的号。
+    """
     rate = rate_limit.AccountRateWindow()
-    budget = token_budget.TokenBudget()
+    budget = token_budget.TokenBudget(tpm=0, tpm_5min=0, daily=1_000_000)
     monkeypatch.setattr(rate_limit, "_window", rate)
     monkeypatch.setattr(token_budget, "_budget", budget)
     monkeypatch.setattr(failover, "_last_used", {})
     now = time.time()
     rows = [{"provider": "raccoon", "account": "acc-1", "ts": now - 3600,
-             "status": 200, "error": "", "prompt_tokens": token_budget.DEFAULT_DAILY}]
+             "status": 200, "error": "", "prompt_tokens": 1_000_000}]
     failover.restore_usage(rows)
     assert not budget.has_capacity("acc-1"), "重启前已用满日额度，重启后仍须挡住"
     assert failover.spread_accounts(_accounts(2))[0].id == "acc-0"
