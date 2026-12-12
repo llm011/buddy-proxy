@@ -201,20 +201,38 @@ def test_default_models_never_declare_context_window():
 
 
 def test_refresh_models_intersects_with_local_capabilities():
-    """刷新以上游目录为 id 权威、能力取本地实测表。
+    """刷新目录 = 本地实测表 ∩ 上游目录，能力取本地实测表。
 
     上游目录**不报**任何能力字段；本地表的 ``images`` / ``max_output`` 必须补
-    上去，否则刷新一次就把图片能力弄丢了。
+    上去，否则刷新一次就把图片能力弄丢了。上游有、本地表没有的 id 不能进目录
+    ——已下线的 ``MiniMax-M2`` 照搬上游就会让用户选中一个必然 404 的名字。
     """
     p = _provider(lambda r: httpx.Response(200, json=_MODELS_PAYLOAD))
     models = asyncio.run(p.refresh_models())
     by_id = {m["id"]: m for m in models}
-    # 上游列出的 id 都在（含已下线的 M2——是否可用由上游说了算，本地不替它删）
-    assert set(by_id) == {"MiniMax-M4", "MiniMax-M3.1-Flash", "MiniMax-M2"}
+    assert set(by_id) == {"MiniMax-M4", "MiniMax-M3.1-Flash"}
     assert by_id["MiniMax-M4"]["images"] is True
     assert by_id["MiniMax-M4"]["max_output"] == 262144
-    # 上游新上架 / 本地表没有的 id：不声明任何能力（缺字段比编默认值诚实）
-    assert "images" not in by_id["MiniMax-M2"]
+    # 上游仍列着、本地实测表没有的 id（含已下线的 M2）：整条丢弃，不进目录
+    assert "MiniMax-M2" not in by_id
+
+
+def test_refresh_models_drops_ids_upstream_delisted():
+    """上游下架的 id 要立刻从目录里消失——上游是剔除方向的权威。"""
+    p = _provider(lambda r: httpx.Response(
+        200, json={"data": [{"id": "MiniMax-M4"}]}))
+    by_id = {m["id"] for m in asyncio.run(p.refresh_models())}
+    assert by_id == {"MiniMax-M4"}
+
+
+def test_refresh_models_empty_intersection_keeps_old_catalog():
+    """上游目录里一个本地实测模型都没有时抛错并保留旧目录，不能清空成空表。"""
+    p = _provider(lambda r: httpx.Response(
+        200, json={"data": [{"id": "MiniMax-M2"}]}))
+    before = [m["id"] for m in p.models()]
+    with pytest.raises(RuntimeError):
+        asyncio.run(p.refresh_models())
+    assert [m["id"] for m in p.models()] == before
 
 
 def test_refresh_models_failure_keeps_old_catalog():
