@@ -225,6 +225,14 @@ def test_refresh_models_drops_ids_upstream_delisted():
     assert by_id == {"MiniMax-M4"}
 
 
+def test_refresh_models_warns_about_unmeasured_upstream_ids(caplog):
+    """白名单挡掉的 id 不能静默消失——上游上新模型时得在日志里看得见。"""
+    p = _provider(lambda r: httpx.Response(200, json=_MODELS_PAYLOAD))
+    with caplog.at_level("WARNING", logger="buddy_proxy.providers.minimax"):
+        asyncio.run(p.refresh_models())
+    assert "MiniMax-M2" in caplog.text
+
+
 def test_refresh_models_empty_intersection_keeps_old_catalog():
     """上游目录里一个本地实测模型都没有时抛错并保留旧目录，不能清空成空表。"""
     p = _provider(lambda r: httpx.Response(

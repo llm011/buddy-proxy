@@ -445,6 +445,15 @@ class MiniMaxProvider(BaseProvider):
         if not isinstance(entries, list) or not entries:
             raise RuntimeError("minimax 模型目录响应为空")
         models = [m for m in (_normalize_entry(e) for e in entries) if m]
+        # 白名单挡掉的 id 不该静默消失：上游上新模型时目录里看不到，得靠这条日志
+        # 才知道「不是上游没有，是本地还没实测」。
+        dropped = [mid for mid in
+                   (str(e.get("id") or "").strip() for e in entries if isinstance(e, dict))
+                   if mid and mid not in DEFAULT_MODELS]
+        if dropped:
+            log.warning("minimax 上游目录有 %d 个本地未实测的模型，未进目录（要补实测后加进 "
+                        "DEFAULT_MODELS；临时可用 minimax/<id> 直连）: %s",
+                        len(dropped), ", ".join(dropped))
         if not models:
             raise RuntimeError("minimax 模型目录里没有本地已实测的模型（上游可能整体改版）")
         self._models = models
