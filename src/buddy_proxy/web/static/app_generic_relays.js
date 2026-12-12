@@ -34,6 +34,9 @@ function renderGenericRelays() {
             <span class="gr-badge">${esc(r.api)}</span>
             <span class="gr-badge">${esc(r.auth)}</span>
             <span class="gr-badge ${r.has_api_key ? 'ok' : 'bad'}">${r.has_api_key ? '密钥已保存' : '缺密钥'}</span>
+            ${r.quota_error
+              ? `<span class="gr-badge bad" title="额度声明写错，额度页不显示本渠道。请改 ~/.buddy-proxy/generic_relays.json 里的 quota 字段：${esc(r.quota_error)}">额度声明有误</span>`
+              : (r.has_quota ? '<span class="gr-badge ok" title="已在额度页显示">额度页</span>' : '')}
           </div>
           <div class="gr-card-actions">
             <button type="button" class="ghost" onclick="openGenericRelayForm(${jsq(r.id)})">编辑/改名</button>

@@ -365,3 +365,215 @@ def test_config_round_trip_preserves_advanced_fields(isolated_state):
     assert restored.api_key_env == "RELAY_A_TOKEN"
     assert restored.api_key_file == key_file
     assert restored.headers == {"X-Test": "yes"}
+
+
+# ── 额度声明（quota） ────────────────────────────────────────────────
+
+
+_MINIMAX_PAYLOAD = {
+    "model_remains": [{
+        "start_time": 1797086817609,
+        "end_time": 1797104817609,
+        "current_interval_total_count": 0,
+        "current_interval_usage_count": 0,
+        "model_name": "general",
+        "current_weekly_total_count": 0,
+        "current_weekly_usage_count": 0,
+        "weekly_end_time": 1797687861774,
+        "current_interval_remaining_percent": 100,
+        "current_weekly_remaining_percent": 96,
+    }],
+    "base_resp": {"status_code": 0, "status_msg": "success"},
+}
+
+_MINIMAX_QUOTA = {
+    "path": "/coding_plan/remains",
+    "items_path": "model_remains",
+    "ok_path": "base_resp.status_code",
+    "ok_value": 0,
+    "error_path": "base_resp.status_msg",
+    "windows": [
+        {"label": "5 小时窗口", "remaining_percent": "current_interval_remaining_percent",
+         "reset": "end_time"},
+        {"label": "周窗口", "remaining_percent": "current_weekly_remaining_percent",
+         "reset": "weekly_end_time"},
+    ],
+}
+
+
+def test_quota_spec_parsed_and_round_tripped(isolated_state):
+    cfg = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://gw.test",
+        "models": [{"id": "m"}], "quota": _MINIMAX_QUOTA,
+    })
+    assert cfg.quota["path"] == "/coding_plan/remains"
+    assert [w["label"] for w in cfg.quota["windows"]] == ["5 小时窗口", "周窗口"]
+    # config_to_dict 必须写回：UI 保存一次就把额度声明抹掉了
+    data = gr.config_to_dict(cfg)
+    assert data["quota"] == cfg.quota
+    assert gr._parse_relay(data).quota == cfg.quota
+
+
+def _bad_quota(quota):
+    return gr._parse_relay({"id": "relay-a", "base_url": "http://x",
+                            "models": [{"id": "m"}], "quota": quota})
+
+
+@pytest.mark.parametrize("quota, match", [
+    ({"path": "coding_plan/remains", "windows": _MINIMAX_QUOTA["windows"]}, "path"),
+    # 一条窗口只有标题、没有任何能量化的字段 → 渲染出来像查询失败
+    ({"path": "/q", "windows": [{"label": "x"}]}, "remaining_percent"),
+    ({"path": "/q", "windows": [{"label": "x", "typo": "y"}]}, "unknown keys"),
+    ({"path": "/q", "ok_path": "a.b", "ok_value": "zero",
+      "windows": [{"label": "x", "remaining_percent": "y"}]}, "ok_value"),
+    ({"path": "/q", "windows": []}, "non-empty"),
+])
+def test_bad_quota_declaration_degrades_instead_of_failing(isolated_state, quota, match):
+    """声明写错只降级成「不显示额度」，不能把整条渠道拖掉。
+
+    实测过抛异常的代价：``GET /ui/api/generic-relays`` 直接 400，设置弹窗里
+    整个渠道列表打不开；启动那边整条渠道被跳过。
+    """
+    cfg = _bad_quota(quota)
+    assert cfg.quota is None
+    assert cfg.quota_error and match in cfg.quota_error
+    assert provider_quota_is_none(cfg)
+    # 原声明要留着写回：界面上保存一次不能替用户把坏声明删掉
+    assert gr.config_to_dict(cfg)["quota"] == quota
+
+
+def provider_quota_is_none(cfg):
+    return gr.GenericRelayProvider(cfg, api_key="k").quota() is None
+
+
+def test_parse_quota_maps_percent_windows():
+    out = gr.parse_quota(_MINIMAX_PAYLOAD, gr._parse_relay(
+        {"id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+         "quota": _MINIMAX_QUOTA}).quota)
+    assert [it["label"] for it in out["items"]] == ["5 小时窗口", "周窗口"]
+    first, second = out["items"]
+    # percent 是**已用**占比，上游给的是剩余占比 → 要翻过来
+    assert first["percent"] == 0.0 and first["remaining"] == 100.0
+    assert second["percent"] == 4.0 and second["remaining"] == 96.0
+    # 上游 *_count 恒为 0，不能当分母用：used/total 必须留 None
+    assert first["used"] is None and first["total"] is None
+    assert first["unit"] == "percent"
+    # 毫秒时间戳 → 秒
+    assert first["reset_ts"] == 1797104817
+    assert second["reset_ts"] == 1797687861
+    # 周期重置不是权益到期：填 expire_ts 会让横幅误报「快到期」
+    assert first["expire_ts"] is None
+
+
+def test_parse_quota_raises_on_business_error():
+    payload = {"model_remains": [], "base_resp": {"status_code": 2049, "status_msg": "invalid api key"}}
+    with pytest.raises(RuntimeError, match="2049"):
+        gr.parse_quota(payload, gr._parse_relay(
+            {"id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+             "quota": _MINIMAX_QUOTA}).quota)
+
+
+def test_quota_is_none_without_declaration(isolated_state):
+    provider = gr.GenericRelayProvider(_relay_config(), api_key="sk-test")
+    assert provider.quota() is None
+
+
+def test_quota_fetches_declared_endpoint(isolated_state, monkeypatch):
+    cfg = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://gw.test/v1", "models": [{"id": "m"}],
+        "quota": _MINIMAX_QUOTA,
+    })
+    seen = {}
+
+    def fake_get(self, url, headers=None, **kwargs):
+        seen["url"] = str(url)
+        seen["auth"] = (headers or {}).get("Authorization")
+        return httpx.Response(200, json=_MINIMAX_PAYLOAD)
+
+    monkeypatch.setattr(httpx.Client, "get", fake_get)
+    provider = gr.GenericRelayProvider(cfg, api_key="sk-test")
+    out = provider.quota()
+    assert seen["url"] == "http://gw.test/v1/coding_plan/remains"
+    assert seen["auth"] == "Bearer sk-test"
+    assert out["items"][0]["remaining"] == 100.0
+
+
+def test_parse_quota_drops_windows_with_no_numbers():
+    spec = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+        "quota": {"path": "/q", "items_path": "model_remains", "windows": [
+            {"label": "写错字段名", "remaining_percent": "nope"},
+            {"label": "分母字段名写错", "used": "current_interval_usage_count",
+             "total": "no_such_total_field"},
+            {"label": "5 小时窗口", "remaining_percent": "current_interval_remaining_percent"},
+        ]},
+    }).quota
+    out = gr.parse_quota(_MINIMAX_PAYLOAD, spec)
+    # 只有标题、数字位空白的一行会被前端渲染成「看着像查询失败」，直接丢掉；
+    # 「只有 used 没有 total」同理（没有分母前端既画不出水位也推不出剩余）
+    assert [it["label"] for it in out["items"]] == ["5 小时窗口"]
+
+
+def test_parse_quota_raises_when_no_window_matches():
+    spec = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+        "quota": {"path": "/q", "windows": [{"label": "x", "remaining_percent": "nope"}]},
+    }).quota
+    with pytest.raises(RuntimeError, match="字段名"):
+        gr.parse_quota(_MINIMAX_PAYLOAD, spec)
+
+
+
+
+def test_parse_quota_expands_every_row(isolated_state):
+    """上游按行分组时每行都要出条目：只读第一行会把其余行静默丢掉。"""
+    spec = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+        "quota": {"path": "/q", "items_path": "model_remains", "windows": [
+            {"label": "5 小时窗口", "remaining_percent": "pct",
+             "row_label": "model_name"},
+        ]},
+    }).quota
+    out = gr.parse_quota({"model_remains": [
+        {"model_name": "general", "pct": 100},
+        {"model_name": "vision", "pct": 5},
+    ]}, spec)
+    assert [(it["label"], it["remaining"]) for it in out["items"]] == [
+        ("general · 5 小时窗口", 100.0),
+        ("vision · 5 小时窗口", 5.0),
+    ]
+
+
+def test_parse_quota_row_prefix_never_looks_like_account_index(isolated_state):
+    """行标识不能用 ``#N``：那是「账号序号」的约定，会被误判成多账号。"""
+    spec = gr._parse_relay({
+        "id": "relay-a", "base_url": "http://x", "models": [{"id": "m"}],
+        "quota": {"path": "/q", "items_path": "rows",
+                  "windows": [{"label": "w", "remaining_percent": "pct"}]},
+    }).quota
+    out = gr.parse_quota({"rows": [{"pct": 100}, {"pct": 50}]}, spec)
+    for it in out["items"]:
+        assert "#" not in it["label"]
+    # load_balance 那边按 ``#N`` 前缀聚合账号，单账号通道不该分出第二个键
+    from buddy_proxy.core import load_balance as lb_mod
+
+    assert set(lb_mod.remaining_by_account(out["items"])) == {""}
+
+
+def test_quota_client_honours_provider_proxy(isolated_state, monkeypatch):
+    """额度查询的出站客户端要走 core_net，不吃环境代理。"""
+    from buddy_proxy.core import net as core_net
+
+    seen = {}
+
+    def fake_kwargs(provider, **kwargs):
+        seen["provider"] = provider
+        return dict(kwargs, trust_env=False)
+
+    monkeypatch.setattr(core_net, "provider_client_kwargs", fake_kwargs)
+    monkeypatch.setattr(httpx.Client, "get",
+                        lambda self, url, headers=None, **kw: httpx.Response(200, json=_MINIMAX_PAYLOAD))
+    cfg = gr._parse_relay({"id": "relay-a", "base_url": "http://gw.test",
+                           "models": [{"id": "m"}], "quota": _MINIMAX_QUOTA})
+    gr.GenericRelayProvider(cfg, api_key="sk-test").quota()
+    assert seen["provider"] == "relay-a"
