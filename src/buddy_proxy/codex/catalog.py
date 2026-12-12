@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,9 +33,27 @@ from .upstream import build_headers, normalize_base_url
 
 log = logging.getLogger(__name__)
 
-#: 查询用的客户端版本。0.159 起才有 gpt-6.1-sol；再往上没有新增可见模型，
-#: 但**不要**填过高的伪造值——上游对没发布的版本可能返回空表。
+#: 保底版本：0.159 起才有 gpt-6.1-sol。**只用它会漏掉新模型**——上游按
+#: ``client_version`` 分代，0.159 只看得见 6 个可见模型，0.170 才出现
+#: gpt-6.2-*、0.180 才有 gpt-6.3-astra（2026-12-13 实测）。
 CATALOG_CLIENT_VERSION = "0.159.0"
+
+#: 候选版本，**新 → 旧**。刷新时从最新的试起，上游对没发布的版本可能回空表，
+#: 空表就退到下一个版本（见 :func:`fetch_catalog`）。别把没验证过的高版本
+#: 单独钉死成一个常量——那正是「点重新获取也拿不到新模型」的成因。
+CATALOG_CLIENT_VERSIONS: tuple[str, ...] = ("0.200.0", "0.180.0", "0.159.0")
+
+#: 手动指定优先版本（排到候选表最前，其余仍作兜底）。
+CATALOG_CLIENT_VERSION_ENV = "CODEX_CATALOG_CLIENT_VERSION"
+
+
+def catalog_client_versions() -> tuple[str, ...]:
+    """本次刷新要试的版本序列（新 → 旧），环境变量可插一个到最前。"""
+    versions = list(CATALOG_CLIENT_VERSIONS)
+    override = (os.environ.get(CATALOG_CLIENT_VERSION_ENV) or "").strip()
+    if override and override not in versions:
+        versions.insert(0, override)
+    return tuple(versions)
 
 #: 上游没有的本地语义（中文说明 / 展示名）。仅用于把 slug 翻成面板文案，
 #: 不在表里的新 slug 直接回退上游 description。
@@ -167,46 +186,64 @@ async def fetch_catalog(
     base_url: str,
     access_token: str,
     account_id: str,
-    client_version: str = CATALOG_CLIENT_VERSION,
+    client_version: str | None = None,
     timeout: float = 30.0,
-) -> list[dict[str, Any]]:
-    """带上真实账号 token 拉一次上游目录；失败抛 :class:`CatalogError`。"""
-    url = catalog_url(base_url, client_version=client_version)
+) -> tuple[list[dict[str, Any]], str]:
+    """带上真实账号 token 拉上游目录，返回 ``(模型列表, 实际用的 client_version)``。
+
+    ``client_version`` 给定 → 只试这一个（显式指定的老语义）。缺省 → 按
+    :func:`catalog_client_versions` **新 → 旧**试：上游对没发布的版本可能回空表，
+    空表就退到下一个版本；**HTTP 错误不换版本**——那是账号/鉴权问题，该由调用方
+    换号（见 ``CodexProvider.refresh_models`` 的逐账号重试）。
+
+    2026-12-13 实测：钉死 0.159.0 时「↻ 重新拉取」只回 6 个可见模型，
+    0.170 才出现 gpt-6.2-*、0.180 才有 gpt-6.3-astra。
+    """
+    versions = (client_version,) if client_version else catalog_client_versions()
     headers = build_headers(access_token, account_id=account_id)
     headers["Accept"] = "application/json"
-    try:
-        resp = await client.get(url, headers=headers, timeout=timeout)
-    except httpx.HTTPError as exc:
-        raise CatalogError(f"网络错误: {exc}") from exc
-    if resp.status_code != 200:
-        body = ""
+    for ver in versions:
+        url = catalog_url(base_url, client_version=ver)
         try:
-            body = resp.text[:200]
-        except Exception:  # noqa: BLE001
-            pass
-        raise CatalogError(f"HTTP {resp.status_code}{(': ' + body) if body else ''}")
-    try:
-        payload = resp.json()
-    except json.JSONDecodeError as exc:
-        raise CatalogError("上游返回的不是 JSON") from exc
-    models = parse_catalog(payload)
-    if not models:
-        # 空表不能当成功覆盖目录——否则一次风控抽风就把通道清空
-        raise CatalogError("上游目录为空（未返回任何可见模型）")
-    return models
+            resp = await client.get(url, headers=headers, timeout=timeout)
+        except httpx.HTTPError as exc:
+            raise CatalogError(f"网络错误: {exc}") from exc
+        if resp.status_code != 200:
+            body = ""
+            try:
+                body = resp.text[:200]
+            except Exception:  # noqa: BLE001
+                pass
+            raise CatalogError(f"HTTP {resp.status_code}{(': ' + body) if body else ''}")
+        try:
+            payload = resp.json()
+        except json.JSONDecodeError as exc:
+            raise CatalogError("上游返回的不是 JSON") from exc
+        models = parse_catalog(payload)
+        if models:
+            return models, ver
+        # 空表不能当成功覆盖目录——否则一次风控抽风就把通道清空；但它也可能是
+        # 「版本号太新、上游还没给它模型」，所以退到下一个版本再试。
+        log.info("codex 目录 client_version=%s 返回空表，退到更旧的版本重试", ver)
+    raise CatalogError("上游目录为空（未返回任何可见模型）")
 
 
 class CatalogError(RuntimeError):
     """目录拉取失败（由调用方逐账号重试并保留旧快照）。"""
 
 
-def write_catalog(path: str | Path, entries: list[dict[str, Any]]) -> None:
-    """原子写回 ``models.json``（保留 ``source`` 说明）。"""
+def write_catalog(path: str | Path, entries: list[dict[str, Any]],
+                  *, client_version: str | None = None) -> None:
+    """原子写回 ``models.json``（保留 ``source`` 说明）。
+
+    ``client_version`` 记实际拉取用的版本：钉死常量时面板和快照都看不出
+    「为什么少了新模型」，写清楚才好排查。
+    """
     p = Path(path)
     payload = {
         "source": (
             "运行期从 GET /backend-api/codex/models?client_version="
-            f"{CATALOG_CLIENT_VERSION} 拉取（模型页「↻ 重新拉取」），"
+            f"{client_version or CATALOG_CLIENT_VERSION} 拉取（模型页「↻ 重新拉取」），"
             f"更新于 {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}；"
             "普通对话模型按 visibility=list 筛选，图片模型来自 image_models.json"
         ),

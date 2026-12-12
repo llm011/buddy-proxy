@@ -180,6 +180,7 @@ class CodexProvider(BaseProvider):
             client = await self._get_client()
             errors: list[str] = []
             upstream: list[dict[str, Any]] | None = None
+            used_version = ""
             for acct in accounts:
                 try:
                     access_token, cred = await asyncio.to_thread(
@@ -188,7 +189,7 @@ class CodexProvider(BaseProvider):
                     errors.append(f"{acct.id}: {exc}")
                     continue
                 try:
-                    upstream = await fetch_catalog(
+                    upstream, used_version = await fetch_catalog(
                         client,
                         base_url=str(cred.get("base_url") or ""),
                         access_token=access_token,
@@ -209,12 +210,12 @@ class CodexProvider(BaseProvider):
             path = _runtime_models_path()
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                write_catalog(path, chat_entries)
+                write_catalog(path, chat_entries, client_version=used_version)
             except OSError as exc:
                 raise CatalogError(f"写回 {path} 失败: {exc}") from exc
             self._models = chat_entries
-            log.info("codex 模型目录已刷新（%d 个对话模型 + %d 个图片模型）",
-                     len(chat_entries), len(self._images))
+            log.info("codex 模型目录已刷新（client_version=%s，%d 个对话模型 + %d 个图片模型）",
+                     used_version, len(chat_entries), len(self._images))
             return self.models()
 
     def resolve_model(self, model: str) -> str | None:
