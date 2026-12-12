@@ -419,17 +419,15 @@ class MiniMaxProvider(BaseProvider):
 
         ``force`` 只为统一刷新接口保留：本通道没有 TTL 缓存，每次调用都请求上游。
 
-        **上游目录是 id 的唯一权威**——官方 ``/v1/models`` 里列着
-        ``MiniMax-M2`` / ``MiniMax-M2.1`` 这些**已下线**的条目（实测打 chat 是
-        404 ``no longer available``），所以刷新必须以**上游目录为准做交集**，
-        不能拿本地表去覆盖上游；否则本地表里手工剔除的 M2.1 会被重新加回来，
-        用户选中一个必然 404 的名字。
+        **目录 = 本地实测表 ∩ 上游目录**：上游只用来**剔除**（它不再列的 id 立刻
+        下架），不能用来**新增**——官方 ``/v1/models`` 里仍列着 ``MiniMax-M2`` /
+        ``MiniMax-M2.1`` 这些**已下线**的条目（实测打 chat 是 404 ``no longer
+        available``），照搬上游会把必然失败的名字重新塞回目录。上游新上架、本地
+        表还没实测过的 id 同样不进目录（见 :func:`_normalize_entry`）。
 
         能力元数据（``images`` / ``tool_call`` / ``max_output`` …）上游**不报**，
-        只能从本地实测表 :data:`DEFAULT_MODELS` 补：上游新上架、本地表还没有的
-        id 加进来但不声明任何能力——``/v1/models`` 的图片能力判断读这些字段，
-        声明成 ``images: false`` 比缺字段安全（客户端不会把图发过去才发现收不到）。
-        拉取失败抛错、保留旧目录，由管理页转成可读 502，不会把目录清空成空表。
+        一律从本地实测表 :data:`DEFAULT_MODELS` 补。拉取失败或交集为空时抛错、
+        保留旧目录，由管理页转成可读 502，不会把目录清空成空表。
         """
         del force
         self.ensure_auth()
@@ -447,8 +445,17 @@ class MiniMaxProvider(BaseProvider):
         if not isinstance(entries, list) or not entries:
             raise RuntimeError("minimax 模型目录响应为空")
         models = [m for m in (_normalize_entry(e) for e in entries) if m]
+        # 白名单挡掉的 id 不该静默消失：上游上新模型时目录里看不到，得靠这条日志
+        # 才知道「不是上游没有，是本地还没实测」。
+        dropped = [mid for mid in
+                   (str(e.get("id") or "").strip() for e in entries if isinstance(e, dict))
+                   if mid and mid not in DEFAULT_MODELS]
+        if dropped:
+            log.warning("minimax 上游目录有 %d 个本地未实测的模型，未进目录（要补实测后加进 "
+                        "DEFAULT_MODELS；临时可用 minimax/<id> 直连）: %s",
+                        len(dropped), ", ".join(dropped))
         if not models:
-            raise RuntimeError("minimax 模型目录里没有可用条目")
+            raise RuntimeError("minimax 模型目录里没有本地已实测的模型（上游可能整体改版）")
         self._models = models
         return list(models)
 
@@ -582,16 +589,21 @@ def _normalize_entry(entry: Any) -> dict[str, Any] | None:
     """官方 ``/v1/models`` 条目 → 本仓库的模型条目（能力元数据取自本地实测表）。
 
     上游目录**只报 id / created / owned_by**，没有任何能力字段——所以能力一律
-    从 :data:`DEFAULT_MODELS` 补；上游新上架、本地表还没有的 id 加进来但不声明
-    任何能力（缺字段时 ``/v1/models`` 的图片判断自然落成「不支持」，比编一个
-    ``images: true`` 把图发过去才发现收不到诚实）。
+    从 :data:`DEFAULT_MODELS` 补。
+
+    **本地实测表同时是 id 的准入白名单**：上游列的条目里混着**已下线**的
+    ``MiniMax-M2`` / ``MiniMax-M2.1`` 及其 highspeed 变体（实测打 chat 端点是
+    404 ``no longer available``），而上游目录不报任何能力——本地表没实测过的
+    id 既不知道收不收图，也不知道 ``max_tokens`` 硬上限，放进目录只会让用户
+    选中一个必然 404 或答非所问的名字。所以**上游有、本地表没有的 id 一律
+    不进目录**；要用上游新上架的模型直接写 ``minimax/<id>``，转发不看目录。
     """
     if not isinstance(entry, dict):
         return None
     model_id = str(entry.get("id") or "").strip()
-    if not model_id:
+    spec = DEFAULT_MODELS.get(model_id)
+    if not spec:
         return None
-    spec = DEFAULT_MODELS.get(model_id) or {}
     model: dict[str, Any] = {
         "id": model_id,
         "object": "model",
