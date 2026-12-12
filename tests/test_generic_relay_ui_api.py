@@ -403,3 +403,35 @@ def test_test_draft_without_model_discovers_models(env, monkeypatch):
     assert data["ok"] is True
     assert data["mode"] == "models"
     assert data["model_count"] == 2
+
+
+def test_ui_save_without_quota_declaration_keeps_it(env):
+    """表单不暴露额度声明：在界面上改个显示名，额度卡不能跟着消失。"""
+    tmp_path, state, client = env
+    config_path = tmp_path / "generic_relays.json"
+    quota = {
+        "path": "/coding_plan/remains",
+        "items_path": "model_remains",
+        "ok_path": "base_resp.status_code",
+        "ok_value": 0,
+        "windows": [{"label": "5 小时窗口", "remaining_percent": "pct", "reset": "end_time"}],
+    }
+    config_path.write_text(json.dumps({"version": 1, "relays": [{
+        "id": "relay-a",
+        "name": "Old",
+        "base_url": "http://gw.test",
+        "api": "openai-chat",
+        "auth": "bearer",
+        "models": [{"id": "old"}],
+        "quota": quota,
+    }]}), encoding="utf-8")
+
+    payload = _payload(name="Renamed")
+    payload["api_key"] = ""
+    r = client.post("/ui/api/generic-relays/save", json=payload)
+    assert r.status_code == 200, r.text
+    saved = json.loads(config_path.read_text())["relays"][0]
+    assert saved["name"] == "Renamed"
+    assert saved["quota"] == quota
+    # 热注册出来的 provider 也要带着声明，否则改完要重启才出额度卡
+    assert state.providers["relay-a"].config.quota == quota
