@@ -574,11 +574,16 @@ BILLING = "x-anthropic-billing-header: cc_version=2.1.278.4ea; cc_entrypoint=cli
     "x-anthropic-billing-header: hello",             # 值任意，实测 11128
     "X-ANTHROPIC-BILLING-HEADER: cc_version=1;",     # 大小写不敏感，实测 11128
     "   x-anthropic-billing-header: v=1;",           # 前导空格，实测 11128
+    "x-anthropic-billing-headerfoo",                 # 粘连，实测 11128（**不能加 \b**）
+    "x-anthropic-billing-header-v2: v=1;",           # 粘连，实测 11128
+    "x-anthropic-billing-header2",                   # 粘连，实测 11128
+    "x-anthropic-billing-header_",                   # 粘连，实测 11128
 ])
 def test_billing_header_line_is_removed(text):
     """行首（含前导空格）的计费标记行整行删掉。
 
     2026-12-13 实测：这行自己就是 codebuddy 11128 的触发点，与 persona 无关。
+    判据是**前缀匹配**，粘连形态全部被拦，所以正则里不能加 ``\\b``。
     """
     out = neutralize_agent_identity(_msgs(("system", text + "\n" + CLAUDE), ("user", "hi")))
     assert "billing-header" not in out[0]["content"].lower()
@@ -600,15 +605,42 @@ def test_billing_header_lookalikes_are_untouched(text):
 
 
 def test_billing_header_stripped_from_content_blocks():
-    """真实请求的 system 是 blocks 数组，标记行是其中第 0 块。"""
+    """真实请求的 system 是 blocks 数组，标记行是其中第 0 块。
+
+    被吃空的 block **整个摘掉**，不留 ``{"type": "text", "text": ""}``。
+    """
     original = _msgs(("system", [
         {"type": "text", "text": BILLING},
         {"type": "text", "text": CLAUDE, "cache_control": {"type": "ephemeral"}},
     ]))
     out = neutralize_agent_identity(original)
-    assert out[0]["content"][0]["text"] == ""
-    assert out[0]["content"][1]["text"] == MASK
-    assert out[0]["content"][1]["cache_control"] == {"type": "ephemeral"}
+    assert len(out[0]["content"]) == 1, "被吃空的 block 应该整个摘掉"
+    assert out[0]["content"][0]["text"] == MASK
+    assert out[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_billing_header_keeps_block_when_text_survives():
+    """block 里还有别的内容时只删那一行，block 本身留着。"""
+    original = _msgs(("system", [
+        {"type": "text", "text": BILLING + "\nBe brief.", "cache_control": {"type": "ephemeral"}},
+    ]))
+    out = neutralize_agent_identity(original)
+    assert len(out[0]["content"]) == 1
+    assert out[0]["content"][0]["text"] == "Be brief."
+    assert out[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_billing_header_in_later_system_message_only_warns(caplog):
+    """非首条 system/developer 里的标记行**不改**，但必须留一条 warning。
+
+    实测只有首条会被上游扫；但客户端哪天把它挪了位置，日志里要能直接看见，
+    而不是像 2026-12-13 之前那样静默失效。
+    """
+    original = _msgs(("system", "You are a helpful assistant."), ("system", BILLING))
+    with caplog.at_level("WARNING"):
+        out = neutralize_agent_identity(original)
+    assert out is original, "第二条不该被改"
+    assert any("计费标记行" in r.getMessage() for r in caplog.records)
 
 
 def test_billing_header_and_persona_are_independent():

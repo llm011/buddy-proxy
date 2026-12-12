@@ -169,6 +169,9 @@ IDENTITY_ROLES = frozenset({"system", "developer"})
 #: ``x-anthropic-billing-header: hello``             400/11128
 #: ``X-ANTHROPIC-BILLING-HEADER: cc_version=1;``    400/11128
 #: ``   x-anthropic-billing-header: v=1;``（前导空格） 400/11128
+#: ``x-anthropic-billing-headerfoo``（粘连）          400/11128
+#: ``x-anthropic-billing-header-v2: v=1;``（粘连）    400/11128
+#: ``x-anthropic-billing-header2`` / ``…header_``    400/11128
 #: ``anthropic-billing-header``（少 ``x-``）           200
 #: ``x-anthropic-billing``（少 ``-header``）           200
 #: ``x-anthropic``                                    200
@@ -187,11 +190,16 @@ IDENTITY_ROLES = frozenset({"system", "developer"})
 #: 3. **只在行首（允许前导空格）才拦**：行中出现、制表符前缀都放行。所以锚
 #:    ``^[ ]*``、不吃行中——把放行的形态也删掉是平白篡改用户 prompt。
 #:
+#: 判据是**前缀匹配**而不是整词：``…headerfoo`` / ``…header-v2`` / ``…header2``
+#: / ``…header_`` 实测全部 11128，所以**不能加 ``\b``**（第一版加了，review
+#: 时补测发现是漏的）。反过来 ``anthropic-billing-header``（少 ``x-``）和
+#: ``x-anthropic-billing``（少 ``-header``）都放行，所以前缀一个字符都不能少。
+#:
 #: 这条标记 2026-12-13 之前**完全没有处理**（``grep -rni billing.header src``
 #: 零命中），导致 Claude Code 2.1.278 的**每一条**请求都被 codebuddy 判成
 #: 「非授权渠道」，一条 64 字节的 warmup 探针就能把整条渠道打进冷却。
 _BILLING_HEADER_RE = re.compile(
-    r"^[ ]*x-anthropic-billing-header\b[^\n]*\n?",
+    r"^[ ]*x-anthropic-billing-header[^\n]*\n?",
     re.IGNORECASE | re.MULTILINE,
 )
 
@@ -304,8 +312,26 @@ def strip_billing_header_text(text: str) -> tuple[str, bool]:
     return (patched, True) if patched != text else (text, False)
 
 
+def _has_billing_header(content: Any) -> bool:
+    """只判断、不改动：``content`` 里有没有计费标记行。"""
+    if isinstance(content, str):
+        return _BILLING_HEADER_RE.search(content) is not None
+    if isinstance(content, list):
+        return any(
+            isinstance(block, dict) and isinstance(block.get("text"), str)
+            and _BILLING_HEADER_RE.search(block["text"]) is not None
+            for block in content
+        )
+    return False
+
+
 def _strip_billing_header(content: Any) -> tuple[Any, bool]:
-    """处理一个 message 的 ``content``（字符串或 blocks 数组）。"""
+    """处理一个 message 的 ``content``（字符串或 blocks 数组）。
+
+    blocks 数组里被吃空的 block **整个摘掉**，不留 ``{"type": "text",
+    "text": ""}``——Anthropic 协议里空 text block 有些上游会判非法字段。
+    原本就是空串的 block 保持原样（不是我们吃空的，不该替客户端做决定）。
+    """
     if isinstance(content, str):
         return strip_billing_header_text(content)
     if not isinstance(content, list):
@@ -317,7 +343,8 @@ def _strip_billing_header(content: Any) -> tuple[Any, bool]:
             patched, hit = strip_billing_header_text(block["text"])
             if hit:
                 changed = True
-                blocks.append({**block, "text": patched})
+                if patched:
+                    blocks.append({**block, "text": patched})
                 continue
         blocks.append(block)
     return (blocks if changed else content), changed
@@ -329,29 +356,41 @@ def neutralize_agent_identity(messages: Any) -> Any:
     未命中时返回**原对象**（同一引用，不复制）——绝大多数请求走这条路径，
     不该为一份低频的防御性改写给每条消息都做一次深拷贝。
 
-    只处理首条 system/developer：实测第二条 system 里同一签名上游照常放行，
+    只**改**首条 system/developer：实测第二条 system 里同一签名上游照常放行，
     多改只会篡改用户的 prompt。
 
     两道处理**互相独立**，命中一道不代表另一道干净：Claude Code 2.1.278 的
     真实请求同时带 persona 和计费标记行，只做一道照样被 11128 拦。
+
+    非首条 system/developer 里出现计费标记行时**不改**（实测只有首行才拦），
+    但记一条 warning：客户端哪天把它挪了位置，日志里能直接看见，而不是像
+    2026-12-13 之前那样静默失效一整天。
     """
     if not isinstance(messages, list):
         return messages
+
+    result = messages
+    first_seen = False
     for idx, message in enumerate(messages):
-        if not isinstance(message, dict):
+        if not isinstance(message, dict) or message.get("role") not in IDENTITY_ROLES:
             continue
-        if message.get("role") not in IDENTITY_ROLES:
+        if first_seen:
+            if _has_billing_header(message.get("content")):
+                log.warning(
+                    "非首条 %s 消息里出现 Claude Code 计费标记行，按实测不改"
+                    "（上游只扫首行），仅告警——若上游判据变了这里会漏",
+                    message.get("role"),
+                )
             continue
+        first_seen = True
         patched, hit = _neutralize_content(message.get("content"))
         patched, billing_hit = _strip_billing_header(patched)
         if hit is None and not billing_hit:
-            # 首条 system/developer 干净 → 后续同类消息上游不扫，直接结束。
-            return messages
+            continue
         if hit is not None:
             log.info("上游会拦这个客户端身份声明，已中性化：%r", hit[:48])
         if billing_hit:
             log.info("上游会拦 Claude Code 计费标记行，已整行移除")
-        out = list(messages)
-        out[idx] = {**message, "content": patched}
-        return out
-    return messages
+        result = list(messages)
+        result[idx] = {**message, "content": patched}
+    return result
