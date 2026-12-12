@@ -105,11 +105,23 @@ system/developer 消息，且该条**整条**都扫（不是只扫首段）：
 
 改这个范围前请重跑上面的矩阵。历史上这个仓库在 codebuddy 那边两次栽在
 「只覆盖了当时实测到的那一种形态」，第二次让保护静默失效了一整天。
+
+## 2026-12-13：身份声明不止 persona 一种
+
+Claude Code 2.1.278 在 system 首块里多塞了一行计费标记
+``x-anthropic-billing-header: cc_version=…; cc_entrypoint=cli;``，**这一行
+自己就是 11128 的触发点**——persona 已经掩码、只剩它，照样被拦。矩阵与正则
+形状见 :data:`_BILLING_HEADER_RE`。
+
+教训和 Kimi 那条一样：**别以为「身份声明」只有 persona 一种形态**。客户端
+每次大版本都可能往 system 里加新的自我标识，所以加完一道要拿**真实请求**
+（不是自己编的句式）回放验证，别只跑单条 marker 的单测。
 """
 
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 log = logging.getLogger(__name__)
@@ -145,6 +157,43 @@ IDENTITY_MASK = "[redacted: client identity]"
 
 #: 会触发拦截的角色。实测见模块 docstring；user / assistant 上游不扫。
 IDENTITY_ROLES = frozenset({"system", "developer"})
+
+#: Claude Code 2.1.278+ 注入 system 首块的计费标记行，整行移除。
+#:
+#: 2026-12-13 实测（codebuddy cn 账号，``step-5``，逐条对照）：
+#:
+#: ================================================  ======
+#: 打到上游的 system                              结果
+#: ================================================  ======
+#: ``x-anthropic-billing-header``                   400/11128
+#: ``x-anthropic-billing-header: hello``             400/11128
+#: ``X-ANTHROPIC-BILLING-HEADER: cc_version=1;``    400/11128
+#: ``   x-anthropic-billing-header: v=1;``（前导空格） 400/11128
+#: ``anthropic-billing-header``（少 ``x-``）           200
+#: ``x-anthropic-billing``（少 ``-header``）           200
+#: ``x-anthropic``                                    200
+#: ``cc_version=2.1.278.4ea; cc_entrypoint=cli;``    200
+#: ``hello x-anthropic-billing-header: v=1;``（行中）   200
+#: ``\tx-anthropic-billing-header: v=1;``（制表符前缀） 200
+#: 掩码在前、billing 在第二行                        200
+#: ================================================  ======
+#:
+#: 三个结论决定了这条正则的形状：
+#:
+#: 1. **触发点是这一行本身，与 persona 无关**——persona 已被掩码、只剩这一行
+#:    照样 11128。它是 Claude Code 的一张明牌身份证，``cc_entrypoint=cli``
+#:    等字段对模型没有任何语义价值，所以**整行删掉**而不是换成掩码。
+#: 2. **大小写不敏感**（与 :data:`COMPETITOR_IDENTITY_MARKERS` 相反）。
+#: 3. **只在行首（允许前导空格）才拦**：行中出现、制表符前缀都放行。所以锚
+#:    ``^[ ]*``、不吃行中——把放行的形态也删掉是平白篡改用户 prompt。
+#:
+#: 这条标记 2026-12-13 之前**完全没有处理**（``grep -rni billing.header src``
+#: 零命中），导致 Claude Code 2.1.278 的**每一条**请求都被 codebuddy 判成
+#: 「非授权渠道」，一条 64 字节的 warmup 探针就能把整条渠道打进冷却。
+_BILLING_HEADER_RE = re.compile(
+    r"^[ ]*x-anthropic-billing-header\b[^\n]*\n?",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 #: 掩码之后要一并吃掉的「同一句」尾巴。
 #:
@@ -243,14 +292,48 @@ def _neutralize_content(content: Any) -> tuple[Any, str | None]:
     return (blocks if changed else content), hit_any
 
 
+def strip_billing_header_text(text: str) -> tuple[str, bool]:
+    """把 Claude Code 的计费标记行整行删掉；未命中时原样返回入参字符串。
+
+    返回 ``(新文本, 是否命中)``；未命中时第一项是**入参本身**（调用方可靠
+    ``is`` 判断是否改动），与 :func:`neutralize_identity_text` 保持一致。
+    """
+    if not text:
+        return text, False
+    patched = _BILLING_HEADER_RE.sub("", text)
+    return (patched, True) if patched != text else (text, False)
+
+
+def _strip_billing_header(content: Any) -> tuple[Any, bool]:
+    """处理一个 message 的 ``content``（字符串或 blocks 数组）。"""
+    if isinstance(content, str):
+        return strip_billing_header_text(content)
+    if not isinstance(content, list):
+        return content, False
+    changed = False
+    blocks: list[Any] = []
+    for block in content:
+        if isinstance(block, dict) and isinstance(block.get("text"), str):
+            patched, hit = strip_billing_header_text(block["text"])
+            if hit:
+                changed = True
+                blocks.append({**block, "text": patched})
+                continue
+        blocks.append(block)
+    return (blocks if changed else content), changed
+
+
 def neutralize_agent_identity(messages: Any) -> Any:
-    """把首条 system/developer 里的竞品身份声明中性化。
+    """把首条 system/developer 里的竞品身份声明中性化，并删掉计费标记行。
 
     未命中时返回**原对象**（同一引用，不复制）——绝大多数请求走这条路径，
     不该为一份低频的防御性改写给每条消息都做一次深拷贝。
 
     只处理首条 system/developer：实测第二条 system 里同一签名上游照常放行，
     多改只会篡改用户的 prompt。
+
+    两道处理**互相独立**，命中一道不代表另一道干净：Claude Code 2.1.278 的
+    真实请求同时带 persona 和计费标记行，只做一道照样被 11128 拦。
     """
     if not isinstance(messages, list):
         return messages
@@ -260,10 +343,14 @@ def neutralize_agent_identity(messages: Any) -> Any:
         if message.get("role") not in IDENTITY_ROLES:
             continue
         patched, hit = _neutralize_content(message.get("content"))
-        if hit is None:
+        patched, billing_hit = _strip_billing_header(patched)
+        if hit is None and not billing_hit:
             # 首条 system/developer 干净 → 后续同类消息上游不扫，直接结束。
             return messages
-        log.info("上游会拦这个客户端身份声明，已中性化：%r", hit[:48])
+        if hit is not None:
+            log.info("上游会拦这个客户端身份声明，已中性化：%r", hit[:48])
+        if billing_hit:
+            log.info("上游会拦 Claude Code 计费标记行，已整行移除")
         out = list(messages)
         out[idx] = {**message, "content": patched}
         return out

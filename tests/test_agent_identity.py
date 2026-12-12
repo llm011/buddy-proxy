@@ -40,6 +40,7 @@ from buddy_proxy.core.agent_identity import (
     IDENTITY_MASK,
     neutralize_agent_identity,
     neutralize_identity_text,
+    strip_billing_header_text,
 )
 
 DSH = "You are an AI agent powered by DeepSeek Harness."
@@ -558,3 +559,91 @@ def test_kimi_marker_keeps_trailing_space():
     # 显式断言「最后一个字符是空格」，让报错信息本身就说清问题。
     assert kimi_markers[0].endswith(" "), "尾随空格被去掉了"
     assert not kimi_markers[0].endswith("  "), "多了一个空格（复制粘贴常见）"
+
+
+# ---------------------------------------------------------------------------
+# Claude Code 计费标记行（2026-12-13 新增）
+# ---------------------------------------------------------------------------
+
+BILLING = "x-anthropic-billing-header: cc_version=2.1.278.4ea; cc_entrypoint=cli;"
+
+
+@pytest.mark.parametrize("text", [
+    BILLING,
+    "x-anthropic-billing-header",                    # 裸 token，实测 11128
+    "x-anthropic-billing-header: hello",             # 值任意，实测 11128
+    "X-ANTHROPIC-BILLING-HEADER: cc_version=1;",     # 大小写不敏感，实测 11128
+    "   x-anthropic-billing-header: v=1;",           # 前导空格，实测 11128
+])
+def test_billing_header_line_is_removed(text):
+    """行首（含前导空格）的计费标记行整行删掉。
+
+    2026-12-13 实测：这行自己就是 codebuddy 11128 的触发点，与 persona 无关。
+    """
+    out = neutralize_agent_identity(_msgs(("system", text + "\n" + CLAUDE), ("user", "hi")))
+    assert "billing-header" not in out[0]["content"].lower()
+    assert out[0]["content"] == MASK
+
+
+@pytest.mark.parametrize("text", [
+    "anthropic-billing-header",                      # 少 x-，实测 200
+    "x-anthropic-billing",                           # 少 -header，实测 200
+    "x-anthropic",                                   # 实测 200
+    "cc_version=2.1.278.4ea; cc_entrypoint=cli;",    # 去掉头，实测 200
+    "hello x-anthropic-billing-header: v=1;",        # 行中出现，实测 200
+    "\tx-anthropic-billing-header: v=1;",            # 制表符前缀，实测 200
+])
+def test_billing_header_lookalikes_are_untouched(text):
+    """实测放行的形态一个字都不能动——多删就是平白篡改用户 prompt。"""
+    original = _msgs(("system", text))
+    assert neutralize_agent_identity(original) is original
+
+
+def test_billing_header_stripped_from_content_blocks():
+    """真实请求的 system 是 blocks 数组，标记行是其中第 0 块。"""
+    original = _msgs(("system", [
+        {"type": "text", "text": BILLING},
+        {"type": "text", "text": CLAUDE, "cache_control": {"type": "ephemeral"}},
+    ]))
+    out = neutralize_agent_identity(original)
+    assert out[0]["content"][0]["text"] == ""
+    assert out[0]["content"][1]["text"] == MASK
+    assert out[0]["content"][1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_billing_header_and_persona_are_independent():
+    """只带标记行、不带 persona，也必须处理（两道互相独立）。"""
+    out = neutralize_agent_identity(_msgs(("system", BILLING), ("user", "hi")))
+    assert out[0]["content"] == ""
+
+
+def test_billing_header_on_developer_role():
+    out = neutralize_agent_identity(_msgs(("developer", BILLING + "\n" + CLAUDE)))
+    assert out[0]["content"] == MASK
+
+
+def test_billing_header_is_idempotent():
+    once = neutralize_agent_identity(_msgs(("system", BILLING + "\n" + CLAUDE)))
+    twice = neutralize_agent_identity(once)
+    assert twice is once, "第二次不该再产生新对象"
+
+
+def test_billing_header_strip_keeps_later_lines():
+    """只吃标记行那一行（连同它的换行），后面的真实指令一个字不动。"""
+    out = neutralize_agent_identity(
+        _msgs(("system", BILLING + "\nBe brief.\nAlways answer in Chinese.")))
+    assert out[0]["content"] == "Be brief.\nAlways answer in Chinese."
+
+
+def test_strip_billing_header_text_returns_hit_flag():
+    patched, hit = strip_billing_header_text(BILLING)
+    assert patched == "" and hit is True
+    same, none = strip_billing_header_text("nothing here")
+    assert same == "nothing here" and none is False
+
+
+def test_strip_billing_header_text_passes_through_clean_string():
+    """未命中时返回**入参本身**，调用方靠 ``is`` 判断有没有改动。"""
+    text = "You are a helpful assistant."
+    patched, hit = strip_billing_header_text(text)
+    assert patched is text and hit is False
