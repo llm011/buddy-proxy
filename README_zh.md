@@ -80,7 +80,7 @@
 | 通道 | 特色 |
 |---|---|
 | **[DeepSeek](docs/providers/deepseek.md)** | 三协议**全部原生直通零转换**；预付费余额，**没有积分倍率概念** |
-| **[MiniMax](docs/providers/minimax.md)** | 三协议原生直通；Coding Plan 额度**只有百分比**（上游不给绝对分母） |
+| **[MiniMax](docs/providers/minimax.md)** | 三协议原生直通；Coding Plan 额度**只有百分比**（上游不给绝对分母）  · 闲时提示；macOS 可选中文客户端签到（需打开签到面板）。 |
 | **[火山方舟](docs/providers/ark.md)** | 模型名与 key **一律不进代码**，模型表全来自本地 `ark.json` |
 | **[AI Studio](docs/providers/aistudio.md)** | 默认走 **flex 半价档**，被拒自动回退 standard；另有隐式上下文缓存叠加降本 |
 | **[ZCode](docs/providers/zcode.md)** | anthropic 零转换；openai 端点**必须带 `/coding` 前缀**（用错端点看起来像套餐没钱） |
