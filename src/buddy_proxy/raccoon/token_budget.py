@@ -297,6 +297,12 @@ class TokenBudget:
 
         面板据此分情况展示：``tpm`` / ``tpm_5min`` / ``daily`` 三档，再叠加
         ``cascade`` / ``slow_start`` 说明「为什么阈值比平时低」。
+
+        **命中 ``daily`` 时不报降档**：日窗口不参与级联/慢启动（见 :meth:`_within`），
+        命中它时把 ``cascade`` / ``slow_start`` 置 False——否则面板会显示
+        「今日 40.0M/40.0M（池内有号被封，阈值减半）」，而日额度根本没减半，
+        这个说明是假的。``scale`` 仍如实给出（短窗阈值确实被降档了），
+        由调用方按 ``kind`` 决定要不要拿它解释。
         """
         now = time.monotonic() if now is None else now
         with self._lock:
@@ -323,8 +329,9 @@ class TokenBudget:
                 "daily": int(self._daily),
             },
             "scale": scale,
-            "cascade": cascade,
-            "slow_start": slow,
+            # 日窗口不参与降档，命中 daily 时不得报「阈值减半」，否则面板说明是假的。
+            "cascade": cascade and hit != "daily",
+            "slow_start": slow and hit != "daily",
             "seconds_left": round(self.recovery_in(account_id, now=now), 1),
         }
 

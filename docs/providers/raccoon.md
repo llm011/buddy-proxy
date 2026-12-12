@@ -57,6 +57,8 @@ buddy start --raccoon
 | 5 分钟窗口 | 4M | 被封号 5 分钟最低 2.0M（但那个号当天累计最高） |
 | 日累计 | **40M** | 2026-12-12 复核 `logs/metrics.jsonl` 后定的单号硬顶（历史：12M → 10M → 20M → 临时不限 → 40M）。取值依据见下方「日累计 40M 的依据」。设 `RACCOON_DAILY_TOKENS=0` 可关掉日窗口 |
 
+> `RACCOON_DAILY_TOKENS` 只在 `TokenBudget.from_env()` 构造时读一次，**运行时改环境变量不生效**，改完必须重启 `sh proxy.sh restart`（`proxy.sh` 本身不透传 `RACCOON_*`，要在启动它的 shell 里 export）。
+
 ### 日累计 40M 的依据
 
 2026-12-12 把 `logs/metrics.jsonl`（11-23 → 12-12，raccoon 9042 条请求、11 个账号）按账号按天摊开：
