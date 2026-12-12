@@ -39,7 +39,7 @@ Expanding a card gives you an interactive list of candidate upstreams: add, remo
 | Fails **before anything is written to the client** | Try the next one; the failed candidate cools down for 5 minutes (escalating to 1 hour on consecutive failures) |
 | **Local DNS resolution failure** | Try the next one but **do not cool it down** — that's your machine's problem, not the upstream's; cooling all three candidates would turn a 1-second network blip into 5 minutes of 「模型不可用」(model unavailable) |
 | ≥2 providers fail on the same model within 60 seconds | Treated as machine-level jitter: cool down for only **30 seconds** (retroactively shortening the one that failed first) and **never escalate** |
-| Upstream `400 + 11128` (risk control rejecting the client) | The **whole provider** cools down for 5 minutes and is skipped; the UI shows **⛔ 「通道封禁」** (⛔ Channel banned), distinct from an ordinary cooldown and clearable by clicking it. If every candidate is banned, the request fails with `channel_blocked` |
+| Upstream `400 + 11128` (risk control rejecting the client) | The **whole provider** cools down for 5 minutes and is skipped; the UI shows **⛔ 「渠道封禁」** (⛔ Channel banned), distinct from an ordinary cooldown and clearable by clicking it. If every candidate is banned, the request fails with `channel_blocked` |
 | The proxy's own 「未知模型」(unknown model) 400 | Try the next one — one provider's stale catalog should not lock up the whole alias |
 | Candidate disabled / outside its time window | Skipped; when **all** of them are unavailable, the 502 names the reason and points at /ui |
 | **The stream has already been written** | **No failover** — the upstream would bill twice |

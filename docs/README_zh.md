@@ -1,7 +1,10 @@
 # buddy-proxy 文档索引
 
-本目录是 [buddy-proxy](../README.md) 的全部延伸文档。主 README 只讲「怎么跑起来」，
+本目录是 [buddy-proxy](../README_zh.md) 的全部延伸文档。主 README 只讲「怎么跑起来」，
 **每条通道的特色、踩过的坑、为什么这么写，全在这里**。
+
+> 五篇顶层文档与本索引都是双语：`X.md` 是英文、`X_zh.md` 是中文。中文读者请走
+> `_zh`；`architecture.md` 与 27 篇通道详情页只有一份（英文 / 中文）。
 
 ---
 
@@ -9,13 +12,13 @@
 
 ```
 docs/
-├── README.md           ← 本页（导航）
-├── architecture.md     ← 整体架构与不变量
-├── models.md           ← 模型目录、路由规则、候选 failover、积分口径
-├── cli.md              ← buddy / proxy.sh / 命令行参数 / 环境变量 / 状态目录
-├── clients.md          ← Codex CLI、Claude Code、OpenCode、Grok、OMP 接入
-├── ui.md               ← 管理界面 /ui 的全部功能
-├── providers/          ← 27 条通道的详情页
+├── README_zh.md        ← 本页（中文导航）；README.md 是英文版
+├── architecture.md     ← 整体架构与不变量（仅英文）
+├── models_zh.md        ← 模型目录、路由规则、候选 failover、积分口径
+├── cli_zh.md           ← buddy / proxy.sh / 命令行参数 / 环境变量 / 状态目录
+├── clients_zh.md       ← Codex CLI、Claude Code、OpenCode、Grok、OMP 接入
+├── ui_zh.md            ← 管理界面 /ui 的全部功能
+├── providers/          ← 27 条通道的详情页（仅中文）
 ├── benchmarks/         ← 性能 / 配额实测记录
 ├── investigations/     ← 事故与逆向排查记录
 └── assets/logos/       ← 通道 logo（入库存放，不外链）
@@ -27,11 +30,11 @@ docs/
 
 | 文档 | 内容 |
 |---|---|
-| [architecture.md](architecture.md) | 三协议入口、provider 抽象接口、路由与 failover、状态目录 |
-| [models.md](models.md) | 模型目录来源、裸名 / 前缀路由、候选 failover、积分口径 |
-| [cli.md](cli.md) | `buddy` / `proxy.sh` / 命令行参数 / 环境变量 / 状态目录 |
-| [clients.md](clients.md) | Codex CLI、Claude Code、OpenCode、Grok CLI、Oh My Pi 接入 |
-| [ui.md](ui.md) | 管理界面 `/ui`：模型、模型顺序、打卡 & 额度、统计、请求日志、对账 |
+| [architecture.md](architecture.md) | 三协议入口、provider 抽象接口、路由与 failover、状态目录（仅英文） |
+| [models_zh.md](models_zh.md) | 模型目录来源、裸名 / 前缀路由、候选 failover、积分口径 |
+| [cli_zh.md](cli_zh.md) | `buddy` / `proxy.sh` / 命令行参数 / 环境变量 / 状态目录 |
+| [clients_zh.md](clients_zh.md) | Codex CLI、Claude Code、OpenCode、Grok CLI、Oh My Pi 接入 |
+| [ui_zh.md](ui_zh.md) | 管理界面 `/ui`：模型、模型顺序、打卡 & 额度、统计、请求日志、对账 |
 
 所有通道都实现同一套 provider 抽象（`models()` / `ensure_auth()` / `forward()` /
 `health()` / `has_model_capacity()` / `accepts_model()` / `checkin_status()` /
