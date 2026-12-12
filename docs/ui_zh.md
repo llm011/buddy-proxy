@@ -313,6 +313,36 @@ API Key 和模型目录；保存后原子写入本机配置并**热注册**，�
   流式、错误状态和响应体原样透传
 - 代码**不内置任何具体地址、模型或凭据**；管理接口仍只允许本机访问
 
+#### 额度页（可选，手改 JSON）
+
+渠道配置里加一个 `quota` 声明，该渠道就会出现在额度页。端点路径和字段名全部来自
+配置，代码只提供机制：
+
+```json
+"quota": {
+  "path": "/coding_plan/remains",
+  "items_path": "model_remains",
+  "ok_path": "base_resp.status_code",
+  "ok_value": 0,
+  "error_path": "base_resp.status_msg",
+  "windows": [
+    {"label": "5 小时窗口", "remaining_percent": "current_interval_remaining_percent", "reset": "end_time"},
+    {"label": "周窗口", "remaining_percent": "current_weekly_remaining_percent", "reset": "weekly_end_time"}
+  ]
+}
+```
+
+- `path` 相对 `base_url`（GET）；`items_path` 指向窗口数组，缺省时整个响应当单条
+- `ok_path` / `ok_value` / `error_path`：这类网关习惯返回 HTTP 200 + `status_code != 0`，
+  只看 HTTP 会把「key 无效」渲染成「额度为 0」，所以业务错误码优先
+- 每条窗口必须有 `label`，以及 `remaining_percent` / `remaining` / `used`+`total` 三者之一
+- `remaining_percent` 是**剩余**占比，会翻成额度页的**已用**占比；`reset` 是窗口重置时间
+  （毫秒或秒都认），映射成 `reset_ts`。**不会**填 `expire_ts`——周期重置不是权益到期，
+  填了会让横幅误报「快到期」
+- 上游只给百分比时 `used` / `total` 留空，界面只渲染百分比条
+- `windows` 的顺序即语义：额度页标题行取第一条，把最容易撞到的那档放最前
+- 表单不暴露这段配置；在界面上保存渠道不会抹掉它
+
 ### 自动发版
 
 每次合并进 `main`，CI 会递增 `pyproject.toml` 的补丁位、同步 `uv.lock`、提交回去、

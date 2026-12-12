@@ -417,6 +417,41 @@ with no gateway restart.
 - The code **hardcodes no concrete address, model, or credential**; the admin API still only
   accepts local access
 
+#### Quota panel (optional, hand-edited JSON)
+
+Add a `quota` declaration to a relay's config and that relay shows up on the quota panel. The
+endpoint path and field names all come from the config; the code only provides the mechanism:
+
+```json
+"quota": {
+  "path": "/coding_plan/remains",
+  "items_path": "model_remains",
+  "ok_path": "base_resp.status_code",
+  "ok_value": 0,
+  "error_path": "base_resp.status_msg",
+  "windows": [
+    {"label": "5 小时窗口", "remaining_percent": "current_interval_remaining_percent", "reset": "end_time"},
+    {"label": "周窗口", "remaining_percent": "current_weekly_remaining_percent", "reset": "weekly_end_time"}
+  ]
+}
+```
+
+- `path` is relative to `base_url` (GET); `items_path` points at the array of windows, and when
+  omitted the whole response is treated as a single row
+- `ok_path` / `ok_value` / `error_path`: these gateways habitually return HTTP 200 with
+  `status_code != 0`, and looking only at HTTP would render "invalid key" as "quota is 0", so
+  the business error code wins
+- Every window needs a `label` plus one of `remaining_percent` / `remaining` / `used`+`total`
+- `remaining_percent` is the **remaining** share and is flipped into the **used** share shown on
+  the quota panel; `reset` is the window reset time (milliseconds or seconds both accepted),
+  mapped to `reset_ts`. `expire_ts` is **never** filled — a periodic reset is not an entitlement
+  expiring, and filling it would make the banner misreport "expiring soon"
+- When the upstream only gives percentages, `used` / `total` stay empty and the UI renders a
+  percentage bar only
+- The order of `windows` is semantics: the quota panel takes the first entry as the title row,
+  so put the tier most likely to run out first
+- The form does not expose this config; saving a relay from the UI will not wipe it
+
 ### Automated releases
 
 On every merge into `main`, CI bumps the patch component of `pyproject.toml`, syncs `uv.lock`,

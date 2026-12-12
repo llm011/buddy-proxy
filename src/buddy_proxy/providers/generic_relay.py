@@ -66,6 +66,7 @@ class RelayConfig:
     headers: dict[str, str]
     models: tuple[dict[str, Any], ...]
     discover_models: bool = False
+    quota: dict[str, Any] | None = None
 
 
 def config_path() -> Path:
@@ -132,6 +133,90 @@ def _normalize_auth_mode(value: Any, wire_api: str, *, auth_header: bool = False
     if mode is None:
         raise GenericRelayConfigError(f"unsupported auth mode {raw!r}; supported: bearer, x-api-key")
     return mode
+
+
+#: 额度声明里允许出现的窗口字段。全部可选，但一条窗口至少要给一个能量化
+#: 的字段（``remaining_percent`` / ``remaining`` / ``used``+``total``），
+#: 否则渲染出来只有一行标题、看着像查询失败。
+_QUOTA_WINDOW_FIELDS = (
+    "label",
+    "remaining_percent",
+    "used",
+    "total",
+    "remaining",
+    "reset",
+    "unit",
+    "note",
+)
+
+
+def _parse_quota_spec(provider_id: str, raw: Any) -> dict[str, Any] | None:
+    """校验配置里的 ``quota`` 声明；没声明就是 None（额度页不显示本通道）。
+
+    **代码只提供机制**：端点路径、字段名、窗口顺序全部来自本机 0600 配置，
+    这里不内置任何上游地址或字段名——与本模块「不内置任何 endpoint/provider
+    name/model id」的约定一致。
+
+    形状::
+
+        {"path": "/coding_plan/remains",      # 相对 base_url，GET
+         "items_path": "model_remains",       # 可选：条目所在的数组字段
+         "ok_path": "base_resp.status_code",  # 可选：业务错误码（0 为成功）
+         "ok_value": 0,
+         "error_path": "base_resp.status_msg",
+         "level": "…",                        # 可选：套餐档位
+         "windows": [{"label": "5 小时窗口",
+                      "remaining_percent": "current_interval_remaining_percent",
+                      "reset": "end_time"}, …]}
+
+    **``windows`` 的顺序即语义**：管理页标题行取 ``items[0]``，所以配置里
+    把最容易撞到的那档放最前（见 ``providers.base.BaseProvider.quota``）。
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise GenericRelayConfigError(f"relay {provider_id}: quota must be an object")
+    path = str(raw.get("path") or "").strip()
+    if not path.startswith("/"):
+        raise GenericRelayConfigError(
+            f"relay {provider_id}: quota.path must start with '/' (relative to base_url)")
+    windows = raw.get("windows")
+    if not isinstance(windows, list) or not windows:
+        raise GenericRelayConfigError(f"relay {provider_id}: quota.windows must be a non-empty list")
+
+    parsed_windows: list[dict[str, str]] = []
+    for i, win in enumerate(windows):
+        if not isinstance(win, dict):
+            raise GenericRelayConfigError(f"relay {provider_id}: quota.windows[{i}] must be an object")
+        unknown = sorted(set(win) - set(_QUOTA_WINDOW_FIELDS))
+        if unknown:
+            raise GenericRelayConfigError(
+                f"relay {provider_id}: quota.windows[{i}] has unknown keys {unknown}")
+        entry = {k: str(win[k]).strip() for k in _QUOTA_WINDOW_FIELDS
+                 if isinstance(win.get(k), str) and str(win[k]).strip()}
+        if not entry.get("label"):
+            raise GenericRelayConfigError(f"relay {provider_id}: quota.windows[{i}].label is required")
+        if not (entry.get("remaining_percent") or entry.get("remaining")
+                or (entry.get("used") and entry.get("total"))):
+            raise GenericRelayConfigError(
+                f"relay {provider_id}: quota.windows[{i}] needs remaining_percent, "
+                "remaining, or used+total")
+        parsed_windows.append(entry)
+
+    spec: dict[str, Any] = {"path": path, "windows": parsed_windows}
+    for key in ("items_path", "ok_path", "error_path", "level"):
+        value = raw.get(key)
+        if isinstance(value, str) and value.strip():
+            spec[key] = value.strip()
+    if "ok_path" in spec:
+        # ok_value 必须能当数字比：留个非数字在这里，查询时才会炸，那时错误
+        # 已经变成「额度查询失败」，看不出是配置写错了。
+        ok_value = _as_number(raw.get("ok_value", 0))
+        if ok_value is None:
+            raise GenericRelayConfigError(
+                f"relay {provider_id}: quota.ok_value must be a number")
+        spec["ok_value"] = ok_value
+    return spec
 
 
 def _normalize_model(provider_id: str, item: Any) -> dict[str, Any]:
@@ -293,6 +378,7 @@ def _parse_relay(item: Any) -> RelayConfig:
         headers=headers,
         models=models,
         discover_models=discover_models,
+        quota=_parse_quota_spec(provider_id, item.get("quota")),
     )
 
 
@@ -410,6 +496,10 @@ def config_to_dict(cfg: RelayConfig) -> dict[str, Any]:
         data["headers"] = cfg.headers
     if cfg.discover_models:
         data["discover_models"] = True
+    if cfg.quota:
+        # 额度声明是纯机制数据（端点与字段名），不含凭据，原样写回。
+        # 不写回的话，UI 保存一次就把额度卡配置静默抹掉了。
+        data["quota"] = cfg.quota
     return data
 
 
@@ -872,6 +962,21 @@ class GenericRelayProvider(BaseProvider):
             **({"models_error": self._models_error} if self._models_error else {}),
         }
 
+    def quota(self) -> dict[str, Any] | None:
+        """按配置里的 ``quota`` 声明查额度；没声明返回 None（额度页不显示本通道）。
+
+        同步实现：``BenefitsManager`` 经 ``asyncio.to_thread`` 调用（同
+        ``deepseek.quota``），所以这里自建一次性同步 client。
+        """
+        spec = self.config.quota
+        if not spec:
+            return None
+        key = self._resolve_api_key()
+        if not key:
+            raise RuntimeError(f"通用中继 {self.id} 未配置 API key，无法查询额度")
+        return fetch_quota(self.config.base_url, spec, key, self.config.auth_mode,
+                           self.config.headers)
+
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:
             self._client = httpx.AsyncClient(timeout=_TIMEOUT)
@@ -880,6 +985,130 @@ class GenericRelayProvider(BaseProvider):
     async def aclose(self) -> None:
         if self._client is not None and not self._client.is_closed:
             await self._client.aclose()
+
+
+def _dig(payload: Any, dotted: str) -> Any:
+    """按点号路径取值（``a.b.c``）；任一段缺失返回 None。"""
+    cur = payload
+    for part in dotted.split("."):
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(part)
+    return cur
+
+
+def _as_number(value: Any) -> float | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, str) and value.strip():
+        try:
+            return float(value.strip())
+        except ValueError:
+            return None
+    return None
+
+
+def fetch_quota(base_url: str, spec: dict[str, Any], api_key: str,
+                auth_mode: str = _AUTH_BEARER,
+                extra_headers: dict[str, str] | None = None) -> dict[str, Any]:
+    """同步拉一次额度端点并归一成本仓库的 quota 结构。
+
+    拆成独立函数是为了可测（``quota()`` 由 ``to_thread`` 调，签名里塞不进
+    mock transport）。
+    """
+    headers = {"Accept": "application/json"}
+    if auth_mode == _AUTH_X_API_KEY:
+        headers["x-api-key"] = api_key
+    else:
+        headers["Authorization"] = f"Bearer {api_key}"
+    headers.update(extra_headers or {})
+    url = _join_base(base_url, spec["path"])
+    with httpx.Client(timeout=15.0) as client:
+        resp = client.get(url, headers=headers)
+    if resp.status_code >= 400:
+        raise RuntimeError(f"额度接口 HTTP {resp.status_code}: {resp.text[:200]}")
+    try:
+        payload = resp.json()
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError("额度接口返回的不是 JSON") from exc
+    return parse_quota(payload, spec)
+
+
+def parse_quota(payload: Any, spec: dict[str, Any]) -> dict[str, Any]:
+    """按声明把上游响应映射成 ``{"items": [...], "level": ...}``。
+
+    业务错误码优先于 HTTP 状态码：这类网关习惯返回 200 + ``status_code != 0``，
+    只看 HTTP 会把「key 无效」渲染成「额度为 0」。
+    """
+    if not isinstance(payload, dict):
+        raise RuntimeError("额度接口响应不是 JSON 对象")
+    if spec.get("ok_path"):
+        code = _as_number(_dig(payload, spec["ok_path"]))
+        if code is not None and code != float(spec.get("ok_value", 0)):
+            detail = _dig(payload, spec.get("error_path") or "") or ""
+            raise RuntimeError(f"额度接口业务错误 {code:g}：{str(detail)[:120]}")
+
+    rows: Any = payload
+    if spec.get("items_path"):
+        rows = _dig(payload, spec["items_path"])
+    if isinstance(rows, dict):
+        rows = [rows]
+    if not isinstance(rows, list) or not rows:
+        raise RuntimeError("额度接口没有返回可用的窗口数据")
+
+    items: list[dict[str, Any]] = []
+    for win in spec["windows"]:
+        item: dict[str, Any] = {"label": win["label"]}
+        # 上游只给比例时没有绝对分母：used/total 留 None，前端只渲染百分比。
+        # 拿 remaining_percent 反推 used 会让「已用 X%」看着像上游真报了数。
+        item["used"] = None
+        item["total"] = None
+        item["remaining"] = None
+        item["percent"] = None
+        remaining_pct = _as_number(_dig(rows[0], win["remaining_percent"])) \
+            if win.get("remaining_percent") else None
+        if remaining_pct is not None:
+            remaining_pct = max(0.0, min(100.0, remaining_pct))
+            # 本仓库约定 percent 是**已用**占比（见 codex.upstream.parse_usage），
+            # 上游给的是剩余占比，所以要翻过来。
+            item["percent"] = round(100.0 - remaining_pct, 1)
+            item["remaining"] = round(remaining_pct, 1)
+            item["unit"] = "percent"
+        for field in ("used", "total", "remaining"):
+            if not win.get(field):
+                continue
+            number = _as_number(_dig(rows[0], win[field]))
+            if number is not None:
+                item[field] = number
+                item["unit"] = win.get("unit") or "count"
+        reset = _as_number(_dig(rows[0], win["reset"])) if win.get("reset") else None
+        if reset:
+            # 毫秒时间戳与秒都要认：声明只给字段名，不给单位。
+            item["reset_ts"] = int(reset / 1000) if reset > 1e11 else int(reset)
+        # 窗口周期重置，**不填 expire_ts**：填了会让横幅把「每 5 小时重置」误报
+        # 成「权益快到期」（见 BaseProvider.quota 的 reset_ts / expire_ts 说明）。
+        item["expire_ts"] = None
+        if win.get("note"):
+            item["note"] = win["note"]
+        # 一条窗口一个数都没取到（字段名写错、上游改版）：前端会把它渲染成
+        # 「只有标题、数字位空白」的一行，看着像查询失败又看不出为什么。
+        # 直接丢掉；全丢光说明声明和响应对不上，整体报错比画一屏空行诚实。
+        # 「used 有数但 total 没有」同样算没取到：没有分母前端既画不出水位也
+        # 推不出剩余，只能留一行空白。
+        if (item["percent"] is None and item["remaining"] is None
+                and not (item["used"] is not None and item["total"] is not None)):
+            continue
+        items.append(item)
+    if not items:
+        raise RuntimeError("额度接口响应里没有取到声明的窗口字段（检查 quota 声明的字段名）")
+
+    out: dict[str, Any] = {"items": items}
+    level = spec.get("level")
+    if level:
+        out["level"] = level if isinstance(level, str) else str(level)
+    return out
 
 
 async def _pass_through_stream(response: httpx.Response) -> AsyncIterator[bytes]:

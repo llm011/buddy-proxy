@@ -415,6 +415,9 @@ async def generic_relays_save(request: Request):
             api_key_env=cfg.api_key_env or old.api_key_env,
             api_key_file=cfg.api_key_file or old.api_key_file,
             headers=cfg.headers or old.headers,
+            # 表单不暴露额度声明（端点 + 字段名是手改 JSON 的高级配置）；不带上
+            # 旧值的话，用户在界面上改个显示名，额度卡就跟着消失了。
+            quota=cfg.quota or old.quota,
         )
         old_default_key = key_file_path(source_id)
         uses_default_key_file = (
