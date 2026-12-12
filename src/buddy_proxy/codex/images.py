@@ -237,23 +237,6 @@ def to_chat_completion(
     }
 
 
-def chat_images_to_responses_images(message: dict[str, Any]) -> list[dict[str, Any]]:
-    """chat 里的 ``images[]`` → Responses ``message.content[]`` 的 output_image。
-
-    仓库的 responses 出口（``protocols/responses_adapter``）原本只认文本；
-    Codex 生图需要把图带回去，这里给出可复用的小转换。
-    """
-    out: list[dict[str, Any]] = []
-    for item in message.get("images") or []:
-        if not isinstance(item, dict):
-            continue
-        url = (item.get("image_url") or {}).get("url") if isinstance(
-            item.get("image_url"), dict) else item.get("url")
-        if url:
-            out.append({"type": "output_image", "image_url": url})
-    return out
-
-
 def sse_chunk(payload: dict[str, Any]) -> str:
     """``data: {...}\\n\\n``（生图流式出口只有一两帧）。"""
     return f"data: {json.dumps(payload, ensure_ascii=False)}\n\n"

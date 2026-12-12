@@ -29,6 +29,8 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Any
 
+from ..core import net as core_net
+
 AUTH_URL = "https://auth.openai.com/oauth/authorize"
 TOKEN_URL = "https://auth.openai.com/oauth/token"
 CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann"
@@ -157,6 +159,10 @@ def _post_form(data: dict[str, str], *, timeout: float) -> dict[str, Any]:
 
     OpenAI 的错误响应也是 JSON（``{"error": "invalid_grant", "error_description": ...}``），
     非 2xx 时优先把它拼进异常，比裸 HTTP 状态码可诊断得多。
+
+    出站走 :func:`buddy_proxy.core.net.provider_urlopen`：token 刷新必须和转发
+    同一套代理策略。裸 ``urlopen`` 只认环境代理，``provider_proxy.codex`` 配了
+    也不生效——access_token 到期那天刷新会连不上，通道直接失效。
     """
     body = urllib.parse.urlencode(data).encode()
     req = urllib.request.Request(
@@ -167,7 +173,7 @@ def _post_form(data: dict[str, str], *, timeout: float) -> dict[str, Any]:
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with core_net.provider_urlopen("codex", req, timeout=timeout) as resp:
             payload = resp.read()
     except urllib.error.HTTPError as exc:
         detail = ""

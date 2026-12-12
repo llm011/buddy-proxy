@@ -700,7 +700,14 @@ class CodexProvider(BaseProvider):
             stream=False,
         )
         headers["Accept"] = "application/json"
-        resp = httpx.get(url, headers=headers, timeout=_USAGE_TIMEOUT_S)
+        # 额度查询必须和转发走同一套出站策略（provider_proxy / BUDDY_UPSTREAM_USE_PROXY）。
+        # 裸 httpx.get 会直连：codex 上游在墙外时转发有代理能通、额度却查不到，
+        # 面板显示「暂无账号额度数据」，看起来像整条通道不可用。
+        resp = httpx.get(
+            url,
+            headers=headers,
+            **core_net.provider_client_kwargs("codex", timeout=_USAGE_TIMEOUT_S),
+        )
         if resp.status_code != 200:
             raise RuntimeError(f"HTTP {resp.status_code}")
         try:
