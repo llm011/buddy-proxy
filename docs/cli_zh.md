@@ -30,7 +30,7 @@ buddy service install | status | uninstall   # 注册成 macOS launchd 服务
 ```
 codebuddy (=workbuddy, =cb, =codebuddyintl 海外)   trae (=traeintl 海外)   qoder (=qoderintl 海外)
 zcode    glm    ark    doubao    dumate    comate    joycode    qwenpc    mimo
-gemini (=gemini-cli)   antigravity   kimi   raccoon   codex   copilot   deepseek   yuntoken
+gemini (=gemini-cli)   antigravity   kimi   raccoon   codex   copilot   deepseek   minimax   yuntoken
 kiro     loomy    inkstone    codearts
 ```
 
@@ -191,6 +191,7 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 | `--zcode-start` | ZCode Start Plan |
 | `--ark` | 火山方舟 |
 | `--deepseek` | DeepSeek 官方 API |
+| `--minimax` | MiniMax 官方 API |
 | `--yuntoken` | 自建聚合网关 |
 | （无开关） | RunningHub —— 启动时无条件注册，没有 `--runninghub` 也没有 `RUNNINGHUB_ENABLED`。要停用就在管理页的通道开关里关掉，或往 `~/.buddy-proxy/settings.json` 的 `disabled_providers` 里加 `"runninghub"` |
 
@@ -215,6 +216,7 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 |---|---|
 | Ark | `ARK_API_KEY` / `~/.buddy-proxy/ark_api_key` |
 | DeepSeek | `DEEPSEEK_API_KEY` / `~/.buddy-proxy/deepseek_api_key` |
+| MiniMax | `MINIMAX_API_KEY` / `~/.buddy-proxy/minimax_api_key` |
 | GLM | `GLM_API_KEY` / `~/.buddy-proxy/glm_api_key` |
 | ZCode | `ZCODE_API_KEY` / `~/.zcode/...` |
 | yuntoken | `YUNTOKEN_API_KEY` + `YUNTOKEN_BASE_URL`，或 `~/.buddy-proxy/yuntoken_api_key` + `yuntoken.json` 的 `base_url` |
@@ -251,7 +253,7 @@ settings.json           默认模型、停用/隐藏模型、停用通道、各�
 trae_work.json          Trae Work 凭据
 trae_pat_token.json     Trae PAT token 缓存
 ark.json                火山方舟接入点表（模型名不进代码）
-ark_api_key / deepseek_api_key / glm_api_key / yuntoken_api_key / aistudio_key
+ark_api_key / deepseek_api_key / minimax_api_key / glm_api_key / yuntoken_api_key / aistudio_key
 yuntoken.json           自建网关的 base_url
 buddy_client_names.json 客户端名映射
 ```

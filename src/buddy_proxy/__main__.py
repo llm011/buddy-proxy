@@ -454,6 +454,12 @@ def main():
                              "它们只认同一把 key，网关一启动就在（见 README「API 端点」）。"
                              "裸名与已有目录撞车时仍归原本那条通道（不会改道到付费官方），"
                              "显式走官方用 deepseek/<模型>")
+    parser.add_argument("--minimax", action="store_true", default=os.getenv("MINIMAX_ENABLED", "") == "1",
+                        help="启用 MiniMax 官方 API provider（openai/responses/anthropic 三协议原生直通，"
+                             "带模型目录刷新与 Coding Plan 额度；凭据取 MINIMAX_API_KEY / "
+                             "~/.buddy-proxy/minimax_api_key）。"
+                             "模型名用官方写法 MiniMax-M4（CodeBuddy 目录里的小写 minimax-m4 会自动归一）；"
+                             "裸名与已有目录撞车时仍归原本那条通道，显式走官方用 minimax/<模型>")
     parser.add_argument("--aistudio", action="store_true", default=os.getenv("AISTUDIO_ENABLED", "") == "1",
                         help="启用 Google AI Studio provider（Gemini 官方 API key，按次计费；"
                              "openai/anthropic 两协议可用，/v1/responses 暂返回 501）。"
@@ -843,6 +849,26 @@ def main():
               f"余额可查)")
     else:
         print("[DeepSeek] Disabled (pass --deepseek or DEEPSEEK_ENABLED=1 to enable)")
+
+    # MiniMax 官方：与 deepseek 同款「缺配置只告警不阻断启动」——用户可能刚装好、
+    # 还没来得及填 key，转发时 ensure_auth 会再报一次可操作的 401。
+    if args.minimax:
+        from buddy_proxy.providers.minimax import MiniMaxProvider
+
+        minimax = MiniMaxProvider()
+        try:
+            if not provider_disabled(minimax.id):
+                minimax.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("minimax provider 认证未就绪: %s", exc.detail)
+        providers[minimax.id] = minimax
+        health = minimax.health()
+        logger.info("MiniMax provider enabled (%s, models=%s)",
+                    health.get("base_url"), ",".join(health.get("models") or []))
+        print(f"[MiniMax] Enabled (官方 API, {len(health.get('models') or [])} 个模型; "
+              f"Coding Plan 额度可查)")
+    else:
+        print("[MiniMax] Disabled (pass --minimax or MINIMAX_ENABLED=1 to enable)")
 
     # Google AI Studio：API key 计费通道，与 deepseek 同款「缺配置只告警不阻断」。
     #

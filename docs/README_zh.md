@@ -4,7 +4,7 @@
 **每条通道的特色、踩过的坑、为什么这么写，全在这里**。
 
 > 五篇顶层文档与本索引都是双语：`X.md` 是英文、`X_zh.md` 是中文。中文读者请走
-> `_zh`；`architecture.md` 与 27 篇通道详情页只有一份（英文 / 中文）。
+> `_zh`；`architecture.md` 与 28 篇通道详情页只有一份（英文 / 中文）。
 
 ---
 
@@ -18,7 +18,7 @@ docs/
 ├── cli_zh.md           ← buddy / proxy.sh / 命令行参数 / 环境变量 / 状态目录
 ├── clients_zh.md       ← Codex CLI、Claude Code、OpenCode、Grok、OMP 接入
 ├── ui_zh.md            ← 管理界面 /ui 的全部功能
-├── providers/          ← 27 条通道的详情页（仅中文）
+├── providers/          ← 28 条通道的详情页（仅中文）
 ├── benchmarks/         ← 性能 / 配额实测记录
 ├── investigations/     ← 事故与逆向排查记录
 └── assets/logos/       ← 通道 logo（入库存放，不外链）
@@ -73,6 +73,7 @@ docs/
 | 通道 | 一句话特色 | 详情 |
 |---|---|---|
 | DeepSeek | 三协议**全部原生直通零转换**；预付费余额，无积分倍率概念 | [deepseek.md](providers/deepseek.md) |
+| MiniMax | 三协议原生直通；Coding Plan 额度**只有百分比**（上游不给绝对分母） | [minimax.md](providers/minimax.md) |
 | 火山方舟 Ark | 模型名与 key **一律不进代码**，模型表全来自本地 `ark.json` | [ark.md](providers/ark.md) |
 | Google AI Studio | 默认走 **flex 半价档**，被拒自动回退 standard | [aistudio.md](providers/aistudio.md) |
 | ZCode | anthropic 零转换；openai 端点**必须带 `/coding` 前缀** | [zcode.md](providers/zcode.md) |

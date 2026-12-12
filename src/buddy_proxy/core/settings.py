@@ -233,6 +233,7 @@ def save_settings(update: dict[str, Any]) -> dict[str, Any]:
 KNOWN_PROVIDER_IDS = frozenset(
     {"codebuddy", "codebuddyintl", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
      "doubao", "dumate", "comate", "joycode", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
+     "minimax",
      "yuntoken", "copilot", "zcode-start", "gemini", "antigravity", "raccoon", "qwenpc",
      "kiro", "runninghub", "loomy", "inkstone", "codearts", "aistudio"}
 )
@@ -281,6 +282,8 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
     "codex": "加 --codex（或设 CODEX_ENABLED=1），先 `buddy login codex` 登录 ChatGPT 订阅账号",
     "deepseek": "加 --deepseek（或设 DEEPSEEK_ENABLED=1），并配置 DEEPSEEK_API_KEY "
                 "或 ~/.buddy-proxy/deepseek_api_key",
+    "minimax": "加 --minimax（或设 MINIMAX_ENABLED=1），并配置 MINIMAX_API_KEY "
+               "或 ~/.buddy-proxy/minimax_api_key",
     "yuntoken": "加 --yuntoken（或设 YUNTOKEN_ENABLED=1），并配置 YUNTOKEN_API_KEY 与 "
                 "YUNTOKEN_BASE_URL（或 ~/.buddy-proxy/yuntoken_api_key 与 "
                 "yuntoken.json 的 base_url）",

@@ -80,6 +80,7 @@ Every channel has a reason it could not be written any other way — click throu
 | Channel | What makes it different |
 |---|---|
 | **[DeepSeek](docs/providers/deepseek.md)** | All three protocols **pass through natively, zero conversion**; prepaid balance, **no credit-multiplier concept at all** |
+| **[MiniMax](docs/providers/minimax.md)** | All three protocols pass through natively; Coding Plan quota is **percentage-only** (upstream reports no absolute denominator) |
 | **[Ark](docs/providers/ark.md)** | Model names and keys **never enter the code** — the whole model table comes from a local `ark.json` |
 | **[AI Studio](docs/providers/aistudio.md)** | Defaults to the **flex half-price tier** with automatic fallback to standard; implicit context caching stacks on top |
 | **[ZCode](docs/providers/zcode.md)** | Zero conversion for anthropic; the openai endpoint **must carry the `/coding` prefix** (the wrong endpoint looks like an empty plan) |

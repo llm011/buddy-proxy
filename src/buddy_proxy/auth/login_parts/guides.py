@@ -29,6 +29,13 @@ DEEPSEEK_TOPUP_URL = "https://platform.deepseek.com/top_up"
 #: 火山方舟控制台取 key 的入口；与 zcode/deepseek 一样只打印，不落任何凭据。
 ARK_CONSOLE_URL = "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey"
 
+#: MiniMax 开放平台地址（取 key / 开通 Coding Plan）。同上：只打印给人看。
+#: 写最终落点的短地址（2026-12-13 实测 200）：旧域名 platform.minimaxi.com 会
+#: 302 到 platform.minimax.cn / www.minimax.cn，长地址换域名后照样能开，但贴进
+#: 终端或文档里会跟着跳转漂走。
+MINIMAX_CONSOLE_URL = "https://platform.minimax.cn/console/keys"
+MINIMAX_PLAN_URL = "https://www.minimax.cn/m-plan"
+
 
 def _login_zcode(**_kwargs) -> int:
     """zcode 无交互登录：凭据是 API key，这里检查配置并打印指引。
@@ -110,6 +117,45 @@ def _login_deepseek(**_kwargs) -> int:
     print("          （`>` 是覆盖：重复配置时把旧 key 换掉，别用 `>>` 追加）")
     print("    ③ 让网关重新读取：buddy restart（启动参数里要有 --deepseek）")
     print("       配好这把 key，/v1/tools/search 与 /v1/tools/fetch 也就同时可用了。")
+    return 1
+
+
+def _login_minimax(**_kwargs) -> int:
+    """minimax 官方渠道无交互登录：凭据是 MiniMax 开放平台签发的 API key。
+
+    与 glm/deepseek 同属「key 型」通道——没有账号密码可登、也没有可实现的
+    OAuth/device flow（key 在控制台人工签发），所以本子命令的全部价值就是把
+    「去哪儿领、怎么配、怎么验证」说清楚。
+    """
+    from buddy_proxy.providers.minimax import (
+        MiniMaxProvider,
+        resolve_api_key,
+        secret_file_path,
+    )
+
+    key = resolve_api_key()
+    if key:
+        print(f"[OK] minimax 凭据已配置: {key[:6]}***{key[-4:]}")
+        provider = MiniMaxProvider()
+        print(f"     base: {provider.health().get('base_url')}")
+        print("     minimax 用 API key 认证，无需登录；换 key 改下面任意一处即可：")
+        print("     1. 环境变量 MINIMAX_API_KEY")
+        print(f"     2. 文件 {secret_file_path()}（首行裸 key 或 name=value）")
+        print(f"     控制台（换 key）: {MINIMAX_CONSOLE_URL}")
+        return 0
+    print("[!] minimax 未配置凭据。它要的是 MiniMax 开放平台的 API key，不是账号密码。")
+    print()
+    print(f"    ① 领 key：{MINIMAX_CONSOLE_URL}")
+    print("       登录后 → 接口密钥 → 创建 → 复制")
+    print(f"       套餐购买/查看：{MINIMAX_PLAN_URL}（Coding Plan 按 5 小时窗 + 周窗限流）")
+    print("    ② 配到本机，任选一种：")
+    print("       a) 环境变量（临时）：export MINIMAX_API_KEY=<粘贴 key>")
+    secret = secret_file_path()
+    print(f"       b) 写文件（长期）: mkdir -p {secret.parent} && "
+          f"echo '<粘贴 key>' > {secret}")
+    print("          然后 chmod 600（key 是明文凭据）")
+    print("          （`>` 是覆盖：重复配置时把旧 key 换掉，别用 `>>` 追加）")
+    print("    ③ 让网关重新读取：buddy restart（启动参数里要有 --minimax）")
     return 1
 
 
