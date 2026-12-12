@@ -220,11 +220,10 @@ class CodexProvider(BaseProvider):
                      used_version, len(chat_entries), len(self._images))
             added = sorted({str(e.get("id")) for e in chat_entries} - before_ids)
             if added:
-                # 裸模型名的路由是「显式前缀 → model_order → 兜底 default_provider」，
-                # 只有 codex 有的新模型不配顺序就会落到默认通道（多半 400）。
-                # 这里只提示、不替用户改 model_order——那是用户意图。
-                log.info("codex 本次新增模型：%s（要在顺序页给它们配 codex 目标，"
-                         "裸模型名才会路由到本通道）", "、".join(added))
+                # 裸模型名会走 forward_chat 的「自动匹配」（命中本通道 models() 即路由过来），
+                # 不配顺序也能用；顺序页只决定「多通道时先试谁 / 要不要兜底」。
+                log.info("codex 本次新增模型：%s（裸模型名自动匹配到本通道；"
+                         "要固定顺序或加兜底再去顺序页配）", "、".join(added))
             return self.models()
 
     def resolve_model(self, model: str) -> str | None:
