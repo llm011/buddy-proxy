@@ -381,6 +381,12 @@ function quotaMoreButton(key, cls, attrs) {
 
 // 一组额度条目 → HTML。key 是这组的稳定标识（通道 id / PAT #N / AG #N），
 // 用来记住展开状态；同 key 在两次渲染之间保持展开。
+function minimaxOffer(now = Date.now()) {
+  const hour = new Date(now + 8 * 3600000).getUTCHours();
+  const when = hour >= 23 || hour < 9 ? '当前闲时' : '当前非闲时';
+  return `<div class="muted">${when} · 北京时间 23:00–09:00 仅 MiniMax Code 内订阅语言模型用量按 0.5 倍扣除，积分及本网关 API 不计入优惠。</div>`;
+}
+
 function quotaItemsHtml(items, key) {
   if (!items.length) return '';
   // head_only：这条只为标题行「剩 X / Y」提供数字（Trae 的「总额度」——它是
@@ -401,7 +407,8 @@ function quotaItemsHtml(items, key) {
   // 一条都没剩时给个占位：否则收起状态下这组整个是空的，看着像加载失败
   const empty = !act.length && spent.length
     ? '<div class="empty" style="padding:10px 0">权益已全部用完</div>' : '';
-  return `<div class="qbody${open ? ' open' : ''}" data-qfold="${esc(key)}">` +
+  return (key === 'minimax' ? minimaxOffer() : '') +
+    `<div class="qbody${open ? ' open' : ''}" data-qfold="${esc(key)}">` +
       act.map(quotaItemHtml).join('') + empty + spentHtml + '</div>' +
     quotaMoreButton(
       key, 'qmore',

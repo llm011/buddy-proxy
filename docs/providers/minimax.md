@@ -141,3 +141,13 @@ trae 目录里的同一模型写作小写连字符 `minimax-m4`。`_is_codebuddy
 
 - 源码：`src/buddy_proxy/providers/minimax.py`
 - 相关：[deepseek.md](deepseek.md) —— 同样是官方直通 + `route_priority = 50`
+
+## 闲时与桌面签到（macOS，实验性）
+
+[闲时规则](https://platform.minimax.cn/docs/m-plan/off-peak-offer)：北京时间 23:00 至次日 09:00，
+仅 MiniMax Code 内订阅语言模型按 0.5 倍扣除。本网关 API 不享受该折扣。签到免费积分有模型限制，奖励以客户端为准。
+
+创建 `~/.buddy-proxy/minimax_code_checkin` 空文件并重启服务，允许服务宿主使用辅助功能和自动化。
+在已登录的中文 MiniMax Code 最前窗口打开「每日签到」面板，福利页可手动领取，也随全局自动签到执行。
+不启动应用、不切换窗口；未打开面板时无法自动领取。只有看到「今日已签到」才按本机日期记录成功，
+同机当天切换账号需到客户端自行签到。删除开关文件并重启可停用。不读取登录凭据，不修改积分付费设置。
