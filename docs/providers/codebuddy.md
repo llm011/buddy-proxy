@@ -39,6 +39,32 @@ CodeBuddy 会对 system prompt 做**签名校验**，命中即回：
 
 修好扫描面后（`_neutralize_leading_system`），正常请求不该再落到 11128 上。兜底仍保留，因为未识别的新客户端签名还会从这里透出来。
 
+### 2026-12-13：指纹不止 persona，还有计费标记行
+
+Claude Code 2.1.278 往 system 首块里多塞了一行：
+
+```
+x-anthropic-billing-header: cc_version=2.1.278.4ea; cc_entrypoint=cli;
+```
+
+**这一行自己就是 11128 的触发点** —— persona 已经掩码、只剩它，照样被拒。而这条标记此前**完全没有处理**（`grep -rni billing.header src` 零命中），于是 Claude Code 2.1.278 的**每一条**请求都被判成「非授权渠道」：一条 64 字节的 `/model` 切换 warmup 探针（`max_tokens: 1` + `"Hi"`）就够把整条通道打进 5 分钟冷却（300s 内 3 次升到 1 小时），期间 `_target_blocked` 跳过所有 codebuddy 候选，`models_api` 给每一行都打 `reason: "channel_block"`，管理页就显示成「渠道封禁」。直接 curl 测试是好的 —— 因为手搓的请求不带这行。
+
+现在 `core/agent_identity.py` 会把这行**整行删掉**（不是换成掩码：`cc_entrypoint=cli` 这类字段对模型没有任何语义价值）。实测边界（cn 账号 / `step-5`，逐条对照）：
+
+| 打到上游的 system | 结果 |
+|---|---|
+| `x-anthropic-billing-header`（裸 token / 带值 / 大写 / 前导空格） | 400/11128 |
+| `x-anthropic-billing-headerfoo` / `-v2` / `header2` / `header_`（粘连） | 400/11128 |
+| `anthropic-billing-header`（少 `x-`） | 200 |
+| `x-anthropic-billing`（少 `-header`） | 200 |
+| `cc_version=2.1.278.4ea; cc_entrypoint=cli;`（去掉头） | 200 |
+| 行中出现 / 制表符前缀 | 200 |
+| 掩码在前、标记行在第二行 | 200 |
+
+判据是**行首前缀匹配**（大小写不敏感，允许前导空格），不是整词 —— 所以正则里**不能加 `\b`**。非首条 system/developer 里出现时**不改**（实测只有首条会被扫），但会记一条 warning，免得客户端哪天挪了位置又静默失效。
+
+教训和 2026-11-28 的 Kimi 那条一样：**别以为「身份声明」只有 persona 一种形态**，客户端每次大版本都可能往 system 里加新的自我标识。加完一道要拿**真实请求**回放验证，别只跑自己编的句式。
+
 ---
 
 ## 特色二：把上游错误码分成四档
