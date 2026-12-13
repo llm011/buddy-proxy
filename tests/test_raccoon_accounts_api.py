@@ -195,8 +195,14 @@ def test_change_password_relogin_failure_carries_new_password(monkeypatch):
 
     monkeypatch.setattr(raccoon_login, "_client", lambda: _FakeClient())
 
+    saved = []
+    monkeypatch.setattr(raccoon_login, "save_account_cred", lambda c: saved.append(c.copy()))
     # 假重登：永远失败
     def _relogin_fails(phone, pw):
+        assert len(saved) == 1
+        assert saved[0]["password"] != pw
+        assert raccoon_login.unseal_password(saved[0]["password"]) == pw
+        assert not creds.access_token_valid(saved[0])
         raise raccoon_login.AuthError("模拟：上游抽风")
     monkeypatch.setattr(raccoon_login, "login_with_password", _relogin_fails)
 

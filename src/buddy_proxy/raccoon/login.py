@@ -605,28 +605,12 @@ _AUTO_PASSWORD_NBYTES = 15
 
 
 def change_password(account_id: str, new_password: str = "") -> dict[str, Any]:
-    """改一个账号的上游密码，并原子完成「改密 → 重登 → 落盘」。
+    """上游确认改密后先保存密文，再重登刷新会话。"""
+    with creds._relogin_lock(account_id):
+        return _change_password_locked(account_id, new_password)
 
-    返回 ``{"password": <新密码明文>, "cred": <更新后的 cred>}``。新密码只在
-    这一次响应里出现——调用方（Web 弹窗）负责展示，网关**不写明文密码文件**。
 
-    ## 为什么必须原子
-
-    上游改密成功会**吊销全部现有会话**（响应 ``access_token_revoked:true``）。
-    如果只改密不重登，这个号立刻变成「旧 token 失效、旧密码也失效」的死号；
-    如果新密码没接住（脚本崩溃/网络断），就只能走短信/微信验证才能救回来
-    （2026-12-04 实测踩过这个坑）。所以本函数的顺序是：
-
-    1. 解旧密码（解不开就中止，上游不动）
-    2. 校验新密码强度（上游要求 ≥8 位）
-    3. 调上游改密
-    4. **立刻**用新密码重登拿新会话
-    5. 一次性 ``save_account_cred`` 写入新 token + 新密码密文
-
-    第 3 步之前失败：上游没动，账号原样。第 3 步之后失败（重登挂）：
-    密码已改但会话没换——此时抛 :class:`AuthError` 并带新密码明文，
-    让调用方至少能把密码展示给用户救急，而不是密码随异常一起丢。
-    """
+def _change_password_locked(account_id: str, new_password: str) -> dict[str, Any]:
     import secrets
 
     cred = creds.load_account_cred(account_id)
@@ -651,6 +635,7 @@ def change_password(account_id: str, new_password: str = "") -> dict[str, Any]:
     if new_password == old_password:
         raise AuthError("新密码与旧密码相同，无需修改")
 
+    sealed = seal_password(new_password)
     headers = _base_headers()
     token = str(cred.get("access_token") or "")
     headers["xhx_token"] = token
@@ -664,11 +649,21 @@ def change_password(account_id: str, new_password: str = "") -> dict[str, Any]:
             resp = c.put(f"{endpoint()}{_CHANGE_PASSWORD_PATH}", json=body, headers=headers)
     except httpx.HTTPError as exc:
         raise AuthError(f"改密请求失败：{exc}") from exc
-    if resp.status_code >= 400:
-        _raise_for_login(resp.json() if resp.headers.get("content-type", "").startswith("application/json") else {},
-                         resp.status_code)
+    try:
+        payload = resp.json()
+    except ValueError:
+        payload = None
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not (200 <= resp.status_code < 300 and isinstance(data, dict)
+            and data.get("access_token_revoked") is True):
+        _raise_for_login(payload, resp.status_code)
 
-    # 改密成功：旧会话已被上游吊销，必须立刻重登
+    # 存储层要求保留 token；正数时间戳 1 表示已过期，0 表示未知。
+    cred.update(password=sealed, password_enc=_SEAL_FORMAT, expires_at=1)
+    try:
+        save_account_cred(cred)
+    except (OSError, AuthError) as exc:
+        raise AuthError(f"密码已改为新值，但本地保存失败。请立刻保存新密码：{new_password}") from exc
     try:
         result = login_with_password(phone, new_password)
     except AuthError as exc:
@@ -678,8 +673,6 @@ def change_password(account_id: str, new_password: str = "") -> dict[str, Any]:
         ) from exc
     new_token = result["access_token"]
     cred["access_token"] = new_token
-    cred["password"] = seal_password(new_password)
-    cred["password_enc"] = _SEAL_FORMAT
     cred["expires_at"] = creds.jwt_expiry(new_token)
     cred["last_login"] = int(time.time())
     info = fetch_user_info(new_token)
