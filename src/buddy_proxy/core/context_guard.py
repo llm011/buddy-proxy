@@ -88,32 +88,47 @@ def estimate_body_tokens(body: dict[str, Any]) -> int:
     return max(1, int(chars / _CHARS_PER_TOKEN) + 1)
 
 
-def _window_from_models(provider: Any, model_id: str) -> int | None:
-    """从 ``provider.models()`` 同步取该模型的窗口；取不到返回 None。"""
-    if provider is None:
+def window_from_models(provider: Any, model_id: str) -> int | None:
+    """从 ``provider.models()`` 同步取该模型的窗口；取不到返回 None。
+
+    ``models()`` 可能返回 dict 或其它可迭代对象（各通道实现不一），不是 list 时
+    按可迭代遍历；遍历本身抛错也只当「没有窗口」——预检不能在热路径上把正常
+    请求弄挂。
+    """
+    if provider is None or not model_id:
         return None
     models_fn = getattr(provider, "models", None)
     if not callable(models_fn):
         return None
     try:
         models = models_fn() or []
+        rows = models.values() if isinstance(models, dict) else models
     except Exception as exc:  # noqa: BLE001 - models() 不该抛，抛了当没窗口
         log.warning("context_guard: %s.models() 抛错: %s",
                     getattr(provider, "id", "?"), exc)
         return None
     target = model_id.lower()
-    for m in models:
-        if not isinstance(m, dict):
-            continue
-        if str(m.get("id") or "").lower() != target:
-            continue
-        for key in ("context_window", "max_input", "maxAllowedSize"):
-            val = m.get(key)
-            if isinstance(val, int) and not isinstance(val, bool) and val > 0:
-                return val
-            if isinstance(val, str) and val.isdigit() and int(val) > 0:
-                return int(val)
+    try:
+        for m in rows:
+            if not isinstance(m, dict):
+                continue
+            if str(m.get("id") or "").lower() != target:
+                continue
+            for key in ("context_window", "max_input", "maxAllowedSize"):
+                val = m.get(key)
+                if isinstance(val, int) and not isinstance(val, bool) and val > 0:
+                    return val
+                if isinstance(val, str) and val.isdigit() and int(val) > 0:
+                    return int(val)
+    except Exception as exc:  # noqa: BLE001 - 同上：迭代到一半出错也当没窗口
+        log.warning("context_guard: %s.models() 遍历出错: %s",
+                    getattr(provider, "id", "?"), exc)
+        return None
     return None
+
+
+#: 旧名（早期只有同步读取这一层，名字带下划线）；外部调用方仍按旧名导入。
+_window_from_models = window_from_models
 
 
 async def get_window(provider: Any, model_id: str) -> int | None:
@@ -132,7 +147,7 @@ async def get_window(provider: Any, model_id: str) -> int | None:
         return None
 
     # 1) 同步先取一次（已有目录快照的 provider 这一步就够了）
-    win = _window_from_models(provider, model_id)
+    win = window_from_models(provider, model_id)
     if win:
         _WINDOW_CACHE[key] = win
         return win
@@ -155,13 +170,24 @@ async def get_window(provider: Any, model_id: str) -> int | None:
                 finally:
                     _refreshing.discard(pid)
         # 再取一次（refresh 可能填充了 _discovered / 模型目录）
-        win = _window_from_models(provider, model_id)
+        win = window_from_models(provider, model_id)
         if win:
             _WINDOW_CACHE[key] = win
             return win
 
     _NO_WINDOW.add(key)
     return None
+
+
+def window_budget(window: int | None) -> int:
+    """窗口对应的**可用输入预算**（窗口 × 安全系数，向下取整；非法窗口返回 0）。
+
+    截断（``truncate_body_for_window``）和「超窗直接回 400」（strict 模式）必须
+    用同一个口径：报错线比截断线还松的话，客户端照着报错线压完照样被悄悄截。
+    """
+    if not isinstance(window, int) or isinstance(window, bool) or window <= 0:
+        return 0
+    return int(window * _SAFETY_RATIO)
 
 
 def truncate_body_for_window(
@@ -181,7 +207,7 @@ def truncate_body_for_window(
     """
     if not isinstance(window, int) or window <= 0:
         return body, 0
-    budget = int(window * _SAFETY_RATIO)
+    budget = window_budget(window)
     if budget <= 0:
         return body, 0
     if estimate_body_tokens(body) <= budget:

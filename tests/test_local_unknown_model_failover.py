@@ -157,7 +157,8 @@ def test_order_fails_over_on_local_unknown_model(monkeypatch):
     trae = _FakeProvider({"sn-minimax-m4"})
     calls = []
 
-    async def dispatch(state, provider_id, model, body, protocol, original):
+    async def dispatch(state, provider_id, model, body, protocol, original,
+                       *, strict_window=False):
         calls.append(provider_id)
         if provider_id == "raccoon":
             # 模拟真实 provider 在发请求前做校验：不认识直接抛本代理 400
@@ -182,7 +183,8 @@ def test_order_does_not_silently_swallow_upstream_bad_request(monkeypatch):
     trae = _FakeProvider({"sn-minimax-m4"})
     calls = []
 
-    async def dispatch(state, provider_id, model, body, protocol, original):
+    async def dispatch(state, provider_id, model, body, protocol, original,
+                       *, strict_window=False):
         calls.append(provider_id)
         raise _unknown_model_exc("Upstream API error (HTTP 400): invalid body")
 

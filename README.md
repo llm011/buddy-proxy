@@ -151,8 +151,10 @@ Use 改名 (Rename) on an order card to set a browser-local label. Clear it to r
 Attach a list of candidate channels to a bare model name and they are tried
 in order until one succeeds. Failover only happens before the stream is
 written (otherwise upstream bills twice); local DNS failures never trigger
-a cooldown; machine-level flapping cools for just 30 seconds.
-See [models.md](docs/models.md).
+a cooldown; machine-level flapping cools for just 30 seconds. A candidate
+that cannot fit the request's context is skipped (or, if none can, the
+request gets a `400 context_length_exceeded` to compact) instead of having
+history silently truncated. See [models.md](docs/models.md).
 
 </td><td valign="top">
 

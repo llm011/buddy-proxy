@@ -480,6 +480,44 @@ def _resolve_auto(state: Any, requested_model: str) -> Any:
     return None
 
 
+class ContextWindowExceeded(HTTPException):
+    """请求体估算已超过本通道**自己声明的**上下文窗口，本地直接回 400。
+
+    与 :func:`_maybe_truncate_for_window` 的分工：只有「客户端按这个通道声明的
+    窗口管理上下文」时才该抛它（命中 model_order、或显式带 ``<provider>/`` 前缀）。
+    那样客户端看得见真实的窗口、会自己 compact，而不是被网关悄悄砍掉历史后
+    对话中途断掉。自动匹配 / 兜底路径仍走静默截断——客户端未必知道真实窗口。
+
+    判定口径与截断用的是同一个 ``context_guard`` 预算（窗口 × 0.88）：超过预算就
+    报 400、绝不返回「没超」让上游再判一次；500/502 这类可换档错误不排它——某个
+    候选上游真故障时照常尝试下一档（见 :func:`_forward_with_order`）。
+    """
+
+
+def _declared_window_overflow(
+    provider: Any, provider_id: str, model: str, body: dict[str, Any],
+) -> ContextWindowExceeded | None:
+    """请求体是否已超出本通道声明的窗口。同步、只用 ``provider.models()``。
+
+    不触发 ``context_guard`` 的按需 refresh：热路径上不能为了预检去拉一次模型
+    列表。``provider.models()`` 里没有窗口就直接放行（与 guard 的「拿不到窗口
+    不拦」同一原则）。
+    """
+    window = context_guard.window_from_models(provider, model)
+    if not window:
+        return None
+    est = context_guard.estimate_body_tokens(body)
+    budget = context_guard.window_budget(window)
+    if budget <= 0 or est <= budget:
+        return None
+    return ContextWindowExceeded(status_code=400, detail={"error": {
+        "message": (f"请求估算 ~{est} tokens，超过 {provider_id} 通道 {model} "
+                    f"声明的上下文预算 {budget} tokens（窗口 {window}，留余量给"
+                    "输出与估算误差）。请压缩/新开会话后重试；网关不会替你截断"
+                    "历史，截断会让对话中途丢轮次。"),
+        "type": "context_length_exceeded"}})
+
+
 async def _maybe_truncate_for_window(
     provider: Any, provider_id: str, model: str, body: dict[str, Any],
 ) -> dict[str, Any]:
@@ -508,13 +546,19 @@ async def _dispatch_once(
     body: dict[str, Any],
     protocol: str,
     original: dict[str, Any] | None,
+    *,
+    strict_window: bool = False,
 ) -> StreamingResponse | JSONResponse:
     """把一次请求派发到**已解析**的 ``(provider_id, model)``。
 
-    只做单次派发：解析 provider 对象 → 停用/时段闸门 → 窗口预检截断 →
-    ``ensure_auth`` → ``_instrument``。
+    只做单次派发：解析 provider 对象 → 停用/时段闸门 → 窗口预检（strict 报 400 /
+    非 strict 截断）→ ``ensure_auth`` → ``_instrument``。
     **不**读 ``model_order``、不排序、不做换档——那些都在 :func:`forward_chat` 外层。
     **不吞任何异常**（``HTTPException`` 原样上抛），由调用方决定是否换下一档。
+
+    ``strict_window``：客户端是按这条通道**声明的**窗口管理上下文（命中
+    ``model_order`` / 显式 ``<provider>/`` 前缀）。超预算直接回 400，让客户端
+    compact，而不是在下面静默截断历史（见 :class:`ContextWindowExceeded`）。
 
     ``body`` / ``model`` 必须是**已剥前缀**的：前缀剥离、trae/traepat 交叉校验、
     ``_resolved_model_id`` 都属于**解析**，留在 ``forward_chat`` 里。
@@ -526,12 +570,26 @@ async def _dispatch_once(
     # 唯独 model_order 路径漏了）。这里统一兜住：body["model"] 一律对齐到已解析的 model。
     if body.get("model") != model:
         body = {**body, "model": model}
+    # 调用方已确认「客户端按本通道声明的窗口管理上下文」（命中 model_order / 显式
+    # 前缀）。这种情况下超窗口必须**明确报错**让客户端 compact，而不是在下面
+    # 静默截断历史——截断会让对话中途少掉几轮，客户端只看到回复莫名断掉。
+    if strict_window:
+        target = (getattr(state, "providers", {}) or {}).get(provider_id)
+        if target is None and provider_id == "codebuddy":
+            target = _default_codebuddy
+        overflow = _declared_window_overflow(target, provider_id, model, body)
+        if overflow is not None:
+            diagnostic("context_window_exceeded", provider=provider_id, model=model,
+                       window=context_guard.window_from_models(target, model),
+                       est_tokens=context_guard.estimate_body_tokens(body))
+            raise overflow
     providers = getattr(state, "providers", {}) or {}
     if provider_id == "codebuddy" or provider_id not in providers:
         # 默认 CodeBuddy 通道（不在 providers 里），对称封装，与其它 provider 一致
         _reject_if_disabled(state, "codebuddy", model)
-        body = await _maybe_truncate_for_window(
-            _default_codebuddy, "codebuddy", model, body)
+        if not strict_window:  # strict 已在上面预检过，这里不再截断
+            body = await _maybe_truncate_for_window(
+                _default_codebuddy, "codebuddy", model, body)
         resp = await _instrument(
             state, _default_codebuddy.forward(body, protocol, original),
             provider_id="codebuddy", model_id=model, protocol=protocol,
@@ -550,7 +608,8 @@ async def _dispatch_once(
     _reject_if_disabled(state, provider.id, gate_model)
     diagnostic("provider_route", provider=provider.id, model=model, protocol=protocol)
     provider.ensure_auth()
-    body = await _maybe_truncate_for_window(provider, provider_id, model, body)
+    if not strict_window:  # strict 已在上面预检过，这里不再截断
+        body = await _maybe_truncate_for_window(provider, provider_id, model, body)
     resp = await _instrument(
         state, provider.forward(body, protocol, original),
         provider_id=provider.id, model_id=model, protocol=protocol,
@@ -704,6 +763,12 @@ async def _forward_with_order(
 
     全部候选都不可用/都失败时抛**最后一个**可换档失败（保留最有信息量的错误），而不是
     笼统报 502——客户端要能看到上游真因。
+
+    每个候选都按 **strict 窗口**派发（``model_order`` 本身就是「客户端按声明的窗口
+    管理上下文」的那条路，见 :class:`ContextWindowExceeded`）：超窗的候选直接
+    跳过、换下一档（它的窗口可能更大）。只要还有候选因**别的原因**失败，最后
+    报的是那个失败；只有超窗和被跳过时，才在末尾把超窗 400 报给客户端——否则
+    用户看到「上游全部冷却」却不知道真正该做的是 compact。
     """
     last_exc: HTTPException | None = None
     last_note = ""
@@ -723,8 +788,25 @@ async def _forward_with_order(
             diagnostic("model_order_skip", model=key, target=target, reason="gated")
             skipped_by_reason.setdefault("gated", []).append(target)
             continue
-        provider = state.providers.get(provider_id)
-        has_capacity = getattr(provider, "has_model_capacity", None)
+        # 别名别用 ``provider``：循环变量 ``provider_id`` 才是 diagnostic 里的
+        # 通道字段；同名局部变量一旦被换成对象，json.dumps 会直接把整条
+        # diagnostic 打断（见过一次），热路径上不值得冒这个险。
+        has_capacity = getattr(state.providers.get(provider_id),
+                               "has_model_capacity", None)
+        # 每条候选都按 strict 窗口派发（见本函数 docstring）。先在这里判超窗：只有
+        # 通道**同步声明了**窗口且确实装不下时才触发，代价就是一次 models() 扫描。
+        channel = state.providers.get(provider_id)
+        if channel is None and provider_id == "codebuddy":
+            channel = _default_codebuddy
+        overflow = _declared_window_overflow(channel, provider_id, model, body)
+        if overflow is not None:
+            if last_exc is None or isinstance(last_exc, ContextWindowExceeded):
+                # 只记第一份超窗报错；别的可换档失败已记下就保留它。
+                last_exc = overflow
+            last_note = f"HTTP {overflow.status_code} context_window_exceeded"
+            diagnostic("model_order_failover", model=key, target=target,
+                       status=overflow.status_code, reason="context_window_exceeded")
+            continue
         if callable(has_capacity) and not has_capacity(model):
             # 通道自己的账号冷却可能远长于通用目标冷却，重复尝试不能缩短它。
             diagnostic("model_order_skip", model=key, target=target, reason="cooldown")
@@ -737,8 +819,21 @@ async def _forward_with_order(
             skipped_by_reason.setdefault("channel_blocked", []).append(target)
             continue
         try:
-            resp = await _dispatch_once(state, provider_id, model, body, protocol, original)
+            resp = await _dispatch_once(
+                state, provider_id, model, body, protocol, original,
+                strict_window=True)
         except HTTPException as exc:
+            if isinstance(exc, ContextWindowExceeded):
+                # 这条候选装不下：换下一档（它的窗口可能更大）。不打冷却——装不下
+                # 是这次请求的问题，不是通道坏了。记一笔，全部候选都装不下时
+                # 报给客户端 400（客户端 compact 后同一候选就能用）。
+                if last_exc is None or isinstance(last_exc, ContextWindowExceeded):
+                    # 只记第一份超窗报错；别的可换档失败已记下就保留它。
+                    last_exc = exc
+                last_note = f"HTTP {exc.status_code} context_window_exceeded"
+                diagnostic("model_order_failover", model=key, target=target,
+                           status=exc.status_code, reason="context_window_exceeded")
+                continue
             if exc.status_code not in _RETRYABLE_STATUS:
                 # 「本通道自己用不了」（qoder 跨区、管理页停用、不在可用时段、
                 # trae 1005 无权益）：换下一个候选**正是解法**。
@@ -973,7 +1068,9 @@ async def forward_chat(
     provider = None
 
     # 1) 显式 provider 前缀：provider/model
+    explicit_prefix = False  # 客户端自己指定的通道 → 严格按声明窗口预检
     if isinstance(requested_model, str) and "/" in requested_model:
+        explicit_prefix = True
         prefix, real_model = requested_model.split("/", 1)
         if prefix in providers:
             # 严格分离：扩展目录模型（仅 traepat 有）写 trae/ 前缀时直接报错提示，
@@ -994,7 +1091,9 @@ async def forward_chat(
             body = {**body, "model": real_model}
             diagnostic("provider_route", provider="codebuddy", model=real_model,
                        protocol=protocol, via="prefix")
-            return await _dispatch_once(state, "codebuddy", real_model, body, protocol, original)
+            return await _dispatch_once(
+                state, "codebuddy", real_model, body, protocol, original,
+                strict_window=True)
         elif (prefix in settings_mod.KNOWN_PROVIDER_IDS
               or prefix in settings_mod.PROVIDER_ID_TO_FLAG):
             # 认得出是通道名、但该通道这次没启用（启动没加 --mimo 之类）。
@@ -1066,8 +1165,11 @@ async def forward_chat(
         provider = _resolve_auto(state, requested_model)
 
     if provider is not None:
+        # 显式 ``<provider>/`` 前缀 = 客户端自己指定的通道，按它的声明窗口严格
+        # 预检（见 :class:`ContextWindowExceeded`）。
         forwarding = _dispatch_once(
-            state, provider.id, requested_model, body, protocol, original)
+            state, provider.id, requested_model, body, protocol, original,
+            strict_window=explicit_prefix)
         if provider.id == "raccoon" and body.get("stream"):
             return _raccoon_keepalive_response(forwarding, protocol)
         return await forwarding
