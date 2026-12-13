@@ -66,7 +66,7 @@
 | **[CodeArts](docs/providers/codearts.md)** | 上游只有加密 SSE，**传输层加密栈自己实现**（HMAC-SHA256 + ECDH + SM4-GCM） |
 | **[Comate](docs/providers/comate.md)** | 纯 Python 直连，不跑厂商 Node 插件 / wasm；上游是「会话 + 任务 + 执行」三段式 |
 | **[Kiro](docs/providers/kiro.md)** | 唯一上游回 **AWS EventStream 二进制帧**（不是 SSE）的通道 |
-| **[小浣熊](docs/providers/raccoon.md)** | **防封号工程最重**：并发闸门 / token 预算 / 设备台账，三个机制都是被真实封号逼出来的 上游确认改密后先加密保存新密码，再重新登录。 遇到 200109 暂停整个小浣熊通道的模型转发，直到最后一个本地限制到期；倒计时不是上游解封承诺。 |
+| **[小浣熊](docs/providers/raccoon.md)** | **防封号工程最重**：并发闸门 / token 预算 / 设备台账，三个机制都是被真实封号逼出来的 上游确认改密后先加密保存新密码，再重新登录。 遇到 200109 停止本次请求，仅冷却受限账号；倒计时不是上游解封承诺。 |
 | **[豆包](docs/providers/doubao.md)** | 复用 App 内置 Chromium，**纯 stdlib CDP 零依赖**；不支持 tool use |
 | **[百度搭子](docs/providers/dumate.md)** | 直连桌面 App 的本地 OpenAI 兼容代理，**无需任何云端 token** |
 | **[JoyCode](docs/providers/joycode.md)** | 复用桌面端自己拉起的本地 sidecar（Responses API） |

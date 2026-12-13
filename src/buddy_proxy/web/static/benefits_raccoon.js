@@ -53,7 +53,6 @@ function _raccoon_cooling_text(c) {
   const labels = {
     risk_control: '风控冷却',
     client_blocked: '上游限制 200109（本地冷却）',
-    channel_paused: '通道保护暂停（非本号封禁）',
     quota: '额度耗尽',
     rate: '频率窗口',
     account: '账号冷却',
@@ -650,7 +649,7 @@ function renderRaccoonPanel() {
     // 「解除冷却」只在该账号确实处于冷却时出现——健康号上没有这个按钮，
     // 避免用户好奇点它而触发一次无谓的上游探测请求。
     const coolingNow = acct && (acct.cooling || []).length;
-    const clearBtn = coolingNow && !acct.cooling.some(c => ['client_blocked', 'channel_paused'].includes(c.kind))
+    const clearBtn = coolingNow && !acct.cooling.some(c => c.kind === 'client_blocked')
       ? `<button class="ghost" title="先探测上游是否真的解封；仍被封则保留冷却" ` +
         `onclick="raccoonClearCooldown('${acct.id}')">解除冷却</button>` : '';
     // 手动续期按钮：只在「有密码」时给——没密码时点了也只会失败

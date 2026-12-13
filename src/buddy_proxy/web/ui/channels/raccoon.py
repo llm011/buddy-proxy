@@ -181,7 +181,7 @@ async def ui_raccoon_accounts_clear_cooldown(request: Request):
     探真实状态，200 才清。探到 429/200108/200109 就不清，并把上游原文回给前端
     ——用户能看到「不是本地记错了，是真的还在封」。
 
-    ``verify=false`` 仅跳过普通冷却的探测，不能跳过通道暂停。
+    ``verify=false`` 仅跳过普通冷却的探测，不能跳过本账号的 200109 限制。
     """
     _ensure_local(request)
     try:
@@ -210,8 +210,8 @@ async def ui_raccoon_accounts_clear_cooldown(request: Request):
     cleared: list[str] = []
     still_blocked: list[dict[str, str]] = []
     for aid in ids:
-        if failover.channel_pause_left():
-            still_blocked.append({"id": aid, "state": "通道保护暂停，未探测"})
+        if failover.cooldown_left(aid)[1] == "client_blocked":
+            still_blocked.append({"id": aid, "state": "200109"})
             continue
         if verify:
             state = await asyncio.to_thread(_raccoon_probe_state, aid)
@@ -220,8 +220,8 @@ async def ui_raccoon_accounts_clear_cooldown(request: Request):
             if state != "ok":
                 still_blocked.append({"id": aid, "state": state})
                 continue
-        if failover.channel_pause_left():
-            still_blocked.append({"id": aid, "state": "通道保护暂停，未清除"})
+        if failover.cooldown_left(aid)[1] == "client_blocked":
+            still_blocked.append({"id": aid, "state": "200109"})
             continue
         failover.clear_cooldown(aid)
         cleared.append(aid)

@@ -4,12 +4,6 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-@pytest.fixture(autouse=True)
-def isolate_cooldowns(monkeypatch):
-    from buddy_proxy.raccoon import failover
-    monkeypatch.setattr(failover._tracker, "snapshot", lambda: {})
-
-
 @pytest.fixture()
 def client(monkeypatch):
     from buddy_proxy.web.app import create_app  # type: ignore
@@ -38,7 +32,7 @@ def test_clear_cooldown_refuses_when_upstream_still_blocked(monkeypatch):
     monkeypatch.setattr(failover, "mark_cooldown",
                         lambda aid, **kw: marked.append((aid, kw["client_blocked"])))
     cleared = []
-    monkeypatch.setattr(failover, "cooldown_left", lambda aid: (3600.0, "client_blocked"))
+    monkeypatch.setattr(failover, "cooldown_left", lambda aid: (3600.0, "risk_control"))
     monkeypatch.setattr(failover, "clear_cooldown", lambda aid: cleared.append(aid))
     monkeypatch.setattr(failover, "accounts_status", lambda: {"accounts": []})
 

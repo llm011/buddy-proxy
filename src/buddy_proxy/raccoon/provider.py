@@ -458,7 +458,6 @@ class RaccoonProvider(BaseProvider):
         entry = self._resolve_model(str(body.get("model") or ""))
         upstream_model = str(entry.get("upstream") or entry["id"])
 
-        _check_channel_pause()
         accounts = failover.available_accounts(upstream_model)
         # 负载均衡（额度页开关）：只改「先试谁」，不改「谁能试」。
         accounts = lb_mod.reorder(_lb_state(), self.id, accounts,
@@ -505,11 +504,11 @@ class RaccoonProvider(BaseProvider):
         # 要能分清「请求数到顶」和「token 量到顶」——后者恢复可能要几小时。
         budget_limited: list[str] = []
         budget = token_budget.budget()
-        # 仅 200108 保留原有尝试上限，200109 立即停止整个通道。
+        # 仅 200108 保留原有尝试上限，200109 立即停止本次请求。
         risk_stops = 0
 
         for acct in accounts:
-            _check_channel_pause()
+            _check_account_block(acct.id)
             # 滑动窗口：到顶就不打上游、直接换号。放在 tried += 1 之前——
             # 没消耗任何上游时间，不该占尝试预算。
             if not rate_win.has_capacity(acct.id):
@@ -602,9 +601,9 @@ class RaccoonProvider(BaseProvider):
                 last_status, last_detail = 429, f"账号 {acct.id} 并发排队超时"
                 continue
 
-            # 其它请求可能在本请求排队时触发了通道暂停。
+            # 其它请求可能在本请求排队时触发了本账号限制。
             try:
-                _check_channel_pause()
+                _check_account_block(acct.id)
             except HTTPException:
                 lease.release()
                 raise
@@ -1265,11 +1264,11 @@ def _record_prompt_tokens(budget: token_budget.TokenBudget,
     return prompt
 
 
-def _check_channel_pause() -> None:
-    left = failover.channel_pause_left()
-    if left:
+def _check_account_block(account_id: str) -> None:
+    left, kind = failover.cooldown_left(account_id)
+    if left > 0 and kind == "client_blocked":
         raise HTTPException(status_code=429, detail={"error": {
-            "message": "raccoon 收到上游限制（200109），本地已暂停全通道模型转发，倒计时不代表上游解封",
+            "message": "raccoon 收到上游限制（200109），本地已暂停该账号，倒计时不代表上游解封",
             "type": "rate_limit_error", "retry_after_s": max(1, int(left)),
         }})
 
@@ -1292,7 +1291,7 @@ def _risk_control_stop(account_id: str, *, client_blocked: bool = False) -> HTTP
     # 冷却时长按该账号的连续命中次数递进（12h → 24h），不是固定值——见
     # failover._RISK_CONTROL_ESCALATION_S 的实测注释。
     if client_blocked:
-        _check_channel_pause()
+        _check_account_block(account_id)
     left, _kind = failover.cooldown_left(account_id)
     hours = max(1.0, round(left / 3600.0, 1))
     code = "200109" if client_blocked else "200108"
