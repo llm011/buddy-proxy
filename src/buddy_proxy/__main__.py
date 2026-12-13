@@ -460,6 +460,12 @@ def main():
                              "~/.buddy-proxy/minimax_api_key）。"
                              "模型名用官方写法 MiniMax-M4（CodeBuddy 目录里的小写 minimax-m4 会自动归一）；"
                              "裸名与已有目录撞车时仍归原本那条通道，显式走官方用 minimax/<模型>")
+    parser.add_argument("--minimax-code", action="store_true",
+                        default=os.getenv("MINIMAX_CODE_ENABLED", "") == "1",
+                        help="启用 MiniMax Code provider（官方设备码 OAuth 登录，与官方 mmx-cli "
+                             "同一套流程；token 打授权服务器下发的 resource_url，实测与 MiniMax Code "
+                             "桌面端是同一份订阅额度）。先跑 buddy login minimax-code。"
+                             "显式走本通道用 minimax-code/<模型>")
     parser.add_argument("--aistudio", action="store_true", default=os.getenv("AISTUDIO_ENABLED", "") == "1",
                         help="启用 Google AI Studio provider（Gemini 官方 API key，按次计费；"
                              "openai/anthropic 两协议可用，/v1/responses 暂返回 501）。"
@@ -869,6 +875,27 @@ def main():
               f"Coding Plan 额度可查)")
     else:
         print("[MiniMax] Disabled (pass --minimax or MINIMAX_ENABLED=1 to enable)")
+
+    # MiniMax Code：官方设备码 OAuth 通道。与 minimax（开放平台 API key）**不是**同一条
+    # 链路——那边按 key 计费，这边用 OAuth token 打 resource_url，吃的是订阅额度。
+    # 缺登录态同样只告警不阻断启动，转发时 ensure_auth 会再报一次可操作的 401。
+    if args.minimax_code:
+        from buddy_proxy.providers.minimax_code import MiniMaxCodeProvider
+
+        minimax_code = MiniMaxCodeProvider()
+        try:
+            if not provider_disabled(minimax_code.id):
+                minimax_code.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("minimax-code provider 认证未就绪: %s", exc.detail)
+        providers[minimax_code.id] = minimax_code
+        health = minimax_code.health()
+        logger.info("MiniMax Code provider enabled (%s, models=%s)",
+                    health.get("base_url"), ",".join(health.get("models") or []))
+        print(f"[MiniMax Code] Enabled (官方 OAuth, {len(health.get('models') or [])} 个模型; "
+              f"Coding Plan 额度可查)")
+    else:
+        print("[MiniMax Code] Disabled (pass --minimax-code or MINIMAX_CODE_ENABLED=1 to enable)")
 
     # Google AI Studio：API key 计费通道，与 deepseek 同款「缺配置只告警不阻断」。
     #
