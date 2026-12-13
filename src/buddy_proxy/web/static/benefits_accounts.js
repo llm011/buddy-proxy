@@ -752,6 +752,68 @@ function acctDelete(pid, id) {
   if (fn) fn(id);
 }
 
+/** 把某一通道的最新快照（写接口顺带返回的 ``quota``）并回全局 ``BENEFITS``。
+ *
+ *  只替换这一个通道，别的通道保持原样：慢返回的写响应不应把别处的新数据盖掉。
+ *  面板渲染读的就是 BENEFITS，重绘前先并进来，画出的才是新数据。 */
+function acctMergeProviderSnapshot(providerEntry) {
+  if (!providerEntry || !BENEFITS) return;  // 首屏还没拉到：交给后续轮询
+  const list = Array.isArray(BENEFITS.providers) ? BENEFITS.providers : [];
+  const i = list.findIndex(p => p && p.id === providerEntry.id);
+  if (i >= 0) BENEFITS.providers[i] = providerEntry;
+  else BENEFITS.providers = list.concat([providerEntry]);
+}
+
+/** 从账号快照算出「把 id 挪 delta 位（或置顶）后的完整 id 顺序」，算不出就 null。
+ *
+ *  两个点必须按 id 校正、不能按按钮上的 idx：
+ *  1. **位次**取快照里的真实位次（面板重绘滞后于快照时 idx 会过期，挪错人）；
+ *  2. **在飞**时直接返回 null。``moving`` 可以是布尔，也可以是 getter——
+ *     antigravity 补账号快照那段 await 发生在置锁之前，得等它返回时再查，
+ *     否则两次连点会拿同一份旧顺序提交。
+ *
+ *  抽出来是因为 raccoon 自己写的那份只用 ``indexOf(id)``：算不出就直接静默
+ *  no-op，而且改完只 toast 不重绘（卡片顺序来自带 ``#N`` 的额度快照），用户
+ *  看到的是「提示成功了但位置没动」。 */
+function acctMovePlan(accts, idx, delta, id, pin, moving) {
+  const busy = typeof moving === 'function' ? moving() : moving;
+  if (busy) return null;
+  let list = (accts || []).map(a => a.id);
+  if (id) {
+    const at = list.indexOf(id);
+    if (at < 0) return null;  // 刚被删/快照换了一版：别拿过期位次挪错人
+    idx = at + 1;
+  }
+  const to = pin ? 1 : idx + delta;
+  if (to < 1 || to > list.length) return null;
+  const ids = list.slice();
+  const [moved] = ids.splice(idx - 1, 1);
+  ids.splice(to - 1, 0, moved);
+  return { ids, moved, to };
+}
+
+/** 重排成功后，用写接口顺带返回的 ``r.quota`` 重绘该通道面板。
+ *
+ *  写接口（ORDER）已改为「作废额度缓存 + 重查」，把新快照放在 ``quota`` 里
+ *  带回。``renderFn`` **必须由调用方显式传**：面板重绘函数名跟 pid 拼不出
+ *  可靠对应（``codebuddy`` 拼出来是 ``Codebuddy``，实际叫
+ *  ``renderCodebuddyPanel``；海外版还带 intl 后缀）。不传就只合并快照，交给
+ *  下一轮轮询重绘——别退回按名字 ``globalThis[...]`` 瞎猜。
+ *  返回 false 表示响应没带 quota（旧服务 / 查询失败），调用方自己决定刷新。
+ *  重绘后再跟一次 ``refreshAll()``：五家通道统一这个顺序，谁也别省。 */
+function acctApplySnapshotAndRender(quotaEntry, renderFn) {
+  if (!quotaEntry) return false;
+  acctMergeProviderSnapshot(quotaEntry);
+  if (typeof renderFn === 'function') {
+    renderFn();
+    if (typeof syncQuotaFold === 'function') syncQuotaFold();
+  }
+  // 走 globalThis：经典脚本里 refreshAll 来自 app.js，裸名在这里会被解析成
+  // 当前脚本作用域里提升后的那个（undefined 时不报错，但也不刷新）。
+  if (typeof globalThis.refreshAll === 'function') globalThis.refreshAll();
+  return true;
+}
+
 // dumate 单账号：重排无意义（no-op）。
 async function dumateMove() {}
 

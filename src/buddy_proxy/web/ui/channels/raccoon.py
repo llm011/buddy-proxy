@@ -17,7 +17,10 @@ from fastapi import HTTPException, Request
 
 from buddy_proxy.core.state import app, get_state
 
-from .helpers import _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local
+from .helpers import (
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
+)
 
 log = logging.getLogger(__name__)
 
@@ -272,9 +275,13 @@ def _raccoon_probe_state(account_id: str) -> str:
 
 @app.post("/ui/api/raccoon/accounts/order")
 async def ui_raccoon_accounts_order(request: Request):
-    """调整 raccoon 账号的 failover 顺位（管理页上移/下移按钮）。"""
-    _invalidate_quota_cache("raccoon")
+    """调整 raccoon 账号的 failover 顺位（管理页上移/下移按钮）。
+
+    响应里额外带 ``quota``（重排后的额度快照）：面板的卡片顺序和「小浣熊 #N」
+    都来自额度快照，不带上它前端重绘出来还是旧顺序。
+    """
     _ensure_local(request)
+    _invalidate_after_write("raccoon")
     try:
         from ....raccoon import credentials as creds
     except Exception:
@@ -290,14 +297,16 @@ async def ui_raccoon_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....raccoon import failover
-
-    return await asyncio.to_thread(failover.accounts_status)
+    status = await asyncio.to_thread(failover.accounts_status)
+    quota = await _provider_quota_after_write("raccoon", refresh=True)
+    if quota:
+        status["quota"] = quota
+    return status
 
 
 @app.post("/ui/api/raccoon/accounts/delete")
 async def ui_raccoon_accounts_delete(request: Request):
     """删除一个 raccoon 账号（索引条目 + cred 文件 + 冷却标记）。"""
-    _invalidate_quota_cache("raccoon")
     _ensure_local(request)
     try:
         from ....raccoon import credentials as creds

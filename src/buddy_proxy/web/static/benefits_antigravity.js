@@ -47,9 +47,9 @@ function _ag_move_btns(idx, n, id) {
     `onclick="agMoveAccount(${idx},1${arg})">▼</button>`;
 }
 
-// 调 POST /ui/api/antigravity/accounts/order 提交完整顺序；后端重写
-// priority 后 quota 缓存键（quota_epoch 带 priority）随之失效，所以这里
-// 拿到响应后直接 refreshAll() 走一遍 benefits 重取，进度条组顺序即更新。
+// 调 POST /ui/api/antigravity/accounts/order 提交完整顺序。后端重写 priority
+// 后额度缓存已作废、并在响应里带回**重查过**的 ``quota``，这里先用它重绘
+// （卡片顺序和「AG #N」都来自额度快照，只重绘账号快照的话位置不动）。
 //
 // id 是按钮渲染时所在账号（可选）：按钮可能比面板旧一拍（重排响应已回、
 // 额度还没重取完），按快照里该 id 的**当前**位次挪，而不是按按钮上的 idx
@@ -57,7 +57,6 @@ function _ag_move_btns(idx, n, id) {
 // 别的账号，整轮被点回去）。在飞期间 AG_MOVING 挡住后续点按。
 async function agMoveAccount(idx, delta, id, pin) {
   if (AG_MOVING) return;
-  AG_MOVING = true;
   try {
     // 按钮随额度数据先到、账号状态可能还没回：按需补一次快照再算全量 id
     if (!AG_ACCTS) {
@@ -67,23 +66,18 @@ async function agMoveAccount(idx, delta, id, pin) {
       AG_ACCTS = r0.accounts || [];
     }
     const accts = AG_ACCTS;
-    if (id) {  // 按 id 校正到快照里的真实位次（面板重绘滞后于快照时 idx 会过期）
-      const at = accts.findIndex(a => a.id === id);
-      if (at < 0) return;  // 该账号已不在快照里（刚被删？）：宁可不动，别按过期 idx 挪错人
-      idx = at + 1;
-    }
-    const to = pin ? 1 : idx + delta;  // pin 用绝对目标，避免旧按钮 idx 与 id 校正后的位次不一致
-    if (to < 1 || to > accts.length) return;
-    const ids = accts.map(a => a.id);
-    const [moved] = ids.splice(idx - 1, 1);
-    ids.splice(to - 1, 0, moved);
+    // 按 id 校正到快照里的真实位次（面板重绘滞后于快照时 idx 会过期）。
+    const plan = acctMovePlan(accts, idx, delta, id, pin, AG_MOVING);
+    if (!plan) return;
+    AG_MOVING = true;  // 在飞锁只覆盖提交窗口：更早置上会被自己的 plan 当成「上一发还在飞」
     const r = await api('/ui/api/antigravity/accounts/order', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ids})});
+      body: JSON.stringify({ids: plan.ids})});
     AG_ACCTS = r.accounts || [];
-    const movedEmail = (accts.find(a => a.id === moved) || {}).email || moved;
-    toast(`${movedEmail} 已移到顺位 #${to}`);
-    refreshAll();
+    // 重绘后 helper 自己会跟一次 refreshAll（五家通道统一这个顺序）。
+    acctApplySnapshotAndRender(r.quota, () => renderAntigravityPanel());
+    const movedEmail = (accts.find(a => a.id === plan.moved) || {}).email || plan.moved;
+    toast(`${movedEmail} 已移到顺位 #${plan.to}`);
   } catch (e) { toast('调整失败: ' + e.message, true); }
   finally { AG_MOVING = false; }
 }

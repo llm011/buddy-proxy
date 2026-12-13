@@ -17,7 +17,10 @@ from fastapi import HTTPException, Request
 
 from buddy_proxy.core.state import app, get_state
 
-from .helpers import _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local
+from .helpers import (
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
+)
 
 log = logging.getLogger(__name__)
 
@@ -38,10 +41,11 @@ async def ui_kimi_accounts_order(request: Request):
 
     与 antigravity 同款：提交完整账号 id 顺序列表，重写 index.json 的
     priority；返回重排后的账号状态（与 GET 同构）。重排后作废该通道额度缓存
-    （``_invalidate_quota_cache``），下一轮刷新按新顺位重查。
+    （``_invalidate_quota_cache``），并**重查一次**额度快照塞进 ``quota``——
+    卡片的顺序和「Kimi #N」都来自额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_quota_cache("kimi")
     _ensure_local(request)
+    _invalidate_after_write("kimi")
     try:
         from ....kimi import credentials as creds
     except Exception:
@@ -56,7 +60,12 @@ async def ui_kimi_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....kimi import failover
-    return await asyncio.to_thread(failover.accounts_status)
+
+    status = await asyncio.to_thread(failover.accounts_status)
+    quota = await _provider_quota_after_write("kimi", refresh=True)
+    if quota:
+        status["quota"] = quota
+    return status
 
 
 @app.post("/ui/api/kimi/accounts/delete")
@@ -66,7 +75,6 @@ async def ui_kimi_accounts_delete(request: Request):
     refresh_token 作废/不再使用的账号从轮换里摘掉——留着每轮 failover 白打
     一次上游。返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
-    _invalidate_quota_cache("kimi")
     _ensure_local(request)
     try:
         from ....kimi import credentials as creds
@@ -94,7 +102,6 @@ async def ui_kimi_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
-    _invalidate_quota_cache("kimi")
     _ensure_local(request)
     try:
         from ....kimi import credentials as creds

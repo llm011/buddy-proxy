@@ -17,7 +17,10 @@ from fastapi import HTTPException, Request
 
 from buddy_proxy.core.state import app
 
-from .helpers import _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local
+from .helpers import (
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
+)
 
 from .. import channels as _channels
 
@@ -189,8 +192,8 @@ async def ui_codebuddy_accounts_order(request: Request):
     状态（与 GET 同构）。重排后作废该通道额度缓存（``_invalidate_quota_cache``），
     下一轮刷新按新顺位重查。
     """
-    _invalidate_quota_cache("codebuddy")
     _ensure_local(request)
+    _invalidate_after_write("codebuddy")
     try:
         from ....codebuddy_provider import credentials as creds
     except Exception:
@@ -212,7 +215,12 @@ async def ui_codebuddy_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....codebuddy_provider import failover
-    return await asyncio.to_thread(failover.accounts_status, region or "cn")
+
+    status = await asyncio.to_thread(failover.accounts_status, region or "cn")
+    quota = await _provider_quota_after_write("codebuddy", refresh=True)
+    if quota:
+        status["quota"] = quota
+    return status
 
 
 @app.post("/ui/api/codebuddy/accounts/rename")
@@ -293,7 +301,6 @@ async def ui_codebuddy_accounts_import(request: Request):
     ``accounts`` 是导入后的 CN 区快照（与 GET 同构）。海外账号按 realm
     归到 global 区，回包里不混入 CN 快照。
     """
-    _invalidate_quota_cache("codebuddy")
     _ensure_local(request)
     try:
         from ....codebuddy_provider import importer

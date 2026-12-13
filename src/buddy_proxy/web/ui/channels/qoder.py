@@ -17,7 +17,10 @@ from fastapi import HTTPException, Request
 
 from buddy_proxy.core.state import app
 
-from .helpers import _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local
+from .helpers import (
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
+)
 
 from .. import channels as _channels
 
@@ -99,10 +102,11 @@ async def ui_qoder_accounts_order(request: Request):
 
     提交完整账号 id 顺序列表，重写 index.json 的 priority；返回重排后的账号
     状态（与 GET 同构）。重排后作废该通道额度缓存（``_invalidate_quota_cache``），
-    下一轮刷新按新顺位重查。
+    并**重查一次**额度快照塞进 ``quota``——卡片的顺序和「Qoder #N」都来自
+    额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_quota_cache("qoder")
     _ensure_local(request)
+    _invalidate_after_write("qoder")
     try:
         from ....qoder import credentials as creds
     except Exception:
@@ -117,7 +121,12 @@ async def ui_qoder_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....qoder import failover
-    return await asyncio.to_thread(failover.accounts_status)
+
+    status = await asyncio.to_thread(failover.accounts_status)
+    quota = await _provider_quota_after_write("qoder", refresh=True)
+    if quota:
+        status["quota"] = quota
+    return status
 
 
 @app.post("/ui/api/qoder/accounts/rename")
@@ -127,7 +136,6 @@ async def ui_qoder_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
-    _invalidate_quota_cache("qoder")
     _ensure_local(request)
     try:
         from ....qoder import credentials as creds
@@ -156,7 +164,6 @@ async def ui_qoder_accounts_delete(request: Request):
     不再使用或凭据作废的账号从轮换里摘掉——留着每轮 failover 白打一次上游。
     返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
-    _invalidate_quota_cache("qoder")
     _ensure_local(request)
     try:
         from ....qoder import credentials as creds
