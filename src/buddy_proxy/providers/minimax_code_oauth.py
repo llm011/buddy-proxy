@@ -59,11 +59,23 @@ _DEVICE_CODE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 #: 提前多久刷新 access token（``mmx-cli`` 用的是 5 分钟）。
 _REFRESH_SKEW_S = 300
 
+#: refresh 遇到 5xx / 网络错误时的尝试次数与退避基数（秒）。
+_REFRESH_ATTEMPTS = 3
+_REFRESH_BACKOFF_S = 0.5
+
 _LOCK = threading.Lock()
 
 
 class MiniMaxCodeAuthError(RuntimeError):
     """OAuth 相关失败（未登录 / 刷新失败 / 授权被拒）。"""
+
+
+class MiniMaxCodeHTTPError(MiniMaxCodeAuthError):
+    """授权服务器回了非 2xx。带 ``status``，好让调用方区分 4xx（凭据坏了）与 5xx（抽风）。"""
+
+    def __init__(self, message: str, status: int) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def credential_file() -> Path:
@@ -107,10 +119,11 @@ def clear_credentials() -> None:
 
 
 def api_base(creds: dict[str, Any] | None = None) -> str:
-    """模型请求的基址：``resource_url`` 优先，其次环境变量，最后兜底域名。
+    """模型请求的基址：``MINIMAX_CODE_BASE_URL`` 环境变量优先，其次 ``resource_url``，最后兜底域名。
 
-    ``resource_url`` 由授权服务器按账号所在区下发，**必须优先用它**——写死
+    ``resource_url`` 由授权服务器按账号所在区下发，**默认就该用它**——写死
     ``api.minimax.cn`` 会打到一个不认这个 token 的网关上（实测 1004 登录失败）。
+    环境变量排在它前面是给自建反代 / 压测留的口子，正常使用不要设。
     """
     env = os.environ.get("MINIMAX_CODE_BASE_URL", "").strip()
     if env:
@@ -135,7 +148,7 @@ def _post_form(url: str, fields: dict[str, str], *, timeout: float = 20.0) -> di
             payload = json.loads(resp.read().decode())
     except urllib.error.HTTPError as exc:
         detail = exc.read()[:300].decode(errors="replace")
-        raise MiniMaxCodeAuthError(f"{url} HTTP {exc.code}: {detail}") from exc
+        raise MiniMaxCodeHTTPError(f"{url} HTTP {exc.code}: {detail}", exc.code) from exc
     except (urllib.error.URLError, TimeoutError, ValueError) as exc:
         raise MiniMaxCodeAuthError(f"{url} 请求失败: {exc}") from exc
     if not isinstance(payload, dict):
@@ -246,11 +259,35 @@ def _refresh(creds: dict[str, Any]) -> dict[str, Any]:
     if not refresh_token:
         raise MiniMaxCodeAuthError("凭据里没有 refresh_token，请重新登录：buddy login minimax-code")
     account = str(creds.get("account_base") or ACCOUNT_BASE).rstrip("/")
-    payload = _post_form(f"{account}/oauth2/token", {
+    url = f"{account}/oauth2/token"
+    fields = {
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
         "client_id": CLIENT_ID,
-    })
+    }
+
+    # 5xx / 网络错误是授权服务器抽风，退避重试；4xx 才是凭据真的坏了，直接让用户重新登录。
+    # 官方 mmx-cli 的 refresh 也是这个策略（4xx 抛 session expired，其余退避重试）。
+    payload: dict[str, Any] | None = None
+    last_error: Exception | None = None
+    for attempt in range(_REFRESH_ATTEMPTS):
+        try:
+            payload = _post_form(url, fields)
+            break
+        except MiniMaxCodeHTTPError as exc:
+            if 400 <= exc.status < 500:
+                raise MiniMaxCodeAuthError(
+                    f"OAuth 会话已过期且无法刷新（HTTP {exc.status}），"
+                    "请重新登录：buddy login minimax-code") from exc
+            last_error = exc
+        except MiniMaxCodeAuthError as exc:   # 网络错误 / 超时 / 非 JSON
+            last_error = exc
+        if attempt + 1 < _REFRESH_ATTEMPTS:
+            time.sleep(_REFRESH_BACKOFF_S * (attempt + 1))
+    if payload is None:
+        raise MiniMaxCodeAuthError(
+            f"OAuth 刷新失败（重试 {_REFRESH_ATTEMPTS} 次）：{last_error}；"
+            "稍后重试，或重新登录：buddy login minimax-code")
     if payload.get("status") != "success" or not payload.get("access_token"):
         raise MiniMaxCodeAuthError(
             f"OAuth 刷新失败: {payload.get('status') or payload}（重新登录：buddy login minimax-code）")

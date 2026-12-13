@@ -378,6 +378,76 @@ def test_refresh_without_refresh_token_points_to_login(monkeypatch):
     assert "buddy login minimax-code" in str(ei.value)
 
 
+def test_refresh_retries_on_server_error_then_succeeds(monkeypatch):
+    """授权服务器 5xx / 抽风时退避重试，别一次抖动就把用户踢去重新登录。"""
+    oauth.save_credentials(_creds(expires_at=time.time() + 10))
+    calls: list[int] = []
+    monkeypatch.setattr(oauth.time, "sleep", lambda _s: None)
+
+    def fake_post(url, fields, *, timeout=20.0):
+        calls.append(1)
+        if len(calls) == 1:
+            raise oauth.MiniMaxCodeHTTPError("boom HTTP 502", 502)
+        return {"status": "success", "access_token": "tok-new", "refresh_token": "ref-new",
+                "expired_in": (time.time() + 7200) * 1000}
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+    assert oauth.access_token() == "tok-new"
+    assert len(calls) == 2, "第一次 5xx 之后应该重试"
+
+
+def test_refresh_retries_on_network_error_then_succeeds(monkeypatch):
+    """网络错误 / 超时同样重试。"""
+    oauth.save_credentials(_creds(expires_at=time.time() + 10))
+    calls: list[int] = []
+    monkeypatch.setattr(oauth.time, "sleep", lambda _s: None)
+
+    def fake_post(url, fields, *, timeout=20.0):
+        calls.append(1)
+        if len(calls) == 1:
+            raise oauth.MiniMaxCodeAuthError("请求失败: timed out")
+        return {"status": "success", "access_token": "tok-new", "refresh_token": "ref-new",
+                "expired_in": (time.time() + 7200) * 1000}
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+    assert oauth.access_token() == "tok-new"
+    assert len(calls) == 2
+
+
+def test_refresh_does_not_retry_on_client_error(monkeypatch):
+    """4xx 是凭据真的坏了，重试没意义，直接让用户重新登录（与 mmx-cli 一致）。"""
+    oauth.save_credentials(_creds(expires_at=time.time() + 10))
+    calls: list[int] = []
+    monkeypatch.setattr(oauth.time, "sleep", lambda _s: None)
+
+    def fake_post(url, fields, *, timeout=20.0):
+        calls.append(1)
+        raise oauth.MiniMaxCodeHTTPError("nope HTTP 401", 401)
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+    with pytest.raises(oauth.MiniMaxCodeAuthError) as ei:
+        oauth.access_token()
+    assert len(calls) == 1, "4xx 不该重试"
+    assert "buddy login minimax-code" in str(ei.value)
+
+
+def test_refresh_gives_up_after_attempts(monkeypatch):
+    """一直 5xx 就重试满次数后抛，文案要带重新登录的提示。"""
+    oauth.save_credentials(_creds(expires_at=time.time() + 10))
+    calls: list[int] = []
+    monkeypatch.setattr(oauth.time, "sleep", lambda _s: None)
+
+    def fake_post(url, fields, *, timeout=20.0):
+        calls.append(1)
+        raise oauth.MiniMaxCodeHTTPError("boom HTTP 503", 503)
+
+    monkeypatch.setattr(oauth, "_post_form", fake_post)
+    with pytest.raises(oauth.MiniMaxCodeAuthError) as ei:
+        oauth.access_token()
+    assert len(calls) == oauth._REFRESH_ATTEMPTS
+    assert "buddy login minimax-code" in str(ei.value)
+
+
 def test_access_token_without_credentials_points_to_login():
     with pytest.raises(oauth.MiniMaxCodeAuthError) as ei:
         oauth.access_token()
