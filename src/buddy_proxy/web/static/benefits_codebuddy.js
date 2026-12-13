@@ -85,11 +85,10 @@ async function codebuddyMoveAccount(idx, delta, id, pin) {
     // 重排响应带回重查过的额度快照：先并入 BENEFITS 再重绘，卡片顺序才真的变。
     // refreshAll 若因「数据未变」早退，也不会再画回旧「#N」。
     // 主卡只改 CN 子集：重绘走 CN 卡自己的渲染，海外卡不受这次重排影响。
-    acctApplySnapshotAndRender(r.quota, () => globalThis.renderCodebuddyPanel());
+    acctApplySnapshotAndRender(r.quota, () => renderCodebuddyPanel());
     const movedAcct = accts.find(a => a.id === plan.moved) || {};
     const movedName = movedAcct.alias || movedAcct.nickname || movedAcct.name || plan.moved;
     toast(`${movedName} 已移到顺位 #${plan.to}`);
-    refreshAll();
   } catch (e) { toast('调整失败: ' + e.message, true); }
   finally { CODEBUDDY_MOVING = false; }
 }

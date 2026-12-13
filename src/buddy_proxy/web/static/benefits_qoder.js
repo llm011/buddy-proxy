@@ -94,11 +94,10 @@ async function qoderMoveAccount(idx, delta, id, pin) {
     QODER_ACCTS = r.accounts || [];
     // 重排响应带回重查过的额度快照：先并入 BENEFITS 再重绘，卡片顺序才真的变。
     // refreshAll 若因「数据未变」早退，也不会再画回旧「#N」。
-    acctApplySnapshotAndRender(r.quota);
+    acctApplySnapshotAndRender(r.quota, () => renderQoderPanel());
     const movedAcct = accts.find(a => a.id === plan.moved) || {};
     const movedName = movedAcct.alias || movedAcct.nickname || movedAcct.name || plan.moved;
     toast(`${movedName} 已移到顺位 #${plan.to}`);
-    refreshAll();
   } catch (e) { toast('调整失败: ' + e.message, true); }
   finally { QODER_MOVING = false; }
 }

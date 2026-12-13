@@ -717,10 +717,12 @@ globalThis.api = async () => ({
 // 所以先把快照桩好再渲染。
 BENEFITS = {providers: [{id: 'raccoon', quota: {supported: false}}]};
 RACCOON_ACCTS = [1, 2, 3].map(n => ({index: n, id: 'id' + n, name: 'acct' + n, cooling: []}));
-// 观测「重绘那一刻读到什么」：acctApplySnapshotAndRender 从 globalThis 取渲染函数。
+// 观测「重绘那一刻读到什么」：只给面板源码里的 renderRaccoonPanel 赋值。
+// 写成 globalThis.renderRaccoonPanel = ... 盖不住它——move 里调的是源码作用域
+// 里那个函数声明（踩过）。
 let RENDERED = null;
 globalThis.__rendered = () => RENDERED;
-globalThis.renderRaccoonPanel = () => {   // acctApplySnapshotAndRender 按名字取，所以走 globalThis
+renderRaccoonPanel = () => {
   RENDERED = BENEFITS.providers.find(x => x.id === 'raccoon').quota.items.map(i => i.label);
 };
 await raccoonMoveAccount(1, 1, 'id1', false);   // #1 下移 → id2,id1,id3

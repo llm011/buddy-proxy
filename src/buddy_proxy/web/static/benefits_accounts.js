@@ -795,21 +795,24 @@ function acctMovePlan(accts, idx, delta, id, pin, moving) {
 /** 重排成功后，用写接口顺带返回的 ``r.quota`` 重绘该通道面板。
  *
  *  写接口（ORDER）已改为「作废额度缓存 + 重查」，把新快照放在 ``quota`` 里
- *  带回。重绘函数按名字从 globalThis 取：测试/旧面板会在这里给 render*Panel
- *  赋桩，直接调词法名拿到的是源码里那份，未必是当前生效的。
- *  重绘函数可选传：没传就按 ``render<Pascal(id)>Panel`` 找，海外版（id 带
- *  intl/Intl）也能命中；找不到只做快照合并，交给下一次轮询重绘。
- *  返回 false 表示响应没带 quota（旧服务 / 查询失败），调用方自己决定刷新。 */
+ *  带回。``renderFn`` **必须由调用方显式传**：面板重绘函数名跟 pid 拼不出
+ *  可靠对应（``codebuddy`` 拼出来是 ``Codebuddy``，实际叫
+ *  ``renderCodebuddyPanel``；海外版还带 intl 后缀）。不传就只合并快照，交给
+ *  下一轮轮询重绘——别退回按名字 ``globalThis[...]`` 瞎猜。
+ *  返回 false 表示响应没带 quota（旧服务 / 查询失败），调用方自己决定刷新。
+ *  重绘后再跟一次 ``refreshAll()``：五家通道统一这个顺序，谁也别省。 */
 function acctApplySnapshotAndRender(quotaEntry, renderFn) {
   if (!quotaEntry) return false;
   acctMergeProviderSnapshot(quotaEntry);
-  const pascal = quotaEntry.id.charAt(0).toUpperCase() + quotaEntry.id.slice(1);
-  const fn = renderFn || globalThis['render' + pascal + 'Panel'];
-  if (typeof fn === 'function') fn();
-  if (typeof syncQuotaFold === 'function') syncQuotaFold();
+  if (typeof renderFn === 'function') {
+    renderFn();
+    if (typeof syncQuotaFold === 'function') syncQuotaFold();
+  }
+  // 走 globalThis：经典脚本里 refreshAll 来自 app.js，裸名在这里会被解析成
+  // 当前脚本作用域里提升后的那个（undefined 时不报错，但也不刷新）。
+  if (typeof globalThis.refreshAll === 'function') globalThis.refreshAll();
   return true;
 }
-
 
 // dumate 单账号：重排无意义（no-op）。
 async function dumateMove() {}

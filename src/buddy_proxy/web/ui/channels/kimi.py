@@ -27,7 +27,6 @@ log = logging.getLogger(__name__)
 @app.get("/ui/api/kimi/accounts")
 async def ui_kimi_accounts(request: Request):
     """kimi 各账号本地凭证/冷却状态（纯本地，不触网，不含秘密）。"""
-    quota = await _provider_quota_after_write("kimi", refresh=True)
     _ensure_local(request)
     try:
         from ....kimi import failover
@@ -45,8 +44,8 @@ async def ui_kimi_accounts_order(request: Request):
     （``_invalidate_quota_cache``），并**重查一次**额度快照塞进 ``quota``——
     卡片的顺序和「Kimi #N」都来自额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_after_write("kimi")
     _ensure_local(request)
+    _invalidate_after_write("kimi")
     try:
         from ....kimi import credentials as creds
     except Exception:
@@ -61,6 +60,7 @@ async def ui_kimi_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....kimi import failover
+
     status = await asyncio.to_thread(failover.accounts_status)
     quota = await _provider_quota_after_write("kimi", refresh=True)
     if quota:

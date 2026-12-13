@@ -47,9 +47,9 @@ function _ag_move_btns(idx, n, id) {
     `onclick="agMoveAccount(${idx},1${arg})">▼</button>`;
 }
 
-// 调 POST /ui/api/antigravity/accounts/order 提交完整顺序；后端重写
-// priority 后 quota 缓存键（quota_epoch 带 priority）随之失效，所以这里
-// 拿到响应后直接 refreshAll() 走一遍 benefits 重取，进度条组顺序即更新。
+// 调 POST /ui/api/antigravity/accounts/order 提交完整顺序。后端重写 priority
+// 后额度缓存已作废、并在响应里带回**重查过**的 ``quota``，这里先用它重绘
+// （卡片顺序和「AG #N」都来自额度快照，只重绘账号快照的话位置不动）。
 //
 // id 是按钮渲染时所在账号（可选）：按钮可能比面板旧一拍（重排响应已回、
 // 额度还没重取完），按快照里该 id 的**当前**位次挪，而不是按按钮上的 idx
@@ -74,12 +74,10 @@ async function agMoveAccount(idx, delta, id, pin) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ids: plan.ids})});
     AG_ACCTS = r.accounts || [];
-    // 重排响应带回重查过的额度快照；先并进 BENEFITS 再重绘，否则 refreshAll
-    // 在这期间若早退（数据未变），卡片还按旧「AG #N」画在原位。
-    acctApplySnapshotAndRender(r.quota);   // 重排响应带 new 快照：并入 → 重绘 → 校准折叠
+    // 重绘后 helper 自己会跟一次 refreshAll（五家通道统一这个顺序）。
+    acctApplySnapshotAndRender(r.quota, () => renderAntigravityPanel());
     const movedEmail = (accts.find(a => a.id === plan.moved) || {}).email || plan.moved;
     toast(`${movedEmail} 已移到顺位 #${plan.to}`);
-    refreshAll();
   } catch (e) { toast('调整失败: ' + e.message, true); }
   finally { AG_MOVING = false; }
 }

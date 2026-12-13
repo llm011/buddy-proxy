@@ -88,7 +88,6 @@ async def ui_qoder_auth(request: Request):
 @app.get("/ui/api/qoder/accounts")
 async def ui_qoder_accounts(request: Request):
     """qoder 各账号本地凭证/冷却状态（纯本地不触网，不含秘密）。"""
-    quota = await _provider_quota_after_write("qoder", refresh=True)
     _ensure_local(request)
     try:
         from ....qoder import failover
@@ -106,8 +105,8 @@ async def ui_qoder_accounts_order(request: Request):
     并**重查一次**额度快照塞进 ``quota``——卡片的顺序和「Qoder #N」都来自
     额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_after_write("qoder")
     _ensure_local(request)
+    _invalidate_after_write("qoder")
     try:
         from ....qoder import credentials as creds
     except Exception:
@@ -122,6 +121,7 @@ async def ui_qoder_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....qoder import failover
+
     status = await asyncio.to_thread(failover.accounts_status)
     quota = await _provider_quota_after_write("qoder", refresh=True)
     if quota:

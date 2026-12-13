@@ -200,7 +200,7 @@ async function raccoonMoveAccount(idx, delta, id, pin) {
     RACCOON_ACCTS = r.accounts || [];
     // 走 globalThis：测试/旧面板会在这里给 render*Panel 赋桩，直接调词法名
     // 拿到的是源码里那份，未必是当前生效的那份。
-    acctApplySnapshotAndRender(r.quota);
+    acctApplySnapshotAndRender(r.quota, () => renderRaccoonPanel());
     const moved = (RACCOON_ACCTS || []).find(a => a.id === plan.moved) || {};
     const name = _raccoon_acct_name(moved, plan.moved);
     toast(`${name} 已移到顺位 #${plan.to}`);

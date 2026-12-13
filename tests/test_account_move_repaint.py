@@ -97,10 +97,12 @@ globalThis.api = async (path, opts) => {{
   }};
 }};
 globalThis.REPAINTED = null;
-// 重绘函数名写死（见 _CASES）；用计算键赋值，别写成
-// globalThis['renderXxxPanel'] = ...——那样只认 undefined 属性名，桩装不上。
-const __renderKey = '{render}';
-globalThis[__renderKey] = () => {{
+// 只给面板源码里的函数声明赋值、不另起同名声明。写成
+// ``globalThis.renderXxxPanel = ...`` 不行——面板里 ``() => renderKimiPanel()``
+// 调的是源码作用域里的那个声明，globalThis 上的同名属性盖不住它（踩过）；
+// 另起一个同名 ``function`` 声明也不行——同一段脚本里两次声明同名函数，
+// 第二个会被解析成函数提升后的空函数，桩等于没装。
+{render} = function() {{
   globalThis.REPAINTED = BENEFITS.providers.find(p => p.id === '{pid}')
     .quota.items.map(i => i.label);
 }};
@@ -133,7 +135,7 @@ globalThis.api = async (path, opts) => {
       {label: '小浣熊 #1 · 新'}, {label: '小浣熊 #2 · 新'}]}}};
 };
 globalThis.REPAINTED = null;
-globalThis.renderRaccoonPanel = () => {
+renderRaccoonPanel = () => {
   globalThis.REPAINTED = BENEFITS.providers.find(p => p.id === 'raccoon')
     .quota.items.map(i => i.label);
 };

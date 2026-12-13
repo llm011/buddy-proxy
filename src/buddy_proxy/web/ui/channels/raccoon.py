@@ -280,8 +280,8 @@ async def ui_raccoon_accounts_order(request: Request):
     响应里额外带 ``quota``（重排后的额度快照）：面板的卡片顺序和「小浣熊 #N」
     都来自额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_after_write("raccoon")
     _ensure_local(request)
+    _invalidate_after_write("raccoon")
     try:
         from ....raccoon import credentials as creds
     except Exception:
@@ -297,7 +297,6 @@ async def ui_raccoon_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....raccoon import failover
-
     status = await asyncio.to_thread(failover.accounts_status)
     quota = await _provider_quota_after_write("raccoon", refresh=True)
     if quota:
@@ -308,7 +307,6 @@ async def ui_raccoon_accounts_order(request: Request):
 @app.post("/ui/api/raccoon/accounts/delete")
 async def ui_raccoon_accounts_delete(request: Request):
     """删除一个 raccoon 账号（索引条目 + cred 文件 + 冷却标记）。"""
-    quota = await _provider_quota_after_write("raccoon", refresh=True)
     _ensure_local(request)
     try:
         from ....raccoon import credentials as creds

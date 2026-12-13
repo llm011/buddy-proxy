@@ -324,6 +324,9 @@ console.log(JSON.stringify({html: PANEL.innerHTML}));
 def test_move_account_posts_full_order_and_refreshes():
     """点 ▼（把 #1 下移）：POST 完整的重排后 id 列表，拿到响应后触发刷新。"""
     out = _run_js("""
+// 重绘桩只给源码里的声明赋值：写成 globalThis.renderAntigravityPanel = ...
+// 盖不住 move 里调的那个函数声明（踩过）。
+renderAntigravityPanel = () => {};
 AG_ACCTS = [
   {index: 1, id: 'a@x.com', email: 'a@x.com', project_id: 'p', hours_left: 1, cooling: []},
   {index: 2, id: 'b@x.com', email: 'b@x.com', project_id: 'p', hours_left: 1, cooling: []},
@@ -333,14 +336,19 @@ let CALLS = [];
 globalThis.api = async (path, opts) => {
   CALLS.push({path, body: opts ? JSON.parse(opts.body) : null});
   if (path.endsWith('/order')) {
+    // 与后端同构：重排响应带回重查过的 quota（面板靠它即时重绘）
     return {enabled: true, accounts: [
       {index: 1, id: 'b@x.com', email: 'b@x.com'}, {index: 2, id: 'a@x.com', email: 'a@x.com'},
-      {index: 3, id: 'c@x.com', email: 'c@x.com'}]};
+      {index: 3, id: 'c@x.com', email: 'c@x.com'}],
+      quota: {id: 'antigravity', quota: {supported: true, items: []}}};
   }
   return {enabled: true, accounts: []};
 };
 let TOASTS = [], REFRESHED = 0;
-globalThis.toast = (m) => TOASTS.push(m);
+// 赋值不是 globalThis.toast = ...：经典脚本里这些函数活在脚本自身作用域，
+// globalThis 上的同名属性盖不住（见过）。refreshAll 由公共 helper 经
+// globalThis 调，一并断言它确实被调用。
+toast = (m) => TOASTS.push(m);
 globalThis.refreshAll = () => REFRESHED++;
 await agMoveAccount(1, 1);   // #1 下移 → 期望 b,a,c
 console.log(JSON.stringify({

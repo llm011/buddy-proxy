@@ -161,7 +161,6 @@ async def ui_codebuddy_accounts(request: Request):
     只下发 region=cn 的账号，``index`` 按区内位次——海外版账号由
     ``/ui/api/codebuddyintl/accounts`` 单独下发，两张卡的序号各数各的。
     """
-    quota = await _provider_quota_after_write("codebuddy", refresh=True)
     _ensure_local(request)
     try:
         from ....codebuddy_provider import failover
@@ -193,8 +192,8 @@ async def ui_codebuddy_accounts_order(request: Request):
     状态（与 GET 同构）。重排后作废该通道额度缓存（``_invalidate_quota_cache``），
     下一轮刷新按新顺位重查。
     """
-    _invalidate_after_write("codebuddy")
     _ensure_local(request)
+    _invalidate_after_write("codebuddy")
     try:
         from ....codebuddy_provider import credentials as creds
     except Exception:
@@ -216,6 +215,7 @@ async def ui_codebuddy_accounts_order(request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....codebuddy_provider import failover
+
     status = await asyncio.to_thread(failover.accounts_status, region or "cn")
     quota = await _provider_quota_after_write("codebuddy", refresh=True)
     if quota:

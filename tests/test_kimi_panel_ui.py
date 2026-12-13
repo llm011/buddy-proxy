@@ -222,20 +222,24 @@ KIMI_ACCTS = [
 let CALLS = [];
 globalThis.api = async (path, opts) => {
   CALLS.push({path, body: opts ? JSON.parse(opts.body) : null});
+  // 与后端同构：重排响应带回重查过的 quota（面板靠它即时重绘，见
+  // test_account_move_repaint.py）。其它 GET（重绘尾部 refreshAll 触发的那次）
+  // 不带 quota——顺位变了账号快照本来就该回新顺序。
   return {enabled: true, accounts: [
     {id: 'u2', name: '二号', index: 1, cooling: []},
-    {id: 'u1', name: '一号', index: 2, cooling: []}]};
+    {id: 'u1', name: '一号', index: 2, cooling: []}],
+    quota: {id: 'kimi', quota: {supported: true, items: []}}};
 };
 let TOASTS = [], REFRESHED = 0;
-globalThis.toast = m => TOASTS.push(m);
+toast = m => TOASTS.push(m);   // 裸赋值：globalThis.toast 盖不住经典脚本里的这层作用域
 globalThis.refreshAll = () => REFRESHED++;
 await kimiMoveAccount(2, -1);   // #2 上移；快照已在，无需补拉
 console.log(JSON.stringify({calls: CALLS, toasts: TOASTS, refreshed: REFRESHED}));
 """)
     data = json.loads(out.strip().splitlines()[-1])
-    assert len(data["calls"]) == 1
-    assert data["calls"][0]["path"] == "/ui/api/kimi/accounts/order"
-    assert data["calls"][0]["body"] == {"ids": ["u2", "u1"]}
+    orders = [c for c in data["calls"] if c["path"].endswith("/accounts/order")]
+    assert len(orders) == 1
+    assert orders[0]["body"] == {"ids": ["u2", "u1"]}
     assert any("二号" in t and "#1" in t for t in data["toasts"])
     assert data["refreshed"] == 1, "重排改变 quota_epoch，要刷新额度面板"
 
