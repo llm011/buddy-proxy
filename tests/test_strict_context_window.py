@@ -114,8 +114,9 @@ def test_overflow_passes_with_dict_models(monkeypatch, _quiet):
 
 
 def test_overflow_is_silent_without_window():
-    assert fwd._declared_window_overflow(_provider("codex", None), "codex",
-                                         "gpt-6.3-astra", _body(10**6)) is None
+    check = context_guard.preflight(context_guard.measure_body(_body(10**6)),
+                                    "codex", "gpt-6.3-astra", "openai", None)
+    assert fwd._declared_window_overflow(check) is None
 
 
 # ---------------------------------------------------------------------------
@@ -201,11 +202,11 @@ def _real_dispatch(monkeypatch, windows: dict[str, int | None], calls: list,
     orig = fwd._dispatch_once
 
     async def spy(state, provider_id, model, body, protocol, original,
-                  *, strict_window=False, declared_window=None):
+                  *, strict_window=False, context_trace=None):
         calls.append((provider_id, strict_window))
         return await orig(state, provider_id, model, body, protocol, original,
                           strict_window=strict_window,
-                          declared_window=declared_window)
+                          context_trace=context_trace)
 
     monkeypatch.setattr(fwd, "_dispatch_once", spy)
     return _state(providers=providers)
@@ -224,6 +225,10 @@ def test_order_skips_overflow_and_tries_next_wider_candidate(
     assert [c[0] for c in calls] == ["trae"]
     reasons = [kw.get("reason") for ev, kw in _quiet if ev == "model_order_failover"]
     assert "context_window_exceeded" in reasons
+    skip = next(kw for ev, kw in _quiet if ev == "model_order_failover")
+    assert skip["window"] == 1000 and skip["input_budget"] == 880
+    assert skip["estimated_tokens"] == skip["raw_tokens"] > 880
+    assert skip["stage"] == "order"
 
 
 def test_order_all_overflow_reports_400_to_client(monkeypatch, _quiet):

@@ -24,6 +24,7 @@ from typing import Any, Optional
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
+from buddy_proxy.core import context_guard
 from buddy_proxy.core.credit_estimate import estimate_credit, remember_prompt
 from buddy_proxy.core.load_balance import record_session_success, session_rotation_enabled
 from buddy_proxy.core.metrics import ACCOUNT_META, SSEErrorExtractor, SSEUsageExtractor, normalize_usage
@@ -39,18 +40,23 @@ def _elapsed_ms(started: float) -> int:
     return round((time.time() - started) * 1000)
 
 
-def _trae_metric_kwargs(meta: dict[str, Any] | None) -> dict[str, Any]:
+def _metric_kwargs(meta: dict[str, Any] | None, context_trace: list[dict] | None) -> dict[str, Any]:
     """提取 Trae 的安全关联摘要；没有 holder 的其它 provider 保持空字段。"""
     meta = meta or {}
-    return {key: meta.get(key, "" if key != "trae_attempts" else []) for key in (
+    kwargs = {key: meta.get(key, "" if key != "trae_attempts" else []) for key in (
         "trae_client_request_id", "trae_request_id", "trae_session_id",
         "trae_final_transport", "trae_attempts")}
+    if context_trace:
+        kwargs["context_trace"] = context_trace
+    return kwargs
 
 
 def _exc_text(detail: Any) -> str:
     """HTTPException.detail → 短文本（dict 形式的结构化错误取 message）。"""
     if isinstance(detail, dict):
-        detail = (detail.get("error") or {}).get("message") or detail
+        err = detail.get("error")
+        if isinstance(err, dict):
+            detail = err.get("message") or detail
     return str(detail)[:300]
 
 
@@ -185,6 +191,7 @@ async def _instrument(
     model_id: str,
     protocol: str,
     stream: bool,
+    context_trace: list[dict] | None = None,
 ):
     """统一指标埋点：包装 provider.forward 的结果/异常写入 MetricsCollector。
 
@@ -212,19 +219,23 @@ async def _instrument(
     try:
         resp = await coro
     except HTTPException as exc:
+        if context_trace and _overflow(exc.detail):
+            context_guard.reset_calibration(context_trace[-1])
         if metrics is not None:
             metrics.record(provider=provider_id, model=model_id, protocol=protocol,
                            status=exc.status_code, duration_ms=_elapsed_ms(started),
                            error=_exc_text(exc.detail), client=client,
                            account=account_meta.get("account", ""),
-                           **_trae_metric_kwargs(account_meta))
+                           **_metric_kwargs(account_meta, context_trace))
         raise
     except Exception as exc:
+        if context_trace and _overflow(str(exc)):
+            context_guard.reset_calibration(context_trace[-1])
         if metrics is not None:
             metrics.record(provider=provider_id, model=model_id, protocol=protocol,
                            status=500, duration_ms=_elapsed_ms(started), error=str(exc),
                            client=client, account=account_meta.get("account", ""),
-                           **_trae_metric_kwargs(account_meta))
+                           **_metric_kwargs(account_meta, context_trace))
         raise
 
     if isinstance(resp, StreamingResponse):
@@ -232,7 +243,7 @@ async def _instrument(
             resp.body_iterator, metrics,
             provider_id=provider_id, model_id=model_id, protocol=protocol,
             started=started, client=client, account_meta=account_meta,
-            response_status=resp.status_code, on_success=on_success,
+            response_status=resp.status_code, on_success=on_success, context_trace=context_trace,
         )
         return resp
 
@@ -246,13 +257,21 @@ async def _instrument(
             error = str((payload.get("error") or {}).get("message") or f"HTTP {resp.status_code}")
     except Exception:
         pass
-    if (200 <= resp.status_code < 300 and isinstance(payload, dict) and payload
-            and "error" not in payload and payload.get("type") != "error"):
+    success = (200 <= resp.status_code < 300 and isinstance(payload, dict) and payload
+               and not payload.get("error") and payload.get("type") != "error")
+    if success and "error" not in payload:
         on_success()
     if metrics is None:
         return resp
-    norm = normalize_usage(usage) if usage else {
-        "prompt_tokens": 0, "completion_tokens": 0, "cached_tokens": 0, "credit": None}
+    try:
+        norm = normalize_usage(usage)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        norm = normalize_usage({})
+    if context_trace and isinstance(payload, dict):
+        if not success and _overflow(payload):
+            context_guard.reset_calibration(context_trace[-1])
+        elif success and _comparable(payload):
+            _observe(context_trace[-1], provider_id, norm)
     credit, credit_estimated = _credit_or_estimate(
         provider_id, model_id, norm, account=account_meta.get("account", ""))
     settled = _frame_credit(account_meta)
@@ -275,17 +294,74 @@ async def _instrument(
         error=error,
         client=client,
         account=account_meta.get("account", ""),
-        **_trae_metric_kwargs(account_meta),
+        **_metric_kwargs(account_meta, context_trace),
     )
     return resp
 
 
+def _overflow(detail: Any) -> bool:
+    """只匹配错误对象，不能因正文提到超窗而重置。"""
+    if isinstance(detail, dict):
+        if detail.get("error"):
+            return _overflow(detail["error"])
+        return any(_overflow(detail.get(k)) for k in ("code", "type", "message", "detail"))
+    return bool(re.search(r"context_(?:length|window)_exceeded|maximum context length|"
+                          r"prompt is too long|context window exceeded|上下文超限|^4026$",
+                          str(detail), re.I))
+
+
+def _comparable(payload: dict) -> bool:
+    """流中任一帧的截断或估算标记都使整次样本失效，积分估算与 token 无关。"""
+    for obj in (payload, payload.get("message"), payload.get("response"), payload.get("delta")):
+        if not isinstance(obj, dict):
+            continue
+        if (obj.get("error") or obj.get("status") in ("incomplete", "failed", "cancelled")
+                or obj.get("stop_reason") in ("max_tokens", "model_context_window_exceeded")
+                or obj.get("truncated") or obj.get("usage_estimated")):
+            return False
+        usage = obj.get("usage")
+        if usage is None:
+            continue
+        if not isinstance(usage, dict) or any(usage.get(k) for k in (
+                "estimated", "derived", "usage_estimated", "tokens_estimated",
+                "prompt_tokens_estimated", "input_tokens_estimated", "usage_derived")):
+            return False
+        for key in ("prompt_tokens", "input_tokens", "cache_read_input_tokens",
+                    "cache_creation_input_tokens", "cached_tokens", "prompt_cache_hit_tokens"):
+            if key in usage and (type(usage[key]) is not int or usage[key] < 0):
+                return False
+        if ("prompt_tokens" in usage and ("input_tokens" in usage or usage.get("cache_creation_input_tokens"))
+                or usage.get("source") in ("estimated", "derived", "approximate")):
+            return False
+        details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details") or {}
+        if not isinstance(details, dict):
+            return False
+        cached = details.get("cached_tokens", 0)
+        if type(cached) is not int or cached < 0:
+            return False
+    choices = payload.get("choices")
+    return not isinstance(choices, list) or all(
+        isinstance(c, dict) and c.get("finish_reason") in (None, "stop", "tool_calls", "function_call")
+        for c in choices)
+
+
+def _observe(check: dict, provider: str, norm: dict) -> None:
+    # 仅接纳确认透传上游 token 的渠道；如 Kiro 会把推算值写入标准 usage。
+    actual = norm.get("prompt_tokens", 0)
+    if (provider in ("raccoon", "codebuddy", "trae") and not check.get("truncated")
+            and check.get("provider", provider) == provider and 0 < actual < 2**63
+            and 0 <= norm.get("cached_tokens", 0) <= actual):
+        context_guard.observe(check, actual)
+
+
 class _StreamCompletion:
-    def __init__(self) -> None:
+    def __init__(self, *, calibrate: bool = False) -> None:
         self.buffer = b""
         self.completed = False
         self.failed = False
         self.has_output = False
+        self.comparable = calibrate
+        self.overflow = False
 
     def feed(self, chunk: bytes | str) -> None:
         self.buffer += chunk.encode("utf-8") if isinstance(chunk, str) else chunk
@@ -312,7 +388,11 @@ class _StreamCompletion:
                 continue
             if not isinstance(payload, dict):
                 continue
+            if self.comparable:
+                self.comparable = _comparable(payload)
             kind = payload.get("type")
+            if payload.get("error") or kind in ("error", "response.failed", "response.incomplete"):
+                self.overflow |= _overflow(payload.get("response") or payload)
             if "error" in payload or kind in ("error", "response.failed", "response.incomplete"):
                 self.failed = True
             if kind in ("message_stop", "response.completed"):
@@ -348,7 +428,8 @@ class _StreamCompletion:
 async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
                           protocol: str, started: float, client: str = "",
                           account_meta: dict[str, Any] | None = None,
-                          response_status: int = 200, on_success=None):
+                          response_status: int = 200, on_success=None,
+                          context_trace: list[dict] | None = None):
     """流式响应的计数包装：透传所有 chunk，结束时补记（含 TTFT 与流式 usage）。
 
     带内错误（provider 用正常 SSE 事件报错、生成器正常结束）也记成失败——
@@ -359,7 +440,7 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
     first_ts: float | None = None
     extractor = SSEUsageExtractor() if metrics is not None else None
     err_extractor = SSEErrorExtractor()
-    completion = _StreamCompletion()
+    completion = _StreamCompletion(calibrate=bool(context_trace))
     completed = False
     try:
         async for chunk in inner:
@@ -385,15 +466,24 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
             on_success()
         # 不在 finally 中 return：那会吞掉流的异常/取消，改变转发语义。
         if metrics is not None:
+            if context_trace:
+                if completion.overflow or (error and _overflow(error)):
+                    context_guard.reset_calibration(context_trace[-1])
+                elif (completed and completion.completed and completion.comparable
+                      and not completion.failed and not error and 200 <= response_status < 300):
+                    # Raccoon 合成流的协议转换会丢扩展标记，再核对原始上游 usage。
+                    raw = (account_meta or {}).get("usage") if provider_id == "raccoon" else None
+                    if raw is None or _comparable({"usage": raw}):
+                        _observe(context_trace[-1], provider_id, extractor.usage)
             _record_stream_metrics(
                 metrics, extractor.usage, provider_id=provider_id, model_id=model_id,
                 protocol=protocol, started=started, client=client, account_meta=account_meta,
-                chunk_count=chunk_count, first_ts=first_ts, error=error,
+                chunk_count=chunk_count, first_ts=first_ts, error=error, context_trace=context_trace,
             )
 
 
 def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, started,
-                           client, account_meta, chunk_count, first_ts, error):
+                           client, account_meta, chunk_count, first_ts, error, context_trace=None):
     credit, credit_estimated = _credit_or_estimate(
         provider_id, model_id, u, account=(account_meta or {}).get("account", ""))
     settled = _frame_credit(account_meta)
@@ -414,7 +504,7 @@ def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, start
                    credit_estimated=credit_estimated,
                    client=client,
                    account=(account_meta or {}).get("account", ""),
-                   **_trae_metric_kwargs(account_meta))
+                   **_metric_kwargs(account_meta, context_trace))
 
 
 # ============================================================================

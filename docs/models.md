@@ -87,6 +87,8 @@ truncate — it reports an error**:
 - **Bare-name auto match / fallback channel**: the client may not know the real window, so the
   original silent truncation stays (keep system + the newest message, drop whole middle turns).
 
+Only Raccoon, CodeBuddy and Trae currently supply calibration samples. Request logs show routing decisions, raw and adjusted estimates, input budgets and reported usage. A skipped candidate has no usage. Strict checks use in-memory calibration by provider, model, protocol and size. After 30 comparable samples and 10 validation requests, the adjustment is bounded to 0.90–1.50 × the raw estimate (95th percentile of actual/estimated × 1.10). An upstream overflow or underestimate stops downward adjustment. No extra probes are sent. Restarting resets samples.
+
 The error threshold and the truncation threshold share one budget (window × 0.88), so a client
 that compacts down to the reported line will not be truncated again behind its back. A `400`
 does not cool the candidate down — the request is too big, the channel is not broken.

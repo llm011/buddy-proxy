@@ -191,11 +191,9 @@ class SSEUsageExtractor:
         # 各 provider 产出类型不一：codebuddy/zcode 流是 bytes，trae 流是 str
         if isinstance(chunk, str):
             chunk = chunk.encode("utf-8")
-        if b"usage" not in chunk and not self._buf:
-            return
         self._buf += chunk
         lines = self._buf.split(b"\n")
-        self._buf = lines.pop()  # 最后一段可能是残行，留给下一个 chunk
+        self._buf = lines.pop()[-1024 * 1024:]  # usage 键本身也可能跨 chunk
         for line in lines:
             line = line.strip()
             if b'"usage"' not in line:
@@ -206,16 +204,24 @@ class SSEUsageExtractor:
                 payload = json.loads(line)
             except Exception:
                 continue
+            if not isinstance(payload, dict):
+                continue
             u = payload.get("usage")
             if not isinstance(u, dict):
-                u = (payload.get("message") or {}).get("usage")
+                message = payload.get("message")
+                u = message.get("usage") if isinstance(message, dict) else None
             if not isinstance(u, dict):
                 # Responses 协议：response.completed 事件的 usage 在
                 # payload["response"]["usage"]
-                u = (payload.get("response") or {}).get("usage")
+                response = payload.get("response")
+                u = response.get("usage") if isinstance(response, dict) else None
             if not isinstance(u, dict):
                 continue
-            for k, v in normalize_usage(u).items():
+            try:
+                normalized = normalize_usage(u)
+            except (ValueError, TypeError, AttributeError, OverflowError):
+                continue
+            for k, v in normalized.items():
                 # ``credit_derived`` 是布尔标记不是数值：按「或」合并。
                 # 走下面的 ``max(cur, v or 0)`` 会出两种错——先前帧带 True、
                 # 后一帧没有时，``v or 0`` 让缺失值变 0 倒没事；但反过来
