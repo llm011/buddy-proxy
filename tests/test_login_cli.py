@@ -174,6 +174,13 @@ def test_flag_provider_ids_match_cli():
         f"多 {sorted(set(core_settings.FLAG_PROVIDER_IDS) - has_flag)}，"
         f"少 {sorted(has_flag - set(core_settings.FLAG_PROVIDER_IDS))}"
     )
+    # 启用靠 ``setattr(args, pid.replace("-", "_"), True)``，所以这些开关必须是
+    # 默认 dest 的 store_true：哪天加了显式 ``dest=``，管理页勾选会**静默**不生效。
+    for pid in sorted(core_settings.FLAG_PROVIDER_IDS):
+        line = next(ln for ln in text.splitlines() if f'add_argument("--{pid}"' in ln)
+        assert 'action="store_true"' in line and "dest=" not in line, (
+            f"--{pid} 不是默认 dest 的 store_true，管理页勾选会静默失效: {line.strip()}"
+        )
 
 
 # ---------------------------------------------------------------------------

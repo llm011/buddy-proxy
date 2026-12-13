@@ -13,6 +13,11 @@
 """
 from __future__ import annotations
 
+import json
+import pathlib
+import re
+import shutil
+import subprocess
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +26,9 @@ from fastapi.testclient import TestClient
 from buddy_proxy import __main__ as main
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core import state as state_mod
+
+_ROOT = pathlib.Path(__file__).resolve().parents[1]
+_APP = (_ROOT / "src/buddy_proxy/web/static/app.js").read_text(encoding="utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -165,3 +173,87 @@ def test_toggle_unknown_provider_still_404(client):
     api, _state = client
     response = api.post("/ui/api/provider-toggle", json={"provider": "nope"})
     assert response.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 设置弹窗的通道网格（node 跑真实 app.js 片段）
+# ---------------------------------------------------------------------------
+
+_PRELUDE = r"""
+globalThis.window = globalThis;
+class ClassList {
+  constructor() { this.values = new Set(); }
+  add(name) { this.values.add(name); }
+  contains(name) { return this.values.has(name); }
+  toggle() {}
+}
+class Element {
+  constructor(id) { this.id = id; this.textContent = ''; this.innerHTML = ''; this.classList = new ClassList(); }
+}
+const elements = {};
+for (const id of ['modal-title', 'modal-body', 'overlay', 'generic-relay-list']) elements[id] = new Element(id);
+globalThis.document = {
+  documentElement: { getAttribute: () => 'light' },
+  getElementById: id => elements[id] || null,
+  querySelector: () => null,
+};
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+globalThis.currentTab = () => 'overview';
+globalThis.setModalFoot = () => {};
+globalThis.api = async () => ({providers: PROVIDERS});
+globalThis.esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+globalThis.jsq = v => JSON.stringify(v);
+globalThis.toggleProvider = () => {};
+"""
+
+_RUN = r"""
+openUiSettings().then(() => {
+  console.log(JSON.stringify({html: elements['modal-body'].innerHTML}));
+}).catch(error => { console.error(error); process.exitCode = 1; });
+"""
+
+
+def _render_settings(providers: list[dict]) -> str:
+    """把 app.js 里的 openUiSettings 抽出来在 node 里跑一遍，返回弹窗 HTML。"""
+    chunk = re.search(
+        r"let showRunningHub = false;.*?(?=\n\(function initGlobalTooltip)", _APP, re.S)
+    assert chunk, "app.js 里找不到 openUiSettings 所在片段（结构改了？）"
+    script = (f"const PROVIDERS = {json.dumps(providers)};\n"
+              + _PRELUDE + chunk.group(0) + _RUN)
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"node 执行失败:\n{proc.stderr}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])["html"]
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="需要 node 跑前端 JS")
+def test_provider_grid_renders_three_states():
+    """未注册通道的三种渲染：已注册可勾 / 未注册可勾（带「未启用」） / 未注册不可勾（灰+开法）。"""
+    html = _render_settings([
+        {"id": "codebuddy", "name": "CodeBuddy", "enabled": True,
+         "registered": True, "can_enable": False, "hint": ""},
+        {"id": "trae", "name": "Trae", "enabled": True,
+         "registered": True, "can_enable": False, "hint": ""},
+        {"id": "glm", "name": "glm", "enabled": False,
+         "registered": False, "can_enable": True, "hint": "加 --glm（或设 GLM_ENABLED=1）"},
+        {"id": "minimax-code", "name": "minimax-code", "enabled": True,
+         "registered": False, "can_enable": True, "hint": "加 --minimax-code（或设 MINIMAX_CODE_ENABLED=1）"},
+        {"id": "traepat", "name": "traepat", "enabled": False,
+         "registered": False, "can_enable": False, "hint": "设 TRAE_PAT_BEARER 后随 --trae 一起注册"},
+    ])
+
+    # 未注册但有独立开关：可勾、带「未启用」标；enabled 决定勾没勾上
+    assert 'onchange=\'toggleProvider("glm", this.checked)\'' in html
+    assert not re.search(r'<input type="checkbox" checked[^>]*toggleProvider\("glm"', html)
+    assert re.search(r'<input type="checkbox" checked[^>]*toggleProvider\("minimax-code"', html)
+    assert '<span class="muted prov-pending">未启用</span>' in html
+    assert "buddy restart" in html
+
+    # 没独立开关的：不能勾，但真实开法要摆在眼前
+    assert 'toggleProvider("traepat"' not in html
+    assert 'class="prov-static"' in html
+    assert "TRAE_PAT_BEARER" in html
+
+    # 已注册的老行为不变
+    assert 'onchange=\'toggleProvider("trae", this.checked)\'' in html
+
