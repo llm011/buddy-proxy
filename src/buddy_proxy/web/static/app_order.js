@@ -208,12 +208,34 @@ function renderOrderPage() {
   if (ORDER_PENDING_FOCUS && orderFocusCard(ORDER_PENDING_FOCUS)) ORDER_PENDING_FOCUS = null;
 }
 
+// 显示名仅归当前浏览器；路由、复制和草稿始终使用原键。
+function orderLabel(key) {
+  try { return localStorage.getItem('buddy.order.label.' + key) || ''; }
+  catch { return ''; }
+}
+
+function orderRename(key) {
+  const value = prompt(`修改 ${key} 的显示名（仅当前浏览器，留空恢复原名）`, orderLabel(key));
+  if (value === null) return;
+  const label = value.trim();
+  try {
+    const id = 'buddy.order.label.' + key;
+    if (label && label !== key) localStorage.setItem(id, label);
+    else localStorage.removeItem(id);
+  } catch {
+    toast('无法保存显示名，请检查浏览器存储权限', 'err');
+    return;
+  }
+  renderOrderPage();
+}
+
 function orderPageCard(r) {
   const key = r.m;   // 卡片键 = model_order 的键本身
   const open = ORDER_OPEN.has(key);
   const pinned = (ORDER && Array.isArray(ORDER.pinned)) ? ORDER.pinned.includes(key) : false;
   // 未保存草稿不在后端 model_order 里，先不出置顶按钮，否则点击必定 404。
   const configured = !!orderRowOf(key);
+  const label = orderLabel(key);
   // 草稿优先：用户正在编辑时不要被新拉到的数据覆盖
   const items = ORDER_DRAFT[key] || orderTargetsToItems(r.order.targets);
   const marks = ORDER_PAGE_MARKS[key] || {};
@@ -228,13 +250,15 @@ function orderPageCard(r) {
     <div class="order-head">
       <div class="order-head-main" onclick="orderToggle('${esc(key)}')">
         <span class="chev" style="transform:rotate(${open ? 0 : -90}deg)">▾</span>
-        <span class="mono order-title">${esc(r.m)}</span>
+        <span class="mono order-title">${esc(label || key)}</span>
+        ${label ? `<small class="mono muted">${esc(key)}</small>` : ''}
         ${markCount ? `<span class="tag bad" style="cursor:pointer" title="有目标处于冷却中，点击清除全部冷却，立即重试" onclick="event.stopPropagation();clearOrderMarks('${esc(key)}','${esc(key)}')">⏸ ${markCount}</span>` : ''}
         <span class="tag bad order-dirty" title="有未保存的修改" style="${orderIsDirty(key) ? '' : 'display:none'}">未保存</span>
         <span class="order-chain mono">${esc(chain)}</span>
       </div>
       ${configured ? `<button class="ghost order-pin${pinned ? ' active' : ''}" title="${pinned ? '已置顶，点击取消' : '置顶：排到最前面（可多个，最近置顶的在最上）'}"
               onclick="event.stopPropagation();orderTogglePin(${jsq(key)})">📌</button>` : ''}
+      <button class="ghost" title="修改显示名，不改变调用键" onclick="orderRename(this.closest('.order-card').dataset.key)">改名</button>
       <button class="ghost copy-model" data-label="复制键名"
               title="复制 ${esc(key)}（本卡片的键；要带通道前缀的全名请用下面某一档的「复制」）"
               onclick="event.stopPropagation();copyModelName(this,${jsq(key)})">⧉</button>

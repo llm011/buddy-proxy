@@ -128,3 +128,25 @@ console.log(JSON.stringify({requests, toasts, afterPin, afterUnpin}));
     assert [item["message"] for item in out["toasts"]] == [
         "alpha 已置顶", "alpha 已取消置顶"]
     assert all(not item["error"] for item in out["toasts"])
+
+
+def test_order_label_is_local_escaped_and_resettable():
+    result = _run_js(r"""
+  const store = new Map();
+  globalThis.localStorage = {getItem: k => store.get(k), setItem: (k,v) => store.set(k,v),
+                             removeItem: k => store.delete(k)};
+  globalThis.prompt = () => '  <主力>  ';
+  renderOrderPage = () => {};
+  orderRename('alpha');
+  const html = orderPageCard({m:'alpha', order:ORDER.items[0]});
+  globalThis.prompt = () => null;
+  orderRename('alpha');
+  const saved = orderLabel('alpha');
+  globalThis.prompt = () => '  ';
+  orderRename('alpha');
+  console.log(JSON.stringify({html, saved, size:store.size, requests}));
+""")
+    assert result['saved'] == '<主力>' and result['size'] == 0
+    assert '&lt;主力&gt;' in result['html'] and 'data-key="alpha"' in result['html']
+    assert 'copyModelName(this,&quot;alpha&quot;)' in result['html']
+    assert not result['requests']
