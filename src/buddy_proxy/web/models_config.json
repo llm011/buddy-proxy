@@ -465,8 +465,8 @@
       "tool_call": true,
       "images": false,
       "reasoning": true,
-      "credits": "x0.18 credits",
-      "desc": "阶跃 StepFun 旗舰基模。2026-12-01 上游把对外名从 step-5-preview 改成 step-5（面板倍率 0.33→0.18，1M 上下文）；旧名仍可调用，但不再展示"
+      "credits": "x0.33 credits",
+      "desc": "阶跃 StepFun 旗舰基模。2026-12-01 上游把对外名从 step-5-preview 改成 step-5（面板倍率 0.33→0.18，1M 上下文）；2026-12-13 面板倍率回到 0.33x。旧名仍可调用，但不再展示"
     },
     {
       "credits": "x0.17 credits",
