@@ -144,6 +144,22 @@ def _collect_local_accounts() -> list[dict[str, Any]]:
     return out
 
 
+def _registered_provider_ids(base_url: str) -> set[str]:
+    """服务在跑时返回**已注册**的通道 id（小写）；探不到就返回空集。
+
+    ``/health`` 的 ``providers`` 是运行时真相（随启动参数变），比任何静态表都
+    准。超时压到 2 秒：这是给「列清单」加的一行标记，不值得让命令等人。
+    """
+    try:
+        payload = _http("GET", f"{base_url}/health", timeout=2.0)
+    except (urllib.error.URLError, OSError, ValueError, json.JSONDecodeError):
+        return set()
+    providers = (payload or {}).get("providers")
+    if not isinstance(providers, dict):
+        return set()
+    return {str(pid).lower() for pid in providers}
+
+
 def fetch_snapshot(base_url: str, refresh: Optional[str] = None) -> Optional[dict[str, Any]]:
     """服务在跑就返回 benefits 快照，否则 None（调用方退化成本地账号清单）。"""
     try:
@@ -652,9 +668,19 @@ def run(args: Any) -> int:
     if getattr(args, "list_providers", False):
         # 全量清单，不是 failover 表那 7 个：用户问「有哪些通道」时，漏掉
         # minimax-code 这种有额度、只是没进 failover 表的通道等于答错。
+        #
+        # 顺带标出「已注册」：清单列全了但不分启用与否，用户还是会问「我加了
+        # minimax-code 为什么看不到」。探不到 /health（服务没起）就整列不打
+        # 标记——这条命令必须在服务起不来时照样能用。
+        registered = _registered_provider_ids(base_url)
         for pid in all_provider_ids():
-            print(f"{pad(pid, 14)} {provider_display_name(pid)}".rstrip())
-        print(palette.dim("（通道没启用时，请求会回「通道未启用」并告诉你怎么开）"))
+            mark = "●" if pid in registered else ("○" if registered else " ")
+            print(f"{mark} {pad(pid, 14)} {provider_display_name(pid)}".rstrip())
+        if registered:
+            print(palette.dim("● 已注册  ○ 未启用（请求会回「通道未启用」并告诉你怎么开）"))
+        else:
+            print(palette.dim("（服务没在跑，无法判断哪些通道已注册；"
+                              "未启用的通道请求时会回「通道未启用」并告诉你怎么开）"))
         return 0
     known = set(all_provider_ids()) | {pid for pid, _ in channel_names()}
     unknown = [p for p in providers if p.lower() not in known]

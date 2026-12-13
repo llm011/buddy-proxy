@@ -315,6 +315,24 @@ def test_list_providers_covers_every_known_channel(capsys):
     assert "minimax-code" in out
 
 
+def test_list_providers_marks_registered_channels(capsys, monkeypatch):
+    """服务在跑时给已注册的通道打 ●，免得用户对着全量清单猜哪些真的生效了。"""
+    monkeypatch.setattr(cli_usage, "_http", lambda *a, **k: {
+        "providers": {"minimax-code": {"id": "minimax-code"}, "kimi": {"id": "kimi"}}})
+    assert cli_usage.run(_usage_args(list_providers=True)) == 0
+    out = capsys.readouterr().out
+    assert "● minimax-code" in out
+    assert "○ ark" in out
+
+
+def test_list_providers_without_service_has_no_marks(capsys):
+    """服务没起时整列不打标记（也不报错）——这条命令要在服务起不来时照样能用。"""
+    assert cli_usage.run(_usage_args(list_providers=True)) == 0   # base_url 指向端口 9
+    out = capsys.readouterr().out
+    assert "●" not in out and "○" not in out
+    assert "服务没在跑" in out
+
+
 def test_known_provider_is_accepted_as_filter(capsys, monkeypatch):
     """有额度但没进 failover 表的通道，``-p`` 过滤时不该被判成「未知通道」。
 

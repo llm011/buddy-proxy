@@ -35,7 +35,7 @@ def build_parser() -> argparse.ArgumentParser:
                        metavar="ID", help="强刷上游（只对指定通道；否则本机首个）")
     usage.add_argument("--all", action="store_true", help="连没有额度的通道也列出来")
     usage.add_argument("--list-providers", action="store_true",
-                       help="列出**全部**通道 id（含未启用的；不只是有额度面板的那几个）")
+                       help="列出全部通道 id（含未启用的；不只是有额度面板的那几个）")
     usage.add_argument("--base-url", default="", help="管理接口地址（默认 127.0.0.1:<port>）")
     _add_common(usage)
 
