@@ -593,28 +593,27 @@ def test_client_block_stops_before_second_account(monkeypatch, status):
     provider, spy = RaccoonProvider(), Blocked()
     _patch_forward_env(monkeypatch, provider, [_acct("a1"), _acct("a2")],
                        window=AccountRateWindow(), client=spy)
-    monkeypatch.setattr(failover._tracker, "snapshot", lambda: {})
+    monkeypatch.setattr(failover, "cooldown_left", lambda aid: (0, ""))
     with pytest.raises(HTTPException) as exc:
         asyncio.run(provider.forward({"model": "sn-glm-5-3", "messages": []}, "openai"))
     assert exc.value.status_code == 429
     assert len(spy.sent_tokens) == 1
 
 
-def test_channel_pause_blocks_queued_and_new_requests(monkeypatch):
+def test_account_block_stops_queued_and_stale_requests(monkeypatch):
     from fastapi import HTTPException
     from buddy_proxy.raccoon import failover
     from buddy_proxy.raccoon.provider import RaccoonProvider
 
-    active = {"a1": (1000, "quota")}
-    monkeypatch.setattr(failover._tracker, "snapshot", lambda: active)
-    assert not failover.channel_pause_left()
+    active = {"a2": (900, "client_blocked")}
+    monkeypatch.setattr(failover, "cooldown_left", lambda aid: active.get(aid, (0, "")))
     released = []
 
     class Limiter:
         max_concurrent = 2
 
         async def acquire(self, aid, **kwargs):
-            active.update(a2=(300, "client_blocked"), a3=(100, "client_blocked"))
+            active[aid] = (300, "client_blocked")
             return SimpleNamespace(release=lambda: released.append(aid))
 
     provider, spy = RaccoonProvider(), _RiskControlClient()
@@ -627,5 +626,14 @@ def test_channel_pause_blocks_queued_and_new_requests(monkeypatch):
         assert exc.value.detail["error"]["retry_after_s"] == 300
     assert released == ["a1"]
     assert not spy.sent_tokens
-    active.clear()
-    assert not failover.channel_pause_left()
+
+
+def test_block_is_scoped_to_account(monkeypatch):
+    from buddy_proxy.raccoon import failover
+    monkeypatch.setattr(failover, "list_accounts", lambda: [_acct("a1"), _acct("a2")])
+    monkeypatch.setattr(failover._tracker, "snapshot", lambda: {"a2": (900, "client_blocked")})
+    monkeypatch.setattr(failover, "cooldown_left", lambda aid:
+                        (900, "client_blocked") if aid == "a2" else (0, ""))
+    monkeypatch.setattr(failover, "load_account_cred", lambda aid: {})
+    assert [a.id for a in failover.available_accounts()] == ["a1"]
+    assert [a["available"] for a in failover.accounts_status()["accounts"]] == [True, False]
