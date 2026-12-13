@@ -240,7 +240,11 @@ def test_request_raises_on_nonzero_base_resp(logged_in, monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_free_credits_sums_only_type2_with_balance(logged_in, monkeypatch):
-    """明细是平铺的（无 ``data``），只汇总 ``credit_type=2`` 且还有剩余的。"""
+    """明细是平铺的（无 ``data``），只看 ``credit_type=2``。
+
+    「合计 / 笔数」报历史发放（含已用完那笔），「剩余」只累计还有余额的：
+    用完一笔就从笔数里消失会让「X 笔合计」越签越少。
+    """
     fake = _fake_request({checkin._CREDIT_DETAILS: {
         "details": [
             {"credit_type": 2, "granted_amount": 400, "remaining_amount": 399.61},
@@ -252,7 +256,7 @@ def test_free_credits_sums_only_type2_with_balance(logged_in, monkeypatch):
     }})
     monkeypatch.setattr(checkin, "_request", fake)
     out = checkin.free_credits()
-    assert out == {"remaining": 799.61, "granted": 800.0, "grants": 2}
+    assert out == {"remaining": 799.61, "granted": 1200.0, "grants": 3}
     assert fake.calls[0]["flat"] is True, "credit/details 没有 data 包层"
 
 

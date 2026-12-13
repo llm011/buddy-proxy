@@ -91,7 +91,7 @@ def _request(path: str, *, method: str = "GET",
     多数接口回 ``{data: {...}, base_resp: {...}}``；``credit/details`` 例外，
     业务字段（``details`` / ``total_count``）直接挂在顶层、没有 ``data`` 包一层
     （2026-12-14 实测），这种形状用 ``flat=True`` 原样返回整份 payload。
-"""
+    """
     token = oauth.access_token()
     params = {"timezone_id": timezone_id()}
     url = f"{_SIGNIN_DOMAIN}{path}?{urllib.parse.urlencode(params)}"
@@ -264,11 +264,12 @@ def free_credits() -> dict[str, Any] | None:
             left = float(row.get("remaining_amount") or 0)
         except (TypeError, ValueError):
             continue
-        if left <= 0:
-            continue
+        # 「合计 / 笔数」报历史发放（含已用完的笔），「剩余」只累计还有余额的：
+        # 签到记录用完一笔就从笔数里消失，会让「X 笔合计」越签越少、看不懂。
         total += granted
-        remaining += left
         grants += 1
+        if left > 0:
+            remaining += left
     if not grants:
         return None
     return {"remaining": round(remaining, 2), "granted": round(total, 2),
