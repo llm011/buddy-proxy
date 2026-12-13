@@ -343,7 +343,7 @@ async def ui_raccoon_accounts_change_password(request: Request):
     成功后在响应里带 ``new_password`` **明文一次**（前端弹窗展示），
     网关不落明文文件——之后只有「再改一次」能拿到新密码。
 
-    改密→重登→落盘是原子的（见 ``raccoon.login.change_password``）。
+    改密确认后先保存密文，再重登（见 ``raccoon.login.change_password``）。
     """
     _ensure_local(request)
     try:
@@ -379,7 +379,7 @@ async def ui_raccoon_accounts_relogin(request: Request):
     """
     _ensure_local(request)
     try:
-        from ....raccoon import login as raccoon_login
+        from ....raccoon import credentials as creds
         from ....raccoon.credentials import AuthError
     except Exception:
         raise HTTPException(status_code=503,
@@ -389,7 +389,7 @@ async def ui_raccoon_accounts_relogin(request: Request):
     if not aid:
         raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id"}})
     try:
-        await asyncio.to_thread(raccoon_login.relogin_account, aid)
+        await asyncio.to_thread(creds.ensure_account_token, aid, force_refresh=True)
     except AuthError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....raccoon import failover
