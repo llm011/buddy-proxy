@@ -298,6 +298,7 @@ def test_quota_item_comes_from_free_credits(logged_in, monkeypatch):
     assert it["unit"] == "credits" and it["total"] == 800.0
     assert it["remaining"] == 799.61 and it["used"] == 0.39
     assert "2 笔" in it["note"]
+    assert "M4 只扣付费积分" in it["note"], "免费积分不能用于 M4，额度卡要说清楚"
 
 
 def test_quota_is_none_without_free_credits(logged_in, monkeypatch):

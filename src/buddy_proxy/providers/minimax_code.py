@@ -628,7 +628,7 @@ class MiniMaxCodeProvider(BaseProvider):
             # 错误体先读完再关：aclose() 会丢弃未读 body，之后拿不到上游真实错误。
             await resp.aread()
             try:
-                return upstream_error_response(resp)
+                return _quota_exhausted_response(resp) or upstream_error_response(resp)
             finally:
                 await resp.aclose()
 
@@ -711,9 +711,47 @@ class MiniMaxCodeProvider(BaseProvider):
             "expire_ts": None,
             "unit": "credits",
             "note": (f"{credits['grants']} 笔未过期免费积分合计；30 天有效，"
-                     "仅限 MiniMax Code 使用（图片/视频生成除外）；"
-                     "Token Plan 用量只在官网查"),
+                     "仅限 MiniMax Code 使用（图片/视频生成除外）；M4 只扣付费积分、"
+                     "不吃免费积分；Token Plan 用量只在官网查"),
         }]}
+
+
+#: 上游「Token Plan 用量上限」的业务码（2026-12 实测：``429`` +
+#: ``rate_limit_error`` + message 末尾 ``(2056)``）。只认这个码，其它 429
+#: （如短时速率限制）照旧透传，别把偶发限流说成额度用尽。
+_QUOTA_EXHAUSTED_CODE = 2056
+
+
+def _quota_exhausted_response(resp: httpx.Response) -> JSONResponse | None:
+    """Token Plan 额度用尽时回一条能指导下一步的错误；其它情况返回 ``None``。
+
+    上游原文（``已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。
+    (2056)``）没提**免费积分不可用于 M4**——用户看着福利页上「还有免费积分」、
+    换 M4 却一直 429，很难自己想到是两条额度。这里在保留原文的前提下补一句
+    说明，``code`` 字段把业务码留给客户端判断，不改变状态码含义。
+    """
+    if resp.status_code != 429:
+        return None
+    try:
+        payload = resp.json()
+    except Exception:
+        return None
+    err = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(err, dict):
+        return None
+    message = str(err.get("message") or "")
+    if str(_QUOTA_EXHAUSTED_CODE) not in message:
+        return None
+    return JSONResponse(status_code=429, content={
+        "type": "error",
+        "error": {
+            "type": "rate_limit_error",
+            "message": (f"{message}（Token Plan 付费额度已用完：免费积分只能用于 M4 以外的模型，"
+                        "M4 / 图片 / 视频生成只扣付费积分；换 MiniMax-M3 或 MiniMax-M3.1-Flash，"
+                        "或去官网升级套餐 / 购买积分）"),
+            "code": _QUOTA_EXHAUSTED_CODE,
+        },
+    })
 
 
 async def _pass_through(resp: httpx.Response) -> AsyncIterator[bytes]:

@@ -444,6 +444,44 @@ def test_upstream_error_is_passed_through():
     assert "unknown model" in json.loads(resp.body)["error"]["message"]
 
 
+_QUOTA_429 = {"type": "error", "error": {
+    "type": "rate_limit_error",
+    "message": "已达到 Token Plan 用量上限：请升级 Token Plan 套餐或购买积分补充用量。 (2056)",
+}}
+
+
+def test_token_plan_exhausted_429_is_explained():
+    """2056 额度用尽：保留上游原文，另补「免费积分不能用于 M4」与换模型的建议。"""
+
+    def handler(r):
+        return httpx.Response(429, json=_QUOTA_429)
+
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "MiniMax-M4", "messages": [], "stream": False}, "openai"))
+    assert resp.status_code == 429
+    err = json.loads(resp.body)["error"]
+    assert err["code"] == 2056
+    assert "已达到 Token Plan 用量上限" in err["message"], "上游原文要保留"
+    assert "免费积分只能用于 M4 以外" in err["message"]
+    assert "MiniMax-M3" in err["message"]
+
+
+def test_plain_429_rate_limit_is_passed_through():
+    """其它 429（短时限流）不能冒充额度用尽，原样透传。"""
+    err = {"type": "error", "error": {"type": "rate_limit_error",
+                                      "message": "too many requests"}}
+
+    def handler(r):
+        return httpx.Response(429, json=err)
+
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "MiniMax-M4", "messages": [], "stream": False}, "openai"))
+    assert resp.status_code == 429
+    assert json.loads(resp.body) == err
+
+
 def test_transport_error_becomes_502():
     def handler(r):
         raise httpx.ConnectError("boom")
