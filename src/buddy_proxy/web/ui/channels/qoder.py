@@ -18,8 +18,8 @@ from fastapi import HTTPException, Request
 from buddy_proxy.core.state import app
 
 from .helpers import (
-    _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local,
-    _provider_quota_after_write,
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
 )
 
 from .. import channels as _channels
@@ -88,7 +88,7 @@ async def ui_qoder_auth(request: Request):
 @app.get("/ui/api/qoder/accounts")
 async def ui_qoder_accounts(request: Request):
     """qoder 各账号本地凭证/冷却状态（纯本地不触网，不含秘密）。"""
-    _invalidate_quota_cache("qoder")
+    quota = await _provider_quota_after_write("qoder", refresh=True)
     _ensure_local(request)
     try:
         from ....qoder import failover
@@ -106,7 +106,7 @@ async def ui_qoder_accounts_order(request: Request):
     并**重查一次**额度快照塞进 ``quota``——卡片的顺序和「Qoder #N」都来自
     额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_quota_cache("qoder")
+    _invalidate_after_write("qoder")
     _ensure_local(request)
     try:
         from ....qoder import credentials as creds
@@ -136,7 +136,6 @@ async def ui_qoder_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
-    _invalidate_quota_cache("qoder")
     _ensure_local(request)
     try:
         from ....qoder import credentials as creds
@@ -165,7 +164,6 @@ async def ui_qoder_accounts_delete(request: Request):
     不再使用或凭据作废的账号从轮换里摘掉——留着每轮 failover 白打一次上游。
     返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
-    _invalidate_quota_cache("qoder")
     _ensure_local(request)
     try:
         from ....qoder import credentials as creds

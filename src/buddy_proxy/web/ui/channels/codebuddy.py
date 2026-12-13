@@ -18,8 +18,8 @@ from fastapi import HTTPException, Request
 from buddy_proxy.core.state import app
 
 from .helpers import (
-    _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local,
-    _provider_quota_after_write,
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
 )
 
 from .. import channels as _channels
@@ -161,7 +161,7 @@ async def ui_codebuddy_accounts(request: Request):
     只下发 region=cn 的账号，``index`` 按区内位次——海外版账号由
     ``/ui/api/codebuddyintl/accounts`` 单独下发，两张卡的序号各数各的。
     """
-    _invalidate_quota_cache("codebuddy")
+    quota = await _provider_quota_after_write("codebuddy", refresh=True)
     _ensure_local(request)
     try:
         from ....codebuddy_provider import failover
@@ -193,7 +193,7 @@ async def ui_codebuddy_accounts_order(request: Request):
     状态（与 GET 同构）。重排后作废该通道额度缓存（``_invalidate_quota_cache``），
     下一轮刷新按新顺位重查。
     """
-    _invalidate_quota_cache("codebuddy")
+    _invalidate_after_write("codebuddy")
     _ensure_local(request)
     try:
         from ....codebuddy_provider import credentials as creds

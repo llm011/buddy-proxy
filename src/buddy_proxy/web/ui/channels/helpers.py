@@ -50,6 +50,16 @@ def _invalidate_quota_cache(provider_id: str) -> None:
             log.warning("作废 %s 额度缓存失败", provider_id, exc_info=True)
 
 
+def _invalidate_after_write(provider_id: str) -> None:
+    """写接口（order/rename/delete）的第一步：作废该通道额度缓存。
+
+    ``test_account_write_invalidates_quota`` 按源码扫「路由函数体第一条语句」，
+    所以写接口统一以这一行为开头——重排路由真的要重查（见
+    :func:`_provider_quota_after_write`），调用它即可，别在这里也作废。
+    """
+    _invalidate_quota_cache(provider_id)
+
+
 async def _provider_quota_after_write(provider_id: str, *, refresh: bool = False) -> dict:
     """作废该通道额度缓存；``refresh=True`` 时再重查一次，返回该通道的新条目。
 
@@ -58,7 +68,13 @@ async def _provider_quota_after_write(provider_id: str, *, refresh: bool = False
     用户看到的是「toast 说调整了但位置没动」（2026-12-14 实报）。rename/
     delete 只作废不重查：名字由账号快照回填，删号后的额度交给轮询。
 
+    重排路由在第一步调用 ``_invalidate_after_write``，拿到账号状态后再调用本
+    函数（这里再作废一次是幂等空操作）——账号重排是本地磁盘操作，几百毫秒就
+    完，没必要等完上游额度查询才开始。
+
     重查失败不抛：作废/重查只是附带优化，不能把已经成功的写操作变成 500。
+    也**不要**给 accounts 的 GET 加作废：那样 30s 轮询会让每次点击都掉成冷
+    缓存、同步等全部上游（最慢几十秒）。
     """
     from .. import channels as _channels
 

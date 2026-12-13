@@ -18,8 +18,8 @@ from fastapi import HTTPException, Request
 from buddy_proxy.core.state import app, get_state
 
 from .helpers import (
-    _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local,
-    _provider_quota_after_write,
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
 )
 
 log = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 @app.get("/ui/api/antigravity/accounts")
 async def ui_antigravity_accounts(request: Request):
     """antigravity 各账号本地凭证/冷却状态（纯本地，不触网，不含秘密）。"""
-    _invalidate_quota_cache("antigravity")
+    quota = await _provider_quota_after_write("antigravity", refresh=True)
     _ensure_local(request)
     try:
         from ....antigravity import failover
@@ -45,7 +45,7 @@ async def ui_antigravity_accounts_order(request: Request):
     ``quota``。卡片的顺序和「AG #N」都来自额度快照，只作废不重查的话前端
     重绘出来还是旧顺序——「点了 ▲▼ 只有 toast 变了」（2026-12-14 实报）。
     """
-    _invalidate_quota_cache("antigravity")
+    _invalidate_after_write("antigravity")
     _ensure_local(request)
     try:
         from ....antigravity import credentials as creds
@@ -76,7 +76,6 @@ async def ui_antigravity_accounts_delete(request: Request):
     疑似拉黑）」或不再使用的账号准备——留在轮换里只会每轮 failover 白打
     一次。返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
-    _invalidate_quota_cache("antigravity")
     _ensure_local(request)
     try:
         from ....antigravity import credentials as creds
@@ -104,7 +103,6 @@ async def ui_antigravity_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
-    _invalidate_quota_cache("antigravity")
     _ensure_local(request)
     try:
         from ....antigravity import credentials as creds

@@ -121,7 +121,10 @@ def test_every_account_write_endpoint_invalidates_quota():
     for src in sources:
         for m in route_re.finditer(src):
             pid, first_stmt = m.group(1), m.group(3)
-            if "_invalidate_quota_cache(" not in first_stmt:
+            # 也认封装的 ``_invalidate_after_write(pid)``：它转调
+            # ``_invalidate_quota_cache``，源码级扫描看不到那一跳。
+            if ("_invalidate_quota_cache(" not in first_stmt
+                    and "_invalidate_after_write(" not in first_stmt):
                 missing.append(pid)
         routes += len(re.findall(r'/accounts/(?:order|rename|delete)"\)', src))
     assert not missing, f"这些通道的写接口没作废额度缓存: {sorted(set(missing))}"

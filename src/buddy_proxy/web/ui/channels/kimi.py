@@ -18,8 +18,8 @@ from fastapi import HTTPException, Request
 from buddy_proxy.core.state import app, get_state
 
 from .helpers import (
-    _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local,
-    _provider_quota_after_write,
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
 )
 
 log = logging.getLogger(__name__)
@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 @app.get("/ui/api/kimi/accounts")
 async def ui_kimi_accounts(request: Request):
     """kimi 各账号本地凭证/冷却状态（纯本地，不触网，不含秘密）。"""
-    _invalidate_quota_cache("kimi")
+    quota = await _provider_quota_after_write("kimi", refresh=True)
     _ensure_local(request)
     try:
         from ....kimi import failover
@@ -45,7 +45,7 @@ async def ui_kimi_accounts_order(request: Request):
     （``_invalidate_quota_cache``），并**重查一次**额度快照塞进 ``quota``——
     卡片的顺序和「Kimi #N」都来自额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_quota_cache("kimi")
+    _invalidate_after_write("kimi")
     _ensure_local(request)
     try:
         from ....kimi import credentials as creds
@@ -75,7 +75,6 @@ async def ui_kimi_accounts_delete(request: Request):
     refresh_token 作废/不再使用的账号从轮换里摘掉——留着每轮 failover 白打
     一次上游。返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
     """
-    _invalidate_quota_cache("kimi")
     _ensure_local(request)
     try:
         from ....kimi import credentials as creds
@@ -103,7 +102,6 @@ async def ui_kimi_accounts_rename(request: Request):
     只改 index.json 的 ``alias`` 字段（显示名），原始凭据与顺位不动；
     空串 = 清除别名、回退默认显示名。返回改后的账号状态（与 GET 同构）。
     """
-    _invalidate_quota_cache("kimi")
     _ensure_local(request)
     try:
         from ....kimi import credentials as creds

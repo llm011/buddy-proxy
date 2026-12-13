@@ -18,8 +18,8 @@ from fastapi import HTTPException, Request
 from buddy_proxy.core.state import app, get_state
 
 from .helpers import (
-    _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local,
-    _provider_quota_after_write,
+    _ensure_local, _invalidate_after_write, _invalidate_quota_cache,
+    _local_str_to_epoch, _provider_quota_after_write, _query_int,
 )
 
 log = logging.getLogger(__name__)
@@ -88,7 +88,6 @@ async def ui_raccoon_accounts(request: Request):
     每条带 ``auto_renew``：有手机号+密码 = True，表示 token 过期会自动重新
     登录；False 则到期后需要用户重新导入。面板据此显示不同提示。
     """
-    _invalidate_quota_cache("raccoon")
     _ensure_local(request)
     try:
         from ....raccoon import failover
@@ -281,7 +280,7 @@ async def ui_raccoon_accounts_order(request: Request):
     响应里额外带 ``quota``（重排后的额度快照）：面板的卡片顺序和「小浣熊 #N」
     都来自额度快照，不带上它前端重绘出来还是旧顺序。
     """
-    _invalidate_quota_cache("raccoon")
+    _invalidate_after_write("raccoon")
     _ensure_local(request)
     try:
         from ....raccoon import credentials as creds
@@ -309,7 +308,7 @@ async def ui_raccoon_accounts_order(request: Request):
 @app.post("/ui/api/raccoon/accounts/delete")
 async def ui_raccoon_accounts_delete(request: Request):
     """删除一个 raccoon 账号（索引条目 + cred 文件 + 冷却标记）。"""
-    _invalidate_quota_cache("raccoon")
+    quota = await _provider_quota_after_write("raccoon", refresh=True)
     _ensure_local(request)
     try:
         from ....raccoon import credentials as creds

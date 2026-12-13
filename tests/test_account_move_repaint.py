@@ -37,7 +37,10 @@ _CASES = {
     "qoder": ("benefits_qoder.js", "qoderMoveAccount", "QODER_ACCTS", "Qoder", "renderQoderPanel"),
     "codebuddy": ("benefits_codebuddy.js", "codebuddyMoveAccount",
                   "CODEBUDDY_ACCTS", "CodeBuddy", "renderCodebuddyPanel"),
+    # 单独一条测试（test_raccoon_move_...）：文件里还有别的顶层调用，
+    # 走 _CASES 的通用桩会炸在无关代码上。
 }
+_SKIP = {"raccoon"}
 
 _STUB = r"""
 globalThis.BENEFITS = null;
@@ -59,7 +62,7 @@ globalThis.esc = s => String(s == null ? '' : s);
 
 
 def _run_js(case: str, body: str) -> str:
-    fname, _, _, _, _ = _CASES[case]
+    fname = {"raccoon": "benefits_raccoon.js"}.get(case) or _CASES[case][0]
     helpers = (STATIC / "benefits_accounts.js").read_text(encoding="utf-8")
     panel = (STATIC / fname).read_text(encoding="utf-8")
     # 只取面板文件里的 move 函数和快照变量声明；其余同名全局由文件级注释
@@ -113,3 +116,34 @@ console.log(JSON.stringify({{order: ORDER_BODY, repainted: globalThis.REPAINTED}
         f"{case}: 重绘时读到的必须是响应带回的新额度快照（否则就是"
         f"「toast 说调整了但位置不动」）: {data['repainted']}"
     )
+
+
+def test_raccoon_move_keeps_working_and_repaints_from_quota():
+    """raccoon 的 move 是单独一份实现（不走 acctLoad 那套），也一起锁住。
+
+    它的 toast 签名是 ``toast(msg, 'err')``、失败分支绝不能把 ``finally``
+    里的在飞锁漏放——否则一次报错之后 ▲▼ 就永远没反应了。
+    """
+    body = """
+let ORDER_BODY = null, TOASTS = [];
+globalThis.api = async (path, opts) => {
+  ORDER_BODY = opts ? JSON.parse(opts.body) : null;
+  return {enabled: true, accounts: [{id: 'a'}, {id: 'b'}],
+    quota: {id: 'raccoon', quota: {supported: true, items: [
+      {label: '小浣熊 #1 · 新'}, {label: '小浣熊 #2 · 新'}]}}};
+};
+globalThis.REPAINTED = null;
+globalThis.renderRaccoonPanel = () => {
+  globalThis.REPAINTED = BENEFITS.providers.find(p => p.id === 'raccoon')
+    .quota.items.map(i => i.label);
+};
+toast = (msg) => { TOASTS.push(msg); };
+BENEFITS = {providers: [{id: 'raccoon', quota: {supported: false}}]};
+RACCOON_ACCTS = [{index: 1, id: 'a', name: 'A'}, {index: 2, id: 'b', name: 'B'}];
+await raccoonMoveAccount(1, 1, 'a');
+console.log(JSON.stringify({order: ORDER_BODY, repainted: globalThis.REPAINTED, toasts: TOASTS}));
+"""
+    data = json.loads(_run_js("raccoon", body).strip().splitlines()[-1])
+    assert data["order"] and data["order"]["ids"] == ["b", "a"], data["order"]
+    assert data["repainted"] == ["小浣熊 #1 · 新", "小浣熊 #2 · 新"], data["repainted"]
+    assert data["toasts"] and data["toasts"][-1].endswith("已移到顺位 #2"), data["toasts"]
