@@ -299,6 +299,52 @@ def test_run_rejects_unknown_provider(capsys):
     assert "未知通道" in capsys.readouterr().err
 
 
+def test_list_providers_covers_every_known_channel(capsys):
+    """``--list-providers`` 必须列**全量**通道，不能只列 failover 表那几个。
+
+    数据源曾经是 ``doctor._CHANNELS``（只有额度面板/多账号 failover 的 7 个），
+    于是 minimax / minimax-code / glm / ark 这些真实存在的通道在清单里查不到，
+    用户只能靠 `buddy login --help` 猜。真相在 ``settings.KNOWN_PROVIDER_IDS``。
+    """
+    assert cli_usage.run(_usage_args(list_providers=True)) == 0
+    out = capsys.readouterr().out
+    from buddy_proxy.core.settings import KNOWN_PROVIDER_IDS
+
+    missing = [pid for pid in sorted(KNOWN_PROVIDER_IDS) if pid not in out]
+    assert not missing, f"--list-providers 漏了通道: {missing}"
+    assert "minimax-code" in out
+
+
+def test_list_providers_marks_registered_channels(capsys, monkeypatch):
+    """服务在跑时给已注册的通道打 ●，免得用户对着全量清单猜哪些真的生效了。"""
+    monkeypatch.setattr(cli_usage, "_http", lambda *a, **k: {
+        "providers": {"minimax-code": {"id": "minimax-code"}, "kimi": {"id": "kimi"}}})
+    assert cli_usage.run(_usage_args(list_providers=True)) == 0
+    out = capsys.readouterr().out
+    assert "● minimax-code" in out
+    assert "○ ark" in out
+
+
+def test_list_providers_without_service_has_no_marks(capsys):
+    """服务没起时整列不打标记（也不报错）——这条命令要在服务起不来时照样能用。"""
+    assert cli_usage.run(_usage_args(list_providers=True)) == 0   # base_url 指向端口 9
+    out = capsys.readouterr().out
+    assert "●" not in out and "○" not in out
+    assert "服务没在跑" in out
+
+
+def test_known_provider_is_accepted_as_filter(capsys, monkeypatch):
+    """有额度但没进 failover 表的通道，``-p`` 过滤时不该被判成「未知通道」。
+
+    minimax-code 实现了 ``quota()``，面板里有它的额度，却被 ``-p`` 的白名单
+    拦在门外——清单和过滤必须用同一份真相。
+    """
+    monkeypatch.setattr(cli_usage, "_collect_local_accounts", lambda: [])
+    monkeypatch.setattr(cli_usage, "fetch_snapshot", lambda *a, **k: None)
+    assert cli_usage.run(_usage_args(provider=["minimax-code"])) in (0, 2)
+    assert "未知通道" not in capsys.readouterr().err
+
+
 def test_run_json_offline(monkeypatch, capsys):
     # 端口 9 上没有服务：fetch 必须快速失败并退化成 local，而不是报错退出
     monkeypatch.setattr(cli_usage, "_collect_local_accounts", lambda: [])

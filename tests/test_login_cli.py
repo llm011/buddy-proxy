@@ -262,6 +262,24 @@ def test_proxy_sh_login_whitelist_covers_python_side():
     )
 
 
+def test_buddy_help_lists_every_login_provider():
+    """``buddy --help`` 里手写的 provider 清单必须覆盖 python 侧全部入口。
+
+    ``buddy login <provider>`` 的帮助文本是 `buddy` 脚本里**手写**的一行，
+    与 ``auth_login.KNOWN_PROVIDERS`` 各存一份：加了通道只改 python 侧时，
+    用户看帮助以为没这个通道（minimax-code 就这么被藏过一阵，连 minimax /
+    codearts / joycode 也一直缺着）。这里钉住「帮助里必须出现每个入口名」。
+    """
+    text = BUDDY_SH.read_text(encoding="utf-8")
+    line = next((ln for ln in text.splitlines() if "buddy login [provider]" in ln), "")
+    assert line, "buddy 里找不到 login 帮助行（文案改了？）"
+    missing = [p for p in auth_login.KNOWN_PROVIDERS if p not in line]
+    assert not missing, (
+        f"buddy 帮助的 provider 清单缺少: {sorted(missing)}——"
+        "python 侧能登录的通道，用户在 `buddy --help` 里看不到"
+    )
+
+
 def test_known_providers_exactly_cover_dispatch():
     """帮助、shell 白名单与真实 handler 必须同源，不许只加其中一层。"""
     assert set(auth_login.KNOWN_PROVIDERS) == set(auth_login._DISPATCH)

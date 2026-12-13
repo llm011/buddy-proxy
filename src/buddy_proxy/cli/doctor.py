@@ -49,6 +49,35 @@ def channel_names() -> list[tuple[str, str]]:
     return [(pid, name) for pid, name, _mod in _CHANNELS]
 
 
+def all_provider_ids() -> list[str]:
+    """**全量**通道 id（排序），来自 ``settings.KNOWN_PROVIDER_IDS``。
+
+    与 :func:`channel_names` 不是一回事：那张表只收「有额度面板 / 多账号
+    failover」的通道（7 个），拿来当「有哪些通道」的清单会漏掉 20 多个——
+    ``buddy usage --list-providers`` 曾经就是这么把 minimax-code 藏掉的。
+    真相在 settings 那边（路由认通道名、``PROVIDER_ENABLE_HINTS`` 教怎么开），
+    这里只做转发，不另存一份。
+
+    导入放函数里：``core.settings`` 会拽起 paths 等模块，doctor 的存在意义是
+    「服务起不来时还能跑」，顶层多一层依赖就多一个一起挂的理由。
+    """
+    from ..core.settings import KNOWN_PROVIDER_IDS
+
+    return sorted(KNOWN_PROVIDER_IDS)
+
+
+def provider_display_name(pid: str) -> str:
+    """通道展示名：failover 表里有就用它，否则留空（id 本身已经够认）。
+
+    不去 import 各 provider 模块取 ``name``——那会把整个服务进程的依赖树拽进
+    CLI（见模块 docstring），而 ``--list-providers`` 只需要「看得懂的清单」。
+    """
+    for known, name, _mod in _CHANNELS:
+        if known == pid:
+            return name
+    return ""
+
+
 def local_channels() -> list[tuple[str, str, dict[str, Any]]]:
     """逐个通道读本地账号状态。导入/调用失败的通道**不抛**，返回空状态。
 
