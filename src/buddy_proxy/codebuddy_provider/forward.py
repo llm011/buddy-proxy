@@ -995,19 +995,24 @@ async def forward_chat(
             diagnostic("provider_route", provider="codebuddy", model=real_model,
                        protocol=protocol, via="prefix")
             return await _dispatch_once(state, "codebuddy", real_model, body, protocol, original)
-        elif prefix in settings_mod.KNOWN_PROVIDER_IDS:
+        elif (prefix in settings_mod.KNOWN_PROVIDER_IDS
+              or prefix in settings_mod.PROVIDER_ID_TO_FLAG):
             # 认得出是通道名、但该通道这次没启用（启动没加 --mimo 之类）。
             # 必须在这里报错——否则整个 name 会原样漏到兜底通道，被上游
             # 拒成 11102「service info not found」，看起来像模型名拼错了，
             # 真因（通道没开）完全看不见。
+            # 提示按 **flag 名**给：``gemini-cli/`` 的真实开关是 ``--gemini``，
+            # 而 ``gemini-cli`` 不在 KNOWN_PROVIDER_IDS 里，通用兜底会编出
+            # 一个不存在的 ``--gemini-cli``（实测踩过）。
+            flag = settings_mod.PROVIDER_ID_TO_FLAG.get(prefix, prefix)
             raise HTTPException(
                 status_code=400,
                 detail={
                     "error": {
                         "message": f"通道 {prefix} 未启用（当前请求带 {prefix}/ 前缀）。"
-                                   f"{settings_mod.provider_enable_hint(prefix)}，然后重启网关"
+                                   f"{settings_mod.provider_enable_hint(flag)}，然后重启网关"
                                    + ("；也可以在管理页「设置 → 通道」里勾选它再重启。"
-                                      if prefix in settings_mod.FLAG_PROVIDER_IDS else "。"),
+                                      if flag in settings_mod.FLAG_PROVIDER_IDS else "。"),
                         "type": "provider_disabled",
                     }
                 },

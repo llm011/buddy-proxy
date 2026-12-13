@@ -183,6 +183,67 @@ def test_flag_provider_ids_match_cli():
         )
 
 
+def test_flag_provider_ids_map_to_real_provider_ids():
+    """``FLAG_TO_PROVIDER_ID`` 必须**恰好**覆盖「flag 名 ≠ 注册出的通道 id」的通道。
+
+    白名单（``enabled_providers``）存的是 **flag 名**（``apply_enabled_providers``
+    拿它翻 ``args.<flag>``），而「注册了没 / 要不要让位 / 设置页列不列」按**真实
+    id** 算。两边混用时 ``--gemini`` 注册出来的 ``gemini-cli`` 会被历史默认值重新
+    停用（勾了没反应），设置页还会同时冒出 ``gemini`` 和 ``gemini-cli`` 两行。
+
+    这条按 ``__main__.py`` 的注册写法把 27 个 flag 的真实 id 全部解析出来，
+    哪天新增通道的 flag 名和 id 对不上，这里直接红——不用等用户踩。
+    """
+    import importlib
+    import inspect
+    import pathlib
+    import re
+
+    from buddy_proxy.core import settings as core_settings
+
+    main_py = pathlib.Path(core_settings.__file__).resolve().parents[1] / "__main__.py"
+    text = main_py.read_text(encoding="utf-8")
+    # 类名 → 模块（含文件顶部的 import，doubao 就是顶部导入的）
+    imports: dict[str, str] = {}
+    for mod, names in re.findall(r"from ([\w.]+) import ([\w, ]+)", text):
+        for name in names.split(","):
+            if name.strip():
+                imports.setdefault(name.strip(), mod)
+
+    mismatched: dict[str, str] = {}
+    for pid in sorted(core_settings.FLAG_PROVIDER_IDS):
+        attr = pid.replace("-", "_")
+        block = re.search(
+            rf"^    if args\.{attr}:\n(.*?)(?=^    if args\.|^    elif |^    return |\Z)",
+            text, re.S | re.M,
+        )
+        assert block, f"__main__.py 里找不到 if args.{attr}: 块"
+        reg = re.search(r"providers\[(\w+)\.id\] = \1", block.group(1))
+        assert reg, f"{pid}: 块里没有 providers[<x>.id] = <x>（注册写法变了？）"
+        var = reg.group(1)
+        ctor = re.search(rf"^\s+{var} = (\w+)\(", block.group(1), re.M)
+        assert ctor, f"{pid}: 块里找不到 {var} = <Class>(...)"
+        cls_name = ctor.group(1)
+        module = imports.get(cls_name)
+        assert module, f"{pid}: __main__.py 里找不到 {cls_name} 的 import"
+        cls = getattr(importlib.import_module(module), cls_name)
+        real = getattr(cls, "id", None)
+        if not isinstance(real, str):
+            # id 是 __init__ 里赋的：退到源码里找字面量
+            literal = re.search(r"""self\.id\s*=\s*["']([^"']+)["']""", inspect.getsource(cls))
+            assert literal, f"{pid}: 无法静态确定 {cls_name}.id，请在这条测试里补解析规则"
+            real = literal.group(1)
+        if real != pid:
+            mismatched[pid] = real
+
+    assert mismatched == dict(core_settings.FLAG_TO_PROVIDER_ID), (
+        "flag 名与注册出的通道 id 不一致的集合变了："
+        f"实际 {mismatched}，FLAG_TO_PROVIDER_ID {dict(core_settings.FLAG_TO_PROVIDER_ID)}。"
+        "不一致的通道必须进 FLAG_TO_PROVIDER_ID，否则勾选启用会「注册了但仍被停用」"
+    )
+    assert set(core_settings.PROVIDER_ID_TO_FLAG) == set(core_settings.FLAG_TO_PROVIDER_ID.values())
+
+
 # ---------------------------------------------------------------------------
 # 别名
 # ---------------------------------------------------------------------------

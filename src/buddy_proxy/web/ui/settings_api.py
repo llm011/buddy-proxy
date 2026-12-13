@@ -51,6 +51,10 @@ async def ui_settings_get(request: Request):
     for pid in sorted(settings_mod.KNOWN_PROVIDER_IDS):
         if pid in seen or pid == "runninghub":
             continue
+        # flag 名 ≠ 真实 id 的通道（gemini → gemini-cli）：真实 id 已经注册时
+        # 这条就是同一个通道，别在已注册那行之外再列一条「未启用」的。
+        if settings_mod.FLAG_TO_PROVIDER_ID.get(pid, pid) in registered:
+            continue
         providers.append({
             "id": pid,
             "name": pid,

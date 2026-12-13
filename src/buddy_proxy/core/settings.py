@@ -256,8 +256,24 @@ FLAG_PROVIDER_IDS = frozenset(
 )
 
 
+#: flag 名 ≠ 注册后的通道 id 的例外表。
+#:
+#: ``--gemini`` 注册出来的 provider id 是 ``gemini-cli``
+#: （``GeminiProvider.id``，见 ``__main__.py`` 的 ``providers[gemini.id] = gemini``），
+#: 其余 26 个都是 flag 名 == 通道 id。
+#:
+#: 两边要分开用：``apply_enabled_providers`` 翻的是 **flag 名**（要拿它算
+#: ``args.<flag>``），而「这条通道注册了没 / 要不要让位 / 界面列不列」必须按
+#: **真实 id** 算。混用时勾了 gemini 之后 ``gemini-cli`` 仍被历史默认值停用，
+#: 设置页还会同时冒出 ``gemini`` 和 ``gemini-cli`` 两行。
+#: 由 ``tests/test_login_cli.py::test_flag_provider_ids_map_to_real_provider_ids`` 盯住。
+FLAG_TO_PROVIDER_ID = {"gemini": "gemini-cli"}
+#: 反向表：前端传来的若是真实 id（已注册行用的就是它），能落回 flag 名。
+PROVIDER_ID_TO_FLAG = {v: k for k, v in FLAG_TO_PROVIDER_ID.items()}
+
+
 def configured_enabled_providers(saved: dict[str, Any]) -> set[str]:
-    """管理页勾选的「本次没注册、但下次启动要注册」的通道。
+    """管理页勾选的「本次没注册、但下次启动要注册」的通道（**flag 名**）。
 
     只认 :data:`FLAG_PROVIDER_IDS` 里的 id：settings.json 是手写文件，敲错的名字
     不能变成 ``setattr(args, 任意名, True)``——白名单在这里挡住，不靠调用方自觉。
@@ -268,14 +284,21 @@ def configured_enabled_providers(saved: dict[str, Any]) -> set[str]:
     return {k.strip() for k in raw if isinstance(k, str) and k.strip() in FLAG_PROVIDER_IDS}
 
 
+def enabled_provider_ids(saved: dict[str, Any]) -> set[str]:
+    """``enabled_providers`` 对应的**真实通道 id**（``gemini`` → ``gemini-cli``）。"""
+    return {FLAG_TO_PROVIDER_ID.get(pid, pid) for pid in configured_enabled_providers(saved)}
+
+
 def configured_disabled_providers(saved: dict[str, Any], registered: Any) -> set[str]:
     """读取整通道开关；首次升级默认只开放 CodeBuddy 和 Trae。
 
     已存在 disabled_providers 配置时尊重用户选择，包括显式保存的空列表。
     registered 只需是可迭代的通道 id，避免这里依赖具体 provider 类型。
 
-    默认分支（没有 disabled_providers 配置）要让位给 :func:`configured_enabled_providers`：
+    默认分支（没有 disabled_providers 配置）要让位给 :func:`enabled_provider_ids`：
     用户在管理页明确勾选的通道如果又被这条历史默认值停掉，就成了「勾了没反应」。
+    这里必须用**真实 id**——``registered`` 里装的是注册后的 id（``gemini-cli``），
+    拿 flag 名 ``gemini`` 去减减不掉，勾选就白勾了。
     显式写过的 disabled_providers 不让位——那是用户自己的选择，勾选启用时
     ``provider-toggle`` 会顺手把它从黑名单里摘掉，两边不会打架。
     """
@@ -283,7 +306,7 @@ def configured_disabled_providers(saved: dict[str, Any], registered: Any) -> set
         raw = saved.get("disabled_providers")
         return {k.strip() for k in raw or [] if isinstance(k, str) and k.strip()}
     return (set(registered) - DEFAULT_ENABLED_PROVIDERS - {"runninghub"}
-            - configured_enabled_providers(saved))
+            - enabled_provider_ids(saved))
 
 #: 通道没启用时，告诉用户**怎么启用**。值是要打印给用户看的短句。
 #:

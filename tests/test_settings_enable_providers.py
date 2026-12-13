@@ -72,6 +72,36 @@ def test_default_disabled_branch_yields_to_enabled_but_explicit_does_not():
     ) == {"glm"}
 
 
+def test_default_disabled_branch_yields_by_real_id_for_renamed_flags():
+    """``--gemini`` 注册出的是 ``gemini-cli``：让位必须按真实 id 减。
+
+    白名单存 flag 名（``apply_enabled_providers`` 要拿它翻 ``args.gemini``），
+    而 ``registered`` 里装的是注册后的 id。拿 ``gemini`` 去减 ``gemini-cli``
+    减不掉 —— 勾选启用后重启会「注册了但仍被历史默认值停用」。
+    """
+    registered = {"codebuddy", "trae", "comate", "gemini-cli"}
+
+    assert settings_mod.configured_disabled_providers({}, registered) == {"gemini-cli"}
+    assert settings_mod.configured_disabled_providers(
+        {"enabled_providers": ["gemini"]}, registered,
+    ) == set()
+    assert settings_mod.enabled_provider_ids({"enabled_providers": ["gemini", "glm"]}) == {
+        "gemini-cli", "glm",
+    }
+
+
+def test_gemini_cli_prefix_hint_points_at_real_flag():
+    """``gemini-cli/`` 前缀的启用提示必须给真实开关 ``--gemini``。
+
+    ``gemini-cli`` 不在 ``KNOWN_PROVIDER_IDS`` 里，通用兜底会编出一个不存在的
+    ``--gemini-cli`` / ``GEMINI-CLI_ENABLED=1``——用户照着做永远开不起来。
+    """
+    flag = settings_mod.PROVIDER_ID_TO_FLAG.get("gemini-cli", "gemini-cli")
+    assert flag == "gemini"
+    assert flag in settings_mod.FLAG_PROVIDER_IDS
+    assert "--gemini-cli" not in settings_mod.provider_enable_hint(flag)
+
+
 # ---------------------------------------------------------------------------
 # apply_enabled_providers
 # ---------------------------------------------------------------------------
@@ -146,15 +176,68 @@ def test_toggle_unregistered_drops_blacklist_so_restart_actually_enables(client)
 
 
 def test_toggle_unregistered_again_removes_from_enabled(client):
+    """取消勾选同样要重启才生效（下次启动不注册），所以两个方向都报 pending_restart。"""
     api, _state = client
     api.post("/ui/api/provider-toggle", json={"provider": "glm", "disabled": False})
     response = api.post("/ui/api/provider-toggle", json={"provider": "glm", "disabled": True})
 
     assert response.status_code == 200
     assert response.json() == {
-        "ok": True, "provider": "glm", "disabled": True, "pending_restart": False,
+        "ok": True, "provider": "glm", "disabled": True, "pending_restart": True,
     }
     assert settings_mod.load_settings()["enabled_providers"] == []
+
+
+def test_toggle_gemini_writes_flag_name_and_drops_real_id_from_blacklist(client):
+    """``gemini`` 写白名单用 flag 名，但黑名单里可能存的是真实 id ``gemini-cli``。"""
+    api, state = client
+    state.disabled_providers = {"gemini-cli", "mimo"}
+
+    response = api.post("/ui/api/provider-toggle", json={"provider": "gemini", "disabled": False})
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "ok": True, "provider": "gemini", "disabled": False, "pending_restart": True,
+    }
+    assert settings_mod.load_settings()["enabled_providers"] == ["gemini"]
+    assert state.disabled_providers == {"mimo"}
+
+
+def test_registered_gemini_cli_toggle_goes_down_registered_path(client):
+    """已注册（真实 id ``gemini-cli``）时必须走已注册分支，不能再写 enabled_providers。
+
+    否则界面上是「已注册」那一行，点一下却进了未注册分支：写一份白名单、
+    返回 pending_restart，前端提示重启 —— 而它本来就注册着，重启毫无意义。
+    """
+    api, state = client
+    state.providers = {**state.providers, "gemini-cli": SimpleNamespace(name="Gemini CLI")}
+
+    # 前端传真实 id（已注册行的 id 就是它）
+    response = api.post("/ui/api/provider-toggle", json={"provider": "gemini-cli", "disabled": True})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "provider": "gemini-cli", "disabled": True}
+    assert state.disabled_providers == {"gemini-cli"}
+    assert settings_mod.load_settings().get("enabled_providers") in (None, [])
+
+    # 传 flag 名同样落到真实 id 上
+    response = api.post("/ui/api/provider-toggle", json={"provider": "gemini", "disabled": False})
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "provider": "gemini-cli", "disabled": False}
+    assert state.disabled_providers == set()
+
+
+def test_settings_list_does_not_duplicate_registered_gemini(client):
+    """``gemini-cli`` 已注册时，未注册列表里不能再冒出一条 ``gemini``。"""
+    api, state = client
+    state.providers = {**state.providers, "gemini-cli": SimpleNamespace(name="Gemini CLI")}
+
+    rows = api.get("/ui/api/settings").json()["providers"]
+    ids = [r["id"] for r in rows]
+
+    assert "gemini-cli" in ids
+    assert "gemini" not in ids, "同一个通道出现了两行：已注册的 gemini-cli 和未启用的 gemini"
+    row = next(r for r in rows if r["id"] == "gemini-cli")
+    assert row["registered"] is True and row["can_enable"] is False
 
 
 def test_toggle_unregistered_without_own_flag_returns_400_with_real_hint(client):

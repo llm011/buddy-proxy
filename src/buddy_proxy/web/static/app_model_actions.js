@@ -23,9 +23,11 @@ async function toggleProvider(provider, enabled) {
     const r = await api('/ui/api/provider-toggle', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ provider, disabled: !enabled })});
-    // 本次没注册的通道：后端只写 enabled_providers，要重启才真正注册
+    // 本次没注册的通道：后端只写 enabled_providers，勾选和取消都要重启才生效
     if (r && r.pending_restart) {
-      toast(`${provider} 已加入启用列表，重启后生效（buddy restart）`);
+      toast(enabled
+        ? `${provider} 已加入启用列表，重启后生效（buddy restart）`
+        : `${provider} 已从启用列表移除，重启后不再注册（buddy restart）`);
     } else {
       toast(`${provider} 已${enabled ? '启用' : '停用（调用直接失败，额度页不再展示）'}`);
     }
