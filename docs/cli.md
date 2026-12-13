@@ -215,7 +215,7 @@ Each flag has a matching environment variable `<PROVIDER>_ENABLED=1` (equivalent
 | `--ark` | Volcano Ark |
 | `--deepseek` | DeepSeek official API |
 | `--minimax` | MiniMax official API |
-| `--minimax-code` | MiniMax Code subscription (official OAuth device flow) |
+| `--minimax-code` | MiniMax Code via the desktop hosted gateway (`mcode-public` device-code OAuth; Token Plan billing, off-peak 0.5×, API-based daily check-in) |
 | `--yuntoken` | Self-hosted aggregation gateway |
 | `(no flag)` | RunningHub — registered unconditionally at startup; there is no `--runninghub` and no `RUNNINGHUB_ENABLED`. To turn it off, disable it in the provider switches on the admin page, or add `"runninghub"` to `disabled_providers` in `~/.buddy-proxy/settings.json` |
 

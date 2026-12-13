@@ -481,10 +481,10 @@ def main():
                              "裸名与已有目录撞车时仍归原本那条通道，显式走官方用 minimax/<模型>")
     parser.add_argument("--minimax-code", action="store_true",
                         default=os.getenv("MINIMAX_CODE_ENABLED", "") == "1",
-                        help="启用 MiniMax Code provider（官方设备码 OAuth 登录，与官方 mmx-cli "
-                             "同一套流程；token 打授权服务器下发的 resource_url，实测与 MiniMax Code "
-                             "桌面端是同一份订阅额度）。先跑 buddy login minimax-code。"
-                             "显式走本通道用 minimax-code/<模型>")
+                        help="启用 MiniMax Code provider（官方公开客户端 mcode-public 的设备码 OAuth，"
+                             "token 与桌面端同种会话，打桌面端托管网关 agent.minimax.cn，"
+                             "按 Token Plan 计费、闲时 23:00–09:00 半价，并支持接口化每日签到）。"
+                             "先跑 buddy login minimax-code。显式走本通道用 minimax-code/<模型>")
     parser.add_argument("--aistudio", action="store_true", default=os.getenv("AISTUDIO_ENABLED", "") == "1",
                         help="启用 Google AI Studio provider（Gemini 官方 API key，按次计费；"
                              "openai/anthropic 两协议可用，/v1/responses 暂返回 501）。"
@@ -899,8 +899,9 @@ def main():
     else:
         print("[MiniMax] Disabled (pass --minimax or MINIMAX_ENABLED=1 to enable)")
 
-    # MiniMax Code：官方设备码 OAuth 通道。与 minimax（开放平台 API key）**不是**同一条
-    # 链路——那边按 key 计费，这边用 OAuth token 打 resource_url，吃的是订阅额度。
+    # MiniMax Code：公开客户端 mcode-public 的设备码 OAuth 通道。与 minimax（开放平台 API
+    # key）**不是**同一条链路——那边按 key 计费，这边用 OAuth token 打桌面端托管网关，
+    # 吃的是 Token Plan（闲时半价）与签到积分。
     # 缺登录态同样只告警不阻断启动，转发时 ensure_auth 会再报一次可操作的 401。
     if args.minimax_code:
         from buddy_proxy.providers.minimax_code import MiniMaxCodeProvider
@@ -915,8 +916,8 @@ def main():
         health = minimax_code.health()
         logger.info("MiniMax Code provider enabled (%s, models=%s)",
                     health.get("base_url"), ",".join(health.get("models") or []))
-        print(f"[MiniMax Code] Enabled (官方 OAuth, {len(health.get('models') or [])} 个模型; "
-              f"Coding Plan 额度可查)")
+        print(f"[MiniMax Code] Enabled (设备码 OAuth → 托管网关, "
+              f"{len(health.get('models') or [])} 个模型; 签到/免费积分看 /ui 福利页)")
     else:
         print("[MiniMax Code] Disabled (pass --minimax-code or MINIMAX_CODE_ENABLED=1 to enable)")
 

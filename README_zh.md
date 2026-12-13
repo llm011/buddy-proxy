@@ -81,7 +81,7 @@
 |---|---|
 | **[DeepSeek](docs/providers/deepseek.md)** | 三协议**全部原生直通零转换**；预付费余额，**没有积分倍率概念** |
 | **[MiniMax](docs/providers/minimax.md)** | 三协议原生直通；Coding Plan 额度**只有百分比**（上游不给绝对分母）  · 闲时提示。 |
-| **[MiniMax Code](docs/providers/minimax-code.md)** | 走**官方 OAuth 设备码登录**（与官方 `mmx-cli` 同一个公开客户端、同一套 scope），与桌面端是同一份订阅额度；基址由授权服务器下发的 `resource_url` 决定，认证头**只认 `Bearer`**（OAuth token 不是 API secret key）。 macOS 可选通过已打开的中文客户端签到。 |
+| **[MiniMax Code](docs/providers/minimax-code.md)** | 走**官方 `mcode-public` 设备码 OAuth**（与桌面端同种会话），请求打 MiniMax Code 的**托管网关** `agent.minimax.cn`：按 Token Plan 计费、享官方**闲时 0.5×**（北京时间 23:00–09:00），每日签到也走官方接口（同一份 token，不需要桌面客户端和辅助功能权限）。请求只带 `Authorization: Bearer`，不发 API key 占位符、不冒充客户端。 |
 | **[火山方舟](docs/providers/ark.md)** | 模型名与 key **一律不进代码**，模型表全来自本地 `ark.json` |
 | **[AI Studio](docs/providers/aistudio.md)** | 默认走 **flex 半价档**，被拒自动回退 standard；另有隐式上下文缓存叠加降本 |
 | **[ZCode](docs/providers/zcode.md)** | anthropic 零转换；openai 端点**必须带 `/coding` 前缀**（用错端点看起来像套餐没钱） |

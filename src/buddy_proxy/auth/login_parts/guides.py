@@ -121,23 +121,33 @@ def _login_deepseek(**_kwargs) -> int:
 
 
 def _login_minimax_code(**_kwargs) -> int:
-    """minimax-code：官方设备码 OAuth 登录（与官方 ``mmx-cli`` 同一套流程）。
+    """minimax-code：官方公开客户端 ``mcode-public`` 的设备码 OAuth 登录。
 
     与 :func:`_login_minimax` 是**两条不同的链路**：那边用开放平台签发的 API
-    secret key（按 key 计费），这边用官方 OAuth 换来的 token 打授权服务器下发的
-    ``resource_url``，实测与 MiniMax Code 桌面端是同一份订阅额度。
+    secret key（按 key 计费）；这边用官方公开 OAuth 客户端拿设备码，用户自己在
+    浏览器里点授权，拿到的 token 与 MiniMax Code 桌面端是**同一种会话**（scope
+    ``agent.default``、audience ``agent-backend``），请求打桌面端托管网关
+    ``https://agent.minimax.cn/mavis/api/v1/llm/v1/messages``——按 Token Plan
+    计费、闲时（北京时间 23:00–09:00）走官方 0.5 倍规则，签到接口也用同一份 token。
+
+    **不读** MiniMax Code 桌面端的任何登录凭据。旧 CLI 流程（``oat-`` token）
+    已在 2026-12 被上游拒绝（``1004 login fail``），登录时顺手把它挪到
+    ``minimax_code_oauth.legacy-cli.json``，不再当有效登录。
 
     网关是服务端进程，**不替用户开浏览器**——只把官方给的授权链接和授权码打
     出来，用户自己复制去点；授权完成后后台轮询拿 token 并落盘。
     """
     from buddy_proxy.providers import minimax_code_oauth as oauth
 
+    archived = oauth.archive_legacy_credentials()
+    if archived is not None:
+        print(f"[!] 已把旧的 CLI 凭据挪到 {archived}（上游已不再接受 ``oat-`` token），"
+              "现在重新走设备码授权")
+
     existing = oauth.load_credentials()
     if existing:
         print(f"[OK] minimax-code 已登录  base: {oauth.api_base(existing)}")
-        plan = str(existing.get("notification_message") or "")
-        if plan:
-            print(f"     {plan}")
+        print(f"     scope: {existing.get('scope') or oauth.SCOPES[0]}（与桌面端同种会话）")
         print("     重新登录直接再跑一次本命令（会覆盖旧凭据）")
         return 0
 
@@ -149,11 +159,11 @@ def _login_minimax_code(**_kwargs) -> int:
 
     print("[MiniMax Code] 请在浏览器里完成官方授权：")
     print()
-    print(f"    授权链接: {session['verification_uri']}")
+    print(f"    授权链接: {session.get('verification_uri_complete') or session['verification_uri']}")
     print(f"    授权码  : {session['user_code']}")
     print()
-    print("    （官方 OAuth 设备码流程，客户端为 MiniMax CLI，scope 仅 openid profile coding_plan；")
-    print("      本通道不读取 MiniMax Code 桌面端的任何登录凭据）")
+    print("    （官方公开 OAuth 客户端 mcode-public，scope 仅 agent.default；")
+    print("      本通道不读取 MiniMax Code 桌面端的任何登录凭据，也不冒充桌面端）")
     print()
     print("    等待授权中…（Ctrl-C 取消）")
 
@@ -167,9 +177,7 @@ def _login_minimax_code(**_kwargs) -> int:
         return 1
 
     print(f"[OK] minimax-code 登录成功  base: {oauth.api_base(creds)}")
-    plan = str(creds.get("notification_message") or "")
-    if plan:
-        print(f"     {plan}")
+    print(f"     scope: {creds.get('scope') or oauth.SCOPES[0]}")
     print("     让网关重新读取：buddy restart（启动参数里要有 --minimax-code）")
     return 0
 

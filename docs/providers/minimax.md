@@ -142,9 +142,10 @@ trae 目录里的同一模型写作小写连字符 `minimax-m4`。`_is_codebuddy
 - 源码：`src/buddy_proxy/providers/minimax.py`
 - 相关：[deepseek.md](deepseek.md) —— 同样是官方直通 + `route_priority = 50`
 
-## 闲时与桌面签到（macOS，实验性）
+## 闲时与签到
 
 [闲时规则](https://platform.minimax.cn/docs/m-plan/off-peak-offer)：北京时间 23:00 至次日 09:00，
-仅 MiniMax Code 内订阅语言模型按 0.5 倍扣除。本网关 API 不享受该折扣。签到免费积分有模型限制，奖励以客户端为准。
-
-桌面签到现由 [MiniMax Code](minimax-code.md#桌面签到) 通道负责，无需开启官方 API 通道。
+仅 MiniMax Code 内订阅语言模型按 0.5 倍扣除。**本通道（开放平台 API key）不享受该折扣**，
+也没有签到——需要闲时 0.5× 和每日签到请用
+[MiniMax Code](minimax-code.md) 通道（托管网关，签到走官方接口，无需桌面客户端）。
+签到免费积分有模型限制（M4、图片/视频生成仅消耗付费积分），奖励以官方为准。
