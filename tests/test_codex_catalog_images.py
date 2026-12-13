@@ -386,6 +386,26 @@ def test_image_failure_cools_and_fails_over(monkeypatch, two_accounts):
     assert left > 0 and kind == "quota"
 
 
+def test_image_network_error_fails_over_without_cooldown(monkeypatch, two_accounts):
+    """生图的网络层失败（连接被断/出站代理不通）同样不该冷却账号。
+
+    冷却唯一账号的代价是整条通道随后 1 分钟直接 429，而真因其实是上游不可达。
+    """
+    prov, upstream = two_accounts
+    _patch_token(monkeypatch)
+
+    def _boom(req):
+        raise httpx.ConnectError("")
+
+    upstream.routes["tok-acct-a"] = _boom
+    upstream.routes["tok-acct-b"] = _image_ok()
+
+    resp = asyncio.run(prov.forward(_image_body(), "openai"))
+    assert resp.status_code == 200
+    assert upstream.calls[:2] == ["tok-acct-a", "tok-acct-b"]
+    assert failover.cooldown_left("acct-a")[0] == 0.0
+
+
 def _image_error_sse(err: dict[str, Any]) -> bytes:
     return _sse_events(
         ("keepalive", {"type": "keepalive"}),

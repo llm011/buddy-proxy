@@ -422,7 +422,40 @@ def test_network_error_fails_over(monkeypatch, two_accounts):
     upstream.routes["tok-acct-b"] = lambda req: _ok_json("from-b")
     resp = _run(prov, _body())
     assert json.loads(resp.body)["choices"][0]["message"]["content"] == "from-b"
-    assert failover.cooldown_left("acct-a")[0] > 0
+    # 网络层失败是**通道级**故障，与账号健康无关：不冷却账号（冷却只会让单账号
+    # 通道在一次偶发断连后整整下线 1 分钟，还把「上游不可达」报成 429 限流）。
+    assert failover.cooldown_left("acct-a")[0] == 0.0
+
+
+def test_network_error_keeps_single_account_usable(monkeypatch, two_accounts):
+    """回归：偶发断连不能把账号摘掉——否则下一个请求直接 429「所有账号均在冷却中」。
+
+    同时钉住错误文案带**异常类名**：不少网络异常 ``str(exc)`` 是空串（线上真出现过
+    一串 ``upstream error: ``），只看消息等于什么都没记。
+    """
+    prov, upstream = two_accounts
+    _patch_token(monkeypatch)
+    state = {"boom": True}
+
+    def _maybe_boom(req):
+        if state["boom"]:
+            raise httpx.ConnectError("")   # 空消息：文案里只剩类名可看
+        return _ok_json("ok")
+
+    upstream.routes["tok-acct-a"] = _maybe_boom
+    upstream.routes["tok-acct-b"] = _maybe_boom
+
+    with pytest.raises(HTTPException) as exc:
+        _run(prov, _body())
+    assert exc.value.status_code == 502
+    assert "ConnectError" in json.dumps(exc.value.detail, ensure_ascii=False)
+    assert failover.cooldown_left("acct-a")[0] == 0.0
+    assert failover.cooldown_left("acct-b")[0] == 0.0
+
+    # 网络恢复后同一个请求立刻可用（账号没被冷却）
+    state["boom"] = False
+    resp = _run(prov, _body())
+    assert json.loads(resp.body)["choices"][0]["message"]["content"] == "ok"
 
 
 # ---------------------------------------------------------------------------

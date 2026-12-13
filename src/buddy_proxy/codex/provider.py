@@ -323,9 +323,13 @@ class CodexProvider(BaseProvider):
 
             resp = await self._post(
                 client, base_url, upstream_body, access_token, account_id)
-            if isinstance(resp, str):  # 网络错误：已冷却
+            if isinstance(resp, str):  # 网络层失败：不冷却账号（见下）
+                # 连接被断/超时/出站代理不通是**通道级**故障，与账号健康无关。冷却
+                # 这个号只会让单账号通道在一次偶发断连后整整下线 1 分钟，还把真因
+                # （上游不可达）报成 429 限流、客户端跟着退避重试。所以只记一条告警
+                # 并继续换号，账号冷却状态一律不动。
                 last_status, last_detail = 502, resp
-                failover.mark_cooldown(acct.id, reason=resp)
+                log.warning("codex 上游网络失败（不冷却账号）: %s", resp)
                 continue
 
             # 401：token 被上游拒（refresh_token 被轮换/作废等）——强刷一次
@@ -341,9 +345,9 @@ class CodexProvider(BaseProvider):
                 account_id = str(cred.get("chatgpt_account_id") or "")
                 resp = await self._post(
                     client, base_url, upstream_body, access_token, account_id)
-                if isinstance(resp, str):
+                if isinstance(resp, str):  # 强刷后的重试同样按网络层失败处理
                     last_status, last_detail = 502, resp
-                    failover.mark_cooldown(acct.id, reason=resp)
+                    log.warning("codex 上游网络失败（不冷却账号）: %s", resp)
                     continue
                 if resp.status_code == 401:
                     last_status, last_detail = 401, await _error_detail(resp)
@@ -484,10 +488,13 @@ class CodexProvider(BaseProvider):
         access_token: str,
         account_id: str,
     ) -> httpx.Response | str:
-        """发一次上游请求；网络层失败时返回错误文案字符串（调用方冷却换号）。
+        """发一次上游请求；网络层失败时返回错误文案字符串（调用方换号、不冷却）。
 
         上游**只输出** SSE（非流式客户端也是收完整条流再聚合），所以这里
         恒按流式请求构造与打开。
+
+        文案里带上**异常类名**：不少网络异常 ``str(exc)`` 是空串（线上真出现过
+        一串 ``upstream error: ``），只看消息等于什么都没记，排查时无从下手。
         """
         headers = build_headers(
             access_token, account_id=account_id,
@@ -503,9 +510,9 @@ class CodexProvider(BaseProvider):
             # （``is_stream_consumed`` 直接为真），后面的闸门/聚合都读不到东西。
             resp = await client.send(req, stream=True)
         except httpx.TimeoutException as exc:
-            return f"upstream timeout: {exc}"
+            return f"upstream timeout: {type(exc).__name__}: {exc}"
         except httpx.HTTPError as exc:
-            return f"upstream error: {exc}"
+            return f"upstream error: {type(exc).__name__}: {exc}"
         return resp
 
     # -- 生图 --
@@ -577,6 +584,11 @@ class CodexProvider(BaseProvider):
                         detail={"error": {"message": str(exc),
                                           "type": "invalid_request_error"}},
                     )
+                if exc.network:
+                    # 网络层失败与账号健康无关：只换号、不冷却（同对话路径）。
+                    # 冷却它只会让单账号通道在一次偶发断连后整整下线 1 分钟。
+                    log.warning("codex 生图上游网络失败（不冷却账号）: %s", exc)
+                    continue
                 failover.mark_cooldown(
                     acct.id, quota=exc.status == 429,
                     reason=f"生图 HTTP {exc.status}: {exc}")

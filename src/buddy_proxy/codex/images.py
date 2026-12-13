@@ -139,7 +139,9 @@ async def collect_image(
                     error = err if isinstance(err, dict) else event
                     break
     except httpx.HTTPError as exc:
-        raise ImageUpstreamError(502, f"上游网络错误: {exc}") from exc
+        # 带上异常类名：不少网络异常 str(exc) 是空串，只记消息等于没记。
+        raise ImageUpstreamError(
+            502, f"上游网络错误: {type(exc).__name__}: {exc}", network=True) from exc
     if payload is not None:
         return payload
     if error is not None:
@@ -149,11 +151,16 @@ async def collect_image(
 
 
 class ImageUpstreamError(RuntimeError):
-    """生图上游失败；``status`` 用于触发与对话一致的冷却/换号策略。"""
+    """生图上游失败；``status`` 用于触发与对话一致的冷却/换号策略。
 
-    def __init__(self, status: int, message: str) -> None:
+    ``network=True`` 表示这是**网络层**失败（连接被断/超时/出站代理不通）：
+    与账号健康无关，调用方据此只换号、不冷却账号（见 ``provider._forward_image``）。
+    """
+
+    def __init__(self, status: int, message: str, *, network: bool = False) -> None:
         super().__init__(message)
         self.status = status
+        self.network = network
 
 
 #: 上游带内 error 里表示「这个账号的额度/用量用完了」的文案特征。实测空 prompt
