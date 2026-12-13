@@ -239,11 +239,24 @@ def test_settings_api_returns_provider_switches_and_toggle_updates_runtime(
 
     response = client.get("/ui/api/settings")
     assert response.status_code == 200
-    assert response.json()["providers"] == [
-        {"id": "codebuddy", "name": "CodeBuddy", "enabled": True},
-        {"id": "trae", "name": "Trae", "enabled": True},
-        {"id": "mimo", "name": "Xiaomi MiMo", "enabled": False},
+    rows = response.json()["providers"]
+    assert rows[:3] == [
+        {"id": "codebuddy", "name": "CodeBuddy", "enabled": True,
+         "registered": True, "can_enable": False, "hint": ""},
+        {"id": "trae", "name": "Trae", "enabled": True,
+         "registered": True, "can_enable": False, "hint": ""},
+        {"id": "mimo", "name": "Xiaomi MiMo", "enabled": False,
+         "registered": True, "can_enable": False, "hint": ""},
     ]
+    # 没注册的通道也要列出来（runninghub 除外：它有自己的页签显隐开关）。
+    # 以前它们在设置页根本看不见，用户不知道有这条通道、更不知道怎么开。
+    unregistered = {r["id"]: r for r in rows if not r["registered"]}
+    assert set(unregistered) == (
+        set(settings_mod.KNOWN_PROVIDER_IDS) - {"codebuddy", "trae", "mimo", "runninghub"})
+    assert unregistered["glm"]["can_enable"] is True
+    assert unregistered["glm"]["enabled"] is False
+    assert unregistered["traepat"]["can_enable"] is False
+    assert "TRAE_PAT_BEARER" in unregistered["traepat"]["hint"]
 
     response = client.post("/ui/api/provider-toggle", json={
         "provider": "mimo", "disabled": False,
@@ -251,7 +264,9 @@ def test_settings_api_returns_provider_switches_and_toggle_updates_runtime(
     assert response.status_code == 200
     assert state.disabled_providers == set()
     assert settings_mod.load_settings()["disabled_providers"] == []
-    assert client.get("/ui/api/settings").json()["providers"][-1]["enabled"] is True
+    mimo = next(r for r in client.get("/ui/api/settings").json()["providers"]
+                if r["id"] == "mimo")
+    assert mimo["enabled"] is True
 
 
 def test_disabling_default_provider_falls_back_to_codebuddy(tmp_path, monkeypatch):

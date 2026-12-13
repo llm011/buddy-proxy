@@ -72,6 +72,25 @@ def _spawn_bg(coro) -> None:
     task.add_done_callback(_BG_TASKS.discard)
 
 
+def apply_enabled_providers(args: argparse.Namespace, saved: dict) -> list[str]:
+    """把 settings.json 的 ``enabled_providers`` 并进 ``args``，返回实际打开的通道。
+
+    管理页「设置 → 通道」勾选的通道走这里：注册块全是 ``if args.xxx:``，翻开关
+    就能复用，不用改任何注册逻辑。
+
+    白名单在 :func:`settings.configured_enabled_providers`（只认有独立 ``--flag``
+    的通道）；这里的 ``hasattr`` 是第二道保险——手写 settings.json 敲错名字不会
+    给 args 添野字段。返回打开的 id 只是为了启动日志/测试好观察。
+    """
+    applied: list[str] = []
+    for pid in settings_mod.configured_enabled_providers(saved):
+        attr = pid.replace("-", "_")
+        if hasattr(args, attr):
+            setattr(args, attr, True)
+            applied.append(pid)
+    return applied
+
+
 def _load_dotenv(path: pathlib.Path | str | None = None) -> None:
     """读取仓库根 .env（若存在）注入环境变量，已有值不覆盖。
 
@@ -514,6 +533,10 @@ def main():
     # provider 别名归一：workbuddy 是 codebuddy 的旧称，用户配置/命令行都可能敲
     args.default_provider = {"workbuddy": "codebuddy"}.get(args.default_provider, args.default_provider)
     saved_settings = settings_mod.load_settings()
+    # 管理页「设置 → 通道」勾选的通道在这里并进 args：注册块全是 ``if args.xxx:``，
+    # 翻开关就能复用，不用改任何注册逻辑。必须在下面的 disabled 计算**之前**——
+    # 顺序反了的话，勾选的通道会先被算进 registered，再被历史默认值停掉。
+    apply_enabled_providers(args, saved_settings)
     startup_disabled_providers = settings_mod.configured_disabled_providers(
         saved_settings, settings_mod.KNOWN_PROVIDER_IDS)
 

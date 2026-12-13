@@ -437,14 +437,26 @@ async function openUiSettings() {
         两列每列 280px：全部单行，仅 Antigravity(292px) 超 12px 被截断——
         截断配 title 全名（下见 label），2 个截断 vs 18 个折行。 */ ''}
     <div class="prov-grid">
-      ${providers.map(p => `
+      ${providers.map(p => {
+        // 没注册、又没有独立开关的通道（traepat / *intl）：勾不了，只给真实开法
+        if (p.registered === false && !p.can_enable) {
+          return `<div class="prov-static" title="${esc(p.hint || '')}">
+          <span class="prov-name muted">${esc(p.name)}</span>
+          <span class="muted prov-hint">${esc(p.hint || '')}</span>
+        </div>`;
+        }
+        const pending = p.registered === false;
+        return `
         <label style="display:flex;align-items:center;gap:8px;cursor:${p.id === 'codebuddy' ? 'not-allowed' : 'pointer'}"
-               title="${esc(p.name)}${p.id === 'codebuddy' ? '（默认通道，不可关闭）' : ''}">
+               title="${esc(p.name)}${p.id === 'codebuddy' ? '（默认通道，不可关闭）' : (pending ? '（未启用）' + esc(p.hint || '') : '')}">
           <input type="checkbox" ${p.enabled ? 'checked' : ''} ${p.id === 'codebuddy' ? 'disabled' : ''}
                  onchange='toggleProvider(${jsq(p.id)}, this.checked)'>
           <span class="prov-name">${esc(p.name)}</span>
-        </label>`).join('')}
+          ${pending ? '<span class="muted prov-pending">未启用</span>' : ''}
+        </label>`;
+      }).join('')}
     </div>
+    <div class="muted" style="margin-top:8px;font-size:12px">标「未启用」的通道勾选后要重启（buddy restart）才注册；灰掉的通道没有独立开关，按它下面那行提示开。</div>
     <div class="gr-head">
       <div>
         <div style="font-weight:600">通用下游渠道</div>

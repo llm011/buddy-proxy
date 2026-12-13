@@ -20,10 +20,15 @@ async function toggleModel(provider, model, disabled) {
 
 async function toggleProvider(provider, enabled) {
   try {
-    await api('/ui/api/provider-toggle', {
+    const r = await api('/ui/api/provider-toggle', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ provider, disabled: !enabled })});
-    toast(`${provider} 已${enabled ? '启用' : '停用（调用直接失败，额度页不再展示）'}`);
+    // 本次没注册的通道：后端只写 enabled_providers，要重启才真正注册
+    if (r && r.pending_restart) {
+      toast(`${provider} 已加入启用列表，重启后生效（buddy restart）`);
+    } else {
+      toast(`${provider} 已${enabled ? '启用' : '停用（调用直接失败，额度页不再展示）'}`);
+    }
     // 开关在任意页可用；顺序徽标读 MODELS，额度页读 BENEFITS，必须一起更新。
     // 单项失败不能让成功的状态也不重画；切页时 loadData 的序号还可能吞掉写后
     // 重绘，所以独立等各 loader 落定，再按当前页渲染（仍复用在飞/世代守卫）。

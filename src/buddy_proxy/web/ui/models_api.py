@@ -628,6 +628,10 @@ async def ui_provider_toggle(request: Request):
 
     codebuddy 是默认兜底通道（裸模型名请求的最终归属），停了整个代理就没有
     兜底了，明确拒绝停用。
+
+    本次**没注册**的通道走 :func:`_toggle_unregistered_provider`：有独立 ``--flag``
+    的写 ``enabled_providers``（下次启动注册，返回 ``pending_restart``），
+    没独立开关的 400 并把真实开法写进报错。
     """
     _ensure_local(request)
     state = get_state()
@@ -640,7 +644,7 @@ async def ui_provider_toggle(request: Request):
             status_code=400,
             detail={"error": {"message": "codebuddy 是默认兜底通道，不能停用"}})
     if provider not in (getattr(state, "providers", {}) or {}):
-        raise HTTPException(status_code=404, detail={"error": {"message": f"未知通道 {provider}"}})
+        return _toggle_unregistered_provider(state, body, provider)
 
     current = getattr(state, "disabled_providers", set()) or set()
     if not isinstance(current, set):
@@ -662,6 +666,43 @@ async def ui_provider_toggle(request: Request):
         settings_update["default_model"] = ""
     settings_mod.save_settings(settings_update)
     return {"ok": True, "provider": provider, "disabled": want_disabled}
+
+
+def _toggle_unregistered_provider(state: Any, body: dict[str, Any], provider: str) -> dict[str, Any]:
+    """本次没注册的通道：写 ``enabled_providers``，下次启动才真正注册。
+
+    以前这里一律 404——用户只能在设置页看到已注册通道，没加 flag 的通道既看不见
+    也开不了，只能去翻启动参数。现在有独立 ``--flag`` 的通道可以在这里勾选
+    （``__main__`` 启动时并进 ``args``），返回 ``pending_restart`` 让前端提示重启。
+
+    没独立开关的通道（traepat / *intl / runninghub）仍然拒绝，但把真实开法写进
+    报错里，而不是丢一句「未知通道」——用户真正需要的是「那我怎么开」。
+    """
+    if provider not in settings_mod.KNOWN_PROVIDER_IDS:
+        raise HTTPException(status_code=404, detail={"error": {"message": f"未知通道 {provider}"}})
+    if provider not in settings_mod.FLAG_PROVIDER_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"message": f"通道 {provider} 没有独立开关，管理页开不了："
+                                         f"{settings_mod.provider_enable_hint(provider)}"}},
+        )
+    saved = settings_mod.load_settings()
+    current = settings_mod.configured_enabled_providers(saved)
+    want_enabled = (not bool(body["disabled"])) if "disabled" in body else provider not in current
+    if want_enabled:
+        current.add(provider)
+    else:
+        current.discard(provider)
+    update: dict[str, Any] = {"enabled_providers": sorted(current)}
+    # 勾选启用时顺手摘掉黑名单：否则重启后是「注册了但仍被停用」，用户会以为没生效
+    disabled = set(getattr(state, "disabled_providers", set()) or set())
+    if want_enabled and provider in disabled:
+        disabled.discard(provider)
+        state.disabled_providers = disabled
+        update["disabled_providers"] = sorted(disabled)
+    settings_mod.save_settings(update)
+    return {"ok": True, "provider": provider, "disabled": not want_enabled,
+            "pending_restart": want_enabled}
 
 
 @app.post("/ui/api/model-schedule")

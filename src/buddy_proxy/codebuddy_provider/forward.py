@@ -1005,8 +1005,9 @@ async def forward_chat(
                 detail={
                     "error": {
                         "message": f"通道 {prefix} 未启用（当前请求带 {prefix}/ 前缀）。"
-                                   f"请在启动时{settings_mod.provider_enable_hint(prefix)}"
-                                   f"，然后重启网关。",
+                                   f"{settings_mod.provider_enable_hint(prefix)}，然后重启网关"
+                                   + ("；也可以在管理页「设置 → 通道」里勾选它再重启。"
+                                      if prefix in settings_mod.FLAG_PROVIDER_IDS else "。"),
                         "type": "provider_disabled",
                     }
                 },

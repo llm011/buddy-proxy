@@ -135,15 +135,45 @@ def test_every_known_channel_has_enable_hint():
 
     ``traepat`` 是这条规矩的由来：它没有 ``--traepat``（挂在 ``--trae`` 分支里
     由 ``TRAE_PAT_BEARER`` 决定），而路由报错要照着这张表给用户指路。
+
+    键集合必须与 ``KNOWN_PROVIDER_IDS`` **完全相等**：以前这张表只覆盖了一部分
+    通道，漏的那些会退回通用措辞「加 --xxx」，对没有独立开关的通道是错的引导。
     """
     from buddy_proxy.core import settings as core_settings
 
+    assert set(core_settings.PROVIDER_ENABLE_HINTS) == set(core_settings.KNOWN_PROVIDER_IDS), (
+        "PROVIDER_ENABLE_HINTS 必须与 KNOWN_PROVIDER_IDS 一一对应："
+        f"缺 {sorted(set(core_settings.KNOWN_PROVIDER_IDS) - set(core_settings.PROVIDER_ENABLE_HINTS))}，"
+        f"多 {sorted(set(core_settings.PROVIDER_ENABLE_HINTS) - set(core_settings.KNOWN_PROVIDER_IDS))}"
+    )
     for pid in core_settings.KNOWN_PROVIDER_IDS:
         hint = core_settings.provider_enable_hint(pid)
         assert hint, f"{pid} 没有启用说明"
         if pid == "traepat":
             assert "--traepat" not in hint, "这个参数不存在"
             assert "TRAE_PAT_BEARER" in hint
+        if pid == "runninghub":
+            assert "--runninghub" not in hint, "这个参数不存在（runninghub 恒定注册）"
+
+
+def test_flag_provider_ids_match_cli():
+    """``FLAG_PROVIDER_IDS`` 必须与 ``__main__`` 里真实的 ``--flag`` 一一对应。
+
+    管理页靠这张表判断「哪些通道能在设置里勾选启用」：多写一个 → 勾了没反应；
+    少写一个 → 用户以为开不了，只能去翻启动参数。加通道时两边一起改。
+    """
+    import pathlib
+
+    from buddy_proxy.core import settings as core_settings
+
+    src = pathlib.Path(core_settings.__file__).resolve().parents[1] / "__main__.py"
+    text = src.read_text(encoding="utf-8")
+    has_flag = {pid for pid in core_settings.KNOWN_PROVIDER_IDS
+                if f'add_argument("--{pid}"' in text}
+    assert set(core_settings.FLAG_PROVIDER_IDS) == has_flag, (
+        f"多 {sorted(set(core_settings.FLAG_PROVIDER_IDS) - has_flag)}，"
+        f"少 {sorted(has_flag - set(core_settings.FLAG_PROVIDER_IDS))}"
+    )
 
 
 # ---------------------------------------------------------------------------
