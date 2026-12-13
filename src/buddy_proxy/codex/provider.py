@@ -32,6 +32,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..asyncutil import LoopSafeLock
 from ..core.account_store import quota_epoch_from
 from ..core import load_balance as lb_mod
@@ -547,6 +548,7 @@ class CodexProvider(BaseProvider):
             # 上游恒为 SSE，所以发送端一律用流式打开：``stream=False`` 会让
             # httpx 在 ``send()`` 里预先 ``aread()``，响应体被一次性读光
             # （``is_stream_consumed`` 直接为真），后面的闸门/聚合都读不到东西。
+            note_send()
             resp = await client.send(req, stream=True)
         except httpx.TimeoutException as exc:
             return f"upstream timeout: {type(exc).__name__}: {exc}"

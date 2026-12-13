@@ -91,6 +91,7 @@ class ProxyState:
         metrics: Optional[Any] = None,
         benefits: Optional[Any] = None,
         interactive_login: bool = True,
+        input_limits: Optional[dict[str, int]] = None,
     ):
         self.client = client
         # 启动参数 --no-browser：为 False 时任何隐式补认证都不得拉起浏览器、
@@ -140,6 +141,7 @@ class ProxyState:
         # 字节就失败**才换下一个（见 codebuddy_provider/forward.py 的重试规则）；失败
         # 的目标由 core/cooldown.py 打短期标记，后续请求自动跳过。空 dict = 不启用
         # 排序，路由行为与历史完全一致。settings.py 持久化，/ui 可改。
+        self.input_limits = dict(input_limits or {})
         self.model_order: dict[str, list[str]] = dict(model_order or {})
         # 请求指标收集器（metrics.MetricsCollector，供 /ui 图表聚合）
         self.metrics = metrics

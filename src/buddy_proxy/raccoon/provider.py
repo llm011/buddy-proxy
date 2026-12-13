@@ -54,6 +54,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from ..core import net as core_net
 from ..core.account_store import quota_epoch_from
@@ -656,6 +657,7 @@ class RaccoonProvider(BaseProvider):
                     # 非流式上游的超时用 _TIMEOUT_NONSTREAM，收进剩余总预算。
                     timeout=send_timeout)
                 # 永远 stream=False：上游就是非流式，不需要 httpx 的流式接收
+                note_send(acct.id)
                 resp = await client.send(req, stream=False)
                 # 从这一刻起错误就是「上游原样透传」的了：再遇到总时限用尽
                 # 说明上游确实慢，换号只会再等一次，才值得 break。

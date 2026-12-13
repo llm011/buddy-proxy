@@ -29,6 +29,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from ..core.errors import describe_exception
 from ..protocols.anthropic_adapter import chat_completion_to_anthropic_message
@@ -442,6 +443,7 @@ class MimoProvider(BaseProvider):
         headers["Accept"] = "text/event-stream" if stream else "application/json"
         try:
             req = client.build_request("POST", up.chat_url, json=body, headers=headers)
+            note_send()
             return await client.send(req, stream=stream)
         except httpx.TimeoutException as exc:
             log.warning("mimo upstream timeout: %s", exc)

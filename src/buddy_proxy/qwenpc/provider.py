@@ -45,6 +45,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from . import credentials as creds
 from ..core.errors import describe_exception
 from ..providers.base import BaseProvider
@@ -625,6 +626,7 @@ class QwenpcProvider(BaseProvider):
             # 之后再读已经是扣费后的值，差值会算成 0（非流式因此恒为 None，
             # 踩过）。注意它要放在 build_request 之前、紧邻 send。
             before = await _quota_before()
+            note_send()
             resp = await client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             log.warning("qwenpc upstream timeout: %s", describe_exception(exc))

@@ -1314,6 +1314,7 @@ def main():
         load_balance=load_balance,
         session_rotation=session_rotation,
         disabled_accounts=disabled_accounts,
+        input_limits=settings_mod.input_limits(saved_settings),
         model_schedules=model_schedules,
         model_order=model_order,
         metrics=metrics,

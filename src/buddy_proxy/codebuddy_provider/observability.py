@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -25,6 +26,7 @@ from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
 from buddy_proxy.core import context_guard
+from buddy_proxy.core.send_trace import SendTrace, session_hash
 from buddy_proxy.core.credit_estimate import estimate_credit, remember_prompt
 from buddy_proxy.core.load_balance import record_session_success, session_rotation_enabled
 from buddy_proxy.core.metrics import ACCOUNT_META, SSEErrorExtractor, SSEUsageExtractor, normalize_usage
@@ -208,6 +210,7 @@ async def _instrument(
     account_meta: dict[str, Any] = {}
     ACCOUNT_META.set(account_meta)
     started = time.time()
+    trace = SendTrace(provider_id)
 
     def on_success() -> None:
         # 选择票据携带真正的 provider 模型分区；流收尾时 routes 已还原 SESSION_KEY。
@@ -217,7 +220,16 @@ async def _instrument(
             record_session_success(account_meta, provider_id)
 
     try:
-        resp = await coro
+        with trace.activate():
+            resp = await coro
+    except asyncio.CancelledError:
+        if metrics is not None:
+            metrics.record(provider=provider_id, model=model_id, protocol=protocol,
+                           status=499, duration_ms=_elapsed_ms(started), stream=stream,
+                           client=client, account=account_meta.get("account", ""),
+                           usage_trace=trace.snapshot(interrupted=True),
+                           **_metric_kwargs(account_meta, context_trace))
+        raise
     except HTTPException as exc:
         if context_trace and _overflow(exc.detail):
             context_guard.reset_calibration(context_trace[-1])
@@ -225,7 +237,7 @@ async def _instrument(
             metrics.record(provider=provider_id, model=model_id, protocol=protocol,
                            status=exc.status_code, duration_ms=_elapsed_ms(started),
                            error=_exc_text(exc.detail), client=client,
-                           account=account_meta.get("account", ""),
+                           usage_trace=trace.snapshot(), account=account_meta.get("account", ""),
                            **_metric_kwargs(account_meta, context_trace))
         raise
     except Exception as exc:
@@ -235,12 +247,13 @@ async def _instrument(
             metrics.record(provider=provider_id, model=model_id, protocol=protocol,
                            status=500, duration_ms=_elapsed_ms(started), error=str(exc),
                            client=client, account=account_meta.get("account", ""),
+                           usage_trace=trace.snapshot(),
                            **_metric_kwargs(account_meta, context_trace))
         raise
 
     if isinstance(resp, StreamingResponse):
         resp.body_iterator = _metrics_stream(
-            resp.body_iterator, metrics,
+            resp.body_iterator, metrics, trace=trace,
             provider_id=provider_id, model_id=model_id, protocol=protocol,
             started=started, client=client, account_meta=account_meta,
             response_status=resp.status_code, on_success=on_success, context_trace=context_trace,
@@ -294,6 +307,7 @@ async def _instrument(
         error=error,
         client=client,
         account=account_meta.get("account", ""),
+        usage_trace=trace.snapshot(),
         **_metric_kwargs(account_meta, context_trace),
     )
     return resp
@@ -428,7 +442,7 @@ class _StreamCompletion:
 async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
                           protocol: str, started: float, client: str = "",
                           account_meta: dict[str, Any] | None = None,
-                          response_status: int = 200, on_success=None,
+                          response_status: int = 200, on_success=None, trace: SendTrace | None = None,
                           context_trace: list[dict] | None = None):
     """流式响应的计数包装：透传所有 chunk，结束时补记（含 TTFT 与流式 usage）。
 
@@ -443,7 +457,17 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
     completion = _StreamCompletion(calibrate=bool(context_trace))
     completed = False
     try:
-        async for chunk in inner:
+        # 只在上游迭代期间恢复本次调度；跨 yield 持有 ContextVar token 会在异任务关闭时失效。
+        iterator = aiter(inner)
+        while True:
+            try:
+                if trace is None:
+                    chunk = await anext(iterator)
+                else:
+                    with trace.activate():
+                        chunk = await anext(iterator)
+            except StopAsyncIteration:
+                break
             if first_ts is None:
                 first_ts = time.time()
             chunk_count += 1
@@ -479,11 +503,14 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
                 metrics, extractor.usage, provider_id=provider_id, model_id=model_id,
                 protocol=protocol, started=started, client=client, account_meta=account_meta,
                 chunk_count=chunk_count, first_ts=first_ts, error=error, context_trace=context_trace,
+                usage_trace=trace.snapshot(interrupted=not completed or not completion.completed)
+                if trace is not None else None,
             )
 
 
 def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, started,
-                           client, account_meta, chunk_count, first_ts, error, context_trace=None):
+                           client, account_meta, chunk_count, first_ts, error, context_trace=None,
+                           usage_trace=None):
     credit, credit_estimated = _credit_or_estimate(
         provider_id, model_id, u, account=(account_meta or {}).get("account", ""))
     settled = _frame_credit(account_meta)
@@ -495,7 +522,7 @@ def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, start
     _remember_baseline(provider_id, model_id, u, (account_meta or {}).get("account", ""))
     metrics.record(provider=provider_id, model=model_id, protocol=protocol,
                    status=500 if error else 200, duration_ms=_elapsed_ms(started),
-                   stream=True, chunk_count=chunk_count, error=error,
+                   stream=True, chunk_count=chunk_count, error=error, usage_trace=usage_trace,
                    ttft_ms=round((first_ts - started) * 1000) if first_ts else None,
                    prompt_tokens=u.get("prompt_tokens", 0),
                    completion_tokens=u.get("completion_tokens", 0),
@@ -550,6 +577,8 @@ def log_client_request(method: str, path: str, body: dict[str, Any] | None, **cl
     红线：token、UID、body 和工具参数均不写入日志。
     """
     state = get_state()
+    if client_info.get("session_id"):
+        client_info["session_id"] = session_hash(client_info["session_id"])
     if body:
         summary = body_summary(body)
         state.write_log("client_request_summary", method=method, path=path,

@@ -1106,6 +1106,22 @@ async def forward_chat(
             body = {**body, "model": default_model}
             requested_model = default_model
 
+    # 软上限按客户端请求名匹配，必须早于剥前缀和顺序换档；默认不估算。
+    if isinstance(requested_model, str):
+        limit = (getattr(state, "input_limits", None) or {}).get(requested_model.strip().lower())
+        if limit:
+            measured = context_guard.measure_body(body)
+            estimate = measured["raw_tokens"]
+            if estimate > limit:
+                check = dict(measured, provider="local", model=requested_model, protocol=protocol,
+                             stage="input_limit", reason="input_limit", estimated_tokens=estimate,
+                             input_budget=limit)
+                diagnostic("input_limit", **check)
+                _record_rejection(state, requested_model, protocol, [check])
+                raise ContextWindowExceeded(status_code=400, detail={"error": {
+                    "type": "context_length_exceeded",
+                    "message": f"输入估算 {estimate} tokens，超过本地软上限 {limit}。请压缩会话或调整输入上限。"}})
+
     # ---- 多 provider 路由 ----
     providers = getattr(state, "providers", {}) or {}
     provider = None

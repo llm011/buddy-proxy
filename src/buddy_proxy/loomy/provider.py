@@ -74,6 +74,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from ..core.errors import describe_exception
 from ..protocols.anthropic_adapter import (
@@ -711,6 +712,7 @@ class LoomyProvider(BaseProvider):
         client = httpx.AsyncClient(timeout=_TIMEOUT)
         try:
             request = client.build_request("POST", url, headers=headers, json=body)
+            note_send()
             response = await client.send(request, stream=stream)
         except httpx.HTTPError as exc:
             await client.aclose()
@@ -730,6 +732,7 @@ class LoomyProvider(BaseProvider):
             client = httpx.AsyncClient(timeout=_TIMEOUT)
             try:
                 request = client.build_request("POST", url, headers=headers, json=body)
+                note_send()
                 response = await client.send(request, stream=stream)
             except httpx.HTTPError as exc:
                 await client.aclose()

@@ -27,6 +27,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from .convert import (
     chat_to_gemini_request,
@@ -177,6 +178,7 @@ class GeminiProvider(BaseProvider):
             "POST", url, json=upstream_body, headers=headers
         )
         try:
+            note_send()
             resp = await client.send(req, stream=stream)
         except httpx.TimeoutException as exc:
             log.warning("gemini upstream timeout: %s", exc)
@@ -200,6 +202,7 @@ class GeminiProvider(BaseProvider):
             headers = auth_headers(access_token, upstream_model, stream)
             req = client.build_request("POST", url, json=upstream_body, headers=headers)
             try:
+                note_send()
                 resp = await client.send(req, stream=stream)
             except httpx.HTTPError as exc:
                 log.warning("gemini upstream error after refresh: %s", exc)

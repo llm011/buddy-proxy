@@ -33,6 +33,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from ..core.errors import describe_exception
 from . import discovery
@@ -267,8 +268,10 @@ class DumateProvider(BaseProvider):
             if stream:
                 request = client.build_request(
                     "POST", ep.chat_url(), json=upstream_body, headers=headers)
+                note_send()
                 resp = await client.send(request, stream=True)
             else:
+                note_send()
                 resp = await client.post(ep.chat_url(), json=upstream_body, headers=headers)
         except httpx.TimeoutException as exc:
             log.warning("dumate upstream timeout: %s", describe_exception(exc))

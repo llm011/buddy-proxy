@@ -32,6 +32,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from buddy_proxy.core.account_store import quota_epoch_from
 from buddy_proxy.core.checkin import SOURCE_UPSTREAM, next_from_window
 from buddy_proxy.core import load_balance as lb_mod
@@ -880,6 +881,7 @@ class QoderProvider(BaseProvider):
                 try:
                     req = client.build_request("POST", url, headers=headers,
                                                content=enc_body.encode())
+                    note_send(acct.id)
                     resp = await client.send(req, stream=True)
                 except httpx.HTTPError as exc:
                     await client.aclose()
@@ -933,6 +935,7 @@ class QoderProvider(BaseProvider):
                     try:
                         req = client.build_request("POST", url, headers=headers,
                                                    content=enc_body.encode())
+                        note_send(acct.id)
                         resp = await client.send(req, stream=True)
                     except httpx.HTTPError as exc:
                         await client.aclose()

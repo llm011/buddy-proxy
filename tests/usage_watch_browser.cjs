@@ -1,0 +1,75 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const {chromium} = require(process.env.BUDDY_PLAYWRIGHT_MODULE || 'playwright');
+const read = file => fs.readFileSync(path.join(__dirname, '../src/buddy_proxy/web/static', file), 'utf8');
+const html = read('index.html');
+const log = html.match(/<section class="page" id="page-log">[\s\S]*?<\/section>/)[0];
+assert.ok(html.includes('src="/ui/usage_watch.js"'));
+
+(async () => {
+  const browser = await chromium.launch({executablePath: process.env.BUDDY_CHROME_PATH});
+  try {
+    const page = await browser.newPage({viewport: {width: 375, height: 800}});
+    page.setDefaultTimeout(4000);
+    await page.setContent(`<style>${read('style.css')}</style><div class="wrap">${log.replace('class="page"', 'class="page active"')}</div>`);
+    const evil = `"><img src=x onerror="window.pwned=1">`;
+    await page.evaluate(value => {
+      const metrics = {requests: 2, dispatches: 3, sends: 4, unknown_sends: 1,
+        prompt_tokens: 198, cached_tokens: 111, uncached_tokens: 87, completion_tokens: 26};
+      const usage_trace = {request_id: value, session_hash: value, send_count: null,
+        send_reasons: [value], source: value, interrupted: true};
+      const row = {provider: 'test', model: 'm', status: 200};
+      window.calls = [];
+      window.fetch = async (url, opts) => {
+        const data = opts && JSON.parse(opts.body);
+        calls.push(data || url);
+        if (url.startsWith('/ui/api/logs?')) return Response.json({rows: [row, {...row, usage_trace}]});
+        if (url === '/ui/api/usage-watch?hours=24') return Response.json({totals: metrics,
+          sessions: [{...metrics, client: value, session_hash: value}], alerts: [{ts: 1, scope: value, message: value}]});
+        if (url === '/ui/api/input-limits' && (!opts || opts.method === 'POST'))
+          return Response.json({limits: data?.limit ? {[data.model]: data.limit} : {}});
+        throw Error(url);
+      };
+      window.RANGE = {};
+      window.LOG_FILTERS = {provider: [], model: [], account: [], client: []};
+      window.LOG_ONLY_ERROR = false;
+      window.currentTab = () => 'log';
+      window.renderLogFilters = window.loadAll = () => {};
+    }, evil);
+    for (const file of ['ui_format.js', 'ui_api.js', 'usage_watch.js', 'chart_log.js'])
+      await page.addScriptTag({content: read(file)});
+    await page.evaluate(() => renderRecent());
+    await page.waitForSelector('#uw-status:text("更新于")');
+    assert.match(await page.textContent('#uw-totals'), /缓存命中 111.*未命中 87/);
+    await page.click('#uw-count');
+    await page.click('#uw-alert-count');
+    assert.ok((await page.innerText('#uw-alerts')).includes(evil));
+    assert.ok((await page.innerText('#uw-sessions')).includes(evil));
+    await page.click('.usage-trace summary');
+    assert.match(await page.innerText('.usage-trace'), /发送 未知 · 已中断/);
+    await page.evaluate(() => { RECENT_QS = null; return renderRecent(); });
+    assert.equal(await page.locator('.usage-trace[open]').count(), 1);
+    assert.deepEqual(await page.evaluate(() => calls.filter(x => !x.includes('/logs?'))), ['/ui/api/usage-watch?hours=24']);
+    await page.click('#uw-config summary');
+    await page.waitForSelector('#uw-limits:text("未配置")');
+    await page.fill('[name=model]', evil);
+    await page.fill('[name=limit]', '3.5');
+    await page.click('#uw-form button');
+    await page.fill('[name=limit]', '300');
+    await page.click('#uw-form button');
+    await page.click('#uw-limits button:text("编辑")');
+    assert.equal(await page.inputValue('[name=model]'), evil);
+    assert.equal(await page.inputValue('[name=limit]'), '300');
+    assert.equal(await page.locator('#usage-watch').evaluate(el => el.scrollWidth - el.clientWidth), 0);
+    await page.click('#uw-limits button:text("删除")');
+    await page.waitForSelector('#uw-limits:text("未配置")');
+    assert.deepEqual(await page.evaluate(() => calls.filter(x => typeof x === 'object')),
+      [{model: evil, limit: 300}, {model: evil, limit: 0}]);
+    assert.equal(await page.locator('img').count(), 0);
+    assert.equal(await page.evaluate(() => window.pwned), undefined);
+    await page.evaluate(async () => { const now = Date.now(); Date.now = () => now + 61000; await refreshUsageWatch(); });
+    assert.equal(await page.evaluate(() => calls.filter(x => x === '/ui/api/usage-watch?hours=24').length), 2);
+    console.log('usage watch browser OK');
+  } finally { await browser.close(); }
+})().catch(e => { console.error(e); process.exitCode = 1; });

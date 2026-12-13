@@ -22,6 +22,7 @@ from buddy_proxy.core.state import (
     get_state,
 )
 from buddy_proxy.core import load_balance as lb_mod
+from buddy_proxy.core.send_trace import request_scope
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.codebuddy_provider.health import account_health as codebuddy_account_health
 from buddy_proxy.web.model_list import (
@@ -364,7 +365,7 @@ async def chat_completions(request: Request):
 
     # 会话标识先提取再落日志：client_request_summary 带上 session_id，
     # 排查「会话轮转有没有生效 / 客户端到底带没带 x-session-id」时不用抓包。
-    # 会话 id 是本地对话 UUID，不是凭据；超长值 extract_session_key 已哈希化。
+    # log_client_request 统一散列会话标识。
     session_key = lb_mod.extract_session_key(request.headers, body)
     log_client_request("POST", "/v1/chat/completions", body,
                        session_id=session_key or None, **client_meta(request))
@@ -376,7 +377,8 @@ async def chat_completions(request: Request):
 
     session_token = lb_mod.set_session_key(session_key)
     try:
-        return await forward_chat(body, "openai")
+        with request_scope():
+            return await forward_chat(body, "openai")
     finally:
         lb_mod.reset_session_key(session_token)
 
@@ -436,7 +438,8 @@ async def create_response(request: Request):
     diagnostic("request", protocol="responses", **body_summary(chat_body))
     session_token = lb_mod.set_session_key(session_key)
     try:
-        return await forward_chat(chat_body, "responses", original=body)
+        with request_scope():
+            return await forward_chat(chat_body, "responses", original=body)
     finally:
         lb_mod.reset_session_key(session_token)
 
@@ -456,6 +459,7 @@ async def create_message(request: Request):
 
     session_token = lb_mod.set_session_key(session_key)
     try:
-        return await forward_chat(chat_body, "anthropic", original=body)
+        with request_scope():
+            return await forward_chat(chat_body, "anthropic", original=body)
     finally:
         lb_mod.reset_session_key(session_token)

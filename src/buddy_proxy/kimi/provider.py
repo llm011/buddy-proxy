@@ -34,6 +34,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from ..core.account_store import quota_epoch_from
 from ..core import load_balance as lb_mod
@@ -357,6 +358,7 @@ class KimiProvider(BaseProvider):
                     json=upstream_body,
                     headers=headers,
                     timeout=_TIMEOUT_STREAM if stream else _TIMEOUT_NONSTREAM)
+                note_send(acct.id)
                 resp = await client.send(req, stream=stream)
             except httpx.TimeoutException as exc:
                 last_status, last_detail = 504, f"upstream timeout: {exc}"
@@ -387,6 +389,7 @@ class KimiProvider(BaseProvider):
                         json=upstream_body,
                         headers=headers,
                         timeout=_TIMEOUT_STREAM if stream else _TIMEOUT_NONSTREAM)
+                    note_send(acct.id)
                     resp = await client.send(req, stream=stream)
                 except httpx.TimeoutException:
                     last_status, last_detail = 504, "upstream timeout（强刷重试）"

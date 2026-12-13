@@ -12,6 +12,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..codex.projection import (
     ResponsesToChatStream,
     aiter_sse_events,
@@ -147,6 +148,7 @@ class JoyCodeProvider(BaseProvider):
                 "POST", endpoint.responses_url, json=upstream_body,
                 headers=_request_headers(endpoint),
             )
+            note_send()
             response = await http_client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             raise HTTPException(status_code=504, detail={"error": {
