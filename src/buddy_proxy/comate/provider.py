@@ -65,6 +65,54 @@ def _http_error(exc: ComateError) -> HTTPException:
     }})
 
 
+def _account_status(credential: credentials.ComateCredential, index: int,
+                    state: str, note: str) -> dict[str, Any]:
+    """一个账号的**可用性**条目（与额度是两件事，见 :meth:`ComateProvider.quota`）。
+
+    ``state`` 只描述「这个号现在能不能用」：``ok`` 上游认这份 License、``rejected``
+    上游明确拒绝、``unknown`` 网络或响应异常导致没法判断。转发撞过 401/429 的账号
+    另外在 failover 里挂着冷却，冷却是内存态、会自己到期，所以这里**不**把它并进
+    state——面板按 ``/ui/api/comate/account`` 的 ``cooling`` 画冷却徽标，两边各管
+    一段，不会因为额度快照缓存 5 分钟就把「已恢复可用」显示成「还在冷却」。
+
+    ``note`` 只在有话要说时给（例如「上游不提供日用量」），前端直接显示。
+    不带 percent/remaining：说明条不参与负载均衡权重与余额告警。
+    """
+    entry: dict[str, Any] = {
+        "index": index,
+        "account_id": credential.account_id,
+        "state": state,
+    }
+    if note:
+        entry["note"] = note
+    return entry
+
+
+def _daily_cost_state(payload: Any) -> tuple[str, str]:
+    """daily_cost 的 **HTTP 200** 响应体 → (可用性, 给用户看的原因)。
+
+    上游把「没授权」也塞在 200 的信封里（billing 模块记录过 ``{"status":
+    "UNAUTHORIZED", "data": null}``），只看状态码会把被拒的 License 报成 ``ok``，
+    面板于是给一个用不了的号挂绿标。口径与 ``client._unwrap`` 保持一致：字符串
+    ``status`` 非 ``OK``、数值 ``code`` 非 2xx、``success`` 为 false 都算拒绝。
+
+    响应体根本不是 JSON 对象时**不能**说 ``ok``——我们什么都没确认，返回
+    ``unknown``，让面板如实显示「状态未知」。
+    """
+    if not isinstance(payload, dict):
+        return "unknown", "上游返回了非预期响应"
+    status = payload.get("status")
+    if isinstance(status, str) and status.strip() and status.strip().upper() != "OK":
+        return "rejected", f"上游拒绝（{status.strip()}）"
+    code = payload.get("code")
+    if (isinstance(code, (int, float)) and not isinstance(code, bool)
+            and not 200 <= code < 300):
+        return "rejected", f"上游拒绝（code {code:g}）"
+    if payload.get("success") is False:
+        return "rejected", "上游拒绝（success=false）"
+    return "ok", ""
+
+
 def _chat_completion_to_response(chat: dict[str, Any]) -> dict[str, Any]:
     """通用 responses_adapter 只有流式转换；非流式在此做完整标准映射。"""
     choice = (chat.get("choices") or [{}])[0]
@@ -577,15 +625,24 @@ class ComateProvider(BaseProvider):
             return {"query_failed": True, "message": credentials.MISSING_CREDENTIAL_HINT}
         items = []
         messages = []
-        # 网页登录态能拿到**真实余额与逐笔明细**（见 billing 模块顶部实测记录）；
-        # License 只能查 daily_cost，SaaS 账号多数回 data:null。两者并存时都要报。
+        accounts: list[dict[str, Any]] = []
+        # 每个账号一条「可用性」条目：上游 daily_cost 认不认这份 License，是独立于
+        # 额度的一件事。2026-12-13 用户报障：面板上只有一句「未返回日用量数据」，
+        # 既没有进度条也没有状态，他无从判断这个号还能不能用。根因是 SaaS 账号的
+        # daily_cost 常回 ``data:null``（License 有效、只是没有日用量口径），而我们
+        # 把「查不到用量」和「账号不可用」混成了一句话。
         #
-        # 关键约束：一份网页 Cookie 只对应**它自己登录的那个百度账号**，而我们
-        # 没有可靠办法把它绑定到某个 License（两边鉴权体系不同，账号标识也不
-        # 通用）。所以这里**不能**把余额贴到 candidates[0].account_id 上——多账号
-        # 时那等于把 A 的钱记到 B 头上，并且会让下面逐账号的 daily_cost 被短路
-        # 掉、其余账号的额度整体消失。带空 account_id 的通道级条目才是诚实的：
-        # 前端对 `!q.account_id` 有兜底，且不会再被当成某个具体账号的余额。
+        # 所以状态分三档，**绝不把「查不到」画成 0%**（那是这个通道被投诉过的原始
+        # bug，见 billing 模块顶部）：
+        # - ``ok``：上游认这份 License（HTTP 200、信封正常），账号可用；额度未知时
+        #   文案明说「上游不提供日用量」，而不是暗示用完了。
+        # - ``rejected``：上游明确拒绝（HTTP 4xx/5xx 或 200 的错误信封），此刻不可用。
+        # - ``unknown``：网络或响应异常，**没法判断**。不能并进 ``rejected``，否则
+        #   一次网络抖动就把好号标成不可用，用户会去删号重登。
+        # 冷却不在这里：它是 failover 的内存态，面板从 ``/ui/api/comate/account``
+        # 实时读，两边各管一段。条目不带 percent/remaining，不参与负载均衡权重与
+        # 余额告警（见 ``load_balance.remaining_by_account`` 与
+        # ``benefits_alerts._quota_low``：两者都要求 remaining/total 是数字）。
         balance_items = []
         balance = billing.fetch_balance()
         if isinstance(balance, dict):
@@ -608,26 +665,50 @@ class ComateProvider(BaseProvider):
                                         params={"username": credential.license},
                                         headers=user_headers(credential.license))
                 if response.status_code >= 400:
+                    # 上游明确拒绝：这份 License 现在不可用（401/403 失效、429 限流）。
+                    # 「查不到用量」与「账号不可用」是两回事，这里必须分开。
+                    note = f"上游拒绝（HTTP {response.status_code}）"
                     messages.append(f"Comate #{index} 日用量 HTTP {response.status_code}")
+                    accounts.append(_account_status(credential, index, "rejected", note))
                     continue
                 payload = response.json()
-                data = payload.get("data") if isinstance(payload, dict) else None
             except (httpx.HTTPError, ValueError, OSError):
+                # 连响应都没拿到（断网、超时、body 不是 JSON）：这不是「不可用」，
+                # 是「不知道」，面板要照实显示状态未知。
                 messages.append(f"Comate #{index} 日用量查询失败")
+                accounts.append(_account_status(
+                    credential, index, "unknown", "查询失败（网络或响应异常）"))
                 continue
+            state, note = _daily_cost_state(payload)
+            if state != "ok":
+                messages.append(f"Comate #{index} 日用量 {note}")
+                accounts.append(_account_status(credential, index, state, note))
+                continue
+            data = payload.get("data")
             if not isinstance(data, dict):
+                # 200 + data:null：上游**认**这份 License，只是这个账号没有日用量
+                # 口径（SaaS 账号的常态）。账号可用，不能画成 0% 或「不可用」。
                 messages.append(f"Comate #{index} 未返回日用量数据")
+                accounts.append(_account_status(credential, index, "ok", "上游不提供日用量"))
                 continue
+            accounts.append(_account_status(credential, index, "ok", ""))
             value = next((data[k] for k in ("cost", "dailyCost", "totalCost", "used", "usedPoints")
                           if isinstance(data.get(k), (int, float)) and not isinstance(data.get(k), bool)), None)
             if value is not None:
                 items.append({"label": label, "account_id": credential.account_id, "used": value, "total": None,
                               "remaining": None, "percent": None, "unit": "credit"})
         items = balance_items + items
-        if not items:
-            return {"query_failed": True, "message": "；".join(messages) or "Comate 暂无可查询的日用量。"}
         if balance_items:
             # 说清这份余额的归属：它来自网页登录的那个百度账号，不是上面各
             # License 的额度。混在一起不说，用户会以为所有账号都是这个数。
             messages.insert(0, "余额来自 comate.baidu.com 网页登录账号")
-        return {"items": items, "level": "Comate", **({"message": "；".join(messages)} if messages else {})}
+        out: dict[str, Any] = {"items": items, "level": "Comate", "accounts": accounts}
+        if any(a["state"] != "ok" for a in accounts):
+            # 任一账号探针失败就按「查询失败」走短缓存（benefits._is_failure），网络
+            # 或限流恢复后几十秒内自愈，而不是让「不可用 / 状态未知」挂满整个 TTL。
+            # 全 ok 时**不带**这个键：data:null 是 SaaS 账号的常态，不是失败，没必要
+            # 每 30 秒把上游再打一遍。
+            out["query_failed"] = True
+        if messages:
+            out["message"] = "；".join(messages)
+        return out

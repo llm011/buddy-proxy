@@ -665,6 +665,8 @@ def test_refresh_failure_keeps_old_snapshot(monkeypatch):
 
 
 def test_quota_null_data_is_honest_and_does_not_log_query(monkeypatch):
+    """daily_cost 回 ``data:null``：上游认 License，只是没有日用量口径；
+    不能把「查不到用量」画成 0% 或「查询失败」。"""
     monkeypatch.setenv("COMATE_LICENSE", "quota-secret")
     monkeypatch.setattr(credentials, "available_accounts", lambda: [])
     provider = ComateProvider()
@@ -674,8 +676,128 @@ def test_quota_null_data_is_honest_and_does_not_log_query(monkeypatch):
     fake_client.__enter__.return_value.get.return_value = fake_response
     with mock.patch("buddy_proxy.comate.provider.httpx.Client", return_value=fake_client) as ctor:
         result = provider.quota()
-    assert result["query_failed"] is True and "未返回日用量数据" in result["message"]
+    # 新契约：不抛 query_failed，而是带 accounts 的正常返回；面板按 accounts
+    # 逐个显示可用性，额度未知就明说未知。
+    assert "query_failed" not in result
+    assert "accounts" in result and len(result["accounts"]) == 1
+    acc = result["accounts"][0]
+    assert acc["state"] == "ok"
+    assert acc["note"] == "上游不提供日用量"
     args, kwargs = fake_client.__enter__.return_value.get.call_args
     assert args[0] == "/api/openapi/v3/agent/daily_cost"
     assert kwargs["params"] == {"username": "quota-secret"}
     assert "quota-secret" not in repr(result)
+
+
+def _daily_cost(*, status_code: int = 200, payload: Any = None, error: Exception | None = None):
+    """把 quota() 里那次 daily_cost 换成内存里的响应（否则真实 httpx 会打公网）。"""
+    fake_client = mock.MagicMock()
+    get = fake_client.__enter__.return_value.get
+    if error is not None:
+        get.side_effect = error
+    else:
+        response = mock.Mock(status_code=status_code)
+        response.json.return_value = payload
+        get.return_value = response
+    return mock.patch("buddy_proxy.comate.provider.httpx.Client", return_value=fake_client)
+
+
+def _one_env_license(monkeypatch, value: str = "quota-secret") -> None:
+    monkeypatch.setenv("COMATE_LICENSE", value)
+    monkeypatch.setattr(credentials, "available_accounts", lambda: [])
+
+
+def test_quota_upstream_rejection_marks_account_unusable(monkeypatch):
+    """HTTP 4xx/5xx 是「上游明确拒绝」：账号此刻不可用，且要短缓存好让它自愈。"""
+    _one_env_license(monkeypatch)
+    with _daily_cost(status_code=401, payload={"status": "UNAUTHORIZED"}):
+        result = ComateProvider().quota()
+    acc = result["accounts"][0]
+    assert acc["state"] == "rejected"
+    assert "401" in acc["note"]
+    assert result["query_failed"] is True
+    assert result["items"] == []
+    assert "quota-secret" not in repr(result)
+
+
+def test_quota_network_failure_is_unknown_not_unusable(monkeypatch):
+    """断网/超时只是「没法判断」。把它并进 rejected 会让一次抖动把好号标成不可用，
+    用户就会去删号重登——所以必须单独一档。"""
+    _one_env_license(monkeypatch)
+    with _daily_cost(error=httpx.ConnectError("boom")):
+        result = ComateProvider().quota()
+    acc = result["accounts"][0]
+    assert acc["state"] == "unknown"
+    assert "查询失败" in acc["note"]
+    assert result["query_failed"] is True
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "UNAUTHORIZED", "message": "没有授权!", "data": None},
+    {"code": 401, "data": None},
+    {"success": False, "data": None},
+])
+def test_quota_200_error_envelope_is_rejected(monkeypatch, payload):
+    """上游把「没授权」塞在 200 的信封里；只看状态码会给用不了的号挂绿标。"""
+    _one_env_license(monkeypatch)
+    with _daily_cost(payload=payload):
+        result = ComateProvider().quota()
+    assert result["accounts"][0]["state"] == "rejected"
+    assert result["query_failed"] is True
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "OK", "message": "操作成功！", "data": None},
+    {"status": "ok", "data": None},
+    {"code": 200, "data": None},
+    {"data": None},
+])
+def test_quota_normal_envelope_is_ok(monkeypatch, payload):
+    """正常信封（实测就是 ``status:"OK"`` / ``code:200``）必须仍是 ok，
+    否则面板会把所有 SaaS 账号都标成不可用。"""
+    _one_env_license(monkeypatch)
+    with _daily_cost(payload=payload):
+        result = ComateProvider().quota()
+    acc = result["accounts"][0]
+    assert acc["state"] == "ok"
+    assert acc["note"] == "上游不提供日用量"
+    assert "query_failed" not in result
+
+
+def test_quota_non_object_body_is_unknown(monkeypatch):
+    """200 但响应体不是 JSON 对象：什么都没确认，不能说 ok。"""
+    _one_env_license(monkeypatch)
+    with _daily_cost(payload=[1, 2, 3]):
+        result = ComateProvider().quota()
+    assert result["accounts"][0]["state"] == "unknown"
+
+
+def test_quota_one_rejected_account_does_not_hide_the_healthy_one(monkeypatch):
+    """一个号被拒不能把另一个号的额度一起吞掉——面板要逐个账号显示。"""
+    creds = [credentials.ComateCredential(license=f"lic-{n}", account_id=f"id{n}") for n in (1, 2)]
+    monkeypatch.setattr(credentials, "candidates", lambda: creds)
+    monkeypatch.setattr(credentials, "list_accounts", lambda: [])
+    rejected = mock.Mock(status_code=429)
+    rejected.json.return_value = {"status": "OK"}
+    healthy = mock.Mock(status_code=200)
+    healthy.json.return_value = {"status": "OK", "data": {"cost": 3.5}}
+    fake_client = mock.MagicMock()
+    fake_client.__enter__.return_value.get.side_effect = [rejected, healthy]
+    with mock.patch("buddy_proxy.comate.provider.httpx.Client", return_value=fake_client):
+        result = ComateProvider().quota()
+    assert [a["state"] for a in result["accounts"]] == ["rejected", "ok"]
+    assert [a["account_id"] for a in result["accounts"]] == ["id1", "id2"]
+    assert [(i["account_id"], i["used"]) for i in result["items"]] == [("id2", 3.5)]
+    # 只要有一个账号探针失败就短缓存：恢复后几十秒内自愈，而不是挂满整个 TTL。
+    assert result["query_failed"] is True
+
+
+def test_account_status_entries_carry_no_numbers(monkeypatch):
+    """可用性条目绝不能带 percent/remaining/total：负载均衡权重与余额告警会把
+    它们当成额度读（``remaining_by_account`` / ``_quota_low`` 只认数字）。"""
+    _one_env_license(monkeypatch)
+    with _daily_cost(payload={"status": "OK", "data": None}):
+        result = ComateProvider().quota()
+    acc = result["accounts"][0]
+    assert set(acc) <= {"index", "account_id", "state", "note"}
+    assert all(i.get("remaining") is None for i in result["items"])
