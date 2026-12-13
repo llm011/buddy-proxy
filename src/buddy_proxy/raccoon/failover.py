@@ -579,12 +579,20 @@ def restore_usage(rows: list[dict[str, Any]], *, now: float | None = None) -> No
                 _last_used[aid] = float(row["ts"])
 
 
+def channel_pause_left() -> float:
+    """复用持久化的 200109 冷却，最后一个到期后才允许模型转发。"""
+    return max((left for left, kind in _tracker.snapshot().values()
+                if kind == "client_blocked"), default=0.0)
+
+
 def available_accounts(model: str = "") -> list[AccountRef]:
     """当前可用的账号（按 failover 顺位）：剔除冷却中的。
 
     ``model`` 给定时同时剔除「该账号 × 该模型」被限流的组合——这是关键：
     模型级 429 不该把整号摘掉，同账号其它模型仍要能用。
     """
+    if channel_pause_left():
+        return []
     accts = list_accounts()
     # 半开探路：风控冷却已到点、但还没被成功请求清零的号，**不能**直接当成
     # 健康号参与正常选号——它们只是「可能已经解封」。这类号统一排队，等
@@ -635,6 +643,7 @@ def accounts_status() -> dict[str, Any]:
     accounts = list_accounts()
     rate_win = rate_limit.window()
     budget = token_budget.budget()
+    pause = channel_pause_left()
     items: list[dict[str, Any]] = []
     for i, a in enumerate(accounts):
         cred = load_account_cred(a.id) or {}
@@ -648,6 +657,9 @@ def accounts_status() -> dict[str, Any]:
                 "seconds_left": round(left, 1),
                 "minutes_left": round(left / 60, 1),
             })
+        if pause and kind != "client_blocked":
+            cooling.append({"kind": "channel_paused", "seconds_left": round(pause, 1),
+                            "minutes_left": round(pause / 60, 1)})
         # 滑动窗口到顶时转发会直接跳过该账号，但它不会写进 CooldownTracker。
         # 面板若只看 cooling，会把这种「暂时不可用」误报成可用，所以一并透出。
         rate_left = rate_win.recovery_in(a.id)

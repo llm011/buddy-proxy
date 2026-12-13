@@ -4,6 +4,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture(autouse=True)
+def isolate_cooldowns(monkeypatch):
+    from buddy_proxy.raccoon import failover
+    monkeypatch.setattr(failover._tracker, "snapshot", lambda: {})
+
+
 @pytest.fixture()
 def client(monkeypatch):
     from buddy_proxy.web.app import create_app  # type: ignore
@@ -28,6 +34,9 @@ def test_clear_cooldown_refuses_when_upstream_still_blocked(monkeypatch):
         name = "一号"
 
     monkeypatch.setattr(creds, "list_accounts", lambda: [_A()])
+    marked = []
+    monkeypatch.setattr(failover, "mark_cooldown",
+                        lambda aid, **kw: marked.append((aid, kw["client_blocked"])))
     cleared = []
     monkeypatch.setattr(failover, "cooldown_left", lambda aid: (3600.0, "client_blocked"))
     monkeypatch.setattr(failover, "clear_cooldown", lambda aid: cleared.append(aid))
@@ -43,6 +52,7 @@ def test_clear_cooldown_refuses_when_upstream_still_blocked(monkeypatch):
         return json.dumps({"id": "acct-1"}).encode()
     req._body = json.dumps({"id": "acct-1"}).encode()
     out = asyncio.run(ch.ui_raccoon_accounts_clear_cooldown(req))
+    assert marked == [("acct-1", True)]
     assert out["cleared"] == []
     assert out["still_blocked"] == [{"id": "acct-1", "state": "200109"}]
     assert cleared == [], "上游仍封时绝不能真的清"

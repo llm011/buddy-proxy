@@ -574,3 +574,58 @@ def test_probe_pending_survives_restart(monkeypatch):
     # 成功一次后摘掉标记
     failover.note_risk_recovered("acct-a")
     assert "acct-a" not in failover._probe_pending
+
+
+@pytest.mark.parametrize("status", [200, 429])
+def test_client_block_stops_before_second_account(monkeypatch, status):
+    import httpx
+    from fastapi import HTTPException
+    from buddy_proxy.raccoon import failover
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    class Blocked(_RiskControlClient):
+        async def send(self, req, *, stream=False):
+            self.sent_tokens.append(req["headers"]["Authorization"])
+            return httpx.Response(status, json={"error": {"code": 200109,
+                "message": "检测到异常调用或非官方客户端访问"}},
+                request=httpx.Request("POST", "https://example.invalid/"))
+
+    provider, spy = RaccoonProvider(), Blocked()
+    _patch_forward_env(monkeypatch, provider, [_acct("a1"), _acct("a2")],
+                       window=AccountRateWindow(), client=spy)
+    monkeypatch.setattr(failover._tracker, "snapshot", lambda: {})
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(provider.forward({"model": "sn-glm-5-3", "messages": []}, "openai"))
+    assert exc.value.status_code == 429
+    assert len(spy.sent_tokens) == 1
+
+
+def test_channel_pause_blocks_queued_and_new_requests(monkeypatch):
+    from fastapi import HTTPException
+    from buddy_proxy.raccoon import failover
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    active = {"a1": (1000, "quota")}
+    monkeypatch.setattr(failover._tracker, "snapshot", lambda: active)
+    assert not failover.channel_pause_left()
+    released = []
+
+    class Limiter:
+        max_concurrent = 2
+
+        async def acquire(self, aid, **kwargs):
+            active.update(a2=(300, "client_blocked"), a3=(100, "client_blocked"))
+            return SimpleNamespace(release=lambda: released.append(aid))
+
+    provider, spy = RaccoonProvider(), _RiskControlClient()
+    _patch_forward_env(monkeypatch, provider, [_acct("a1")],
+                       window=AccountRateWindow(), client=spy)
+    monkeypatch.setattr(rate_limit, "limiter", Limiter)
+    for _ in range(2):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(provider.forward({"model": "sn-glm-5-3", "messages": []}, "openai"))
+        assert exc.value.detail["error"]["retry_after_s"] == 300
+    assert released == ["a1"]
+    assert not spy.sent_tokens
+    active.clear()
+    assert not failover.channel_pause_left()

@@ -66,7 +66,7 @@ Every channel has a reason it could not be written any other way — click throu
 | **[CodeArts](docs/providers/codearts.md)** | Upstream only speaks encrypted SSE, so **the transport crypto stack is ours** (HMAC-SHA256 + ECDH + SM4-GCM) |
 | **[Comate](docs/providers/comate.md)** | Pure Python, no vendor Node plugin / wasm; upstream is a three-stage session → task → execute flow |
 | **[Kiro](docs/providers/kiro.md)** | The only channel whose upstream replies with **AWS EventStream binary frames**, not SSE |
-| **[Raccoon](docs/providers/raccoon.md)** | **The heaviest anti-ban engineering**: concurrency gate, token budget, device ledger — all three were forced by real bans Password changes are saved locally in encrypted form before signing back in. |
+| **[Raccoon](docs/providers/raccoon.md)** | **The heaviest anti-ban engineering**: concurrency gate, token budget, device ledger — all three were forced by real bans Password changes are saved locally in encrypted form before signing back in. Upstream 200109 pauses model forwarding across Raccoon until the last local block expires. This is not a confirmed upstream unlock time. |
 | **[Doubao](docs/providers/doubao.md)** | Drives the app's built-in Chromium over **pure-stdlib CDP, zero dependencies**; no tool use |
 | **[DuMate](docs/providers/dumate.md)** | Talks to the desktop app's own local OpenAI-compatible proxy — **no cloud token at all** |
 | **[JoyCode](docs/providers/joycode.md)** | Reuses the local sidecar the desktop app already launches (Responses API) |
