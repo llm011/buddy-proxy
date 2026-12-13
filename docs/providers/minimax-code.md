@@ -1,13 +1,20 @@
-# MiniMax Code（官方 OAuth）
+# MiniMax Code（托管网关 / 设备码 OAuth）
 
-用**官方 OAuth 设备码登录**走 MiniMax Code 的订阅链路 —— 与官方 npm 包
-[`mmx-cli`](https://github.com/MiniMax-AI/cli)（MIT）**同一个公开客户端、同一套 scope**
-（`openid profile coding_plan`），不是逆向、不是伪装桌面端。
+用**官方公开 OAuth 客户端的设备码授权**（客户端 `mcode-public`，scope `agent.default`，
+audience `agent-backend`）拿到与 MiniMax Code 桌面端**同一种会话**的 token，请求直接打
+桌面端的**托管网关** `https://agent.minimax.cn/mavis/api/v1/llm/v1/messages`。
+
+不是逆向、不冒充桌面端：用户自己在浏览器里点官方授权页，凭据是官方发的。
 
 > 与 [minimax.md](minimax.md) 是**两条不同的链路**，别混：
-> `minimax` 用开放平台签发的 API secret key（按 key 计费）；
-> `minimax-code` 用官方 OAuth token 打授权服务器下发的 `resource_url`，实测与
-> MiniMax Code 桌面端是**同一份订阅额度**。
+> `minimax` 用开放平台签发的 API secret key（按开放平台官价计费，无闲时折扣）；
+> `minimax-code` 用设备码 OAuth token 打桌面端托管网关，按 **Token Plan** 计数，
+> 闲时（北京时间 23:00–09:00）走官方 0.5 倍规则，每日签到也用同一份 token。
+
+> **旧版说明**：2026-12 之前的 `minimax-code` 走官方 `mmx-cli` 那套 CLI 链路
+> （`x-api-key` 头、`resource_url` 基址、`coding_plan/remains` 额度），对应的
+> `oat-` token 已被上游拒绝（`1004 login fail`）。现在登录时会自动把旧凭据挪到
+> `~/.buddy-proxy/minimax_code_oauth.legacy-cli.json`，不再当有效登录。
 
 ---
 
@@ -18,63 +25,79 @@ buddy login minimax-code     # 打印官方授权链接 + 授权码，浏览器�
 buddy start --minimax-code
 ```
 
-`buddy login minimax-code` 做的事（全部是官方公开流程）：
+`buddy login minimax-code` 做的事：
 
-1. `POST https://account.minimaxi.com/oauth2/device/code`（PKCE S256）→ 拿到
-   `user_code` 与 `verification_uri`
+1. `POST https://account.minimax.cn/oauth2/device/code`（PKCE S256，
+   `client_id=mcode-public`、`scope=agent.default`、`audience=agent-backend`）→
+   拿到 `user_code`、`verification_uri`、`verification_uri_complete`、`device_code`
 2. **终端打印链接和授权码**——网关是服务端进程，不替你开浏览器
-3. 后台轮询 `POST /oauth2/token`（`grant_type=urn:ietf:params:oauth:grant-type:device_code`）
-4. 拿到 `access_token` / `refresh_token` / `resource_url`，落盘到
-   `~/.buddy-proxy/minimax_code_oauth.json`（0600）
+3. 后台轮询 `POST /oauth2/token`（`grant_type=urn:ietf:params:oauth:grant-type:device_code`
+   + `device_code` + `code_verifier`）。授权完成前上游回 **HTTP 400 +
+   `{"error": "authorization_pending"}`**；只有 `slow_down` 才加间隔，其余错误直接放弃
+4. 拿到 `access_token`（`mmoat_…`）/ `refresh_token`（`mmort_…`）/ `expires_in=43200`，
+   落盘到 `~/.buddy-proxy/minimax_code_oauth.json`（0600）
 
-之后 access token 快过期时自动用 refresh_token 换，**不用再登录**。
-
----
-
-## 特色一：`resource_url` 决定打哪儿
-
-授权服务器按账号所在区下发 `resource_url`（实测国内账号是
-`https://api.minimaxi.com`）。**模型请求必须打到它上面** —— 写死
-`api.minimax.cn` 会打到不认这个 token 的网关（实测 1004 登录失败）。
-
-解析顺序：`MINIMAX_CODE_BASE_URL` 环境变量 > 凭据里的 `resource_url` > 兜底域名。
+之后 access token 快过期（提前 5 分钟）自动用 refresh_token 换，**不用再登录**。
+刷新请求要带 `scope` + `audience`；刷新本身在锁内做——refresh_token 会轮换，两个线程
+同时拿旧 token 去换，后到的会被上游拒掉、把会话弄成必须重新登录。
 
 ---
 
-## 特色二：认证头只能用 `Bearer`
+## 请求形状
 
-OAuth token **不是** API secret key。2026-12-13 实测：
+托管网关**只有** anthropic Messages 一条路由，其它协议在本地转换：
 
-| 端点 | `Authorization: Bearer` | `x-api-key` |
+| 客户端协议 | 上游 | 处理 |
 |---|---|---|
-| `/v1/chat/completions` | ✅ 200 | ❌ 401 `Please carry the API secret key…` |
-| `/v1/responses` | ✅ 200 | ❌ 401 |
-| `/anthropic/v1/messages` | ✅ 200 | ✅ 200 |
-| `/v1/coding_plan/remains` | ✅ 200 | ❌ 1004 登录失败 |
+| `anthropic` | `/messages` | 原生直通：流式 SSE 字节原样；非流式从同一套翻译器聚合 |
+| `openai`（chat） | `/messages` | 本地 chat ↔ anthropic 转换，出口是 `chat.completion(.chunk)` |
+| `responses` | `/messages` | Responses → chat → anthropic 两跳；出口是 Responses 事件 / `response` |
 
-所以本通道统一用 `Bearer`。这点与 `minimax` 通道不同（那边是 key，两种头都收）。
+要点：
+
+- **认证只有 `Authorization: Bearer <mmoat_…>`**。桌面端在托管模式下另塞的
+  `x-api-key: sk-xxx` 是「token 在别处」的占位符，服务端实测**不校验**；本通道不发它，
+  也不发 `X-Mavis-*`、不冒充 `User-Agent: MiniMaxAgent`。
+- **模型名用裸名**（`MiniMax-M4`）。带 `anthropic/` 前缀会被上游 400 `unknown model`；
+  别名（`minimax-m4`）发上游前归一。
+- 上游永远要 SSE（`stream: true`），非流式也在本地从流里聚合，两条路共用一套映射。
+- `max_tokens` 未给时补保守值 `8192`（anthropic 必填；按模型上限补会先占满 Token Plan 窗口）。
+- `MINIMAX_CODE_BASE_URL` 只为自建反代/压测留口子，正常不设。
 
 ---
 
-## 特色三：三协议原生直通
+## 额度与计费
 
-| 协议 | 上游端点 |
+- 托管网关**没有**对外的额度端点（`/mavis/api/v1/llm/v1/usage` 实测 503
+  `direct_route_not_configured`），Token Plan 真实用量只在官网 / 客户端里看。
+- 能查的只有**免费积分**（签到奖励，`credit_type=2`）：福利页额度卡显示
+  「免费积分（签到奖励）X 笔合计 / 剩余」。拿不到就不画（不编数）。
+- **闲时 0.5×**：官方规则写明「北京时间 23:00–09:00，仅 MiniMax Code 内订阅语言模型
+  用量按 0.5 倍扣除；积分及本网关 API 不计入优惠」。福利页顶部会提示当前是否闲时。
+  本通道走的就是桌面端托管网关这条计费链路。
+- 积分同理：M4、图片和视频生成仅消耗**付费**积分，签到拿的免费积分用在别的模型上。
+
+---
+
+## 每日签到（接口化）
+
+签到与模型请求**共用同一个 token**，走桌面端 `app.asar` 里同一组接口
+（2026-12-14 实测）：
+
+| 接口 | 用途 |
 |---|---|
-| OpenAI | `{base}/v1/chat/completions` |
-| Responses | `{base}/v1/responses` |
-| Anthropic | `{base}/anthropic/v1/messages` |
+| `GET  /minimax-cloud/api/v1/signin/status?timezone_id=Asia/Shanghai` | 面板 7 天状态，`is_today && status==2` 即可签 |
+| `POST /minimax-cloud/api/v1/signin/claim?timezone_id=Asia/Shanghai` | 领取，`claim_result` 1=本次领到、2=今日已领（幂等成功） |
+| `GET  /minimax-cloud/api/v1/credit/details?timezone_id=Asia/Shanghai` | 积分明细（免费积分 `credit_type=2`） |
 
-与 `minimax` 通道同构：responses / anthropic 发的是**协议转换前**的请求体
-（`original`），上游回什么形状客户端就拿到什么形状。模型目录复用
-`minimax` 通道的实测表（同一批官方 id、同一套能力元数据）。
-
----
-
-## 额度
-
-`GET {base}/v1/coding_plan/remains`，与 `minimax` 通道完全同构：5 小时窗 + 周窗，
-各报一个**剩余百分比**（`*_count` 字段恒为 0，上游不给绝对分母），所以界面只渲染
-百分比、不编总量。`reset_ts` 是周期重置，**不填** `expire_ts`（窗口重置不是权益到期）。
+- `timezone_id` 必须是 IANA 时区名（默认 `Asia/Shanghai`，可用
+  `MINIMAX_CODE_SIGNIN_TIMEZONE` 覆盖）；传 `28800` 这类偏移会被上游 400
+  `1406010011 invalid timezone_id`。
+- 有 OAuth 登录就支持签到，不再需要哨兵文件或 macOS 辅助功能权限；旧版用
+  `osascript` 点界面的实现已移除。
+- 福利页可手动打卡，也可用全局自动签到；`claim_result=2` 本身就是上游的「今天已签」回执，
+  不需要本地日期标记。
+- `credit/details` 的业务字段直接挂顶层（没有 `data` 包一层），解析时注意。
 
 ---
 
@@ -90,40 +113,19 @@ OAuth token **不是** API secret key。2026-12-13 实测：
 
 本通道**刻意守住**这几条：
 
-- **不读** MiniMax Code 桌面端的任何登录凭据（不走 `shared-broker` socket）
-- **不伪装** `User-Agent: MiniMaxAgent` / `X-Mavis-*` 之类的客户端请求头
+- **不读** MiniMax Code 桌面端的任何登录凭据
+- **不冒充**桌面端：不发 `x-api-key: sk-xxx` 占位符、不发 `User-Agent: MiniMaxAgent`、
+  不发 `X-Mavis-*`
 - **不碰** 积分付费开关
-- scope 只有 `openid profile coding_plan`，不申请多余权限
+- 只申请 `agent.default` 这一个 scope
 
-单测里有对应的断言（`test_forward_never_sends_x_api_key_or_spoofed_client_headers`），
-免得后人「优化」时把伪装头加回来。
-
-### 关于闲时 0.5× 与积分
-
-官方[闲时规则](https://platform.minimax.cn/docs/m-plan/off-peak-offer)写明「使用平台：
-**仅限在 MiniMax Code 中使用**」，且「优惠仅适用于订阅额度，不含积分包用量」。
-
-本通道走的是官方 CLI 自己的 OAuth 链路，**它在闲时是否享受 0.5× 尚未验证**：
-2026-12-13 在闲时窗口内实测一次 2210 token 的请求，`current_*_usage_count` 前后都是 0、
-百分比也没动（这个套餐只报整数百分比，小请求推不动），**没有得到证据**。要用大得多的
-请求在闲时/非闲时各跑一次做 A/B 才看得出来。**在验证之前，别把它当成半价通道用。**
-
-积分同理：客户端「积分说明」原文写「M4、图片和视频生成仅消耗**付费**积分」，签到拿的
-免费积分不能用在 M4 上。
+单测里有对应断言（`test_forward_sends_only_bearer_and_no_client_spoofing`、
+`test_auth_headers_only_bearer`），免得后人「优化」时把占位头/伪装头加回来。
 
 ---
 
 ## 延伸
 
-- 源码：`src/buddy_proxy/providers/minimax_code.py`、`minimax_code_oauth.py`
-- 相关：[minimax.md](minimax.md) —— 官方 API key 直连通道
-- 官方 CLI：<https://github.com/MiniMax-AI/cli>
-
-## 桌面签到
-
-macOS 实验功能：启用 `minimax-code`（原 `minimax` 不再调度签到），创建空文件
-`~/.buddy-proxy/minimax_code_checkin` 并重启网关，给运行网关的宿主辅助功能权限。
-福利页可手动打卡，也可用全局自动签到。保持中文 MiniMax Code 已登录、窗口打开、侧栏展开。
-网关尝试从账号菜单打开「每日签到」；未确认时请手动打开该面板后重试。
-只认客户端「今日已签到」回执，按本机日期记录；同日切换账号需自行签到。
-不启动应用、不读取客户端凭据、不修改付费设置。删除开关文件并重启可停用。
+- 源码：`src/buddy_proxy/providers/minimax_code.py`、`minimax_code_oauth.py`、
+  `minimax_checkin.py`
+- 相关：[minimax.md](minimax.md) —— 开放平台 API key 直连通道

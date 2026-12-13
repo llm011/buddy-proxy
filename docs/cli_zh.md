@@ -192,7 +192,7 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 | `--ark` | 火山方舟 |
 | `--deepseek` | DeepSeek 官方 API |
 | `--minimax` | MiniMax 官方 API |
-| `--minimax-code` | MiniMax Code 订阅（官方 OAuth 设备码登录） |
+| `--minimax-code` | MiniMax Code（`mcode-public` 设备码 OAuth，走桌面端托管网关；Token Plan 计费、闲时 0.5×、接口化每日签到） |
 | `--yuntoken` | 自建聚合网关 |
 | （无开关） | RunningHub —— 启动时无条件注册，没有 `--runninghub` 也没有 `RUNNINGHUB_ENABLED`。要停用就在管理页的通道开关里关掉，或往 `~/.buddy-proxy/settings.json` 的 `disabled_providers` 里加 `"runninghub"` |
 

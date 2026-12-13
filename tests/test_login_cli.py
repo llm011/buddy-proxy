@@ -476,3 +476,33 @@ def test_login_codebuddy_picks_region_via_pick_region(monkeypatch, tmp_path):
     # 选出的 global 贯穿到端点与海外独立 session 文件
     assert recorded["endpoint"] == "https://www.codebuddy.ai"
     assert (tmp_path / "intl-session.json").exists()
+
+
+# ---------------------------------------------------------------------------
+# minimax-code 设备码登录（mcode-public）
+# ---------------------------------------------------------------------------
+
+def test_minimax_code_login_archives_legacy_cli_credential(capsys, monkeypatch, tmp_path):
+    """旧 CLI 凭据（``oat-``）被上游拒了：登录前挪开，再走 mcode-public 设备码。"""
+    import json
+    from buddy_proxy.providers import minimax_code_oauth as oauth
+
+    monkeypatch.setenv("BUDDY_PROXY_STATE_DIR", str(tmp_path))
+    oauth.credential_file().write_text(json.dumps(
+        {"access_token": "oat-old", "refresh_token": "r"}))
+    monkeypatch.setattr(oauth, "start_device_login", lambda: {
+        "user_code": "ABCD-EFGH", "device_code": "dc", "verifier": "v",
+        "verification_uri": "https://account.minimax.cn/device",
+        "verification_uri_complete": "https://account.minimax.cn/device?user_code=ABCD-EFGH",
+        "deadline": 0, "interval": 5, "account_base": oauth.ACCOUNT_BASE})
+    monkeypatch.setattr(oauth, "poll_device_login", lambda session: {
+        "flavor": "mcode", "access_token": "mmoat-new", "refresh_token": "mmort-new",
+        "scope": "agent.default", "api_base": oauth.DEFAULT_API_BASE})
+
+    assert auth_login._login_minimax_code() == 0
+    out = capsys.readouterr().out
+    assert "verification_uri_complete" not in out
+    assert "https://account.minimax.cn/device?user_code=ABCD-EFGH" in out
+    assert "mcode-public" in out and "agent.default" in out
+    assert "mmoat-new" not in out, "不能把 token 打到终端"
+    assert oauth.legacy_credential_file().exists(), "旧凭据应被挪到旁路文件"

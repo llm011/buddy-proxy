@@ -3,33 +3,33 @@
 与 :mod:`buddy_proxy.providers.minimax`（官方 API key 直连 ``api.minimax.cn``）
 是**两条不同的链路**，不要混：
 
-- ``minimax``：MiniMax 开放平台签发的 API secret key，按 key 走开放平台计费。
-- ``minimax-code``：走**官方 OAuth 设备码登录**（与官方 ``mmx-cli`` 同一个公开
-  客户端、同一套 scope ``openid profile coding_plan``），token 打到授权服务器下发的
-  ``resource_url`` 上。实测与 MiniMax Code 桌面端**是同一份订阅额度**
-  （``/v1/coding_plan/remains`` 报的百分比一致）。
+- ``minimax``：MiniMax 开放平台签发的 API secret key，按开放平台**官价**计费，
+  不享受闲时折扣。
+- ``minimax-code``：用官方公开客户端 ``mcode-public`` 走**设备码授权**，拿到的
+  token 与 MiniMax Code 客户端登录的是同一种会话（scope ``agent.default``、
+  audience ``agent-backend``），打**托管网关**
+  ``https://agent.minimax.cn/mavis/api/v1/llm/v1/messages``。这是 MiniMax Code
+  产品自己的计费链路：按订阅制 Token Plan 计数，闲时（北京时间 23:00–09:00）
+  走官方闲时规则，M4 等高价值模型走付费积分。
 
-**请求形状对齐官方 ``mmx-cli``（2026-12-13 从 npm 包 ``mmx-cli@1.0.31``
-``dist/sdk.mjs`` 读出来的事实）**：
+**请求形状**（2026-12-14 实测 + 从桌面端 ``app.asar`` 读出的实现）：
 
-- CLI **所有**聊天请求都打 ``POST {base}/anthropic/v1/messages``；
-- 认证头是 **``x-api-key``**（OAuth token 也走这个头），不发 ``Authorization``；
-- ``User-Agent: mmx-cli/<version>``，除此之外没有任何自定义 ``x-*`` 头。
+- 认证：``Authorization: Bearer <mcode token>``。**不发** ``x-api-key`` 占位符
+  ``sk-xxx``——那是桌面端托管模式拿来标记「token 在别处」的占位值，服务端已实测
+  **不校验**它；本网关不带占位符，请求里只有真实 token，不伪装成别的客户端。
+- 托管网关**只有** anthropic Messages 这一个路由。``openai`` / ``responses``
+  在本地由 :mod:`buddy_proxy.protocols.anthropic_adapter` 双向转换；``anthropic``
+  协议原生直通（SSE 与 JSON 都原样回给客户端）。
+- 模型名用**裸名**（``MiniMax-M4``），不要 ``anthropic/`` 前缀（上游 400
+  ``unknown model``）。
 
-早先的实现是「三个协议各发各家路径 + ``Bearer``」，能跑通，但 MiniMax 后台把
-它记在**开放平台（订阅 API Key）**那本账上。用户要的是 Code 套餐的计费口径
-（含低谷半价），所以形状先对齐：``openai`` / ``responses`` 在本地用仓库现成的
-转换器折到 anthropic 形状再发，回来再转回客户端协议；``anthropic`` 协议本身
-原生直通。
+**额度不查上游**：托管网关没有对外的额度端点（``/v1/llm/v1/usage`` 实测
+503 ``direct_route_not_configured``），用量只在官网 / 客户端里看。所以
+``quota()`` 返回 ``None``，管理页不画额度条，而不是编一个数。
 
-**额度查询仍然用 ``Bearer``**：``/v1/coding_plan/remains`` 实测只认
-``Authorization``，带 ``x-api-key`` 会 401。聊天与额度两条路的认证头分开写，
-别为了「统一」把额度面板改坏。
-
-**合规边界**（刻意守住，用户明确要求）：不读桌面端登录凭据、不冒充桌面端
-客户端（``User-Agent: MiniMaxAgent`` 之类）、不碰积分付费开关。UA 用
-``mmx-cli/<version>`` 是**声明自己用的是哪个官方客户端**——我们用的就是它的
-公开 OAuth 客户端。
+**合规边界**（刻意守住）：不读 MiniMax Code 客户端的登录凭据文件、不冒充桌面端
+（不发 ``User-Agent: MiniMaxAgent``、不发 ``X-Mavis-*``）、不碰积分付费开关。
+用的是官方公开 OAuth 客户端的设备码授权，用户自己在浏览器里授权。
 
 模型目录复用 ``minimax`` 通道的实测表 :data:`minimax.DEFAULT_MODELS`：同一批
 官方 id、同一套能力元数据，不另起一份免得两边漂移。
@@ -57,28 +57,20 @@ from .minimax import (
     MODEL_ALIASES,
     _SSE_HEADERS,
     _TIMEOUT,
-    parse_remains,
     upstream_error_response,
 )
 
 log = logging.getLogger(__name__)
 
-#: 额度端点。OAuth 与 API key 走的是同一个端点，只是认证头不同。
-_QUOTA_PATH = "/v1/coding_plan/remains"
-
-#: 官方 CLI 唯一的聊天上游路径（见模块 docstring）。
-_CHAT_PATH = "/anthropic/v1/messages"
-
-#: 官方 ``mmx-cli`` 的 UA。版本号只是**声明**，不参与服务端校验；写死是为了
-#: 日志里一眼看出走的是 CLI 那条链路。改版本只改这一行。
-CLI_UA = "mmx-cli/1.0.31"
+#: 托管网关的聊天上游路径（相对 :func:`oauth.api_base`）。
+_CHAT_PATH = "/messages"
 
 #: anthropic 端点的 ``max_tokens`` 必填。客户端没给时补这个值——缺了会被上游
 #: 400 整个请求打回，比「输出可能被截断」更糟。
 #:
-#: **取一个保守值而不是模型上限**：按上限补（M4 是 262144）会被上游按
-#: 「预留输出额度」在 5 小时窗里先占掉一大块，正常对话反倒先撞限流。8192
-#: 覆盖绝大多数单次回复，真被截断客户端会看到 ``stop_reason=max_tokens``
+#: **取一个保守值而不是模型上限**：按上限补（M3 是 524288）会被上游按
+#: 「预留输出额度」在 Token Plan 窗口里先占掉一大块，正常对话反倒先撞限流。
+#: 8192 覆盖绝大多数单次回复，真被截断客户端会看到 ``stop_reason=max_tokens``
 #: 并带着更高的 ``max_tokens`` 重试——两条路都比「一个请求吃掉半窗」好。
 _DEFAULT_MAX_TOKENS = 8192
 
@@ -88,29 +80,20 @@ _DEFAULT_MAX_TOKENS = 8192
 # ---------------------------------------------------------------------------
 
 def auth_headers(token: str, *, stream: bool = True) -> dict[str, str]:
-    """上游聊天请求头，对齐官方 CLI：``x-api-key`` + ``User-Agent``。
+    """上游聊天请求头：只带真实 token 的 ``Authorization``。
 
-    **不发** ``Authorization``：CLI 就不发，两套头同时上反而给上游多一个
-    「不像官方客户端」的信号。
+    托管网关实测只认 ``Authorization: Bearer``；桌面端另外塞的 ``x-api-key:
+    sk-xxx`` 占位符与服务端不校验的 ``X-Mavis-*`` 头本通道**都不发**——见模块
+    docstring 的合规边界。
     """
     headers = {
-        "x-api-key": token,
-        "User-Agent": CLI_UA,
+        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
         "anthropic-version": "2023-06-01",
     }
     if stream:
         headers["Accept"] = "text/event-stream"
     return headers
-
-
-def quota_headers(token: str) -> dict[str, str]:
-    """额度查询专用头：只认 ``Authorization: Bearer``（2026-12-13 实测）。
-
-    与聊天端点相反。两处分开写是因为踩过：统一成 ``x-api-key`` 后额度面板
-    立刻 401，而转发路径一切正常，看起来像「额度服务挂了」。
-    """
-    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
 
 
 # ---------------------------------------------------------------------------
@@ -120,10 +103,16 @@ def quota_headers(token: str) -> dict[str, str]:
 def chat_to_messages(body: dict[str, Any]) -> dict[str, Any]:
     """OpenAI chat 请求体 → Anthropic Messages 请求体。
 
-    只搬稳定字段：system/developer 消息并进 ``system``、user/assistant 正文
-    展开成 content blocks、工具定义翻成 ``{name, description, input_schema}``。
-    ``reasoning_effort`` 这类 chat 原生扩展**不搬**：anthropic 端点没有对应
-    语义，硬塞过去只会被 400，客户端看到的错误离真因更远。
+    直接复用 :func:`anthropic_adapter.anthropic_request_to_chat` 的**逆过程**
+    不现实（那个函数把 anthropic 折成 chat，反过来要做 tool_use / tool_result
+    配对、图片源、system 合并），所以这里保留本通道原先手写的转换：
+
+    - system/developer 消息并进 ``system``；
+    - user/assistant 正文展开成 content blocks（text / image data URL）；
+    - ``role: tool`` → user 消息里的 ``tool_result`` block（带 ``tool_call_id``），
+      assistant 的 ``tool_calls`` → ``tool_use`` block，保证配对；
+    - 工具定义翻成 ``{name, description, input_schema}``；
+    - ``max_tokens`` / ``temperature`` / ``top_p`` / ``stop`` 同名直搬。
     """
     system_parts: list[str] = []
     messages: list[dict[str, Any]] = []
@@ -225,7 +214,6 @@ def chat_to_messages(body: dict[str, Any]) -> dict[str, Any]:
     if tools:
         out["tools"] = tools
 
-    # max_tokens / temperature / top_p / stop 两边同名，直接搬。
     for key in ("max_tokens", "temperature", "top_p", "stop"):
         if key in body:
             out[key] = body[key]
@@ -280,8 +268,9 @@ async def iter_chat_chunks_anthropic(resp: httpx.Response) -> AsyncIterator[dict
     拼坏。tool_use 块用**按出现顺序分配**的 chat index：anthropic 的 block
     index 与 chat 的 tool index 是两套编号，直接复用会把并发工具调用串到一个槽。
 
-    放在这里而不是别的模块：它只服务于本通道（本通道把所有协议都换成 anthropic
-    再发），没有别家 provider 需要，所以不往 ``protocols/`` 里加公共件。
+    放在这里而不是别的模块：它只服务于本通道（本通道把 openai / responses
+    都换成 anthropic 再发），没有别家 provider 需要，所以不往 ``protocols/``
+    里加公共件。
     """
     tool_slots: dict[int, int] = {}
     async for line in resp.aiter_lines():
@@ -390,28 +379,14 @@ async def stream_client_protocol(
     yield "data: [DONE]\n\n"
 
 
-async def collect_client_protocol(
-    resp: httpx.Response, protocol: str, model: str, original: dict[str, Any] | None,
+async def collect_chat_completion(
+    resp: httpx.Response, model: str,
 ) -> dict[str, Any]:
-    """非流式出口：把转换后的流收成一个完整对象。
+    """非流式出口（``openai`` 协议）：把上游 anthropic 流聚合成 ``chat.completion``。
 
-    转换本身仍走流式那套（翻译器 + :class:`ResponsesStreamConverter`），只把
-    事件收起来——两条路径共用一套映射，不会出现「流式对、非流式少字段」。
-
-    ``openai`` 协议不需要转换器：翻译器已经产出 chat chunk，按 chunk 聚合成
-    ``chat.completion`` 即可（与 ``minimax`` 通道的非流式出口同一套聚合语义）。
+    转换本身仍走流式那套翻译器，只把 chunk 收起来——两条路径共用一套映射，
+    不会出现「流式对、非流式少字段」。
     """
-    if protocol == "responses":
-        converter = ResponsesStreamConverter(model=model)
-        events: list[tuple[str, dict[str, Any]]] = []
-        async for chunk in iter_chat_chunks_anthropic(resp):
-            events.extend(converter.feed_chunk(chunk))
-        events.extend(converter.finish())
-        for name, payload in events:
-            if name == "response.completed":
-                return dict(payload.get("response") or {})
-        return {"id": "", "object": "response", "status": "completed", "output": []}
-
     text: list[str] = []
     thinking: list[str] = []
     tools: dict[int, dict[str, Any]] = {}
@@ -528,13 +503,26 @@ def _parse_json_or_empty(raw: str) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
+async def collect_responses(resp: httpx.Response, model: str) -> dict[str, Any]:
+    """非流式出口（``responses`` 协议）：把上游 anthropic 流收成 ``response``。"""
+    converter = ResponsesStreamConverter(model=model)
+    events: list[tuple[str, dict[str, Any]]] = []
+    async for chunk in iter_chat_chunks_anthropic(resp):
+        events.extend(converter.feed_chunk(chunk))
+    events.extend(converter.finish())
+    for name, payload in events:
+        if name == "response.completed":
+            return dict(payload.get("response") or {})
+    return {"id": "", "object": "response", "status": "completed", "output": []}
+
+
 # ---------------------------------------------------------------------------
 # provider
 # ---------------------------------------------------------------------------
 
 class MiniMaxCodeProvider(BaseProvider):
     id = "minimax-code"
-    name = "MiniMax Code（官方 OAuth）"
+    name = "MiniMax Code（官方设备码 OAuth）"
 
     #: 低于 CodeBuddy 的 100、也低于 ``minimax`` 的 50：裸名撞车时让位给已声明
     #: 该名字的通道。要显式走本通道写 ``minimax-code/MiniMax-M4``。
@@ -589,7 +577,7 @@ class MiniMaxCodeProvider(BaseProvider):
         protocol: str,
         original: dict[str, Any] | None = None,
     ) -> StreamingResponse | JSONResponse:
-        """所有协议统一打 ``/anthropic/v1/messages``，本地换装（见模块 docstring）。
+        """所有协议统一打托管网关 ``/messages``，本地换装（见模块 docstring）。
 
         ``original`` 是 anthropic / responses 的权威形状——routes 传进来的
         ``body`` 一律是已转成 chat 的形态，拿它直接发 anthropic 会少字段：
@@ -646,18 +634,23 @@ class MiniMaxCodeProvider(BaseProvider):
 
         if protocol == "anthropic":
             if client_stream:
+                # 原生 anthropic SSE 直通：上游事件序列就是客户端要的形状。
                 return StreamingResponse(_pass_through(resp),
                                          media_type="text/event-stream",
                                          headers=_SSE_HEADERS)
-            return JSONResponse(content=await collect_anthropic_message(
-                resp, model=client_model))
+            # 转换器已经给出 Messages 形状（``type: message`` / ``role`` / 配对好的
+            # content blocks），客户端拿来即用。
+            payload = await collect_anthropic_message(resp, model=client_model)
+            return JSONResponse(content=payload)
 
         if client_stream:
             return StreamingResponse(
                 stream_client_protocol(resp, protocol, client_model),
                 media_type="text/event-stream", headers=_SSE_HEADERS)
-        return JSONResponse(content=await collect_client_protocol(
-            resp, protocol, client_model, original))
+        if protocol == "responses":
+            return JSONResponse(content=await collect_responses(resp, client_model))
+        chat = await collect_chat_completion(resp, client_model)
+        return JSONResponse(content=chat)
 
     # ---- 内部 ----
 
@@ -673,35 +666,54 @@ class MiniMaxCodeProvider(BaseProvider):
             "name": self.name,
             "configured": creds is not None,
             "base_url": oauth.api_base(creds),
-            "plan": str((creds or {}).get("notification_message") or ""),
+            "plan": str((creds or {}).get("scope") or ""),
             "models": [str(m.get("id")) for m in self._models],
         }
 
-    # ---- 额度查询（/ui 管理页消费；同步，调用方经 asyncio.to_thread 包装） ----
+    # ---- 签到（/ui 管理页消费） ----
 
     @property
     def supports_checkin(self) -> bool:
+        """有 OAuth 登录就支持：签到接口与模型请求共用同一份 token。"""
         return minimax_checkin.enabled()
 
     def checkin_status(self) -> dict[str, Any] | None:
-        return minimax_checkin.status() if self.supports_checkin else None
+        return minimax_checkin.status()
 
     def checkin_claim(self) -> dict[str, Any]:
         return minimax_checkin.claim()
 
     def quota(self) -> dict[str, Any] | None:
-        """查询 Coding Plan 剩余量。
+        """托管网关**没有** Token Plan 额度端点；能给的只有免费积分台账。
 
-        响应与 ``minimax`` 通道完全同构（实测），直接复用
-        :func:`buddy_proxy.providers.minimax.parse_remains`：5 小时窗 + 周窗两条
-        ``unit: "percent"`` 条目，``reset_ts`` 是周期重置、不填 ``expire_ts``。
+        ``/mavis/api/v1/llm/v1/usage`` 实测 503 ``direct_route_not_configured``；
+        真实的 Token Plan 用量只在官网 / 客户端里看。早先 CLI 链路能查的
+        ``/v1/coding_plan/remains`` 是开放平台那本账（与 Token Plan 口径不同），
+        套到这里会显示一张不属于本通道的额度卡。
+
+        但 ``credit/details`` 能给**免费积分**（签到奖励，``credit_type=2``）
+        的剩余量——这是本通道账下真实存在的一笔余额，比整块留空有用。拿不到
+        就返回 ``None``（不编数）。
         """
-        try:
-            token = oauth.access_token()
-        except oauth.MiniMaxCodeAuthError as exc:
-            raise RuntimeError(str(exc)) from exc
-        payload = fetch_remains(oauth.api_base(), token)
-        return parse_remains(payload)
+        credits = minimax_checkin.free_credits()
+        if not credits:
+            return None
+        granted = float(credits["granted"])
+        remaining = float(credits["remaining"])
+        used = max(0.0, granted - remaining)
+        return {"items": [{
+            "label": "免费积分（签到奖励）",
+            "used": round(used, 2),
+            "total": round(granted, 2),
+            "remaining": round(remaining, 2),
+            "percent": round(used / granted * 100, 2) if granted > 0 else 0.0,
+            "reset_ts": None,
+            "expire_ts": None,
+            "unit": "credits",
+            "note": (f"{credits['grants']} 笔未过期免费积分合计；30 天有效，"
+                     "仅限 MiniMax Code 使用（图片/视频生成除外）；"
+                     "Token Plan 用量只在官网查"),
+        }]}
 
 
 async def _pass_through(resp: httpx.Response) -> AsyncIterator[bytes]:
@@ -714,20 +726,14 @@ async def _pass_through(resp: httpx.Response) -> AsyncIterator[bytes]:
         await resp.aclose()
 
 
-def fetch_remains(base: str, token: str) -> dict[str, Any]:
-    """同步拉额度（``GET {base}/v1/coding_plan/remains``）。
-
-    独立函数是为了可被测试用 transport 替换——``quota()`` 是 BenefitsManager
-    经 ``asyncio.to_thread`` 调用的同步方法，签名里塞不进 mock client。
-    """
-    with core_net.provider_client("minimax-code", timeout=15.0) as client:
-        resp = client.get(f"{base}{_QUOTA_PATH}", headers=quota_headers(token))
-    if resp.status_code != 200:
-        hint = "401 表示 token 失效，请重新登录：buddy login minimax-code" \
-            if resp.status_code == 401 else ""
-        raise RuntimeError(
-            f"coding_plan/remains HTTP {resp.status_code}: {resp.text[:200]} {hint}".strip())
-    payload = resp.json()
-    if not isinstance(payload, dict):
-        raise RuntimeError("coding_plan/remains 响应不是 JSON 对象")
-    return payload
+__all__ = [
+    "MiniMaxCodeProvider",
+    "auth_headers",
+    "chat_to_messages",
+    "responses_to_messages",
+    "iter_chat_chunks_anthropic",
+    "stream_client_protocol",
+    "collect_chat_completion",
+    "collect_anthropic_message",
+    "collect_responses",
+]
