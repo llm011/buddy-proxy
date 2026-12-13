@@ -146,6 +146,8 @@ renaming and pausing.
 
 **Model order (candidate failover)**
 
+Use 改名 (Rename) on an order card to set a browser-local label. Clear it to reset. Requests and copying still use the original model key.
+
 Attach a list of candidate channels to a bare model name and they are tried
 in order until one succeeds. Failover only happens before the stream is
 written (otherwise upstream bills twice); local DNS failures never trigger
