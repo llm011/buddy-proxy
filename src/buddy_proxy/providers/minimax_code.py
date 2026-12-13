@@ -39,6 +39,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..core import net as core_net
 from ..core.errors import describe_exception
+from . import minimax_checkin
 from . import minimax_code_oauth as oauth
 from .base import BaseProvider
 from .minimax import (
@@ -220,6 +221,16 @@ class MiniMaxCodeProvider(BaseProvider):
         }
 
     # ---- 额度查询（/ui 管理页消费；同步，调用方经 asyncio.to_thread 包装） ----
+
+    @property
+    def supports_checkin(self) -> bool:
+        return minimax_checkin.enabled()
+
+    def checkin_status(self) -> dict[str, Any] | None:
+        return minimax_checkin.status() if self.supports_checkin else None
+
+    def checkin_claim(self) -> dict[str, Any]:
+        return minimax_checkin.claim()
 
     def quota(self) -> dict[str, Any] | None:
         """查询 Coding Plan 剩余量。
