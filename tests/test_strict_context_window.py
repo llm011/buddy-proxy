@@ -27,7 +27,8 @@ _BUDGET = context_guard.window_budget(_WINDOW)  # 880
 
 
 def _state(**kw) -> SimpleNamespace:
-    base = dict(providers={}, disabled_providers=set(), model_schedules={})
+    base = dict(providers={}, disabled_providers=set(), model_schedules={},
+                disabled_models=set())
     base.update(kw)
     return SimpleNamespace(**base)
 
@@ -187,7 +188,12 @@ def _run_order(state, targets, body):
 
 def _real_dispatch(monkeypatch, windows: dict[str, int | None], calls: list,
                    fail: dict[str, Exception] | None = None):
-    """真 _dispatch_once + 假 provider：记录**真正派发**的候选、其余按窗口决定成败。"""
+    """真 _dispatch_once + 假 provider：记录**真正派发**的候选、其余按窗口决定成败。
+
+    只建**声明了窗口**的 provider：``window=None`` 的候选故意不注册（自动匹配场景），
+    但只要它出现在候选里，就得让 ``state.providers`` 有它——所以 ``None`` 也注册，
+    由 ``_provider`` 给出不带窗口的 models()。
+    """
     providers = {pid: _provider(pid, w) for pid, w in windows.items()}
     for pid, exc in (fail or {}).items():
         providers[pid].forward = mock.Mock(side_effect=lambda *a, _e=exc, **k: _boom(_e))
@@ -195,10 +201,11 @@ def _real_dispatch(monkeypatch, windows: dict[str, int | None], calls: list,
     orig = fwd._dispatch_once
 
     async def spy(state, provider_id, model, body, protocol, original,
-                  *, strict_window=False):
+                  *, strict_window=False, declared_window=None):
         calls.append((provider_id, strict_window))
         return await orig(state, provider_id, model, body, protocol, original,
-                          strict_window=strict_window)
+                          strict_window=strict_window,
+                          declared_window=declared_window)
 
     monkeypatch.setattr(fwd, "_dispatch_once", spy)
     return _state(providers=providers)
@@ -231,6 +238,63 @@ def test_order_all_overflow_reports_400_to_client(monkeypatch, _quiet):
     assert isinstance(ei.value, fwd.ContextWindowExceeded)
     assert ei.value.detail["error"]["type"] == "context_length_exceeded"
     assert calls == []  # 都装不下，一次都没发上游
+
+
+def test_order_overflow_plus_gated_reports_both(monkeypatch, _quiet):
+    """超窗 + 另一个候选被管理页停用：400 里必须点名被停用的候选。
+
+    只报超窗会让用户 compact 完还是 502；只报「全部停用」又会把真正要做的
+    compact 藏起来。两边都要说。
+    """
+    _patch_order(monkeypatch)
+    calls: list = []
+    state = _real_dispatch(monkeypatch, {"codex": 1000}, calls)
+    # 直接打桩到 ``_target_gated_out``：本用例只关心「跳过原因怎么汇总成最终报错」，
+    # 不在这里重复测停用判定本身（_target_gated_out 有自己的覆盖）。
+    monkeypatch.setattr(
+        fwd, "_target_gated_out",
+        lambda st, pid, m: pid == "trae")
+    with pytest.raises(HTTPException) as ei:
+        _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"],
+                   _body(_chars_for(_BUDGET + 1)))
+    exc = ei.value
+    assert isinstance(exc, fwd.ContextWindowExceeded)
+    assert exc.status_code == 400
+    assert exc.detail["error"]["type"] == "context_length_exceeded"
+    assert str(_BUDGET) in exc.detail["error"]["message"]
+    assert "trae/gpt-6.3-astra" in exc.detail["error"]["message"]
+    assert calls == []
+
+
+def test_order_overflow_plus_cooldown_reports_both(monkeypatch, _quiet):
+    """超窗 + 另一个候选在冷却：400 里也点名冷却中的候选。"""
+    _patch_order(monkeypatch)
+    monkeypatch.setattr(fwd.cooldown_mod, "is_marked", lambda p, m: p == "trae")
+    calls: list = []
+    state = _real_dispatch(monkeypatch, {"codex": 1000}, calls)
+    with pytest.raises(HTTPException) as ei:
+        _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"],
+                   _body(_chars_for(_BUDGET + 1)))
+    exc = ei.value
+    assert isinstance(exc, fwd.ContextWindowExceeded)
+    assert exc.status_code == 400
+    assert "trae/gpt-6.3-astra" in exc.detail["error"]["message"]
+    assert calls == []
+
+
+def test_order_checks_overflow_after_cooldown_skip(monkeypatch, _quiet):
+    """冷却中的候选先被跳过，不会被算成「超窗」；下面能装下的候选照常派发。"""
+    _patch_order(monkeypatch)
+    monkeypatch.setattr(fwd.cooldown_mod, "is_marked",
+                        lambda p, m: p == "codex")
+    calls: list = []
+    state = _real_dispatch(monkeypatch, {"codex": 1000, "trae": 10000}, calls)
+    body = _body(_chars_for(_BUDGET + 1))  # codex 880 装不下，trae 8800 装得下
+    resp = _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"], body)
+    assert resp.status_code == 200
+    assert [c[0] for c in calls] == ["trae"]
+    reasons = [kw.get("reason") for ev, kw in _quiet if ev == "model_order_skip"]
+    assert "cooldown" in reasons
 
 
 def test_order_tight_window_clamped_by_upstream_500(monkeypatch, _quiet):

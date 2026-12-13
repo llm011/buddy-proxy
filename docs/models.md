@@ -78,7 +78,12 @@ truncate — it reports an error**:
   candidate's declared window × 0.88, the response is `400 context_length_exceeded`, carrying
   the estimated token count and the budget, asking the client to compact or start a new session.
   If another `model_order` candidate can still fit it, that one is tried first; the 400 is
-  returned only when none can.
+  returned only when none can. Requests overflow before any upstream call, so a 400 means
+  the upstreams were **not** charged.
+- **Overflow plus candidates skipped for another reason** (disabled / outside its time
+  window / cooling down / channel banned): the 400 also names those candidates, because
+  compacting alone would not fix them. If **no** candidate could fit *and* some were
+  skipped, the skipped reason wins (502) — that is the real blocker.
 - **Bare-name auto match / fallback channel**: the client may not know the real window, so the
   original silent truncation stays (keep system + the newest message, drop whole middle turns).
 

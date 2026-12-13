@@ -45,7 +45,8 @@ def test_keepalive_preserves_model_order_failover(monkeypatch):
     calls = []
 
     async def dispatch(state, provider_id, model, body, protocol, original,
-                       *, strict_window=False):  # model_order 一律带 strict_window
+                       *, strict_window=False,
+                       declared_window=None):  # model_order 一律带 strict_window
         calls.append(provider_id)
         if provider_id == "raccoon":
             await asyncio.sleep(0.004)
