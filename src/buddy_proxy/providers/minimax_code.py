@@ -74,7 +74,12 @@ CLI_UA = "mmx-cli/1.0.31"
 
 #: anthropic 端点的 ``max_tokens`` 必填。客户端没给时补这个值——缺了会被上游
 #: 400 整个请求打回，比「输出可能被截断」更糟。
-_DEFAULT_MAX_TOKENS = 32000
+#:
+#: **取一个保守值而不是模型上限**：按上限补（M4 是 262144）会被上游按
+#: 「预留输出额度」在 5 小时窗里先占掉一大块，正常对话反倒先撞限流。8192
+#: 覆盖绝大多数单次回复，真被截断客户端会看到 ``stop_reason=max_tokens``
+#: 并带着更高的 ``max_tokens`` 重试——两条路都比「一个请求吃掉半窗」好。
+_DEFAULT_MAX_TOKENS = 8192
 
 
 # ---------------------------------------------------------------------------
@@ -134,8 +139,24 @@ def chat_to_messages(body: dict[str, Any]) -> dict[str, Any]:
                     if isinstance(part, dict) and part.get("type") == "text" and part.get("text"):
                         system_parts.append(str(part["text"]))
             continue
+        if role == "tool":
+            # OpenAI 的 ``role: tool`` 是「某个工具调用的结果」。anthropic 没有
+            # 这个角色，对应形状是 **user 消息里的 tool_result block**——按普通
+            # user 文本塞进去，模型看不到「这是调用结果」，多轮工具循环会退化成
+            # 自说自话（Anthropic 侧还要求 tool_use_id 与前面的 tool_use 配对）。
+            text = content if isinstance(content, str) else "".join(
+                str(p.get("text") or "") for p in (content or [])
+                if isinstance(p, dict) and p.get("type") == "text")
+            messages.append({"role": "user", "content": [{
+                "type": "tool_result",
+                "tool_use_id": str(msg.get("tool_call_id") or ""),
+                "content": text,
+            }]})
+            continue
         if not isinstance(content, list):
-            content = [{"type": "text", "text": str(content or "")}]
+            # 空的 assistant content（工具调用那一轮就是这样）不能变成空 text
+            # block：anthropic 不接受空 text，且它会排在 tool_use 前干扰配对。
+            content = [{"type": "text", "text": str(content)}] if content else []
         blocks: list[dict[str, Any]] = []
         for part in content:
             if not isinstance(part, dict):
@@ -157,10 +178,30 @@ def chat_to_messages(body: dict[str, Any]) -> dict[str, Any]:
                         "media_type": mime or "image/png",
                         "data": data,
                     }})
-        messages.append({
-            "role": role if role in ("user", "assistant") else "user",
-            "content": blocks,
-        })
+        if role == "assistant":
+            # assistant 发起工具调用时，chat 是 ``tool_calls`` 字段；anthropic 是
+            # assistant 消息里的 tool_use block。不搬过去，下一轮的 tool_result
+            # 就找不到对应的 tool_use，上游会 400（tool_use 必须成对出现）。
+            for call in msg.get("tool_calls") or []:
+                if not isinstance(call, dict):
+                    continue
+                fn = call.get("function") or {}
+                raw_args = fn.get("arguments")
+                if isinstance(raw_args, str):
+                    try:
+                        args = json.loads(raw_args) if raw_args.strip() else {}
+                    except json.JSONDecodeError:
+                        args = {}
+                else:
+                    args = raw_args if isinstance(raw_args, dict) else {}
+                blocks.append({
+                    "type": "tool_use",
+                    "id": str(call.get("id") or ""),
+                    "name": str(fn.get("name") or ""),
+                    "input": args if isinstance(args, dict) else {},
+                })
+        messages.append({"role": role if role in ("user", "assistant") else "user",
+                         "content": blocks})
     out: dict[str, Any] = {"messages": messages}
     if system_parts:
         out["system"] = "\n\n".join(system_parts)

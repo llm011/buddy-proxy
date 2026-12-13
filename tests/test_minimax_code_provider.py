@@ -242,6 +242,46 @@ def test_chat_tool_definitions_are_converted_to_input_schema():
     assert "function" not in tool
 
 
+def test_tool_role_becomes_tool_result_block():
+    """``role: tool`` 必须变成 user 里的 ``tool_result``，不能当普通 user 文本。
+
+    退化后模型看不到工具结果，多轮工具循环直接自说自话——而且 anthropic 要求
+    ``tool_use_id`` 与前面的 ``tool_use`` 配对，不配对上游会 400。
+    """
+    p, seen = _recording_provider()
+    asyncio.run(p.forward({
+        "model": "MiniMax-M4", "stream": False,
+        "messages": [
+            {"role": "user", "content": "read a.txt"},
+            {"role": "assistant", "content": "",
+             "tool_calls": [{"id": "call_1", "type": "function",
+                             "function": {"name": "read_file",
+                                          "arguments": '{"path": "a.txt"}'}}]},
+            {"role": "tool", "tool_call_id": "call_1", "content": "hello"},
+        ],
+    }, "openai"))
+    msgs = seen["body"]["messages"]
+    assert msgs[1]["content"][0] == {
+        "type": "tool_use", "id": "call_1", "name": "read_file",
+        "input": {"path": "a.txt"},
+    }, "assistant 的 tool_calls 必须变成 tool_use block，否则 tool_result 找不到配对"
+    assert msgs[2] == {"role": "user", "content": [{
+        "type": "tool_result", "tool_use_id": "call_1", "content": "hello",
+    }]}
+
+
+def test_missing_max_tokens_uses_conservative_default():
+    """客户端没给 max_tokens 时补保守值，不能按模型上限补（会先占满 5 小时窗）。"""
+    from buddy_proxy.providers.minimax_code import _DEFAULT_MAX_TOKENS
+
+    assert _DEFAULT_MAX_TOKENS <= 16384, "兜底值太大：上游可能按它预留输出额度"
+    p, seen = _recording_provider()
+    asyncio.run(p.forward(
+        {"model": "MiniMax-M4", "messages": [{"role": "user", "content": "hi"}],
+         "stream": False}, "openai"))
+    assert seen["body"]["max_tokens"] == _DEFAULT_MAX_TOKENS
+
+
 def test_internal_fields_are_not_forwarded():
     p, seen = _recording_provider()
     asyncio.run(p.forward(
