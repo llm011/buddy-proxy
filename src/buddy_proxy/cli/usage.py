@@ -646,14 +646,17 @@ def run(args: Any) -> int:
     palette = Palette(None if not getattr(args, "no_color", False) else False)
     base_url = getattr(args, "base_url", "") or _DEFAULT_HOST
 
-    from .doctor import channel_names
+    from .doctor import all_provider_ids, channel_names, provider_display_name
 
     providers = list(getattr(args, "provider", None) or [])
     if getattr(args, "list_providers", False):
-        for pid, name in channel_names():
-            print(f"{pad(pid, 14)} {name}")
+        # 全量清单，不是 failover 表那 7 个：用户问「有哪些通道」时，漏掉
+        # minimax-code 这种有额度、只是没进 failover 表的通道等于答错。
+        for pid in all_provider_ids():
+            print(f"{pad(pid, 14)} {provider_display_name(pid)}".rstrip())
+        print(palette.dim("（通道没启用时，请求会回「通道未启用」并告诉你怎么开）"))
         return 0
-    known = {pid for pid, _ in channel_names()}
+    known = set(all_provider_ids()) | {pid for pid, _ in channel_names()}
     unknown = [p for p in providers if p.lower() not in known]
     if unknown:
         print(f"未知通道: {', '.join(unknown)}（buddy usage --list-providers 查看）",
