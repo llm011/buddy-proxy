@@ -654,8 +654,10 @@ def _change_password_locked(account_id: str, new_password: str) -> dict[str, Any
     except ValueError:
         payload = None
     data = payload.get("data") if isinstance(payload, dict) else None
-    if not (200 <= resp.status_code < 300 and isinstance(data, dict)
-            and data.get("access_token_revoked") is True):
+    code = payload.get("code") if isinstance(payload, dict) else None
+    revoked = isinstance(data, dict) and data.get("access_token_revoked") is True
+    confirmed = str(code) in ("OK", "0", "200") or (code is None and revoked)
+    if not (200 <= resp.status_code < 300 and confirmed):
         _raise_for_login(payload, resp.status_code)
 
     # 存储层要求保留 token；正数时间戳 1 表示已过期，0 表示未知。

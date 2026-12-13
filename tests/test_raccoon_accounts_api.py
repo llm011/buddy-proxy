@@ -162,7 +162,12 @@ def test_change_password_auth_error_becomes_400(monkeypatch):
     assert ei.value.status_code == 400
 
 
-def test_change_password_relogin_failure_carries_new_password(monkeypatch):
+@pytest.mark.parametrize("response", [
+    {"code": "OK", "data": {"access_token_revoked": True}},
+    {"code": "OK"},
+    {"code": "DENIED"},
+])
+def test_change_password_relogin_failure_carries_new_password(monkeypatch, response):
     """改密成功但重登失败时，AuthError 必须带新密码明文——这是用户的救急通道。
 
     上游改密后所有会话被吊销，密码又改了；如果这时新密码随异常一起丢，
@@ -180,12 +185,12 @@ def test_change_password_relogin_failure_carries_new_password(monkeypatch):
         "uid": "u-1",
     })
 
-    # 假上游：PUT 改密返回 200 + access_token_revoked:true
+    # HTTP 200 不一定是业务成功
     class _FakeResp:
         status_code = 200
         headers = {"content-type": "application/json"}
         def json(self):
-            return {"code": "OK", "data": {"access_token_revoked": True}}
+            return response
 
     class _FakeClient:
         def __init__(self, *a, **k): pass
@@ -208,6 +213,10 @@ def test_change_password_relogin_failure_carries_new_password(monkeypatch):
 
     with pytest.raises(raccoon_login.AuthError) as ei:
         raccoon_login.change_password("u-1", "XhNewRandomXyz9")
+    if response["code"] == "DENIED":
+        assert not saved
+        assert "XhNewRandomXyz9" not in str(ei.value)
+        return
     # 关键断言：新密码必须出现在错误消息里
     assert "XhNewRandomXyz9" in str(ei.value)
     assert "密码已改为新值" in str(ei.value)
