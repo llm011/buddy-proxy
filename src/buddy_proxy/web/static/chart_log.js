@@ -316,7 +316,7 @@ function contextTraceHtml(row) {
   const trace = row.context_trace.filter(c => c && typeof c === 'object');
   if (!trace.length) return '';
   const reasons = new Map([
-    ['context_window_exceeded', '上下文超预算'], ['cooldown', '冷却中'],
+    ['input_limit', '超过本地输入软上限'], ['context_window_exceeded', '上下文超预算'], ['cooldown', '冷却中'],
     ['disabled', '已禁用'], ['schedule', '不在调度时段'],
   ]);
   const reason = c => reasons.get(c.reason) || c.reason;
@@ -339,9 +339,19 @@ function contextTraceHtml(row) {
     <summary style="cursor:pointer">${esc(summary)}</summary><ol>${items}</ol></details>`;
 }
 
+function usageTraceHtml(trace, expanded) {
+  if (!trace) return '';
+  const reasons = (trace.send_reasons || []).map(esc).join('、') || '—';
+  return `<details class="usage-trace" data-request="${esc(trace.request_id)}" ${expanded ? 'open' : ''}>
+    <summary>发送 ${esc(trace.send_count ?? '未知')}${trace.interrupted ? ' · 已中断' : ''} · 详情</summary>
+    请求 ${esc(trace.request_id)}<br>会话 ${esc(trace.session_hash)}<br>来源 ${esc(trace.source)}<br>
+    发送原因 ${reasons}<br>中断 ${trace.interrupted ? '是' : '否'}</details>`;
+}
+
 async function renderRecent() {
   // 日志页不可见时直接跳过：翻页/筛选/范围变化都可能调到这里，别在其它页签白跑。
   if (currentTab() !== 'log') return;
+  if (typeof refreshUsageWatch === 'function') refreshUsageWatch();
   const el = document.getElementById('recent');
   const pager = document.getElementById('recent-pager');
   let qs = `start=${encodeURIComponent(RANGE.start)}&end=${encodeURIComponent(RANGE.end)}` +
@@ -408,6 +418,7 @@ async function renderRecent() {
     pager.innerHTML = `<span class="muted">共 0 条</span>`;
     return;
   }
+  const expanded = new Set(Array.from(el.querySelectorAll('.usage-trace[open]'), d => d.dataset.request));
   el.innerHTML = rows.map(r => {
     const bad = (r.status >= 400 || r.error);
     const ttft = r.ttft_ms != null ? fmtMs(r.ttft_ms) : '—';
@@ -483,7 +494,7 @@ async function renderRecent() {
       : '';
     return `<tr>
       <td class="mono muted">${fmtTime(r.ts)}</td>
-      <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}${contextTraceHtml(r)}</td>
+      <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}${contextTraceHtml(r)}${r.usage_trace ? usageTraceHtml(r.usage_trace, expanded.has(r.usage_trace.request_id)) : ''}</td>
       <td class="mono">${esc(r.model)}</td>
       <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : '<span class="muted">—</span>'}</td>
       <td class="num mono">${r.ttft_ms != null ? ttft : '—'}</td>
@@ -495,7 +506,7 @@ async function renderRecent() {
           : r.reconciled
           ? `<b style="color:var(--ok)" title="${esc(reconTitle)}${r.reconcile_guessed ? '（按积分猜）' : ''}">${creditTxt}${r.reconcile_guessed ? '<span style="font-size:11px;margin-left:2px" title="按积分猜的那笔">?</span>' : ''}</b>`
           : `<b style="color:var(--ok)" title="上游实扣积分（原始值 ${esc(r.credit)}）">${creditTxt}</b>`}</td>
-      <td>${bad ? `<span class="tag bad" title="${esc(r.error || '')}">${r.status || 'ERR'}</span>` : '<span class="tag ok">OK</span>'}</td>
+      <td>${bad ? `<span class="tag bad" title="${esc(r.error || '')}">${esc(r.status || 'ERR')}</span>` : '<span class="tag ok">OK</span>'}</td>
     </tr>`;
   }).join('');
   const nav = (label, page, disabled) =>

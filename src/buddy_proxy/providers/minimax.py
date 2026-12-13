@@ -49,6 +49,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..core import net as core_net
 from ..core.errors import describe_exception
 from ..core.paths import state_file
@@ -352,6 +353,7 @@ class MiniMaxProvider(BaseProvider):
                 "POST", url, json=upstream_body,
                 headers=auth_headers(self._api_key, stream=stream, protocol=protocol),
             )
+            note_send()
             resp = await client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             log.warning("minimax upstream timeout: %s", describe_exception(exc))

@@ -47,6 +47,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from .base import BaseProvider
 from ..core.errors import describe_exception
 from ..core.paths import state_file
@@ -565,6 +566,7 @@ class ZcodeProvider(BaseProvider):
 
         async def _send():
             req = client.build_request("POST", url, json=upstream_body, headers=headers)
+            note_send()
             return await client.send(req, stream=stream)
 
         try:

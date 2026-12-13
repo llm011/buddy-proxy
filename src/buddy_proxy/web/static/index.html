@@ -149,6 +149,24 @@
       </div>
       <div class="log-filters" id="log-filters"></div>
     </div>
+    <div class="chart-card" id="usage-watch">
+      <div class="uw-line"><strong>会话消耗 · 近 24 小时</strong><span class="muted">全部请求，不随日志筛选变化</span>
+        <span id="uw-status" class="muted" role="status">加载中…</span></div>
+      <div id="uw-totals" class="uw-line"></div>
+      <div class="uw-line">
+        <details><summary id="uw-count">会话明细</summary><div class="uw-scroll" id="uw-sessions"></div></details>
+        <details><summary id="uw-alert-count">告警</summary><div class="uw-scroll" id="uw-alerts"></div></details>
+        <details id="uw-config"><summary>逐模型输入软上限</summary>
+          <p class="muted">默认不启用。按客户端请求中的 model 名称精确匹配，填写正整数（输入 tokens），设为 0 删除。</p>
+          <form id="uw-form" class="uw-line">
+            <input name="model" aria-label="模型名" placeholder="客户端请求模型名" required>
+            <input name="limit" type="number" min="0" step="1" required aria-label="输入软上限" placeholder="输入 tokens">
+            <button class="primary">保存</button><span role="status" id="uw-feedback"></span>
+          </form>
+          <div id="uw-limits" class="uw-scroll"></div>
+        </details>
+      </div>
+    </div>
     <div class="chart-card" style="padding: 4px 8px;">
       <table>
         <thead><tr><th>时间</th><th>通道</th><th>模型</th><th>客户端</th><th class="num" title="TTFT = 首个 token 延迟（流式请求）">TTFT</th><th class="num">总耗时</th><th class="num">Tokens</th><th class="num" title="只展示本次请求的真实积分消耗：绿字 = 上游实扣（CodeBuddy 在 usage 里直接返回；dumate 按时间戳认领账号逐笔消耗账单，也是真实扣减）；≈ 绿字 = 按 token 估算（trae 已实测模型：输入/输出单价×token，官方账单校准；其余模型：(输入+输出)/1M × 100 × 模型倍率）。拿不到真实消耗时显示 —（模型倍率不是本次消耗，已不再挤进这一列，看倍率请去「模型顺序」页）。zcode/豆包不提供单次消耗">积分</th><th>状态</th></tr></thead>
@@ -360,6 +378,7 @@
 <script src="/ui/chart_models.js"></script>
 <script src="/ui/chart_credits.js"></script>
 <script src="/ui/chart_latency.js"></script>
+<script src="/ui/usage_watch.js"></script>
 <script src="/ui/chart_log.js"></script>
 <script src="/ui/log_reconcile.js"></script>
 <script src="/ui/chart_mix.js"></script>

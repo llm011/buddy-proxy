@@ -30,6 +30,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from ..core.account_store import quota_epoch_from
 from ..core import load_balance as lb_mod
@@ -1001,6 +1002,8 @@ class AntigravityProvider(BaseProvider):
             req = client.build_request("POST", url, json=body, headers=headers,
                                        timeout=timeout)
             try:
+                if method in ("generateContent", "streamGenerateContent"):
+                    note_send()
                 resp = await client.send(req, stream=stream)
             except httpx.TimeoutException as exc:
                 log.warning("antigravity upstream timeout (%s): %s", base, exc)

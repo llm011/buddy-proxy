@@ -390,6 +390,15 @@ def normalize_default_model(raw: str) -> str:
     return value
 
 
+def input_limits(settings: dict[str, Any]) -> dict[str, int]:
+    raw = settings.get("input_limits")
+    if not isinstance(raw, dict):
+        return {}
+    return {k.strip().lower(): v for k, v in raw.items()
+            if isinstance(k, str) and k.strip() and len(k) <= 256
+            and type(v) is int and 0 < v <= 2**53 - 1}
+
+
 def model_key(provider: str, model: str) -> str:
     """停用集合的规范键：``<provider>/<model>``，provider 缺省视为 codebuddy。"""
     provider = (provider or "codebuddy").strip()

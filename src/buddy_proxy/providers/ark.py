@@ -69,6 +69,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from .base import BaseProvider
 from .zcode import _load_secret_file_impl
 from ..core.errors import describe_exception
@@ -406,6 +407,7 @@ class ArkProvider(BaseProvider):
         try:
             request = client.build_request(
                 "POST", url, json=payload, headers=self._headers(stream=True))
+            note_send()
             resp = await client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             log.warning("ark upstream timeout: %s", describe_exception(exc))

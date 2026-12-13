@@ -13,6 +13,7 @@ from typing import Any, AsyncIterator
 
 import httpx
 
+from buddy_proxy.core.send_trace import note_send
 from ..core import net as core_net
 from ..core.errors import describe_exception
 from . import crypto
@@ -160,6 +161,7 @@ class CodeArtsClient:
         try:
             request = self._client.build_request("POST", gateway() + CHAT_PATH,
                                                   content=encrypted, headers=headers)
+            note_send()
             response = await self._client.send(request, stream=True)
         except httpx.HTTPError as exc:
             raise UpstreamError(f"CodeArts 聊天连接失败：{describe_exception(exc)}") from exc

@@ -102,6 +102,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..core import load_balance as lb_mod
 from ..core.account_store import quota_epoch_from
 from ..core.errors import describe_exception
@@ -729,6 +730,7 @@ class InkstoneProvider(BaseProvider):
         client = httpx.AsyncClient(timeout=_TIMEOUT)
         try:
             request = client.build_request("POST", url, headers=headers, json=upstream_body)
+            note_send()
             response = await client.send(request, stream=True)
         except httpx.HTTPError as exc:
             await client.aclose()

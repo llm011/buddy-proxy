@@ -25,6 +25,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..core.errors import describe_exception
 from ..core.paths import state_dir, state_file
 from ..core.settings import KNOWN_PROVIDER_IDS
@@ -879,6 +880,7 @@ class GenericRelayProvider(BaseProvider):
                 json=upstream_body,
                 headers=self._auth_headers(stream=stream),
             )
+            note_send()
             response = await client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             log.warning("generic relay %s upstream timeout: %s", self.id, describe_exception(exc))

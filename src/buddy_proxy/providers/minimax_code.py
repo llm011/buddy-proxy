@@ -45,6 +45,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..core import net as core_net
 from ..core.errors import describe_exception
 from ..protocols.anthropic_adapter import AnthropicStreamConverter
@@ -614,6 +615,7 @@ class MiniMaxCodeProvider(BaseProvider):
         try:
             request = client.build_request(
                 "POST", url, json=messages_body, headers=auth_headers(token))
+            note_send()
             resp = await client.send(request, stream=True)
         except httpx.TimeoutException as exc:
             log.warning("minimax-code upstream timeout: %s", describe_exception(exc))

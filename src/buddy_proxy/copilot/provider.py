@@ -36,6 +36,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..core.account_store import quota_epoch_from
 from ..core.errors import describe_exception
 from ..core.metrics_protocol import ACCOUNT_META
@@ -322,6 +323,7 @@ class CopilotProvider(BaseProvider):
                 request = client.build_request(
                     "POST", f"{API_BASE}{target.endpoint}", json=payload,
                     headers=headers)
+                note_send(acct.id)
                 resp = await client.send(request, stream=True)
             except httpx.TimeoutException as exc:
                 last_status, last_detail = 504, describe_exception(exc)

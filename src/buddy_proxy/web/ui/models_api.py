@@ -16,6 +16,7 @@ from fastapi import HTTPException, Request
 from buddy_proxy.core import cooldown as cooldown_mod
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state
+from buddy_proxy.core.send_trace import request_scope
 from buddy_proxy.web.model_list import load_models_from_local_config
 from buddy_proxy.codebuddy_provider import forward_chat
 from buddy_proxy.codebuddy_provider.health import account_health as codebuddy_account_health
@@ -756,6 +757,36 @@ async def ui_model_schedule(request: Request):
             "open": settings_mod.model_schedule_open(windows) if windows else None}
 
 
+@app.get("/ui/api/input-limits")
+async def ui_input_limits(request: Request):
+    _ensure_local(request)
+    return {"limits": getattr(get_state(), "input_limits", {})}
+
+
+@app.post("/ui/api/input-limits")
+async def ui_set_input_limit(request: Request):
+    _ensure_local(request)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    model = body.get("model") if isinstance(body, dict) else None
+    limit = body.get("limit") if isinstance(body, dict) else None
+    if (not isinstance(model, str) or not model.strip() or len(model) > 256
+            or type(limit) is not int or not 0 <= limit <= 2**53 - 1):
+        raise HTTPException(400, detail={"error": {"message": "请提供模型名及非负整数上限，0 删除"}})
+    key = model.strip().lower()
+    state = get_state()
+    limits = dict(getattr(state, "input_limits", {}))
+    if limit:
+        limits[key] = limit
+    else:
+        limits.pop(key, None)
+    settings_mod.save_settings({"input_limits": limits})
+    state.input_limits = limits
+    return {"limits": limits}
+
+
 @app.post("/ui/api/model-order")
 async def ui_model_order(request: Request):
     """设置/清除模型的候选上游顺序（按序尝试、未提交即失败就换下一档）。
@@ -1072,7 +1103,8 @@ async def ui_test(request: Request):
 
     started = time.time()
     try:
-        resp = await asyncio.wait_for(forward_chat(chat_body, "openai"), timeout=TEST_TIMEOUT_S)
+        with request_scope("probe"):
+            resp = await asyncio.wait_for(forward_chat(chat_body, "openai"), timeout=TEST_TIMEOUT_S)
     except asyncio.TimeoutError:
         return {"ok": False, "latency_ms": _ms(started),
                 "error": f"测试超时（>{TEST_TIMEOUT_S}s），通道可能未就绪或上游无响应"}

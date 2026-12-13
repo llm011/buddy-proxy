@@ -1906,3 +1906,17 @@ button.danger { color: var(--err) !important; }
   .gr-card-head { flex-direction: column; }
   .gr-card-actions { width: 100%; justify-content: flex-end; }
 }
+
+  #usage-watch { margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; }
+  .uw-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; }
+  .uw-line + .uw-line { margin-top: 10px; }
+  #uw-totals { font-variant-numeric: tabular-nums; }
+  #usage-watch details { min-width: 0; }
+  #usage-watch details[open] { flex-basis: 100%; }
+  #usage-watch summary, .usage-trace summary { cursor: pointer; font-weight: 600; }
+  .uw-scroll { overflow: auto; max-height: 260px; margin-top: 8px; }
+  #uw-sessions table { white-space: nowrap; font-variant-numeric: tabular-nums; }
+  #uw-limits .uw-line, #uw-alerts div { padding: 6px 0; border-top: 1px solid var(--line); }
+  #uw-form input { max-width: 100%; min-width: 0; padding: 6px; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
+  .usage-trace { font-size: 12px; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
+  .usage-trace[open] { width: min(300px, 65vw); }

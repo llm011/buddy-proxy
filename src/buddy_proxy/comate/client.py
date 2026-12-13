@@ -8,6 +8,7 @@ import uuid
 from typing import Any, AsyncIterator
 from urllib.parse import quote
 
+from buddy_proxy.core.send_trace import note_send
 from .credentials import account_id_for
 
 import httpx
@@ -173,6 +174,7 @@ class ComateClient:
         try:
             request = self.http.build_request("POST", f"{AUTOWORK}/execute", json=body,
                                               headers=self.headers(stream=True))
+            note_send(self.account_id)
             response = await self.http.send(request, stream=True)
         except httpx.HTTPError as exc:
             raise ComateError("Comate 执行网络请求失败，请检查网络后重试。") from exc

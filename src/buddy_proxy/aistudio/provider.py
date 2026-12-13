@@ -38,6 +38,7 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.send_trace import note_send
 from ..core import net as core_net
 from ..core.credit_estimate import _estimate_aistudio as estimate_aistudio_cost
 from ..core.errors import is_connect_failure as _is_connect_failure
@@ -690,6 +691,7 @@ class GeminiApiProvider(BaseProvider):
                 payload["service_tier"] = current_tier
             req = client.build_request(
                 "POST", url, json=payload, headers=auth_headers(api_key))
+            note_send()
             return await client.send(req, stream=stream)
 
         resp = await _send(tier)

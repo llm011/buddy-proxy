@@ -12,9 +12,10 @@ from functools import partial
 import time
 from typing import Any
 
-from fastapi import HTTPException, Request
+from fastapi import HTTPException, Query, Request
 
 from buddy_proxy import account_labels
+from buddy_proxy.core import usage_watch
 from buddy_proxy.core import account_names as core_account_names
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state, _get_state_or_none
@@ -48,6 +49,15 @@ async def _run_ui_query(fn, *args, **kwargs):
         raise HTTPException(status_code=504, detail={
             "error": {"message": "查询超时，请稍后重试", "type": "timeout"},
         }) from None
+
+
+@app.get("/ui/api/usage-watch")
+async def ui_usage_watch(request: Request, hours: int = Query(24, ge=1, le=720)):
+    _ensure_local(request)
+    metrics = getattr(get_state(), "metrics", None)
+    if metrics is None:
+        return usage_watch.aggregate(())
+    return await _run_ui_query(metrics.usage_watch, hours)
 
 
 @app.get("/ui/api/overview")

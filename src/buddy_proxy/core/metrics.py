@@ -15,7 +15,7 @@ import time
 import uuid
 from typing import Any, Optional
 
-from . import reconciliation
+from . import reconciliation, usage_watch
 from .metrics_protocol import (
     _TAIL_BYTES, ACCOUNT_META, KEEP_DAYS, MAX_RECENT, RECENT_LATENCY_N,
     SSEErrorExtractor, SSEUsageExtractor, _credit_field, _date_str,
@@ -195,7 +195,8 @@ class MetricsCollector:
         rec = {
             "log_id": uuid.uuid4().hex, "ts": round(time.time(), 3),
             "provider": "local", "model": model, "protocol": protocol,
-            "status": 400, "error": "context_window_exceeded",
+            "status": 400,
+            "error": "input_limit" if trace[-1].get("reason") == "input_limit" else "context_window_exceeded",
             "local_rejection": True, "context_trace": trace,
         }
         if self._memory_logs is not None:
@@ -227,6 +228,7 @@ class MetricsCollector:
         trae_final_transport: str = "",
         trae_attempts: list[dict[str, Any]] | None = None,
         context_trace: list[dict] | None = None,
+        usage_trace: dict | None = None,
     ) -> None:
         ts = time.time()
         rec = {
@@ -271,6 +273,8 @@ class MetricsCollector:
             # 公共 API 再次规范化，避免非 JSON 值令整条 JSONL 指标静默丢失。
             "trae_attempts": _safe_trae_attempts(trae_attempts),
         }
+        if isinstance(usage_trace, dict):
+            rec["usage_trace"] = usage_watch.safe_trace(usage_trace)
         if trace := _safe_context_trace(context_trace):
             rec["context_trace"] = trace
         with self._lock:
@@ -689,6 +693,12 @@ class MetricsCollector:
         rows.sort(key=lambda r: r.get("ts", 0), reverse=True)
         reconciliation.apply(rows, self.log_path)
         return rows
+
+    def usage_watch(self, hours: int = 24) -> dict[str, Any]:
+        now = round(time.time(), 3)  # 与 record 的毫秒精度对齐
+        start = now - hours * 3600
+        rows = self._logs_in_range(_date_str(start), None)
+        return usage_watch.aggregate(r for r in reversed(rows) if start <= r.get("ts", 0) <= now)
 
     def query_logs(
         self,
