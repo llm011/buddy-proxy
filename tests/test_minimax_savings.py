@@ -39,6 +39,7 @@ let controls = [claim];
 function delay() {}
 const check = () => claimPanel(() => controls, (e,k) => k==='Enabled' ? true : e,
     () => ['站内信'], () => 'AXGroup', e => { presses.push(e); return true; });
+assert.equal(claimPanel(() => null), 'busy');
 assert.equal(check(), 'panel');
 controls = [close, claim, claim];
 assert.equal(check(), 'unknown');

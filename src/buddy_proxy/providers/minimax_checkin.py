@@ -28,7 +28,11 @@ function run() {
     const children = e => ObjC.unwrap(get(e, 'Children')) || [];
     function controls() {
         const result = [], stack = [win];
+        // 超出预算时丢弃整轮结果，不能用部分列表判断领取按钮是否唯一。
+        const deadline = Date.now() + 3000;
+        let budget = 4000;
         while (stack.length) {
+            if (--budget < 0 || Date.now() >= deadline) return null;
             const e = stack.pop(), role = value(e, 'Role');
             if (role === 'AXButton' || role === 'AXMenuItem') {
                 result.push({e, role, labels: [value(e, 'Title'), value(e, 'Description')]});
@@ -44,7 +48,9 @@ function run() {
 function claimPanel(controls, value, children, get, press) {
     let opened = false, selected = false, pressed = false;
     for (let attempt = 0; attempt < 12; attempt++) {
-        const all = controls(), buttons = all.filter(b => b.role === 'AXButton');
+        const all = controls();
+        if (!all) return 'busy';
+        const buttons = all.filter(b => b.role === 'AXButton');
         const panel = buttons.some(b => b.labels.includes('关闭签到'));
         if (panel && buttons.some(b => b.labels.includes('今日已签到'))) return 'done';
         if (panel && !pressed) {
@@ -101,6 +107,8 @@ def claim() -> dict:
             raise RuntimeError("MiniMax Code 签到超时，请查看客户端") from None
         if result.stdout.strip() == "offline":
             raise RuntimeError("请打开 MiniMax Code 中文版并登录，保持窗口打开")
+        if result.stdout.strip() == "busy":
+            raise RuntimeError("MiniMax Code 界面读取超时，请切换到空白任务后重试")
         if result.returncode or result.stdout.strip() == "permission":
             raise RuntimeError("无法操作 MiniMax Code，请检查 macOS 辅助功能权限")
         if result.stdout.strip() != "done" or today != datetime.now().date().isoformat():
