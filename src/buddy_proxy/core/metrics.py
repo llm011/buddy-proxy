@@ -195,7 +195,8 @@ class MetricsCollector:
         rec = {
             "log_id": uuid.uuid4().hex, "ts": round(time.time(), 3),
             "provider": "local", "model": model, "protocol": protocol,
-            "status": 400, "error": "context_window_exceeded",
+            "status": 400,
+            "error": "input_limit" if trace[-1].get("reason") == "input_limit" else "context_window_exceeded",
             "local_rejection": True, "context_trace": trace,
         }
         if self._memory_logs is not None:

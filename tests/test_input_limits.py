@@ -7,11 +7,12 @@ from fastapi import HTTPException
 
 from buddy_proxy.codebuddy_provider import forward
 from buddy_proxy.core import settings, context_guard
+from buddy_proxy.core.metrics import MetricsCollector
 from buddy_proxy.web.ui import models_api
 
 
 def test_limits(monkeypatch):
-    state = SimpleNamespace(metrics=Mock())
+    state = SimpleNamespace(metrics=MetricsCollector(None))
     monkeypatch.setattr(models_api, 'get_state', lambda: state)
     monkeypatch.setattr(forward, 'get_state', lambda: state)
     monkeypatch.setattr(forward, 'diagnostic', Mock())
@@ -33,5 +34,5 @@ def test_limits(monkeypatch):
             with pytest.raises(forward.ContextWindowExceeded) as exc:
                 asyncio.run(forward.forward_chat(body, 'openai'))
             assert exc.value.status_code == 400
-            state.metrics.record_context_rejection.assert_called_once()
+            assert state.metrics.query_logs()["rows"][0]["error"] == "input_limit"
     assert asyncio.run(models_api.ui_input_limits(request)) == {'limits': {}}
