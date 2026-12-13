@@ -118,3 +118,12 @@ OAuth token **不是** API secret key。2026-12-13 实测：
 - 源码：`src/buddy_proxy/providers/minimax_code.py`、`minimax_code_oauth.py`
 - 相关：[minimax.md](minimax.md) —— 官方 API key 直连通道
 - 官方 CLI：<https://github.com/MiniMax-AI/cli>
+
+## 桌面签到
+
+macOS 实验功能：启用 `minimax-code`（原 `minimax` 不再调度签到），创建空文件
+`~/.buddy-proxy/minimax_code_checkin` 并重启网关，给运行网关的宿主辅助功能权限。
+福利页可手动打卡，也可用全局自动签到。保持中文 MiniMax Code 已登录、窗口打开、侧栏展开。
+网关尝试从账号菜单打开「每日签到」；未确认时请手动打开该面板后重试。
+只认客户端「今日已签到」回执，按本机日期记录；同日切换账号需自行签到。
+不启动应用、不读取客户端凭据、不修改付费设置。删除开关文件并重启可停用。
