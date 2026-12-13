@@ -181,7 +181,7 @@ async def ui_raccoon_accounts_clear_cooldown(request: Request):
     探真实状态，200 才清。探到 429/200108/200109 就不清，并把上游原文回给前端
     ——用户能看到「不是本地记错了，是真的还在封」。
 
-    传 ``verify=false`` 才无条件清（排障用）。
+    ``verify=false`` 仅跳过普通冷却的探测，不能跳过通道暂停。
     """
     _ensure_local(request)
     try:
@@ -215,10 +215,15 @@ async def ui_raccoon_accounts_clear_cooldown(request: Request):
             continue
         if verify:
             state = await asyncio.to_thread(_raccoon_probe_state, aid)
+            if state == "200109":
+                failover.mark_cooldown(aid, client_blocked=True, reason="手动检查收到 200109")
             if state != "ok":
                 still_blocked.append({"id": aid, "state": state})
                 continue
-        await asyncio.to_thread(failover.clear_cooldown, aid)
+        if failover.channel_pause_left():
+            still_blocked.append({"id": aid, "state": "通道保护暂停，未清除"})
+            continue
+        failover.clear_cooldown(aid)
         cleared.append(aid)
 
     status = await asyncio.to_thread(failover.accounts_status)
@@ -253,7 +258,9 @@ def _raccoon_probe_state(account_id: str) -> str:
         with core_net.client(timeout=30) as c:
             resp = c.post(f"{endpoint()}{CHAT_PATH}", headers=headers, json=payload)
         if resp.status_code == 200:
-            return "ok"
+            data = resp.json()
+            if data.get("choices") and not data.get("error"):
+                return "ok"
         text = resp.text[:200]
         for code in ("200109", "200108"):
             if code in text:
