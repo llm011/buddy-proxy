@@ -453,7 +453,8 @@
   .order-head > button.order-test { margin-right: 0; }
   .order-head > button:hover { background: var(--gold-deep); border-color: var(--accent); }
   [data-theme="light"] .order-head > button:hover { background: var(--line); border-color: var(--muted); }
-  .order-title { font-weight: 600; font-size: 13px; }
+  .order-title { font-weight: 600; font-size: 13px; min-width: 0;
+                 overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   /* 归属通道做成标题后面的弱化小字，**不是徽标**：它是这张卡的身份，不是状态。
      早先写成 tag 时被读成「当前首选通道」，拖拽后它没变就以为出了 bug——换成
      跟标题同行的灰色小字后，「这是名字的一部分」这层意思就出来了。 */

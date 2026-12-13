@@ -250,7 +250,7 @@ function orderPageCard(r) {
     <div class="order-head">
       <div class="order-head-main" onclick="orderToggle('${esc(key)}')">
         <span class="chev" style="transform:rotate(${open ? 0 : -90}deg)">▾</span>
-        <span class="mono order-title">${esc(label || key)}</span>
+        <span class="mono order-title" title="${esc(label || key)}">${esc(label || key)}</span>
         ${label ? `<small class="mono muted">${esc(key)}</small>` : ''}
         ${markCount ? `<span class="tag bad" style="cursor:pointer" title="有目标处于冷却中，点击清除全部冷却，立即重试" onclick="event.stopPropagation();clearOrderMarks('${esc(key)}','${esc(key)}')">⏸ ${markCount}</span>` : ''}
         <span class="tag bad order-dirty" title="有未保存的修改" style="${orderIsDirty(key) ? '' : 'display:none'}">未保存</span>
