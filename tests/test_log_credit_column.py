@@ -64,7 +64,8 @@ def test_render_leaves_credit_cell_empty_without_real_cost():
     start = js.index("el.innerHTML = rows.map")
     end = js.index("}).join('');", start)
     assert end > start, "切片落空：join 的位置必须在该渲染体之后"
-    body = js[start:end + len("}).join('');")]
+    helper = js[js.index("function contextTraceHtml("):js.index("async function renderRecent(")]
+    body = helper + js[start:end + len("}).join('');")]
 
     script = (
         "globalThis.STATS = {credits_map: {'codebuddy/glm-5.3': 'x0.11 credits'}};\n"
