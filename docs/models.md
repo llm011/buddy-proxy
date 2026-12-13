@@ -55,12 +55,41 @@ model name**. Requests try them top to bottom:
 | ≥2 channels fail on the same model within 60 seconds | Treated as machine-level jitter: cooldown is only **30 seconds** and never escalates |
 | Upstream `400 + code 11128` (risk control rejected the client) | The **entire channel** cools down for 5 minutes and is skipped (the admin page shows ⛔ channel banned) |
 | A 400 "unknown model" thrown by the proxy itself | Move to the next candidate — one channel's stale catalog should not lock down the whole alias |
+| The candidate **cannot fit** this request (estimate exceeds its declared window × 0.88) | Skipped for the next candidate — **not truncated, not dispatched**; only when every candidate overflows does the proxy return `400 context_length_exceeded` |
 | **The stream has already been written out** | **No failover** — upstream would bill you twice |
 | The candidate is disabled / outside its time window | Skipped; when none are available, the 502 names the reason and points at /ui |
 
 Only network-class failures (transport errors, 5xx) take part in the "machine-level jitter"
 determination. A 429 is upstream's own state: two channels returning 429 at the same time still
 take the full cooldown as usual.
+
+### Context overflow: let the client compact, don't truncate behind its back
+
+Some clients (Codex, for one) manage their own history against the context window declared by
+`/v1/models` and decide when to compact. If the proxy then silently truncates history to fit the
+**actual candidate channel's** smaller window, the client only sees a reply cut off mid-way — it
+never gets the "time to compact" signal (measured 2026-12-13: `gpt-6.x` on codex, declared
+272000, silently lost a few turns around the ~238k mark).
+
+So when the client unambiguously knows which window to manage against, the proxy **does not
+truncate — it reports an error**:
+
+- **`model_order` hits or an explicit `<channel>/<model>` prefix**: if the estimate exceeds the
+  candidate's declared window × 0.88, the response is `400 context_length_exceeded`, carrying
+  the estimated token count and the budget, asking the client to compact or start a new session.
+  If another `model_order` candidate can still fit it, that one is tried first; the 400 is
+  returned only when none can. Requests overflow before any upstream call, so a 400 means
+  the upstreams were **not** charged.
+- **Overflow plus candidates skipped for another reason** (disabled / outside its time
+  window / cooling down / channel banned): the 400 also names those candidates, because
+  compacting alone would not fix them. If **no** candidate could fit *and* some were
+  skipped, the skipped reason wins (502) — that is the real blocker.
+- **Bare-name auto match / fallback channel**: the client may not know the real window, so the
+  original silent truncation stays (keep system + the newest message, drop whole middle turns).
+
+The error threshold and the truncation threshold share one budget (window × 0.88), so a client
+that compacts down to the reported line will not be truncated again behind its back. A `400`
+does not cool the candidate down — the request is too big, the channel is not broken.
 
 ---
 

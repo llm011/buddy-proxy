@@ -148,7 +148,9 @@ curl http://127.0.0.1:8787/v1/models    # 模型列表
 给一个裸模型名配一串候选通道，逐个尝试直到成功。
 流写出之前失败才 failover（否则上游会重复计费）；
 本地 DNS 失败不冷却；机器级抖动只冷却 30 秒。
-详见 [models_zh.md](docs/models_zh.md)。
+上下文装不下的候选直接跳过，全部装不下则回
+`400 context_length_exceeded` 让客户端 compact，
+而不是悄悄截断历史。详见 [models_zh.md](docs/models_zh.md)。
 
 </td><td valign="top">
 
