@@ -53,7 +53,7 @@ PROVIDER_ALIASES: dict[str, str] = {
     "codebuddyintl": "codebuddy",
 }
 
-KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "comate", "joycode", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "minimax", "yuntoken", "kiro", "loomy", "inkstone", "codearts", "copilot", "raccoon")
+KNOWN_PROVIDERS = ("codebuddy", "trae", "zcode", "glm", "ark", "doubao", "dumate", "comate", "joycode", "qwenpc", "mimo", "qoder", "gemini", "antigravity", "kimi", "codex", "deepseek", "minimax", "minimax-code", "yuntoken", "kiro", "loomy", "inkstone", "codearts", "copilot", "raccoon")
 
 #: ``--region`` 的取值归一：国内/海外的各种常见写法都认。
 _REGION_ALIASES = {
@@ -742,6 +742,7 @@ from .login_parts.guides import (  # noqa: F401,E402
     _login_loomy,
     _login_mimo,
     _login_minimax,
+    _login_minimax_code,
     _login_qwenpc,
     _login_yuntoken,
     _login_zcode,
@@ -773,6 +774,7 @@ _DISPATCH = {
     "codex": _login_codex,
     "deepseek": _login_deepseek,
     "minimax": _login_minimax,
+    "minimax-code": _login_minimax_code,
     "yuntoken": _login_yuntoken,
     "kiro": _login_kiro,
     "loomy": _login_loomy,

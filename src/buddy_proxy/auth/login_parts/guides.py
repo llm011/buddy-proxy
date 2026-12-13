@@ -120,6 +120,60 @@ def _login_deepseek(**_kwargs) -> int:
     return 1
 
 
+def _login_minimax_code(**_kwargs) -> int:
+    """minimax-code：官方设备码 OAuth 登录（与官方 ``mmx-cli`` 同一套流程）。
+
+    与 :func:`_login_minimax` 是**两条不同的链路**：那边用开放平台签发的 API
+    secret key（按 key 计费），这边用官方 OAuth 换来的 token 打授权服务器下发的
+    ``resource_url``，实测与 MiniMax Code 桌面端是同一份订阅额度。
+
+    网关是服务端进程，**不替用户开浏览器**——只把官方给的授权链接和授权码打
+    出来，用户自己复制去点；授权完成后后台轮询拿 token 并落盘。
+    """
+    from buddy_proxy.providers import minimax_code_oauth as oauth
+
+    existing = oauth.load_credentials()
+    if existing:
+        print(f"[OK] minimax-code 已登录  base: {oauth.api_base(existing)}")
+        plan = str(existing.get("notification_message") or "")
+        if plan:
+            print(f"     {plan}")
+        print("     重新登录直接再跑一次本命令（会覆盖旧凭据）")
+        return 0
+
+    try:
+        session = oauth.start_device_login()
+    except oauth.MiniMaxCodeAuthError as exc:
+        print(f"[X] 申请授权码失败: {exc}", file=sys.stderr)
+        return 1
+
+    print("[MiniMax Code] 请在浏览器里完成官方授权：")
+    print()
+    print(f"    授权链接: {session['verification_uri']}")
+    print(f"    授权码  : {session['user_code']}")
+    print()
+    print("    （官方 OAuth 设备码流程，客户端为 MiniMax CLI，scope 仅 openid profile coding_plan；")
+    print("      本通道不读取 MiniMax Code 桌面端的任何登录凭据）")
+    print()
+    print("    等待授权中…（Ctrl-C 取消）")
+
+    try:
+        creds = oauth.poll_device_login(session)
+    except KeyboardInterrupt:
+        print("\n[!] 已取消，未保存任何凭据。")
+        return 1
+    except oauth.MiniMaxCodeAuthError as exc:
+        print(f"[X] 授权失败: {exc}", file=sys.stderr)
+        return 1
+
+    print(f"[OK] minimax-code 登录成功  base: {oauth.api_base(creds)}")
+    plan = str(creds.get("notification_message") or "")
+    if plan:
+        print(f"     {plan}")
+    print("     让网关重新读取：buddy restart（启动参数里要有 --minimax-code）")
+    return 0
+
+
 def _login_minimax(**_kwargs) -> int:
     """minimax 官方渠道无交互登录：凭据是 MiniMax 开放平台签发的 API key。
 

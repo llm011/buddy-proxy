@@ -233,7 +233,7 @@ def save_settings(update: dict[str, Any]) -> dict[str, Any]:
 KNOWN_PROVIDER_IDS = frozenset(
     {"codebuddy", "codebuddyintl", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
      "doubao", "dumate", "comate", "joycode", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
-     "minimax",
+     "minimax", "minimax-code",
      "yuntoken", "copilot", "zcode-start", "gemini", "antigravity", "raccoon", "qwenpc",
      "kiro", "runninghub", "loomy", "inkstone", "codearts", "aistudio"}
 )
@@ -284,6 +284,8 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
                 "或 ~/.buddy-proxy/deepseek_api_key",
     "minimax": "加 --minimax（或设 MINIMAX_ENABLED=1），并配置 MINIMAX_API_KEY "
                "或 ~/.buddy-proxy/minimax_api_key",
+    "minimax-code": "加 --minimax-code（或设 MINIMAX_CODE_ENABLED=1），先跑 "
+                    "buddy login minimax-code 完成官方设备码授权",
     "yuntoken": "加 --yuntoken（或设 YUNTOKEN_ENABLED=1），并配置 YUNTOKEN_API_KEY 与 "
                 "YUNTOKEN_BASE_URL（或 ~/.buddy-proxy/yuntoken_api_key 与 "
                 "yuntoken.json 的 base_url）",
