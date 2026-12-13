@@ -311,6 +311,33 @@ function recentPages(cur, total) {
 // 服务端分页：直接读 logs/metrics.jsonl + 30 天归档，突破进程内 200 条上限。
 // 该接口最慢（要全量扫归档），故对「相同查询」直接跳过（RECENT_QS），
 // 并在飞请求由 api() 的 GET 去重兜住。
+function contextTraceHtml(row) {
+  if (!Array.isArray(row.context_trace)) return '';
+  const trace = row.context_trace.filter(c => c && typeof c === 'object');
+  if (!trace.length) return '';
+  const reasons = new Map([
+    ['context_window_exceeded', '上下文超预算'], ['cooldown', '冷却中'],
+    ['disabled', '已禁用'], ['schedule', '不在调度时段'],
+  ]);
+  const reason = c => reasons.get(c.reason) || c.reason;
+  const name = c => c.provider === 'raccoon' ? 'Raccoon' : c.provider || '—';
+  const skipped = trace.filter(c => c.reason);
+  const summary = skipped.length
+    ? `跳过 ${name(skipped[0])}：${reason(skipped[0])}` + (skipped.length > 1 ? ` 等 ${skipped.length} 项` : '')
+    : '上下文详情';
+  const show = n => Number.isFinite(n) ? n.toLocaleString('en-US', {maximumFractionDigits: 5}) : '—';
+  const items = trace.map(c => {
+    const actual = !c.reason && !row.local_rejection && row.prompt_tokens > 0 ? row.prompt_tokens : null;
+    return `<li>${esc(name(c))} / ${esc(c.model || '—')} · ${esc(c.protocol || row.protocol || '—')}
+      · ${esc(c.stage || '—')} · ${c.reason ? '跳过：' + esc(reason(c)) : '已派发'}<br>
+      原始估算 ${show(c.raw_tokens)} → 采用 ${show(c.estimated_tokens)} · 实际输入（含缓存） ${show(actual)}<br>
+      输入预算 ${show(c.input_budget)} · 窗口 ${show(c.window)}<br>
+      校准 ${esc(c.phase || '—')} · 样本 ${show(c.samples)} · 系数 ${show(c.factor)}</li>`;
+  }).join('');
+  return `<details class="muted" style="white-space:normal;overflow-wrap:anywhere;max-width:32em">
+    <summary style="cursor:pointer">${esc(summary)}</summary><ol>${items}</ol></details>`;
+}
+
 async function renderRecent() {
   // 日志页不可见时直接跳过：翻页/筛选/范围变化都可能调到这里，别在其它页签白跑。
   if (currentTab() !== 'log') return;
@@ -455,7 +482,7 @@ async function renderRecent() {
       : '';
     return `<tr>
       <td class="mono muted">${fmtTime(r.ts)}</td>
-      <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${esc(r.provider)}</span>${acct}</td>
+      <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}${contextTraceHtml(r)}</td>
       <td class="mono">${esc(r.model)}</td>
       <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : '<span class="muted">—</span>'}</td>
       <td class="num mono">${r.ttft_ms != null ? ttft : '—'}</td>

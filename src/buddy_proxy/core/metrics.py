@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import collections
 import json
+import math
 import os
 import pathlib
 import threading
@@ -32,6 +33,28 @@ _is_error = is_error
 #: token 计数有 ±几十的抖动（分块边界、tokenizer 版本），实测会略超 1.0；
 #: 不截断的话界面会出现「复用 100.4%」这种明显不合理的数字。
 _PREFIX_REUSE_MAX = 1.0
+
+
+def _safe_context_trace(trace: list[dict] | None) -> list[dict]:
+    """只复制候选摘要，避免后续换档改写既有记录或携带请求正文。"""
+    if not isinstance(trace, list):
+        return []
+    result = []
+    for candidate in trace:
+        if not isinstance(candidate, dict):
+            continue
+        item = {}
+        for key in ("provider", "model", "protocol", "phase", "stage", "reason"):
+            value = candidate.get(key)
+            if isinstance(value, str) and value:
+                item[key] = value[:160]
+        for key in ("raw_tokens", "estimated_tokens", "window", "input_budget", "samples", "factor"):
+            value = candidate.get(key)
+            if type(value) is int or (isinstance(value, float) and math.isfinite(value)):
+                item[key] = value
+        if item:
+            result.append(item)
+    return result
 
 
 def _safe_trae_attempts(attempts: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -131,6 +154,8 @@ class MetricsCollector:
         # provider/model 汇总（见 snapshot），所以多这一维不改变它们的口径。
         self._daily: dict[tuple[str, str, str, str], dict[str, Any]] = {}
         self._recent: collections.deque = collections.deque(maxlen=MAX_RECENT)
+        # 本地拒绝不能挤掉 _recent 中供 24h 统计使用的上游请求。
+        self._memory_logs = collections.deque(maxlen=MAX_RECENT) if self.log_path is None else None
         # (provider, model) -> 最近 N 次耗时（新→旧的 deque）。模型页那张表里的
         # 「平均耗时」要的是**近三次实测**：14 天均值在模型换代/上游调参后
         # 和当下的体感差得太远（用户 2026-10-25 反馈）。
@@ -161,6 +186,21 @@ class MetricsCollector:
     # 记录
     # ------------------------------------------------------------------
 
+    def record_context_rejection(self, *, model: str, protocol: str, context_trace: list[dict]) -> None:
+        trace = _safe_context_trace(context_trace)
+        if not trace or not all(item.get("reason") for item in trace):
+            return
+        rec = {
+            "log_id": uuid.uuid4().hex, "ts": round(time.time(), 3),
+            "provider": "local", "model": model, "protocol": protocol,
+            "status": 400, "error": "context_window_exceeded",
+            "local_rejection": True, "context_trace": trace,
+        }
+        if self._memory_logs is not None:
+            with self._lock:
+                self._memory_logs.append(rec)
+        self._append_log(rec)
+
     def record(
         self,
         provider: str,
@@ -184,6 +224,7 @@ class MetricsCollector:
         trae_session_id: str = "",
         trae_final_transport: str = "",
         trae_attempts: list[dict[str, Any]] | None = None,
+        context_trace: list[dict] | None = None,
     ) -> None:
         ts = time.time()
         rec = {
@@ -228,6 +269,8 @@ class MetricsCollector:
             # 公共 API 再次规范化，避免非 JSON 值令整条 JSONL 指标静默丢失。
             "trae_attempts": _safe_trae_attempts(trae_attempts),
         }
+        if trace := _safe_context_trace(context_trace):
+            rec["context_trace"] = trace
         with self._lock:
             # 前缀复用率必须在**同一把锁**里算并更新上一条记录：转发是并发的，
             # 锁外读「上一轮 prompt」会被另一个请求插队改写，算出别人的分母。
@@ -261,6 +304,8 @@ class MetricsCollector:
             if rec["prompt_tokens"] > 0:
                 self._prev_by_model[mkey] = (acct_now, rec["prompt_tokens"])
             self._recent.append(rec)
+            if self._memory_logs is not None:
+                self._memory_logs.append(rec)
             self._bucket_add(
                 self._bucket(_date_str(ts), rec["provider"], rec["model"],
                              rec.get("account") or ""),
@@ -433,7 +478,7 @@ class MetricsCollector:
         with self._lock:
             for path in (yesterday, self.log_path):
                 for rec in self._read_tail(path):
-                    if rec.get("ts", 0) < cutoff:
+                    if rec.get("local_rejection") or rec.get("ts", 0) < cutoff:
                         continue
                     self._recent.append(rec)
                     # 「近 3 次耗时」也靠回读才有内容：只在 record() 里灌环的话，
@@ -515,7 +560,7 @@ class MetricsCollector:
         records: list[dict[str, Any]] = []
         for path in (self.log_path, *sorted(self.log_path.parent.glob(self.log_path.name + ".*"))):
             for rec in self._read_all(path):
-                if rec.get("ts", 0) < cutoff:
+                if rec.get("local_rejection") or rec.get("ts", 0) < cutoff:
                     continue
                 records.append(rec)
         # 整批 identify + 合并覆盖层：步骤顺序不能反，identify 会就地补
@@ -608,7 +653,7 @@ class MetricsCollector:
         return out
 
     def _logs_in_range(self, start: Optional[str],
-                       end: Optional[str]) -> list[dict[str, Any]]:
+                       end: Optional[str], *, include_local: bool = False) -> list[dict[str, Any]]:
         """读出落在 [start, end] 的全部日志行（ts 倒序）。
 
         ``query_logs`` 与 ``logs_scan`` 共用：抽出来是为了让「翻页看日志」和
@@ -618,7 +663,7 @@ class MetricsCollector:
         """
         if self.log_path is None:
             with self._lock:
-                rows = list(reversed(self._recent))
+                rows = list(reversed(self._memory_logs if include_local else self._recent))
                 reconciliation.apply(rows, None)
                 return rows
         # 当前文件的日期 + 所有归档日期，取落在 [start, end] 的文件整读
@@ -638,7 +683,7 @@ class MetricsCollector:
             files = [f for f in files if f is not self.log_path]
         rows = []
         for path in files:
-            rows.extend(self._read_all(path))
+            rows.extend(r for r in self._read_all(path) if include_local or not r.get("local_rejection"))
         rows.sort(key=lambda r: r.get("ts", 0), reverse=True)
         reconciliation.apply(rows, self.log_path)
         return rows
@@ -667,7 +712,7 @@ class MetricsCollector:
         page_size = max(1, min(int(page_size or 20), 200))
         page = max(1, int(page or 1))
 
-        rows = self._logs_in_range(start, end)
+        rows = self._logs_in_range(start, end, include_local=True)
 
         # 「客户端」筛选候选：日期范围内出现过的非空 client 值，按出现次数
         # 降序（与 UI 通道/模型候选「按流量排序」的口径一致）。必须在白名单
@@ -698,6 +743,7 @@ class MetricsCollector:
                 r, start=start, end=end, providers=providers, models=models,
                 clients=clients, accounts=accounts, only_error=only_error)]
 
+        upstream = [r for r in rows if not r.get("local_rejection")]
         total = len(rows)
         pages = max(1, (total + page_size - 1) // page_size)
         page = min(page, pages)
@@ -721,7 +767,7 @@ class MetricsCollector:
             # ``rows``：这一批筛选后**有没有行**。前端要靠它区分两种「没有积分」：
             # 有行但上游没报消耗（该给个说明）、vs 压根没数据（按钮没意义）。
             # 只给 count 的话两种情况都是 0，前端只能猜。
-            "credit_total": {**_sum_credits(rows), "rows": total},
+            "credit_total": {**_sum_credits(upstream), "rows": len(upstream)},
         }
 
     # ------------------------------------------------------------------

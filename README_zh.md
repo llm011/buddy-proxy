@@ -150,7 +150,7 @@ curl http://127.0.0.1:8787/v1/models    # 模型列表
 本地 DNS 失败不冷却；机器级抖动只冷却 30 秒。
 上下文装不下的候选直接跳过，全部装不下则回
 `400 context_length_exceeded` 让客户端 compact，
-而不是悄悄截断历史。详见 [models_zh.md](docs/models_zh.md)。
+而不是悄悄截断历史。请求日志可查看跳过原因、估算值和输入预算。详见 [models_zh.md](docs/models_zh.md)。
 
 </td><td valign="top">
 

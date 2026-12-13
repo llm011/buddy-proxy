@@ -44,6 +44,9 @@ import json
 import logging
 from typing import Any
 
+from . import context_calibration
+from .context_calibration import observe as observe, reset_calibration as reset_calibration
+
 log = logging.getLogger(__name__)
 
 #: 估算超过窗口的这个比例就截断。留 12% 给 system 提示、工具定义、以及估算误差
@@ -65,6 +68,44 @@ _refresh_lock = asyncio.Lock()
 _REFRESH_TIMEOUT_S = 8.0
 
 
+_INPUT_FIELDS = ("messages", "tools", "system", "prompt", "input", "response_format", "tool_choice")
+
+
+def measure_body(body: dict[str, Any]) -> dict[str, int]:
+    """按原估算口径计 JSON 字符数；候选间只共享数字，不保留正文。"""
+    messages = body.get("messages")
+    result = {"message_count": len(messages) if isinstance(messages, list) else 0}
+    chars = 0
+    for key in _INPUT_FIELDS:
+        val = body.get(key)
+        length = 0
+        if val is not None:
+            try:
+                length = len(json.dumps(val, ensure_ascii=False, default=str))
+            except (TypeError, ValueError):
+                length = len(str(val))
+        result[f"{key}_length"] = length
+        chars += length
+    result["raw_tokens"] = int(chars / _CHARS_PER_TOKEN) + 1 if chars else 0
+    return result
+
+
+def preflight(measurement: dict[str, int], provider: str, model: str, protocol: str,
+              window: int | None) -> dict[str, Any]:
+    """严格预检快照；只接收渠道标识、实际模型名和协议名。"""
+    fields = ("raw_tokens", "message_count", *(f"{key}_length" for key in _INPUT_FIELDS))
+    check: dict[str, Any] = {}
+    for key in fields:
+        value = measurement.get(key)
+        check[key] = value if type(value) is int and value >= 0 else 0
+    for key, label in (("provider", provider), ("model", model), ("protocol", protocol)):
+        check[key] = label if isinstance(label, str) and len(label) <= 512 else ""
+    if type(window) is not int or window <= 0:
+        window = None
+    check.update(window=window, input_budget=window_budget(window))
+    return context_calibration.snapshot(check)
+
+
 def estimate_body_tokens(body: dict[str, Any]) -> int:
     """保守估算请求体的 token 量（高估优先）。
 
@@ -73,19 +114,7 @@ def estimate_body_tokens(body: dict[str, Any]) -> int:
     tokenizer 的代价是误差，但用于「该不该截断」的二值决策足够——只要稳定
     高估，就不会漏截导致上游 4026。
     """
-    parts: list[str] = []
-    for key in ("messages", "tools", "system", "prompt", "input",
-                "response_format", "tool_choice"):
-        val = body.get(key)
-        if val is not None:
-            try:
-                parts.append(json.dumps(val, ensure_ascii=False, default=str))
-            except (TypeError, ValueError):
-                parts.append(str(val))
-    chars = sum(len(p) for p in parts)
-    if chars <= 0:
-        return 0
-    return max(1, int(chars / _CHARS_PER_TOKEN) + 1)
+    return measure_body(body)["raw_tokens"]
 
 
 def window_from_models(provider: Any, model_id: str) -> int | None:
@@ -245,6 +274,7 @@ def truncate_body_for_window(
 
 def reset_cache() -> None:
     """清空窗口缓存（测试隔离用；运行时不应调用）。"""
+    context_calibration.clear()
     _WINDOW_CACHE.clear()
     _NO_WINDOW.clear()
     _refreshing.clear()
