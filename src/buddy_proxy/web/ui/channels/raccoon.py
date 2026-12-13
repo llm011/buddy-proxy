@@ -210,6 +210,9 @@ async def ui_raccoon_accounts_clear_cooldown(request: Request):
     cleared: list[str] = []
     still_blocked: list[dict[str, str]] = []
     for aid in ids:
+        if failover.channel_pause_left():
+            still_blocked.append({"id": aid, "state": "通道保护暂停，未探测"})
+            continue
         if verify:
             state = await asyncio.to_thread(_raccoon_probe_state, aid)
             if state != "ok":
@@ -394,7 +397,8 @@ async def ui_raccoon_accounts_relogin(request: Request):
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....raccoon import failover
 
-    await asyncio.to_thread(failover.clear_cooldown, aid)
+    if failover.cooldown_left(aid)[1] != "client_blocked":
+        await asyncio.to_thread(failover.clear_cooldown, aid)
     return await asyncio.to_thread(failover.accounts_status)
 
 

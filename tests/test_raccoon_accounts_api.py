@@ -4,6 +4,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture(autouse=True)
+def isolate_cooldowns(monkeypatch):
+    from buddy_proxy.raccoon import failover
+    monkeypatch.setattr(failover._tracker, "snapshot", lambda: {})
+
+
 @pytest.fixture()
 def client(monkeypatch):
     from buddy_proxy.web.app import create_app  # type: ignore
