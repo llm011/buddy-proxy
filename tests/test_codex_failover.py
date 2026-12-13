@@ -146,6 +146,8 @@ def two_accounts():
     prov._client = httpx.AsyncClient(
         transport=httpx.MockTransport(upstream),
         timeout=codex_provider._TIMEOUT_NONSTREAM)
+    # 通道级网络故障窗口是模块级状态，会跨测试残留；每个用例从「上游健康」起步。
+    codex_provider._NET_DOWN_UNTIL = 0.0
     return prov, upstream
 
 
@@ -454,8 +456,59 @@ def test_network_error_keeps_single_account_usable(monkeypatch, two_accounts):
 
     # 网络恢复后同一个请求立刻可用（账号没被冷却）
     state["boom"] = False
+    from buddy_proxy.codex import provider as codex_provider
+    codex_provider._NET_DOWN_UNTIL = 0.0   # 通道级快速失败窗口到点后自动恢复
     resp = _run(prov, _body())
     assert json.loads(resp.body)["choices"][0]["message"]["content"] == "ok"
+
+
+def test_all_accounts_network_down_fails_fast(monkeypatch, two_accounts):
+    """全账号网络失败 = 通道级故障：记一个短窗口，后续请求快速失败不再撞超时。
+
+    不设窗口的话，出站代理整个断掉时每个请求都要把 N 个账号的超时叠一遍，
+    最长拖到 ``_ATTEMPT_DEADLINE_S``（600s）。
+    """
+    prov, upstream = two_accounts
+    _patch_token(monkeypatch)
+
+    def _boom(req):
+        raise httpx.ConnectError("")
+
+    upstream.routes["tok-acct-a"] = _boom
+    upstream.routes["tok-acct-b"] = _boom
+
+    with pytest.raises(HTTPException) as exc:
+        _run(prov, _body())
+    assert exc.value.status_code == 502
+    assert upstream.calls == ["tok-acct-a", "tok-acct-b"]   # 两个号都真试过
+
+    # 窗口内：直接 502，一个上游请求都不发（账号照样没被冷却）
+    upstream.calls.clear()
+    with pytest.raises(HTTPException) as exc2:
+        _run(prov, _body())
+    assert exc2.value.status_code == 502
+    assert "网络不可达" in json.dumps(exc2.value.detail, ensure_ascii=False)
+    assert upstream.calls == []
+    assert failover.cooldown_left("acct-a")[0] == 0.0
+    assert failover.cooldown_left("acct-b")[0] == 0.0
+
+
+def test_partial_network_failure_does_not_fail_fast(monkeypatch, two_accounts):
+    """只有某个号连不上时不设窗口——否则会把正常账号一起误伤成「通道不可用」。"""
+    prov, upstream = two_accounts
+    _patch_token(monkeypatch)
+
+    def _boom(req):
+        raise httpx.ConnectError("")
+
+    upstream.routes["tok-acct-a"] = _boom
+    upstream.routes["tok-acct-b"] = lambda req: _ok_json("from-b")
+
+    resp = _run(prov, _body())
+    assert json.loads(resp.body)["choices"][0]["message"]["content"] == "from-b"
+
+    from buddy_proxy.codex import provider as codex_provider
+    assert codex_provider._NET_DOWN_UNTIL == 0.0
 
 
 # ---------------------------------------------------------------------------
