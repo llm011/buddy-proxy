@@ -130,7 +130,14 @@ globalThis.ACCT_NO_RERENDER = false;
 """
 
 
-def _run_js(body: str) -> str:
+def rcA(n):
+    """raccoon 账号快照条目（多账号时前端按 index 对齐「小浣熊 #N」）。"""
+    return {"index": n, "id": f"id{n}", "name": f"acct{n}", "cooling": []}
+
+
+def _run_js(body: str, *, accts=None) -> str:
+    # 账号快照必须和面板代码同一个脚本里声明（见 test_move_redraws 的注释）
+    prelude = (f"RACCOON_ACCTS = {json.dumps(accts)};\n" if accts is not None else "")
     script = (
         _STUB
         # 真实组件：ui_format（fmtNum 等）+ 额度组件（quotaItemHtml 等）。
@@ -139,7 +146,9 @@ def _run_js(body: str) -> str:
         + (STATIC / "benefits_quota.js").read_text(encoding="utf-8")
         + (STATIC / "benefits_accounts.js").read_text(encoding="utf-8")
         + (STATIC / "benefits_raccoon.js").read_text(encoding="utf-8")
-        + "\n(async () => {\n" + body
+        # 换掉面板自己那份 toast：它要 page 上的 #toast 元素，桩里没有。
+        # 必须在同一脚本里给 **绑定** 赋值——见 test_move_redraws 的注释。
+        + "\n" + prelude + "toast = () => {};\n(async () => {\n" + body
         + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
     )
     if "raccoonChangePassword(" in body or "raccoonChangePasswordSubmit(" in body:
@@ -685,3 +694,81 @@ def test_change_password_success_escapes_once_only_result_and_clears_on_close():
     assert data["cleared"] == "", "关闭后不能把一次性密码留在 DOM"
     assert data["closed"] == 1
     assert data["restoredAfterClose"], "关闭后必须还原全局 closeModal"
+
+
+def test_move_redraws_with_fresh_quota_snapshot():
+    """点 ▼ 后卡片必须按**新**额度快照重绘，而不是只弹 toast。
+
+    2026-12-14 实报：卡片顺序来自额度快照（「小浣熊 #N」），raccoon 原来只
+    更新账号快照就重绘——画出来还是旧顺序，用户必须刷新才看到变化。这里锁住
+    「响应里的 quota 先进 BENEFITS，再调用 renderRaccoonPanel」这条顺序。
+    """
+    # 桩必须在 body 里赋值（与面板代码同一个 eval 作用域）：这个文件把多份
+    # 静态 JS 拼成一段脚本跑，别处 globalThis.toast = ... 改不动函数里的 toast。
+    body = _run_js("""
+const D = [['id2', 'acct2'], ['id3', 'acct3'], ['id1', 'acct1']];   // 后端把 id1 挪到 #3
+globalThis.api = async () => ({
+  enabled: true,
+  accounts: D.map(([id, name], i) => ({index: i + 1, id, name, cooling: []})),
+  quota: {id: 'raccoon', quota: {supported: true, items: D.map((_, i) => ({
+    label: `小浣熊 #${i + 1} · 每日积分剩余`, remaining: i + 1}))}},
+});
+// 顺序要紧：面板渲染读 BENEFITS（loading/load_error 时走 loading 卡直接 return），
+// 所以先把快照桩好再渲染。
+BENEFITS = {providers: [{id: 'raccoon', quota: {supported: false}}]};
+RACCOON_ACCTS = [1, 2, 3].map(n => ({index: n, id: 'id' + n, name: 'acct' + n, cooling: []}));
+// 观测「重绘那一刻读到什么」：acctApplySnapshotAndRender 从 globalThis 取渲染函数。
+let RENDERED = null;
+globalThis.__rendered = () => RENDERED;
+globalThis.renderRaccoonPanel = () => {   // acctApplySnapshotAndRender 按名字取，所以走 globalThis
+  RENDERED = BENEFITS.providers.find(x => x.id === 'raccoon').quota.items.map(i => i.label);
+};
+await raccoonMoveAccount(1, 1, 'id1', false);   // #1 下移 → id2,id1,id3
+console.log(JSON.stringify({rendered: globalThis.__rendered(),
+                            snap: RACCOON_ACCTS.map(a => a.id)}));
+""", accts=None)
+    data = json.loads(body.strip().splitlines()[-1])
+    assert data["snap"] == ["id2", "id3", "id1"], "本地账号快照同步成响应"
+    assert data["rendered"] and data["rendered"][2].startswith("小浣熊 #3"), \
+        f"重绘时读到的必须是响应带回的新额度快照: {data['rendered']}"
+
+
+def test_move_uses_snapshot_position_not_stale_button_index():
+    """按快照里的真实位次挪，不按按钮上那个可能过期的 idx。"""
+    body = _run_js("""
+globalThis.__ORDER = null;
+globalThis.api = async (path, opts) => {
+  globalThis.__ORDER = JSON.parse(opts.body);
+  return {enabled: true, accounts: RACCOON_ACCTS};
+};
+globalThis.renderRaccoonPanel = () => {};
+// 按钮还是按旧顺序（id1 在 #1）画的：点 ▲ 应挪到 #2（2,1,3），不是 no-op
+await raccoonMoveAccount(1, -1, 'id1', false);
+console.log(JSON.stringify({order: globalThis.__ORDER}));
+""", accts=[rcA(2), rcA(3), rcA(1)])
+    data = json.loads(body.strip().splitlines()[-1])
+    assert data["order"]["ids"] == ["id2", "id1", "id3"], \
+        "位次以快照为准：id1 在 #3，上移一格 → #2"
+
+
+def test_move_ignored_while_previous_move_in_flight():
+    """重排请求在飞时再点（面板还没重绘）不能拿旧顺序再提交一次。"""
+    body = _run_js("""
+let CALLS = 0;
+let release;
+const gate = new Promise(r => { release = r; });
+globalThis.api = async () => {
+  CALLS++;
+  await gate;
+  return {enabled: true, accounts: RACCOON_ACCTS};
+};
+globalThis.renderRaccoonPanel = () => {};
+const first = raccoonMoveAccount(3, -1, 'id3', false);
+await new Promise(r => setImmediate(r));   // 让第一发真正发出去
+await raccoonMoveAccount(1, 1, 'id1', false);   // 在飞：应被挡掉
+release();
+await first;
+console.log(JSON.stringify({calls: CALLS}));
+""", accts=[rcA(1), rcA(2), rcA(3)])
+    data = json.loads(body.strip().splitlines()[-1])
+    assert data["calls"] == 1, "在飞期间的点按要被挡住"

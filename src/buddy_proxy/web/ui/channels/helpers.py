@@ -50,6 +50,38 @@ def _invalidate_quota_cache(provider_id: str) -> None:
             log.warning("作废 %s 额度缓存失败", provider_id, exc_info=True)
 
 
+async def _provider_quota_after_write(provider_id: str, *, refresh: bool = False) -> dict:
+    """作废该通道额度缓存；``refresh=True`` 时再重查一次，返回该通道的新条目。
+
+    卡片顺序和「通道 #N」都来自额度快照（条目按顺位编号），所以重排接口的
+    响应必须带上**重查后**的快照，前端重绘才真的换位——只返回账号状态的话，
+    用户看到的是「toast 说调整了但位置没动」（2026-12-14 实报）。rename/
+    delete 只作废不重查：名字由账号快照回填，删号后的额度交给轮询。
+
+    重查失败不抛：作废/重查只是附带优化，不能把已经成功的写操作变成 500。
+    """
+    from .. import channels as _channels
+
+    try:
+        state = _channels.get_state()
+    except Exception:  # noqa: BLE001 - 未初始化（单测直连 app）：没有面板要刷
+        return {}
+    manager = getattr(state, "benefits", None)
+    if manager is None:
+        return {}
+    try:
+        manager.invalidate_quota(provider_id)
+        if not refresh:
+            return {}
+        snap = await manager.snapshot(
+            getattr(state, "disabled_providers", set()) or set())
+    except Exception:  # noqa: BLE001 - 刷不新就让前端等下一轮
+        log.warning("写操作后重查 %s 额度失败", provider_id, exc_info=True)
+        return {}
+    return next((p for p in snap.get("providers") or []
+                 if p.get("id") == provider_id), {})
+
+
 def _query_int(request: Request, name: str, default: int, *, maximum: int | None = None) -> int:
     """解析正整数查询参数；非法输入给 400，而不是漏成未捕获的 ValueError。"""
     raw = request.query_params.get(name)

@@ -183,23 +183,31 @@ function fillRaccoonAccounts(accts) {
 
 let RACCOON_DESKTOP_OK = false;
 
+let RACCOON_MOVING = false;
+
+/** ▲▼/置顶。卡片顺序来自额度快照（条目按顺位编「小浣熊 #N」），所以响应带回的
+ *  ``quota`` 必须先进 BENEFITS 再重绘——只重绘账号快照的话画出来还是旧顺序，
+ *  用户看到「toast 说调整了，位置没动」（2026-12-14 实报）。 */
 async function raccoonMoveAccount(idx, delta, id, pin) {
   if (!RACCOON_ACCTS) await loadRaccoonAccounts();
-  const list = (RACCOON_ACCTS || []).map(a => a.id);
-  const cur = list.indexOf(id);
-  const next = pin ? 0 : cur + delta;
-  if (cur < 0 || next < 0 || next >= list.length) return;
-  list.splice(cur, 1);
-  list.splice(next, 0, id);
+  const plan = acctMovePlan(RACCOON_ACCTS, idx, delta, id, pin, RACCOON_MOVING);
+  if (!plan) return;
+  RACCOON_MOVING = true;
   try {
     const r = await api('/ui/api/raccoon/accounts/order', {
-      method: 'POST', body: JSON.stringify({ ids: list }),
+      method: 'POST', body: JSON.stringify({ ids: plan.ids }),
     });
     RACCOON_ACCTS = r.accounts || [];
-    renderRaccoonPanel();
-    toast('顺位已调整');
+    // 走 globalThis：测试/旧面板会在这里给 render*Panel 赋桩，直接调词法名
+    // 拿到的是源码里那份，未必是当前生效的那份。
+    acctApplySnapshotAndRender(r.quota);
+    const moved = (RACCOON_ACCTS || []).find(a => a.id === plan.moved) || {};
+    const name = _raccoon_acct_name(moved, plan.moved);
+    toast(`${name} 已移到顺位 #${plan.to}`);
   } catch (e) {
     toast('调整失败：' + e.message, 'err');
+  } finally {
+    RACCOON_MOVING = false;
   }
 }
 

@@ -225,3 +225,81 @@ def test_change_password_relogin_failure_carries_new_password(monkeypatch, respo
     # 关键断言：新密码必须出现在错误消息里
     assert "XhNewRandomXyz9" in str(ei.value)
     assert "密码已改为新值" in str(ei.value)
+
+
+def _order_request(ids):
+    import asyncio
+    from starlette.requests import Request
+
+    req = Request({"type": "http", "app": None, "headers": [],
+                   "method": "POST", "path": "/x",
+                   "query_string": b""})
+    req._body = json.dumps({"ids": ids}).encode()
+    return req
+
+
+def test_order_response_carries_fresh_quota_snapshot(monkeypatch):
+    """重排响应必须带回**重查后**的额度快照（``quota``）。
+
+    面板卡片的顺序和「小浣熊 #N」都来自额度快照。只返回账号状态时前端重绘
+    读到的还是旧快照，表现就是「toast 说调整了，位置没动」（2026-12-14 实报）。
+    这里锁住：作废缓存 → 重查 → 快照随响应返回，三者缺一即红。
+    """
+    import asyncio
+
+    from buddy_proxy.web.ui import channels as ch
+    monkeypatch.setattr(ch, "_ensure_local", lambda *a, **k: None)
+
+    from buddy_proxy.raccoon import credentials as creds
+    from buddy_proxy.raccoon import failover
+
+    monkeypatch.setattr(creds, "reorder_accounts",
+                        lambda ids: [type("A", (), {"id": i})() for i in ids])
+    monkeypatch.setattr(failover, "accounts_status",
+                        lambda: {"accounts": [{"id": "b"}, {"id": "a"}]})
+
+    events = []
+
+    class _Manager:
+        def invalidate_quota(self, pid):
+            events.append(("invalidate", pid))
+
+        async def snapshot(self, disabled):
+            events.append(("snapshot", disabled))
+            return {"providers": [
+                {"id": "other", "quota": {"supported": False}},
+                {"id": "raccoon", "quota": {"supported": True, "items": [
+                    {"label": "小浣熊 #1 · 每日积分剩余", "remaining": 10}]}},
+            ]}
+
+    state = type("S", (), {"benefits": _Manager(), "disabled_providers": {"x"}})()
+    monkeypatch.setattr(ch, "get_state", lambda: state)  # helpers 延迟取 channels.get_state
+
+    out = asyncio.run(ch.ui_raccoon_accounts_order(_order_request(["b", "a"])))
+
+    # 作废可能出现两次（路由内显式一次、helper 里一次，都是删同一批键，幂等）；
+    # 契约是「重查发生在作废之后」，别把次数钉死。
+    assert events[-1] == ("snapshot", {"x"}), \
+        f"必须先作废再重查（只作废不重查=前端拿到旧快照）: {events}"
+    assert all(e[0] == "invalidate" for e in events[:-1]), events
+    assert out["accounts"] == [{"id": "b"}, {"id": "a"}], "账号状态照常返回"
+    assert out["quota"]["id"] == "raccoon", "只带本通道的快照"
+    assert out["quota"]["quota"]["items"][0]["label"].startswith("小浣熊 #1")
+
+
+def test_order_still_succeeds_when_quota_refresh_fails(monkeypatch):
+    """额度重查失败不能把「已经成功的重排」变成 500。"""
+    import asyncio
+
+    from buddy_proxy.web.ui import channels as ch
+
+    monkeypatch.setattr(ch, "_ensure_local", lambda *a, **k: None)
+
+    from buddy_proxy.raccoon import credentials as creds
+    from buddy_proxy.raccoon import failover
+
+    monkeypatch.setattr(creds, "reorder_accounts", lambda ids: [])
+    monkeypatch.setattr(failover, "accounts_status", lambda: {"accounts": [{"id": "b"}]})
+
+    out = asyncio.run(ch.ui_raccoon_accounts_order(_order_request(["b"])))
+    assert out == {"accounts": [{"id": "b"}]}, "拿不到额度就不带 quota 字段"

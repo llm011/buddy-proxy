@@ -17,7 +17,10 @@ from fastapi import HTTPException, Request
 
 from buddy_proxy.core.state import app, get_state
 
-from .helpers import _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local
+from .helpers import (
+    _invalidate_quota_cache, _local_str_to_epoch, _query_int, _ensure_local,
+    _provider_quota_after_write,
+)
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +88,7 @@ async def ui_raccoon_accounts(request: Request):
     每条带 ``auto_renew``：有手机号+密码 = True，表示 token 过期会自动重新
     登录；False 则到期后需要用户重新导入。面板据此显示不同提示。
     """
+    _invalidate_quota_cache("raccoon")
     _ensure_local(request)
     try:
         from ....raccoon import failover
@@ -272,7 +276,11 @@ def _raccoon_probe_state(account_id: str) -> str:
 
 @app.post("/ui/api/raccoon/accounts/order")
 async def ui_raccoon_accounts_order(request: Request):
-    """调整 raccoon 账号的 failover 顺位（管理页上移/下移按钮）。"""
+    """调整 raccoon 账号的 failover 顺位（管理页上移/下移按钮）。
+
+    响应里额外带 ``quota``（重排后的额度快照）：面板的卡片顺序和「小浣熊 #N」
+    都来自额度快照，不带上它前端重绘出来还是旧顺序。
+    """
     _invalidate_quota_cache("raccoon")
     _ensure_local(request)
     try:
@@ -291,7 +299,11 @@ async def ui_raccoon_accounts_order(request: Request):
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
     from ....raccoon import failover
 
-    return await asyncio.to_thread(failover.accounts_status)
+    status = await asyncio.to_thread(failover.accounts_status)
+    quota = await _provider_quota_after_write("raccoon", refresh=True)
+    if quota:
+        status["quota"] = quota
+    return status
 
 
 @app.post("/ui/api/raccoon/accounts/delete")

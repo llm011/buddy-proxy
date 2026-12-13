@@ -66,7 +66,6 @@ function codebuddyConfirmDelete(id) {
 
 async function codebuddyMoveAccount(idx, delta, id, pin) {
   if (CODEBUDDY_MOVING) return;
-  CODEBUDDY_MOVING = true;
   try {
     if (!CODEBUDDY_ACCTS) {  // 按钮随额度数据先到、账号状态可能还没回：补一次快照
       // 这里**不走** acctFetch：加载器整个在飞去重，借到的可能是重排前那趟，
@@ -75,25 +74,21 @@ async function codebuddyMoveAccount(idx, delta, id, pin) {
       CODEBUDDY_ACCTS = r0.accounts || [];
     }
     const accts = CODEBUDDY_ACCTS;
-    if (id) {  // 按 id 校正到快照里的真实位次
-      const at = accts.findIndex(a => a.id === id);
-      if (at < 0) return;
-      idx = at + 1;
-    }
-    const to = pin ? 1 : idx + delta;
-    if (to < 1 || to > accts.length) return;
-    const ids = accts.map(a => a.id);
-    const [moved] = ids.splice(idx - 1, 1);
-    ids.splice(to - 1, 0, moved);
+    // 按 id 校正到快照里的真实位次（面板重绘滞后于快照时 idx 会过期）。
+    const plan = acctMovePlan(accts, idx, delta, id, pin, CODEBUDDY_MOVING);
+    if (!plan) return;
+    CODEBUDDY_MOVING = true;  // 在飞锁只覆盖提交窗口：更早置上会被自己的 plan 当成「上一发还在飞」
     const r = await api('/ui/api/codebuddy/accounts/order', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      // region=cn：主卡快照只含 CN 子集，须走后端「区内重排」契约——
-      // 不带的话 region=None 按全量校验，有海外账号时必然 400。
-      body: JSON.stringify({ids, region: 'cn'})});
+      body: JSON.stringify({ids: plan.ids, region: 'cn'})});
     CODEBUDDY_ACCTS = r.accounts || [];
-    const a0 = accts.find(a => a.id === moved) || {};
-    const movedName = a0.alias || a0.nickname || moved;
-    toast(`${movedName} 已移到顺位 #${to}`);
+    // 重排响应带回重查过的额度快照：先并入 BENEFITS 再重绘，卡片顺序才真的变。
+    // refreshAll 若因「数据未变」早退，也不会再画回旧「#N」。
+    // 主卡只改 CN 子集：重绘走 CN 卡自己的渲染，海外卡不受这次重排影响。
+    acctApplySnapshotAndRender(r.quota, () => globalThis.renderCodebuddyPanel());
+    const movedAcct = accts.find(a => a.id === plan.moved) || {};
+    const movedName = movedAcct.alias || movedAcct.nickname || movedAcct.name || plan.moved;
+    toast(`${movedName} 已移到顺位 #${plan.to}`);
     refreshAll();
   } catch (e) { toast('调整失败: ' + e.message, true); }
   finally { CODEBUDDY_MOVING = false; }
