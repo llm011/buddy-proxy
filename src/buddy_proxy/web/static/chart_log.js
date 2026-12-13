@@ -332,6 +332,7 @@ function contextTraceHtml(row) {
       · ${esc(c.stage || '—')} · ${c.reason ? '跳过：' + esc(reason(c)) : '已派发'}<br>
       原始估算 ${show(c.raw_tokens)} → 采用 ${show(c.estimated_tokens)} · 实际输入（含缓存） ${show(actual)}<br>
       输入预算 ${show(c.input_budget)} · 窗口 ${show(c.window)}<br>
+      ${Number.isFinite(c.message_count) ? `消息 ${show(c.message_count)} 条 · JSON 字符：消息 ${show(c.messages_length)} / 工具 ${show(c.tools_length)} / system ${show(c.system_length)} / input ${show(c.input_length)}<br>` : ''}
       校准 ${esc(c.phase || '—')} · 样本 ${show(c.samples)} · 系数 ${show(c.factor)}</li>`;
   }).join('');
   return `<details class="muted" style="white-space:normal;overflow-wrap:anywhere;max-width:32em">

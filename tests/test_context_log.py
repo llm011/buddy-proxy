@@ -13,7 +13,7 @@ def test_context_trace_snapshot_and_local_rejection(tmp_path, disk):
     metrics = MetricsCollector(path)
     skipped = {"provider": "raccoon", "model": "m", "protocol": "chat",
                "reason": "context_window_exceeded", "stage": "precheck",
-               "raw_tokens": 950, "estimated_tokens": 950, "window": 1000,
+               "messages_length": 2849, "raw_tokens": 950, "estimated_tokens": 950, "window": 1000,
                "input_budget": 880, "phase": "cold", "samples": 0, "factor": 1.0}
     dispatched = {"provider": "codebuddy", "model": "m"}
     trace = [dict(skipped, messages="secret", tools=object()),
@@ -57,10 +57,11 @@ def test_context_trace_html():
     subprocess.run(["node"], check=True, text=True, input=script + r"""
 const assert = require('node:assert/strict');
 assert.equal(contextTraceHtml({}), '');
-const skipped = {provider:'raccoon', reason:'context_window_exceeded', input_budget:880,
+const skipped = {provider:'raccoon', reason:'context_window_exceeded', input_budget:880, message_count:3, tools_length:123,
                  model:'<img>', phase:'<script>', stage:'<svg>', samples:0};
 const sent = {provider:'codebuddy', protocol:'<b>'};
 const html = contextTraceHtml({context_trace:[skipped, sent], prompt_tokens:900});
+assert.ok(html.includes('工具 123'));
 assert.ok(html.includes('跳过 Raccoon：上下文超预算'));
 assert.ok(html.includes('输入预算 880') && html.includes('样本 0'));
 assert.ok(html.includes('&lt;img&gt;') && !/<(img|script|svg|b)>/.test(html));
