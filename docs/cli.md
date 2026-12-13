@@ -215,8 +215,16 @@ Each flag has a matching environment variable `<PROVIDER>_ENABLED=1` (equivalent
 | `--ark` | Volcano Ark |
 | `--deepseek` | DeepSeek official API |
 | `--minimax` | MiniMax official API |
+| `--minimax-code` | MiniMax Code subscription (official OAuth device flow) |
 | `--yuntoken` | Self-hosted aggregation gateway |
 | `(no flag)` | RunningHub — registered unconditionally at startup; there is no `--runninghub` and no `RUNNINGHUB_ENABLED`. To turn it off, disable it in the provider switches on the admin page, or add `"runninghub"` to `disabled_providers` in `~/.buddy-proxy/settings.json` |
+
+> **Don't want to touch startup flags?** The admin page's "Settings → Providers" lists
+> **every** known provider, marking the unregistered ones as 「未启用」(not enabled).
+> Those with their own flag can simply be ticked (written to `enabled_providers` in
+> `~/.buddy-proxy/settings.json`, registered after `buddy restart`); those without one
+> (`codebuddy` / `runninghub` / `traepat` / `traeintl` / `qoderintl` / `codebuddyintl`)
+> are greyed out, and the line next to them is the real way to turn them on.
 
 > **Volatile information (model names, unit prices, plan contents) is deliberately left out of
 > this table** — see the matching provider page in [docs/README.md](README.md).

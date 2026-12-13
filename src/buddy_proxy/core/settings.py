@@ -240,17 +240,73 @@ KNOWN_PROVIDER_IDS = frozenset(
 
 DEFAULT_ENABLED_PROVIDERS = frozenset({"codebuddy", "trae", "comate"})
 
+#: 有**独立** ``--flag`` 开关的通道：管理页可以代劳启用（写进 settings.json 的
+#: ``enabled_providers``，启动时并进 ``args``，见 ``__main__``）。
+#:
+#: 不在这里的 6 个通道管理页开不了，只能照 :data:`PROVIDER_ENABLE_HINTS` 走：
+#: ``codebuddy``（默认通道，恒注册）、``runninghub``（恒注册，无开关）、
+#: ``traepat`` / ``traeintl`` / ``qoderintl`` / ``codebuddyintl``（挂在主通道分支下）。
+#: 这张表与 ``__main__.py`` 的 ``add_argument`` 逐字对齐，由
+#: ``tests/test_login_cli.py::test_flag_provider_ids_match_cli`` 盯住，加通道时两边一起改。
+FLAG_PROVIDER_IDS = frozenset(
+    {"aistudio", "antigravity", "ark", "codearts", "codex", "comate", "copilot", "deepseek",
+     "doubao", "dumate", "gemini", "glm", "inkstone", "joycode", "kimi", "kiro", "loomy",
+     "mimo", "minimax", "minimax-code", "qoder", "qwenpc", "raccoon", "trae", "yuntoken",
+     "zcode", "zcode-start"}
+)
+
+
+#: flag 名 ≠ 注册后的通道 id 的例外表。
+#:
+#: ``--gemini`` 注册出来的 provider id 是 ``gemini-cli``
+#: （``GeminiProvider.id``，见 ``__main__.py`` 的 ``providers[gemini.id] = gemini``），
+#: 其余 26 个都是 flag 名 == 通道 id。
+#:
+#: 两边要分开用：``apply_enabled_providers`` 翻的是 **flag 名**（要拿它算
+#: ``args.<flag>``），而「这条通道注册了没 / 要不要让位 / 界面列不列」必须按
+#: **真实 id** 算。混用时勾了 gemini 之后 ``gemini-cli`` 仍被历史默认值停用，
+#: 设置页还会同时冒出 ``gemini`` 和 ``gemini-cli`` 两行。
+#: 由 ``tests/test_login_cli.py::test_flag_provider_ids_map_to_real_provider_ids`` 盯住。
+FLAG_TO_PROVIDER_ID = {"gemini": "gemini-cli"}
+#: 反向表：前端传来的若是真实 id（已注册行用的就是它），能落回 flag 名。
+PROVIDER_ID_TO_FLAG = {v: k for k, v in FLAG_TO_PROVIDER_ID.items()}
+
+
+def configured_enabled_providers(saved: dict[str, Any]) -> set[str]:
+    """管理页勾选的「本次没注册、但下次启动要注册」的通道（**flag 名**）。
+
+    只认 :data:`FLAG_PROVIDER_IDS` 里的 id：settings.json 是手写文件，敲错的名字
+    不能变成 ``setattr(args, 任意名, True)``——白名单在这里挡住，不靠调用方自觉。
+    """
+    raw = saved.get("enabled_providers") or []
+    if not isinstance(raw, (list, tuple, set, frozenset)):
+        return set()
+    return {k.strip() for k in raw if isinstance(k, str) and k.strip() in FLAG_PROVIDER_IDS}
+
+
+def enabled_provider_ids(saved: dict[str, Any]) -> set[str]:
+    """``enabled_providers`` 对应的**真实通道 id**（``gemini`` → ``gemini-cli``）。"""
+    return {FLAG_TO_PROVIDER_ID.get(pid, pid) for pid in configured_enabled_providers(saved)}
+
 
 def configured_disabled_providers(saved: dict[str, Any], registered: Any) -> set[str]:
     """读取整通道开关；首次升级默认只开放 CodeBuddy 和 Trae。
 
     已存在 disabled_providers 配置时尊重用户选择，包括显式保存的空列表。
     registered 只需是可迭代的通道 id，避免这里依赖具体 provider 类型。
+
+    默认分支（没有 disabled_providers 配置）要让位给 :func:`enabled_provider_ids`：
+    用户在管理页明确勾选的通道如果又被这条历史默认值停掉，就成了「勾了没反应」。
+    这里必须用**真实 id**——``registered`` 里装的是注册后的 id（``gemini-cli``），
+    拿 flag 名 ``gemini`` 去减减不掉，勾选就白勾了。
+    显式写过的 disabled_providers 不让位——那是用户自己的选择，勾选启用时
+    ``provider-toggle`` 会顺手把它从黑名单里摘掉，两边不会打架。
     """
     if "disabled_providers" in saved:
         raw = saved.get("disabled_providers")
         return {k.strip() for k in raw or [] if isinstance(k, str) and k.strip()}
-    return set(registered) - DEFAULT_ENABLED_PROVIDERS - {"runninghub"}
+    return (set(registered) - DEFAULT_ENABLED_PROVIDERS - {"runninghub"}
+            - enabled_provider_ids(saved))
 
 #: 通道没启用时，告诉用户**怎么启用**。值是要打印给用户看的短句。
 #:
@@ -259,6 +315,10 @@ def configured_disabled_providers(saved: dict[str, Any], registered: Any) -> set
 #: ``trae.pat.config.pat_enabled()`` 决定（配了 ``TRAE_PAT_BEARER`` 或
 #: ``TRAE_PAT_BEARER_PROFILES`` 才注册），拼出来的 ``--traepat`` 是不存在的
 #: 参数，照着敲只会落到 usage。以后再加通道时，这张表逼着把真实开关写清楚。
+#:
+#: 有独立开关的通道（:data:`FLAG_PROVIDER_IDS`）现在多一条路：管理页
+#: 「设置 → 通道」勾选后写进 ``enabled_providers``，启动时并进 ``args``。
+#: 这张表仍然是必须的——报错文案靠它指路，而且没独立开关的 6 个通道只能靠它。
 PROVIDER_ENABLE_HINTS: dict[str, str] = {
     "zcode": "加 --zcode（或设 ZCODE_ENABLED=1）",
     "glm": "加 --glm（或设 GLM_ENABLED=1）",
@@ -295,6 +355,20 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
     "inkstone": "加 --inkstone（或设 INKSTONE_ENABLED=1），"
                 "再运行 buddy login inkstone 或点额度卡「登录」完成浏览器授权",
     "codebuddy": "检查启动参数（codebuddy 是默认通道，不应缺失）",
+    "aistudio": "加 --aistudio（或设 AISTUDIO_ENABLED=1），并配置 GEMINI_API_KEY "
+                "或 ~/.buddy-proxy/aistudio_key",
+    "antigravity": "加 --antigravity（或设 ANTIGRAVITY_ENABLED=1），先跑 buddy login antigravity",
+    "gemini": "加 --gemini（或设 GEMINI_ENABLED=1），先跑 buddy login gemini "
+              "完成 Google Code Assist OAuth",
+    "kiro": "加 --kiro（或设 KIRO_ENABLED=1），先跑 buddy login kiro，"
+            "或在管理页导入 ~/.aws/sso/cache/kiro-auth-token.json",
+    "qwenpc": "加 --qwenpc（或设 QWENPC_ENABLED=1），并确保千问办公桌面端在运行"
+              "（首次配置会请求重启千问）",
+    "raccoon": "加 --raccoon（或设 RACCOON_ENABLED=1），先跑 buddy login raccoon 或在管理页导入",
+    "zcode-start": "加 --zcode-start（或设 ZCODE_START_ENABLED=1），"
+                   "凭据自动读 ~/.zcode/cli/config.json",
+    # runninghub 压根没有开关：它无条件注册，拼出来的 --runninghub 只会落到 usage
+    "runninghub": "RunningHub 恒定注册，没有独立开关（不需要任何参数）",
 }
 
 

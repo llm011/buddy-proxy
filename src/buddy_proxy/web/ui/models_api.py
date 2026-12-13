@@ -628,6 +628,10 @@ async def ui_provider_toggle(request: Request):
 
     codebuddy 是默认兜底通道（裸模型名请求的最终归属），停了整个代理就没有
     兜底了，明确拒绝停用。
+
+    本次**没注册**的通道走 :func:`_toggle_unregistered_provider`：有独立 ``--flag``
+    的写 ``enabled_providers``（下次启动注册，返回 ``pending_restart``），
+    没独立开关的 400 并把真实开法写进报错。
     """
     _ensure_local(request)
     state = get_state()
@@ -639,29 +643,79 @@ async def ui_provider_toggle(request: Request):
         raise HTTPException(
             status_code=400,
             detail={"error": {"message": "codebuddy 是默认兜底通道，不能停用"}})
-    if provider not in (getattr(state, "providers", {}) or {}):
-        raise HTTPException(status_code=404, detail={"error": {"message": f"未知通道 {provider}"}})
+    # flag 名 ≠ 真实 id 的通道（gemini → gemini-cli）：判断「注册了没」必须按真实 id，
+    # 否则已注册的 gemini-cli 会被当成未注册、再往 enabled_providers 里写一遍；
+    # 反过来前端传真实 id 时也要能落回 flag 名（unregistered 分支只认 flag 名）。
+    flag = settings_mod.PROVIDER_ID_TO_FLAG.get(provider, provider)
+    target = settings_mod.FLAG_TO_PROVIDER_ID.get(flag, flag)
+    if target not in (getattr(state, "providers", {}) or {}):
+        return _toggle_unregistered_provider(state, body, flag)
 
     current = getattr(state, "disabled_providers", set()) or set()
     if not isinstance(current, set):
         current = set(current)
-    want_disabled = bool(body["disabled"]) if "disabled" in body else provider not in current
+    want_disabled = bool(body["disabled"]) if "disabled" in body else target not in current
     if want_disabled:
-        current.add(provider)
+        current.add(target)
     else:
-        current.discard(provider)
+        current.discard(target)
 
     state.disabled_providers = current
     settings_update: dict[str, Any] = {"disabled_providers": sorted(current)}
-    if want_disabled and getattr(state, "default_provider", "codebuddy") == provider:
+    if want_disabled and getattr(state, "default_provider", "codebuddy") == target:
         # 运行态同样要回退；只在启动时校验会让停用后的裸模型请求仍撞上 403。
         state.default_provider = "codebuddy"
         settings_update["default_provider"] = "codebuddy"
-    if want_disabled and str(getattr(state, "default_model", "") or "").startswith(f"{provider}/"):
+    if want_disabled and str(getattr(state, "default_model", "") or "").startswith(f"{target}/"):
         state.default_model = None
         settings_update["default_model"] = ""
     settings_mod.save_settings(settings_update)
-    return {"ok": True, "provider": provider, "disabled": want_disabled}
+    return {"ok": True, "provider": target, "disabled": want_disabled}
+
+
+def _toggle_unregistered_provider(state: Any, body: dict[str, Any], provider: str) -> dict[str, Any]:
+    """本次没注册的通道：写 ``enabled_providers``，下次启动才真正注册。
+
+    以前这里一律 404——用户只能在设置页看到已注册通道，没加 flag 的通道既看不见
+    也开不了，只能去翻启动参数。现在有独立 ``--flag`` 的通道可以在这里勾选
+    （``__main__`` 启动时并进 ``args``），返回 ``pending_restart`` 让前端提示重启。
+
+    没独立开关的通道（traepat / *intl / runninghub）仍然拒绝，但把真实开法写进
+    报错里，而不是丢一句「未知通道」——用户真正需要的是「那我怎么开」。
+
+    ``provider`` 必须是 **flag 名**（``enabled_providers`` 存的就是它），调用方
+    已经用 ``PROVIDER_ID_TO_FLAG`` 归一过了。
+    """
+    if provider not in settings_mod.KNOWN_PROVIDER_IDS:
+        raise HTTPException(status_code=404, detail={"error": {"message": f"未知通道 {provider}"}})
+    if provider not in settings_mod.FLAG_PROVIDER_IDS:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": {"message": f"通道 {provider} 没有独立开关，管理页开不了："
+                                         f"{settings_mod.provider_enable_hint(provider)}"}},
+        )
+    saved = settings_mod.load_settings()
+    current = settings_mod.configured_enabled_providers(saved)
+    want_enabled = (not bool(body["disabled"])) if "disabled" in body else provider not in current
+    if want_enabled:
+        current.add(provider)
+    else:
+        current.discard(provider)
+    update: dict[str, Any] = {"enabled_providers": sorted(current)}
+    # 勾选启用时顺手摘掉黑名单：否则重启后是「注册了但仍被停用」，用户会以为没生效。
+    # 黑名单里可能存的是 flag 名也可能是真实 id（gemini / gemini-cli），两个都摘。
+    disabled = set(getattr(state, "disabled_providers", set()) or set())
+    if want_enabled:
+        for key in (provider, settings_mod.FLAG_TO_PROVIDER_ID.get(provider, provider)):
+            if key in disabled:
+                disabled.discard(key)
+                state.disabled_providers = disabled
+                update["disabled_providers"] = sorted(disabled)
+    settings_mod.save_settings(update)
+    # 两个方向都要重启才生效：取消勾选也是「下次启动不注册」，不是立刻停用，
+    # 所以这里恒为 True——前端据此提示重启，不会误报「已停用、调用直接失败」。
+    return {"ok": True, "provider": provider, "disabled": not want_enabled,
+            "pending_restart": True}
 
 
 @app.post("/ui/api/model-schedule")

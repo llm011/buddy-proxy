@@ -192,8 +192,15 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 | `--ark` | 火山方舟 |
 | `--deepseek` | DeepSeek 官方 API |
 | `--minimax` | MiniMax 官方 API |
+| `--minimax-code` | MiniMax Code 订阅（官方 OAuth 设备码登录） |
 | `--yuntoken` | 自建聚合网关 |
 | （无开关） | RunningHub —— 启动时无条件注册，没有 `--runninghub` 也没有 `RUNNINGHUB_ENABLED`。要停用就在管理页的通道开关里关掉，或往 `~/.buddy-proxy/settings.json` 的 `disabled_providers` 里加 `"runninghub"` |
+
+> **不想改启动参数？** 管理页「设置 → 通道」里列出了**全部**已知通道，没注册的标
+> 「未启用」。有独立开关的可以直接勾选（写进 `~/.buddy-proxy/settings.json` 的
+> `enabled_providers`，`buddy restart` 后注册）；没有独立开关的（`codebuddy` /
+> `runninghub` / `traepat` / `traeintl` / `qoderintl` / `codebuddyintl`）灰掉不可勾，
+> 旁边那行提示就是它真实的开法。
 
 > **易变信息（模型名、单价、套餐内容）刻意不列在这张表里** —— 查
 > [docs/README_zh.md](README_zh.md) 对应的通道页。

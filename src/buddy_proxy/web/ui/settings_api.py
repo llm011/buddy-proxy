@@ -24,13 +24,45 @@ async def ui_settings_get(request: Request):
     state = get_state()
     cfg = read_checkin_settings()
     disabled = getattr(state, "disabled_providers", set()) or set()
-    providers = [{"id": "codebuddy", "name": "CodeBuddy", "enabled": True}]
-    providers.extend({
-        "id": pid,
-        "name": getattr(provider, "name", pid),
-        "enabled": pid not in disabled,
-    } for pid, provider in (getattr(state, "providers", {}) or {}).items()
-        if pid != "runninghub")
+    registered = getattr(state, "providers", {}) or {}
+    pending_enabled = settings_mod.configured_enabled_providers(settings_mod.load_settings())
+    providers: list[dict[str, Any]] = [{
+        "id": "codebuddy", "name": "CodeBuddy", "enabled": True,
+        "registered": True, "can_enable": False, "hint": "",
+    }]
+    seen = {"codebuddy"}
+    for pid, provider in registered.items():
+        # runninghub 有自己的页签显隐开关，通道网格里一直不放它
+        if pid in seen or pid == "runninghub":
+            continue
+        seen.add(pid)
+        providers.append({
+            "id": pid,
+            "name": getattr(provider, "name", pid),
+            "enabled": pid not in disabled,
+            "registered": True,
+            "can_enable": False,
+            "hint": "",
+        })
+    # 没注册的通道也要列出来：以前它们在设置页**根本看不见**，用户不知道有这条
+    # 通道、更不知道怎么开，只能去翻启动参数。有独立 --flag 的可以在这里勾选
+    # （写进 settings.json 的 enabled_providers，下次启动注册）；没独立开关的
+    # （traepat/*intl/runninghub）只给提示，勾不了。
+    for pid in sorted(settings_mod.KNOWN_PROVIDER_IDS):
+        if pid in seen or pid == "runninghub":
+            continue
+        # flag 名 ≠ 真实 id 的通道（gemini → gemini-cli）：真实 id 已经注册时
+        # 这条就是同一个通道，别在已注册那行之外再列一条「未启用」的。
+        if settings_mod.FLAG_TO_PROVIDER_ID.get(pid, pid) in registered:
+            continue
+        providers.append({
+            "id": pid,
+            "name": pid,
+            "enabled": pid in pending_enabled,
+            "registered": False,
+            "can_enable": pid in settings_mod.FLAG_PROVIDER_IDS,
+            "hint": settings_mod.provider_enable_hint(pid),
+        })
     return {
         "providers": providers,
         "default_model": getattr(state, "default_model", None),

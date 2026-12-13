@@ -135,15 +135,113 @@ def test_every_known_channel_has_enable_hint():
 
     ``traepat`` 是这条规矩的由来：它没有 ``--traepat``（挂在 ``--trae`` 分支里
     由 ``TRAE_PAT_BEARER`` 决定），而路由报错要照着这张表给用户指路。
+
+    键集合必须与 ``KNOWN_PROVIDER_IDS`` **完全相等**：以前这张表只覆盖了一部分
+    通道，漏的那些会退回通用措辞「加 --xxx」，对没有独立开关的通道是错的引导。
     """
     from buddy_proxy.core import settings as core_settings
 
+    assert set(core_settings.PROVIDER_ENABLE_HINTS) == set(core_settings.KNOWN_PROVIDER_IDS), (
+        "PROVIDER_ENABLE_HINTS 必须与 KNOWN_PROVIDER_IDS 一一对应："
+        f"缺 {sorted(set(core_settings.KNOWN_PROVIDER_IDS) - set(core_settings.PROVIDER_ENABLE_HINTS))}，"
+        f"多 {sorted(set(core_settings.PROVIDER_ENABLE_HINTS) - set(core_settings.KNOWN_PROVIDER_IDS))}"
+    )
     for pid in core_settings.KNOWN_PROVIDER_IDS:
         hint = core_settings.provider_enable_hint(pid)
         assert hint, f"{pid} 没有启用说明"
         if pid == "traepat":
             assert "--traepat" not in hint, "这个参数不存在"
             assert "TRAE_PAT_BEARER" in hint
+        if pid == "runninghub":
+            assert "--runninghub" not in hint, "这个参数不存在（runninghub 恒定注册）"
+
+
+def test_flag_provider_ids_match_cli():
+    """``FLAG_PROVIDER_IDS`` 必须与 ``__main__`` 里真实的 ``--flag`` 一一对应。
+
+    管理页靠这张表判断「哪些通道能在设置里勾选启用」：多写一个 → 勾了没反应；
+    少写一个 → 用户以为开不了，只能去翻启动参数。加通道时两边一起改。
+    """
+    import pathlib
+
+    from buddy_proxy.core import settings as core_settings
+
+    src = pathlib.Path(core_settings.__file__).resolve().parents[1] / "__main__.py"
+    text = src.read_text(encoding="utf-8")
+    has_flag = {pid for pid in core_settings.KNOWN_PROVIDER_IDS
+                if f'add_argument("--{pid}"' in text}
+    assert set(core_settings.FLAG_PROVIDER_IDS) == has_flag, (
+        f"多 {sorted(set(core_settings.FLAG_PROVIDER_IDS) - has_flag)}，"
+        f"少 {sorted(has_flag - set(core_settings.FLAG_PROVIDER_IDS))}"
+    )
+    # 启用靠 ``setattr(args, pid.replace("-", "_"), True)``，所以这些开关必须是
+    # 默认 dest 的 store_true：哪天加了显式 ``dest=``，管理页勾选会**静默**不生效。
+    for pid in sorted(core_settings.FLAG_PROVIDER_IDS):
+        line = next(ln for ln in text.splitlines() if f'add_argument("--{pid}"' in ln)
+        assert 'action="store_true"' in line and "dest=" not in line, (
+            f"--{pid} 不是默认 dest 的 store_true，管理页勾选会静默失效: {line.strip()}"
+        )
+
+
+def test_flag_provider_ids_map_to_real_provider_ids():
+    """``FLAG_TO_PROVIDER_ID`` 必须**恰好**覆盖「flag 名 ≠ 注册出的通道 id」的通道。
+
+    白名单（``enabled_providers``）存的是 **flag 名**（``apply_enabled_providers``
+    拿它翻 ``args.<flag>``），而「注册了没 / 要不要让位 / 设置页列不列」按**真实
+    id** 算。两边混用时 ``--gemini`` 注册出来的 ``gemini-cli`` 会被历史默认值重新
+    停用（勾了没反应），设置页还会同时冒出 ``gemini`` 和 ``gemini-cli`` 两行。
+
+    这条按 ``__main__.py`` 的注册写法把 27 个 flag 的真实 id 全部解析出来，
+    哪天新增通道的 flag 名和 id 对不上，这里直接红——不用等用户踩。
+    """
+    import importlib
+    import inspect
+    import pathlib
+    import re
+
+    from buddy_proxy.core import settings as core_settings
+
+    main_py = pathlib.Path(core_settings.__file__).resolve().parents[1] / "__main__.py"
+    text = main_py.read_text(encoding="utf-8")
+    # 类名 → 模块（含文件顶部的 import，doubao 就是顶部导入的）
+    imports: dict[str, str] = {}
+    for mod, names in re.findall(r"from ([\w.]+) import ([\w, ]+)", text):
+        for name in names.split(","):
+            if name.strip():
+                imports.setdefault(name.strip(), mod)
+
+    mismatched: dict[str, str] = {}
+    for pid in sorted(core_settings.FLAG_PROVIDER_IDS):
+        attr = pid.replace("-", "_")
+        block = re.search(
+            rf"^    if args\.{attr}:\n(.*?)(?=^    if args\.|^    elif |^    return |\Z)",
+            text, re.S | re.M,
+        )
+        assert block, f"__main__.py 里找不到 if args.{attr}: 块"
+        reg = re.search(r"providers\[(\w+)\.id\] = \1", block.group(1))
+        assert reg, f"{pid}: 块里没有 providers[<x>.id] = <x>（注册写法变了？）"
+        var = reg.group(1)
+        ctor = re.search(rf"^\s+{var} = (\w+)\(", block.group(1), re.M)
+        assert ctor, f"{pid}: 块里找不到 {var} = <Class>(...)"
+        cls_name = ctor.group(1)
+        module = imports.get(cls_name)
+        assert module, f"{pid}: __main__.py 里找不到 {cls_name} 的 import"
+        cls = getattr(importlib.import_module(module), cls_name)
+        real = getattr(cls, "id", None)
+        if not isinstance(real, str):
+            # id 是 __init__ 里赋的：退到源码里找字面量
+            literal = re.search(r"""self\.id\s*=\s*["']([^"']+)["']""", inspect.getsource(cls))
+            assert literal, f"{pid}: 无法静态确定 {cls_name}.id，请在这条测试里补解析规则"
+            real = literal.group(1)
+        if real != pid:
+            mismatched[pid] = real
+
+    assert mismatched == dict(core_settings.FLAG_TO_PROVIDER_ID), (
+        "flag 名与注册出的通道 id 不一致的集合变了："
+        f"实际 {mismatched}，FLAG_TO_PROVIDER_ID {dict(core_settings.FLAG_TO_PROVIDER_ID)}。"
+        "不一致的通道必须进 FLAG_TO_PROVIDER_ID，否则勾选启用会「注册了但仍被停用」"
+    )
+    assert set(core_settings.PROVIDER_ID_TO_FLAG) == set(core_settings.FLAG_TO_PROVIDER_ID.values())
 
 
 # ---------------------------------------------------------------------------
