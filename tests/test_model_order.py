@@ -179,6 +179,14 @@ class _Provider(BaseProvider):
                 detail={"error": {
                     "message": "qoder 所有账号均不可用（上游排队已等待 60s 仍未放行）",
                     "type": "rate_limit_error"}})
+        if self.behavior == "local429_timeout":
+            # 其它本地总结的 429（非排队）：timeout 属 ``_LOCAL_ERROR_TYPES``，
+            # 即便池里还有号也得照旧冷却——排队豁免不能把范围放大。
+            raise HTTPException(
+                status_code=429,
+                detail={"error": {
+                    "message": "上游响应超时",
+                    "type": "timeout"}})
         if self.behavior == "json405":
             # zcode-start 风控拦截的真实形态（2026-10-06 /model 探测实测）：
             # 上游 405 + 3012「unusual activity」原样透传
@@ -1224,6 +1232,17 @@ def test_qoder_queue_exhausted_429_still_cools_when_pool_is_empty(
                                accounts_left=0)
     r = _post(client)
     assert r.status_code == 200, r.text
+    assert cooldown_mod.is_marked("pa", "m1") is True
+
+
+def test_local_429_timeout_still_cools_when_pool_has_accounts(
+        tmp_path, monkeypatch):
+    """非排队的本地 429（timeout）不受排队豁免影响：池里有号也照旧冷却。"""
+    client, _a, _b = _pool_env(tmp_path, monkeypatch, ["pa/m1", "pb/m1"],
+                               "local429_timeout", accounts_left=2)
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"] == "from-pb"
     assert cooldown_mod.is_marked("pa", "m1") is True
 
 

@@ -341,13 +341,11 @@ class QoderProvider(BaseProvider):
 
         排队（10605）等满预算后本通道会报本地 429，账号并没有坏；池里还有
         健康号时，换档层不该因为这一次排队把整条 qoder 锁 60s（锁了之后的请求
-        全部跳过 qoder）。``None`` 表示这个问题对通道不成立（模型名不认识），
-        让换档层按老路径处理。
+        全部跳过 qoder）。``None`` 表示探路失败，让换档层按老路径处理。
+
+        不拿 :meth:`resolve_model` 做前置门槛：``resolve_key`` 对未登记的新模型
+        原样返回（前向兼容），认得出与否都不影响「池里还有没有号」这个问题。
         """
-        try:
-            self.resolve_model(model)
-        except Exception:  # noqa: BLE001 - 认不出模型名就当不适用
-            return None
         try:
             return bool(failover.available_accounts(self._region.key))
         except Exception:  # noqa: BLE001 - 探路失败不能反过来弄挂转发
@@ -1027,7 +1025,9 @@ class QoderProvider(BaseProvider):
                 # 总预算已用完就别再换号空等（多个账号会同时被挡，等也多半白等），
                 # 直接退出交给 model_order 换档——排队超时对外报 429，属可重试，
                 # 会尽早切到下一档而不是让客户端干等。
-                if queue_waited >= _QUEUE_WAIT_MAX_S:
+                # 用 epsilon：``queue_waited`` 是多次 ``+= wait`` 累加出来的，
+                # 浮点误差可能只到 59.999999，严格 ``>=`` 会判不中、继续换号空耗。
+                if queue_waited >= _QUEUE_WAIT_MAX_S - 1e-6:
                     queue_exhausted = True
                     break
                 continue

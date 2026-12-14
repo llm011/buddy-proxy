@@ -557,6 +557,17 @@ def test_cooldown_probe_reports_pool_state(monkeypatch):
     assert prov.cooldown_probe("deepseek-v4.1-flash") is False, "全冷却 = 没后备"
 
 
+def test_cooldown_probe_does_not_gate_on_model_name(monkeypatch):
+    """未登记的模型名不影响「池里还有没有号」：有号照样答 True。
+
+    ``resolve_key`` 对未知名字原样返回（前向兼容），拿它当门槛只会让新模型
+    的排队退化成整条通道冷却。
+    """
+    prov = QoderProvider()
+    _write_account("acct-a")
+    assert prov.cooldown_probe("brand-new-model-not-in-catalog") is True
+
+
 def test_empty_stream_before_first_event_fails_over(monkeypatch):
     """首个语义事件前 EOF（假成功）：换号重试。"""
     _write_account("acct-a")
