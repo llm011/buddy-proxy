@@ -542,7 +542,7 @@ async function renderRecent() {
       <td class="mono muted">${fmtTime(r.ts)}</td>
       <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}${contextTraceHtml(r)}</td>
       <td class="mono">${esc(r.model)}</td>
-      <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : '<span class="muted">—</span>'}${r.usage_trace ? ` ${usageTraceHtml(r.usage_trace)}` : ''}</td>
+      <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : r.usage_trace ? '' : '<span class="muted">—</span>'}${r.usage_trace ? `${r.client ? ' ' : ''}${usageTraceHtml(r.usage_trace)}` : ''}</td>
       <td class="num mono">${r.ttft_ms != null ? ttft : '—'}</td>
       <td class="num mono">${r.duration_ms ? fmtMs(r.duration_ms) : '—'}</td>
       <td class="num mono" title="${esc(tokTitle)}">${tok}${reuseBadge}</td>

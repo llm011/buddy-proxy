@@ -28,7 +28,7 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
       window.fetch = async (url, opts) => {
         const data = opts && JSON.parse(opts.body);
         calls.push(data || url);
-        if (url.startsWith('/ui/api/logs?')) return Response.json({rows: [row, {...row, client: 'claude-code', usage_trace}]});
+        if (url.startsWith('/ui/api/logs?')) return Response.json({rows: [row, {...row, client: 'claude-code'}, {...row, client: 'claude-code', usage_trace}, {...row, usage_trace}]});
         if (url === '/ui/api/usage-watch?hours=24') return Response.json({totals: metrics,
           sessions: [{...metrics, client: value, session_hash: value}], alerts: [{ts: 1, scope: value, message: value}]});
         if (url === '/ui/api/input-limits' && (!opts || opts.method === 'POST'))
@@ -73,6 +73,11 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     });
     assert.equal(tracePlacement.colIndex, 4, '发送追踪详情入口应放在客户端列');
     assert.equal(tracePlacement.text, 'claude-code (详情)');
+    assert.ok((await page.evaluate(() => {
+      const cell = [...document.querySelectorAll('#recent td')].find(td =>
+        td.querySelector('.usage-trace-trigger') && !td.innerText.includes('claude-code'));
+      return !!cell && cell.innerText.trim() === '(详情)';
+    })), '无客户端值时只显示 (详情)，不要拼成 — (详情)');
     const flushLayout = await page.evaluate(() => {
       const card = document.querySelector('.log-table-card').getBoundingClientRect();
       const table = document.querySelector('.log-table-card table').getBoundingClientRect();
@@ -110,7 +115,7 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.equal(await page.locator('#overlay.show').count(), 0);
     assert.equal(await page.evaluate(() => !!document.activeElement?.isConnected), true);
     assert.equal(await page.locator('.usage-trace').count(), 0);
-    assert.equal(await page.locator('.usage-trace-trigger').count(), 1);
+    assert.equal(await page.locator('.usage-trace-trigger').count(), 2);
     assert.deepEqual(await page.evaluate(() => calls.filter(x => !x.includes('/logs?'))), ['/ui/api/usage-watch?hours=24']);
     await page.click('#uw-config summary');
     await page.waitForSelector('#uw-limits:text("未配置")');
