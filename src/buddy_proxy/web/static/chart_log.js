@@ -347,7 +347,8 @@ function usageTraceHtml(trace) {
   if (!trace) return '';
   const key = String(++USAGE_TRACE_SEQ);
   USAGE_TRACES.set(key, trace);
-  const text = `发送 ${trace.send_count ?? '未知'}${trace.interrupted ? ' · 已中断' : ''}`;
+  const count = trace.send_count == null ? '尝试发送次数未知' : `尝试发送 ${trace.send_count} 次`;
+  const text = `${count}${trace.interrupted ? ' · 已中断' : ''}`;
   return `<button type="button" class="ghost usage-trace-trigger" data-trace-key="${key}"
     title="双击查看发送详情" aria-haspopup="dialog" aria-label="${esc(text + '，双击查看发送详情')}"
     ondblclick="openUsageTrace(this)" onkeydown="usageTraceKeydown(event, this)">${esc(text)}</button>`;

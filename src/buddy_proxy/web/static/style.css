@@ -1933,7 +1933,7 @@ button.danger { color: var(--err) !important; }
   .context-trace { font-size: 12px; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.6; max-width: 32em; }
   .context-trace summary { cursor: pointer; font-weight: 500; }
   .context-trace summary:hover, .context-trace[open] > summary { color: var(--text); }
-  button.ghost.usage-trace-trigger { display: inline-block; margin: 4px 0 0; padding: 0; border: 0;
+  button.ghost.usage-trace-trigger { display: block; width: fit-content; margin: 2px 0 0; padding: 0; border: 0;
     background: transparent; color: var(--muted); font-size: 12px; line-height: 1.6; text-align: left; }
   button.ghost.usage-trace-trigger:hover,
   button.ghost.usage-trace-trigger:focus-visible { background: transparent; color: var(--text);
