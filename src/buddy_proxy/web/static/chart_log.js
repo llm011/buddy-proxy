@@ -393,7 +393,7 @@ function openUsageTrace(trigger) {
     const observer = new MutationObserver(() => {
       if (!overlay.classList.contains('show')) {
         observer.disconnect();
-        trigger.focus();
+        if (trigger.isConnected) trigger.focus();
       }
     });
     observer.observe(overlay, {attributes: true, attributeFilter: ['class']});

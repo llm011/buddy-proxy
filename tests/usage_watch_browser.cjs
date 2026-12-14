@@ -84,7 +84,11 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.equal(await page.locator('#overlay.show').count(), 1);
     await page.click('.modal-x');
     assert.equal(await page.locator('#overlay.show').count(), 0);
+    await page.dblclick('.usage-trace-trigger');
     await page.evaluate(() => { RECENT_QS = null; return renderRecent(); });
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#overlay.show').count(), 0);
+    assert.equal(await page.evaluate(() => !!document.activeElement?.isConnected), true);
     assert.equal(await page.locator('.usage-trace').count(), 0);
     assert.equal(await page.locator('.usage-trace-trigger').count(), 1);
     assert.deepEqual(await page.evaluate(() => calls.filter(x => !x.includes('/logs?'))), ['/ui/api/usage-watch?hours=24']);
