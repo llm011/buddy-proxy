@@ -2,7 +2,7 @@
 
 <img src="../assets/logos/deepseek.png" width="56" align="right" alt="DeepSeek" />
 
-DeepSeek **官方直连**通道。三协议上游原生支持，**全部直通零转换**。
+DeepSeek **官方直连**通道。三协议上游原生支持，**协议层全部直通零转换**；仅 Anthropic 请求在直通前做 thinking 历史兼容规范化（见下文）。
 
 > 这是**按 token 计费的预付费余额**账号，不是免费额度通道。
 
@@ -30,6 +30,23 @@ buddy start --deepseek
 **注意 anthropic 挂在 `/anthropic` 前缀下**，不是 `/v1/messages` —— 2026-11-01 实测确认。
 
 零转换意味着：上游回什么形状，客户端就拿到什么形状，不存在「转换丢字段」。
+
+### Anthropic thinking 回传兼容
+
+官方 `/anthropic/v1/messages` 默认开启 thinking 模式：历史里凡带 `tool_use` 的 assistant 消息，都必须回传同级 `thinking` 块，否则返回：
+
+```
+400 The `content[].thinking` in the thinking mode must be passed back to the API
+```
+
+Claude Code 等客户端在切换模型/通道后常会丢掉历史 thinking（本仓库 CodeBuddy 转换器生成的 thinking 签名也是空串），或夹带 Anthropic 专属的加密块 `redacted_thinking`（DeepSeek 直接 422，报 `unknown variant 'redacted_thinking'`）。官方**不校验 thinking 签名**、也接受空白内容，因此本通道在发往官方前只做以下兼容，不改协议形状：
+
+- assistant 轮次带 `tool_use` 但没有任何 `thinking` 块时，在内容最前面补一个占位块 `{"type":"thinking","thinking":" "}`；
+- `redacted_thinking` 转为同样的占位 thinking；同轮已有真实 thinking 时直接丢弃该加密块；
+- 顶层 `thinking` 明确设为 `disabled` 时不注入占位 thinking（仍会清掉 `redacted_thinking`）；
+- 已有 thinking 块与其余字段、消息顺序全部原样保留，也不修改原请求对象。
+
+OpenAI / Responses 端点不受影响。
 
 ---
 

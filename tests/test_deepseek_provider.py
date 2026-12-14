@@ -228,6 +228,193 @@ def test_anthropic_forward_uses_anthropic_prefix(monkeypatch):
     assert seen["body"]["max_tokens"] == 16
 
 
+# ---------------------------------------------------------------------------
+# Anthropic thinking 回传兼容
+# ---------------------------------------------------------------------------
+
+def _thinking_blocks(message: dict) -> list[dict]:
+    return [b for b in message["content"] if isinstance(b, dict) and b.get("type") == "thinking"]
+
+
+def test_anthropic_injects_placeholder_thinking_for_tool_use_history(monkeypatch):
+    """带 tool_use 的 assistant 历史缺 thinking 时，在最前面补占位块。
+
+    DeepSeek 默认 thinking 模式会直接 400：
+    ``The content[].thinking in the thinking mode must be passed back to the API``。
+    """
+    p, seen = _recording_provider(monkeypatch)
+    original = {
+        "model": "deepseek-flash", "max_tokens": 16, "stream": False,
+        "messages": [
+            {"role": "user", "content": "查一下天气"},
+            {"role": "assistant", "content": [
+                {"type": "text", "text": "我来查"},
+                {"type": "tool_use", "id": "tu_1", "name": "weather", "input": {"city": "上海"}},
+            ]},
+            {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu_1", "content": "晴"},
+            ]},
+        ],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    blocks = seen["body"]["messages"][1]["content"]
+    assert blocks[0] == {"type": "thinking", "thinking": " "}
+    assert blocks[1]["type"] == "text"
+    assert blocks[2]["type"] == "tool_use"
+    # 不改入参
+    assert original["messages"][1]["content"][0]["type"] == "text"
+
+
+def test_anthropic_keeps_existing_thinking_without_duplicating(monkeypatch):
+    p, seen = _recording_provider(monkeypatch)
+    thinking = {"type": "thinking", "thinking": "已有推理", "signature": "sig-1"}
+    original = {
+        "model": "deepseek-flash", "max_tokens": 16, "stream": False,
+        "messages": [
+            {"role": "assistant", "content": [
+                thinking,
+                {"type": "tool_use", "id": "tu_1", "name": "x", "input": {}},
+            ]},
+        ],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    blocks = seen["body"]["messages"][0]["content"]
+    assert _thinking_blocks(seen["body"]["messages"][0]) == [thinking]
+    assert len(blocks) == 2
+
+
+def test_anthropic_converts_redacted_thinking_to_placeholder(monkeypatch):
+    """redacted_thinking 会让 DeepSeek 直接 422，需转为占位 thinking。"""
+    p, seen = _recording_provider(monkeypatch)
+    original = {
+        "model": "deepseek-flash", "max_tokens": 16, "stream": False,
+        "messages": [
+            {"role": "assistant", "content": [
+                {"type": "redacted_thinking", "data": "opaque"},
+                {"type": "redacted_thinking", "data": "opaque-2"},
+                {"type": "tool_use", "id": "tu_1", "name": "x", "input": {}},
+            ]},
+        ],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    msg = seen["body"]["messages"][0]
+    blocks = msg["content"]
+    assert [b["type"] for b in blocks] == ["thinking", "tool_use"]
+    assert blocks[0] == {"type": "thinking", "thinking": " "}
+    assert not any(b.get("type") == "redacted_thinking" for b in blocks)
+
+
+def test_anthropic_drops_redacted_thinking_when_real_thinking_present(monkeypatch):
+    p, seen = _recording_provider(monkeypatch)
+    thinking = {"type": "thinking", "thinking": "真实推理", "signature": ""}
+    original = {
+        "model": "deepseek-flash", "max_tokens": 16, "stream": False,
+        "messages": [
+            {"role": "assistant", "content": [
+                {"type": "redacted_thinking", "data": "opaque"},
+                thinking,
+                {"type": "tool_use", "id": "tu_1", "name": "x", "input": {}},
+            ]},
+        ],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    blocks = seen["body"]["messages"][0]["content"]
+    assert [b["type"] for b in blocks] == ["thinking", "tool_use"]
+    assert blocks[0] == thinking
+
+
+def test_anthropic_thinking_disabled_skips_injection_and_sanitizes(monkeypatch):
+    p, seen = _recording_provider(monkeypatch)
+    original = {
+        "model": "deepseek-flash", "max_tokens": 16, "stream": False,
+        "thinking": {"type": "disabled"},
+        "messages": [
+            {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tu_1", "name": "x", "input": {}},
+            ]},
+            {"role": "assistant", "content": [
+                {"type": "redacted_thinking", "data": "opaque"},
+            ]},
+            {"role": "user", "content": "继续"},
+        ],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    msgs = seen["body"]["messages"]
+    assert msgs[0]["content"] == [{"type": "tool_use", "id": "tu_1", "name": "x", "input": {}}]
+    # 关闭 thinking 且只剩 redacted_thinking 的空 assistant 轮次整条丢弃
+    assert msgs == [
+        {"role": "assistant", "content": [
+            {"type": "tool_use", "id": "tu_1", "name": "x", "input": {}},
+        ]},
+        {"role": "user", "content": "继续"},
+    ]
+
+
+def test_anthropic_text_only_assistant_not_injected(monkeypatch):
+    """没有 tool_use 的纯文本 assistant 轮次不需要补 thinking。"""
+    p, seen = _recording_provider(monkeypatch)
+    original = {
+        "model": "deepseek-flash", "max_tokens": 16, "stream": False,
+        "messages": [
+            {"role": "assistant", "content": "普通回复"},
+            {"role": "assistant", "content": [{"type": "text", "text": "块回复"}]},
+        ],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    assert seen["body"]["messages"] == original["messages"]
+
+
+def test_anthropic_multiple_tool_use_turns_each_get_thinking(monkeypatch):
+    p, seen = _recording_provider(monkeypatch)
+    tool_use = lambda i: {"type": "tool_use", "id": f"tu_{i}", "name": "x", "input": {}}
+    original = {
+        "model": "deepseek-flash", "max_tokens": 16, "stream": False,
+        "messages": [
+            {"role": "assistant", "content": [tool_use(1), tool_use(2)]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_1", "content": "ok"}]},
+            {"role": "assistant", "content": [{"type": "text", "text": "继续"}, tool_use(3)]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu_3", "content": "ok"}]},
+            {"role": "assistant", "content": [{"type": "thinking", "thinking": "已有"}, tool_use(4)]},
+        ],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    msgs = seen["body"]["messages"]
+    assert msgs[0]["content"][0] == {"type": "thinking", "thinking": " "}
+    assert msgs[2]["content"][0] == {"type": "thinking", "thinking": " "}
+    assert _thinking_blocks(msgs[4]) == [{"type": "thinking", "thinking": "已有"}]
+    assert len(_thinking_blocks(msgs[4])) == 1
+
+
+def test_anthropic_without_messages_is_untouched(monkeypatch):
+    p, seen = _recording_provider(monkeypatch)
+    original = {"model": "deepseek-flash", "max_tokens": 16, "stream": False}
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "anthropic", original=original))
+    assert "messages" not in seen["body"]
+
+
+def test_openai_and_responses_do_not_get_thinking_injection(monkeypatch):
+    """thinking 兼容只针对 Anthropic 端点；openai/responses 请求体不动。"""
+    p, seen = _recording_provider(monkeypatch)
+    original = {
+        "model": "deepseek-flash", "stream": False,
+        "input": [{"role": "assistant", "content": [
+            {"type": "tool_use", "id": "tu_1", "name": "x", "input": {}},
+        ]}],
+    }
+    asyncio.run(p.forward({"model": "deepseek-flash", "messages": [], "stream": False},
+                          "responses", original=original))
+    assert seen["body"]["input"] == original["input"]
+    assert "thinking" not in json.dumps(seen["body"])
+
+
 def test_nonstream_response_is_read_before_json(monkeypatch):
     """非流式必须显式 aread()，否则 httpx 抛 ResponseNotRead（接入时真踩到）。
 
