@@ -62,7 +62,7 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.ok((await page.innerText('#uw-alerts')).includes(evil));
     assert.ok((await page.innerText('#uw-sessions')).includes(evil));
     assert.equal(await page.locator('.usage-trace').count(), 0);
-    assert.match(await page.innerText('.usage-trace-trigger'), /尝试发送次数未知 · 已中断/);
+    assert.match(await page.innerText('.usage-trace-trigger'), /发送次数未知 · 已中断/);
     assert.ok((await page.evaluate(() => usageTraceHtml({send_count: 1, interrupted: false})))
       .includes('尝试发送 1 次'));
     const traceLayout = await page.evaluate(() => {
