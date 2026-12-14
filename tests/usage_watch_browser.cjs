@@ -6,13 +6,17 @@ const read = file => fs.readFileSync(path.join(__dirname, '../src/buddy_proxy/we
 const html = read('index.html');
 const log = html.match(/<section class="page" id="page-log">[\s\S]*?<\/section>/)[0];
 assert.ok(html.includes('src="/ui/usage_watch.js"'));
+const overlay = `<div class="overlay" id="overlay"><div class="modal">
+  <button type="button" class="modal-x" aria-label="关闭" onclick="closeModal()">×</button>
+  <h3 id="modal-title"></h3><div id="modal-body"></div><div class="modal-foot" id="modal-foot"></div>
+</div></div>`;
 
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.BUDDY_CHROME_PATH});
   try {
     const page = await browser.newPage({viewport: {width: 375, height: 800}});
     page.setDefaultTimeout(4000);
-    await page.setContent(`<style>${read('style.css')}</style><div class="wrap">${log.replace('class="page"', 'class="page active"')}</div>`);
+    await page.setContent(`<style>${read('style.css')}</style><div class="wrap">${log.replace('class="page"', 'class="page active"')}</div>${overlay}`);
     const evil = `"><img src=x onerror="window.pwned=1">`;
     await page.evaluate(value => {
       const metrics = {requests: 2, dispatches: 3, sends: 4, unknown_sends: 1,
@@ -31,6 +35,12 @@ assert.ok(html.includes('src="/ui/usage_watch.js"'));
           return Response.json({limits: data?.limit ? {[data.model]: data.limit} : {}});
         throw Error(url);
       };
+      window.closeModal = () => {
+        const el = document.getElementById('overlay');
+        el.classList.remove('show', 'modal-no-dismiss');
+        document.getElementById('modal-foot').innerHTML = '';
+      };
+      document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
       window.RANGE = {};
       window.LOG_FILTERS = {provider: [], model: [], account: [], client: []};
       window.LOG_ONLY_ERROR = false;
@@ -42,14 +52,45 @@ assert.ok(html.includes('src="/ui/usage_watch.js"'));
     await page.evaluate(() => renderRecent());
     await page.waitForSelector('#uw-status:text("更新于")');
     assert.match(await page.textContent('#uw-totals'), /缓存命中 111.*未命中 87/);
+    assert.deepEqual(await page.evaluate(() => {
+      const weight = sel => getComputedStyle(document.querySelector(sel)).fontWeight;
+      return [weight('.uw-title'), weight('#uw-totals b'), weight('#uw-count'),
+        weight('.log-table-card thead th')];
+    }), ['500', '500', '500', '500']);
     await page.click('#uw-count');
     await page.click('#uw-alert-count');
     assert.ok((await page.innerText('#uw-alerts')).includes(evil));
     assert.ok((await page.innerText('#uw-sessions')).includes(evil));
-    await page.click('.usage-trace summary');
-    assert.match(await page.innerText('.usage-trace'), /发送 未知 · 已中断/);
+    assert.equal(await page.locator('.usage-trace').count(), 0);
+    assert.match(await page.innerText('.usage-trace-trigger'), /发送 未知 · 已中断/);
+    await page.click('.usage-trace-trigger');
+    assert.equal(await page.locator('#overlay.show').count(), 0, '单击不应打开弹窗');
+    await page.dblclick('.usage-trace-trigger');
+    assert.equal(await page.locator('#overlay.show').count(), 1);
+    assert.equal(await page.textContent('#modal-title'), '发送追踪详情');
+    const detail = await page.innerText('#modal-body');
+    assert.ok(detail.includes(evil) && /中断\s*是/.test(detail));
+    assert.match(detail, /发送次数\s*未知/);
+    assert.ok(detail.includes('不代表上游确认收到或扣费'));
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#overlay.show').count(), 0);
+    await page.waitForFunction(() => document.activeElement === document.querySelector('.usage-trace-trigger'));
+    await page.focus('.usage-trace-trigger');
+    await page.keyboard.press('Enter');
+    assert.equal(await page.locator('#overlay.show').count(), 1);
+    await page.keyboard.press('Escape');
+    await page.focus('.usage-trace-trigger');
+    await page.keyboard.press(' ');
+    assert.equal(await page.locator('#overlay.show').count(), 1);
+    await page.click('.modal-x');
+    assert.equal(await page.locator('#overlay.show').count(), 0);
+    await page.dblclick('.usage-trace-trigger');
     await page.evaluate(() => { RECENT_QS = null; return renderRecent(); });
-    assert.equal(await page.locator('.usage-trace[open]').count(), 1);
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#overlay.show').count(), 0);
+    assert.equal(await page.evaluate(() => !!document.activeElement?.isConnected), true);
+    assert.equal(await page.locator('.usage-trace').count(), 0);
+    assert.equal(await page.locator('.usage-trace-trigger').count(), 1);
     assert.deepEqual(await page.evaluate(() => calls.filter(x => !x.includes('/logs?'))), ['/ui/api/usage-watch?hours=24']);
     await page.click('#uw-config summary');
     await page.waitForSelector('#uw-limits:text("未配置")');

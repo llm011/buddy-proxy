@@ -1915,15 +1915,29 @@ button.danger { color: var(--err) !important; }
 }
 
   #usage-watch { margin-bottom: 12px; font-size: 13px; overflow-wrap: anywhere; }
+  #usage-watch .uw-title { font-weight: 500; }
   .uw-line { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 20px; }
   .uw-line + .uw-line { margin-top: 10px; }
-  #uw-totals { font-variant-numeric: tabular-nums; }
+  #uw-totals { font-variant-numeric: tabular-nums; color: var(--muted); }
+  #uw-totals b { color: var(--text); font-weight: 500; }
   #usage-watch details { min-width: 0; }
   #usage-watch details[open] { flex-basis: 100%; }
-  #usage-watch summary, .usage-trace summary { cursor: pointer; font-weight: 600; }
+  #usage-watch summary { cursor: pointer; font-weight: 500; color: var(--muted); }
+  #usage-watch summary:hover, #usage-watch details[open] > summary { color: var(--text); }
+  #usage-watch summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .log-table-card thead th { font-weight: 500; }
   .uw-scroll { overflow: auto; max-height: 260px; margin-top: 8px; }
   #uw-sessions table { white-space: nowrap; font-variant-numeric: tabular-nums; }
   #uw-limits .uw-line, #uw-alerts div { padding: 6px 0; border-top: 1px solid var(--line); }
   #uw-form input { max-width: 100%; min-width: 0; padding: 6px; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
-  .usage-trace { font-size: 12px; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.6; }
-  .usage-trace[open] { width: min(300px, 65vw); }
+  .context-trace { font-size: 12px; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.6; max-width: 32em; }
+  .context-trace summary { cursor: pointer; font-weight: 500; }
+  .context-trace summary:hover, .context-trace[open] > summary { color: var(--text); }
+  button.ghost.usage-trace-trigger { display: inline-block; margin: 4px 0 0; padding: 0; border: 0;
+    background: transparent; color: var(--muted); font-size: 12px; line-height: 1.6; text-align: left; }
+  button.ghost.usage-trace-trigger:hover,
+  button.ghost.usage-trace-trigger:focus-visible { background: transparent; color: var(--text);
+    border-color: transparent; text-decoration: underline dotted; text-underline-offset: 2px; }
+  button.ghost.usage-trace-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+  .usage-trace-detail { grid-template-columns: 84px minmax(0, 1fr); }
+  .usage-trace-detail .mono { overflow-wrap: anywhere; }
