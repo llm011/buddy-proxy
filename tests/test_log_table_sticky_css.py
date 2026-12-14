@@ -35,3 +35,12 @@ def test_log_table_header_is_sticky_under_topbar():
     assert re.search(r"position\s*:\s*sticky", decl), "日志表头必须 sticky"
     assert re.search(r"top\s*:\s*var\(--top-h", decl), "表头应贴在顶栏下沿（--top-h）"
     assert re.search(r"background\s*:", decl), "表头必须有不透明背景，避免滚动内容透出"
+
+
+def test_log_table_card_is_flush_without_white_inset():
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    tag = re.search(r'<div class="[^"]*log-table-card[^"]*"[^>]*>', html)
+    assert tag, "日志表格卡片必须带 log-table-card 类"
+    assert "padding" not in tag.group(0), "日志卡片不能在行内留内边距，否则表头四周会露出白边"
+    decl = _decl_block(".log-table-card")
+    assert re.search(r"padding\s*:\s*0", decl), "日志卡片必须贴边（padding: 0）"
