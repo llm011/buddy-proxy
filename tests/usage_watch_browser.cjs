@@ -23,7 +23,8 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
         prompt_tokens: 198, cached_tokens: 111, uncached_tokens: 87, completion_tokens: 26};
       const usage_trace = {request_id: value, session_hash: value, send_count: null,
         send_reasons: [value], source: value, interrupted: true};
-      const row = {provider: 'test', model: 'm', status: 200};
+      const row = {provider: 'test', model: 'm', status: 200,
+        context_trace: [{provider: 'raccoon', model: 'm', reason: 'context_window_exceeded'}]};
       window.calls = [];
       window.fetch = async (url, opts) => {
         const data = opts && JSON.parse(opts.body);
@@ -62,9 +63,13 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.ok((await page.innerText('#uw-alerts')).includes(evil));
     assert.ok((await page.innerText('#uw-sessions')).includes(evil));
     assert.equal(await page.locator('.usage-trace').count(), 0);
+    assert.equal(await page.locator('.context-trace').count(), 0, '通道列不再显示上下文详情');
+    assert.ok(!(await page.innerText('#recent')).includes('上下文详情'));
     assert.equal(await page.innerText('.usage-trace-trigger'), '详情');
-    assert.ok((await page.evaluate(() => usageTraceHtml({send_count: 1, interrupted: false})))
-      .includes('onclick="openUsageTrace(this)"'));
+    const traceHtml = await page.evaluate(() => usageTraceHtml({send_count: 1, interrupted: false}));
+    assert.ok(traceHtml.includes('onclick="openUsageTrace(this)"'));
+    assert.ok(!traceHtml.trim().startsWith('(') && !traceHtml.trim().endsWith(')'),
+      '详情入口不带括号');
     const tracePlacement = await page.evaluate(() => {
       const trigger = document.querySelector('.usage-trace-trigger');
       const td = trigger.closest('td');
@@ -72,12 +77,24 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
         text: td.innerText.replace(/\s+/g, ' ').trim()};
     });
     assert.equal(tracePlacement.colIndex, 4, '发送追踪详情入口应放在客户端列');
-    assert.equal(tracePlacement.text, 'claude-code (详情)');
+    assert.equal(tracePlacement.text, 'claude-code 详情');
     assert.ok((await page.evaluate(() => {
       const cell = [...document.querySelectorAll('#recent td')].find(td =>
         td.querySelector('.usage-trace-trigger') && !td.innerText.includes('claude-code'));
-      return !!cell && cell.innerText.trim() === '(详情)';
-    })), '无客户端值时只显示 (详情)，不要拼成 — (详情)');
+      return !!cell && cell.innerText.trim() === '详情';
+    })), '无客户端值时只显示 详情，不要拼成 — 详情');
+    assert.deepEqual(await page.evaluate(() => {
+      const trigger = document.querySelector('.usage-trace-trigger');
+      const snap = () => {
+        const style = getComputedStyle(trigger);
+        return {color: style.color, whiteSpace: style.whiteSpace};
+      };
+      const dark = snap();
+      document.documentElement.setAttribute('data-theme', 'light');
+      const light = snap();
+      document.documentElement.removeAttribute('data-theme');
+      return {color: dark.color, whiteSpace: dark.whiteSpace, lightColor: light.color};
+    }), {color: 'rgb(96, 165, 250)', whiteSpace: 'nowrap', lightColor: 'rgb(37, 99, 235)'});
     const flushLayout = await page.evaluate(() => {
       const card = document.querySelector('.log-table-card').getBoundingClientRect();
       const table = document.querySelector('.log-table-card table').getBoundingClientRect();

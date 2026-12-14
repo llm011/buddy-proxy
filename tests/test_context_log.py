@@ -50,24 +50,12 @@ def test_context_rejection_requires_all_skipped():
     assert not metrics.query_logs()["rows"]
 
 
-@pytest.mark.skipif(not shutil.which("node"), reason="Node.js required")
-def test_context_trace_html():
+def test_context_trace_is_not_rendered_in_log_table():
+    """上下文详情已从日志页移除，通道列保持整洁，仅保留后端 context_trace 数据。"""
     static = Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static"
-    script = (static / "ui_format.js").read_text() + "\n" + (static / "chart_log.js").read_text()
-    subprocess.run(["node"], check=True, text=True, input=script + r"""
-const assert = require('node:assert/strict');
-assert.equal(contextTraceHtml({}), '');
-const skipped = {provider:'raccoon', reason:'context_window_exceeded', input_budget:880, message_count:3, tools_length:123,
-                 model:'<img>', phase:'<script>', stage:'<svg>', samples:0};
-const sent = {provider:'codebuddy', protocol:'<b>'};
-const html = contextTraceHtml({context_trace:[skipped, sent], prompt_tokens:900});
-assert.ok(html.includes('工具 123'));
-assert.ok(html.includes('跳过 Raccoon：上下文超预算'));
-assert.ok(html.includes('输入预算 880') && html.includes('样本 0'));
-assert.ok(html.includes('&lt;img&gt;') && !/<(img|script|svg|b)>/.test(html));
-const [first, second] = html.split('</li>');
-assert.ok(first.includes('实际输入（含缓存） —'));
-assert.ok(second.includes('实际输入（含缓存） 900'));
-const local = contextTraceHtml({local_rejection:true, context_trace:[{reason:'<bad>'}]});
-assert.ok(local.includes('&lt;bad&gt;') && !local.includes('<bad>'));
-""")
+    chart_log = (static / "chart_log.js").read_text(encoding="utf-8")
+    style = (static / "style.css").read_text(encoding="utf-8")
+    assert "contextTraceHtml" not in chart_log
+    assert "上下文详情" not in chart_log
+    assert "context-trace" not in chart_log
+    assert ".context-trace" not in style

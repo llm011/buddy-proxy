@@ -64,7 +64,7 @@ def test_render_leaves_credit_cell_empty_without_real_cost():
     start = js.index("el.innerHTML = rows.map")
     end = js.index("}).join('');", start)
     assert end > start, "切片落空：join 的位置必须在该渲染体之后"
-    helper = js[js.index("function contextTraceHtml("):js.index("async function renderRecent(")]
+    helper = js[js.index("var USAGE_TRACES = new Map();"):js.index("async function renderRecent(")]
     body = helper + js[start:end + len("}).join('');")]
 
     script = (

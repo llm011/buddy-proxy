@@ -5,6 +5,7 @@
        --warn 本就是琥珀金系，直接对齐主金。 */
     --bg: #17191a; --card: #111111; --card2: #1a1a1a; --line: rgba(216, 182, 100, 0.28);
     --text: #efe6d0; --muted: #9c9179; --accent: #d8b664; --ok: #34d399;
+    --link: #60a5fa;
     --warn: #d8b664; --err: #f87171;
     /* 金系派生：分割线更淡、悬浮高亮、图表 SVG 兜底 */
     --gold: #d8b664; --gold-soft: #dfc084; --gold-deep: #2d2616;
@@ -14,6 +15,7 @@
   [data-theme="light"] {
     --bg: #f4f5f7; --card: #ffffff; --card2: #f9fafb; --line: #e2e5ea;
     --text: #111827; --muted: #6b7280; --accent: #111827; --ok: #059669;
+    --link: #2563eb;
     --warn: #d97706; --err: #dc2626;
     --fg: #111827; --border: #e2e5ea;
   }
@@ -1943,14 +1945,12 @@ button.danger { color: var(--err) !important; }
   #uw-sessions table { white-space: nowrap; font-variant-numeric: tabular-nums; }
   #uw-limits .uw-line, #uw-alerts div { padding: 6px 0; border-top: 1px solid var(--line); }
   #uw-form input { max-width: 100%; min-width: 0; padding: 6px; color: inherit; background: var(--card); border: 1px solid var(--line); border-radius: 6px; }
-  .context-trace { font-size: 12px; margin-top: 4px; white-space: normal; overflow-wrap: anywhere; line-height: 1.6; max-width: 32em; }
-  .context-trace summary { cursor: pointer; font-weight: 500; }
-  .context-trace summary:hover, .context-trace[open] > summary { color: var(--text); }
   button.ghost.usage-trace-trigger { display: inline; margin: 0; padding: 0; border: 0;
-    background: transparent; color: inherit; font: inherit; line-height: inherit; text-align: left; }
+    background: transparent; color: var(--link); font: inherit; line-height: inherit;
+    text-align: left; white-space: nowrap; }
   button.ghost.usage-trace-trigger:hover,
-  button.ghost.usage-trace-trigger:focus-visible { background: transparent; color: var(--text);
-    border-color: transparent; text-decoration: underline dotted; text-underline-offset: 2px; }
+  button.ghost.usage-trace-trigger:focus-visible { background: transparent; color: var(--link);
+    border-color: transparent; text-decoration: underline; text-underline-offset: 2px; }
   button.ghost.usage-trace-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
   .usage-trace-detail { grid-template-columns: 84px minmax(0, 1fr); }
   .usage-trace-detail .mono { overflow-wrap: anywhere; }
