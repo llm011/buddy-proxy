@@ -31,6 +31,14 @@ mimo），不会改道到付费官方；要显式走官方就写 ``deepseek/deep
 通道同一套约定。原因是安全：加个 ``--deepseek`` 就把既有 ``deepseek-v4-pro``
 流量静默改道到**计费的官方 API**上，属于会花钱的意外，必须由用户显式点名。
 
+**Anthropic 端点唯一的请求兼容处理**：官方 ``/anthropic/v1/messages`` 默认
+开启 thinking 模式，要求带 ``tool_use`` 的历史 assistant 消息回传同级
+``thinking`` 块；客户端（尤其 Claude Code 切换通道时）常会剥离 thinking，
+或残留 Anthropic 加密的 ``redacted_thinking``（官方直接 422）。官方不校验
+thinking 签名，因此本通道在直通前只做两件事：把 ``redacted_thinking`` 转为
+占位 thinking（已有 thinking 时直接丢弃），并给缺少 thinking 的 ``tool_use``
+assistant 轮次补一个占位块。其余请求体与响应仍原样直通。
+
 结算方式与 Credits 体系不同：官方是**预付费余额**（按 token 计价的美元/人民币
 钱包），没有「积分倍率」概念，故 :meth:`DeepSeekProvider.quota` 报的是余额，
 ``estimate_credit`` 对本通道返回 None（请求日志的 Credit 列显示 ``—``）。
@@ -115,6 +123,15 @@ _TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=15.0)
 
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "close"}
 
+#: DeepSeek Anthropic 端点的 thinking 回传占位块。
+#:
+#: 官方 thinking 模式要求带 ``tool_use`` 的 assistant 历史必须有同级
+#: ``thinking`` 块，否则 400: ``The `content[].thinking` in the thinking mode
+#: must be passed back to the API``；但它并不校验签名，空白内容也接受。
+#: Claude Code 等客户端切换通道时会丢掉 thinking（或带着跨模型的空签名块），
+#: 因此发往官方前统一补齐，避免把客户端历史格式问题变成整条会话 400。
+_ANTHROPIC_THINKING_PLACEHOLDER = " "
+
 #: 三个协议各自的上游路径（anthropic 的 /anthropic 前缀由官方文档给定）。
 _PROTOCOL_PATHS = {
     "openai": "/v1/chat/completions",
@@ -148,6 +165,82 @@ def auth_headers(api_key: str, *, stream: bool = False) -> dict[str, str]:
         "Content-Type": "application/json",
         "Accept": "text/event-stream" if stream else "application/json",
     }
+
+
+def _anthropic_thinking_disabled(body: dict[str, Any]) -> bool:
+    """Anthropic 顶层 ``thinking`` 是否明确关闭；缺省按官方默认 thinking 开启处理。"""
+    thinking = body.get("thinking")
+    if isinstance(thinking, dict):
+        return str(thinking.get("type") or "").strip().lower() == "disabled"
+    return thinking is False
+
+
+def _normalize_anthropic_thinking(body: dict[str, Any]) -> dict[str, Any]:
+    """让 Anthropic 历史满足 DeepSeek thinking 回传要求，返回处理后的 body。
+
+    只处理 ``messages[*].content`` 里的块列表，不碰其它字段：
+
+    1. ``redacted_thinking`` 是 Anthropic 加密块，DeepSeek 无法解析（422）。
+       assistant 轮次若还没有 thinking，就把第一块转为占位 thinking，其余丢弃；
+       已有 thinking 时直接丢弃。明确关闭 thinking 时也直接丢弃。
+       非 assistant 角色只丢弃该块。
+    2. thinking 未明确关闭时，带 ``tool_use`` 的 assistant 轮次若没有 thinking
+       块，在内容最前面补一个占位 thinking。
+    3. 已有 thinking 块（无论签名是否为空）原样保留；其它块也不改顺序。
+
+    不修改入参：只有确有改动时才浅拷贝 messages 与被改动的消息。
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return body
+    disabled = _anthropic_thinking_disabled(body)
+    out_messages: list[Any] = []
+    changed_any = False
+    for msg in messages:
+        if not isinstance(msg, dict) or not isinstance(msg.get("content"), list):
+            out_messages.append(msg)
+            continue
+        is_assistant = msg.get("role") == "assistant"
+        content = msg["content"]
+        has_thinking = is_assistant and any(
+            isinstance(block, dict) and block.get("type") == "thinking"
+            for block in content
+        )
+        has_tool_use = is_assistant and any(
+            isinstance(block, dict) and block.get("type") == "tool_use"
+            for block in content
+        )
+        new_blocks: list[Any] = []
+        msg_changed = False
+        for block in content:
+            if isinstance(block, dict) and block.get("type") == "redacted_thinking":
+                msg_changed = True
+                if is_assistant and not has_thinking and not disabled:
+                    new_blocks.append({
+                        "type": "thinking",
+                        "thinking": _ANTHROPIC_THINKING_PLACEHOLDER,
+                    })
+                    has_thinking = True
+                continue
+            new_blocks.append(block)
+        if has_tool_use and not has_thinking and not disabled:
+            new_blocks.insert(0, {
+                "type": "thinking",
+                "thinking": _ANTHROPIC_THINKING_PLACEHOLDER,
+            })
+            msg_changed = True
+        if msg_changed:
+            changed_any = True
+            # assistant 仅剩空内容（例如关闭 thinking 时只含 redacted_thinking）
+            # 时整条丢弃，避免上游拒空 content。
+            if is_assistant and not new_blocks:
+                continue
+            out_messages.append({**msg, "content": new_blocks})
+        else:
+            out_messages.append(msg)
+    if not changed_any:
+        return body
+    return {**body, "messages": out_messages}
 
 
 def upstream_error_response(resp: httpx.Response) -> JSONResponse:
@@ -266,6 +359,8 @@ class DeepSeekProvider(BaseProvider):
         else:
             source = original if isinstance(original, dict) and original else body
             upstream_body = {k: v for k, v in source.items() if not k.startswith("_")}
+            if protocol == "anthropic":
+                upstream_body = _normalize_anthropic_thinking(upstream_body)
         upstream_body["model"] = upstream_model
 
         # 非流式也保留 stream 字段的原值：上游据此决定回 JSON 还是 SSE，路由层

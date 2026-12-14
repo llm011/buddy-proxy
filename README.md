@@ -79,7 +79,7 @@ Every channel has a reason it could not be written any other way — click throu
 
 | Channel | What makes it different |
 |---|---|
-| **[DeepSeek](docs/providers/deepseek.md)** | All three protocols **pass through natively, zero conversion**; prepaid balance, **no credit-multiplier concept at all** |
+| **[DeepSeek](docs/providers/deepseek.md)** | All three protocols **pass through natively with zero protocol conversion**; Anthropic histories get the thinking passback DeepSeek requires; prepaid balance, **no credit-multiplier concept at all** |
 | **[MiniMax](docs/providers/minimax.md)** | All three protocols pass through natively; Coding Plan quota is **percentage-only** (upstream reports no absolute denominator)  · Off-peak hint. |
 | **[MiniMax Code](docs/providers/minimax-code.md)** | Logs in via the **official `mcode-public` device-code OAuth** (the same session type as the desktop app) and talks to MiniMax Code's **hosted gateway** `agent.minimax.cn` — Token Plan billing, official **off-peak 0.5× (23:00–09:00 Beijing)**, and **daily check-in via the official API** (same token, no desktop client or accessibility permissions needed). Only `Authorization: Bearer` is sent; no API-key placeholder, no client spoofing. |
 | **[Ark](docs/providers/ark.md)** | Model names and keys **never enter the code** — the whole model table comes from a local `ark.json` |

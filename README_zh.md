@@ -79,7 +79,7 @@
 
 | 通道 | 特色 |
 |---|---|
-| **[DeepSeek](docs/providers/deepseek.md)** | 三协议**全部原生直通零转换**；预付费余额，**没有积分倍率概念** |
+| **[DeepSeek](docs/providers/deepseek.md)** | 三协议**原生直通零协议转换**；Anthropic 历史自动补齐 DeepSeek 必需的 thinking 回传；预付费余额，**没有积分倍率概念** |
 | **[MiniMax](docs/providers/minimax.md)** | 三协议原生直通；Coding Plan 额度**只有百分比**（上游不给绝对分母）  · 闲时提示。 |
 | **[MiniMax Code](docs/providers/minimax-code.md)** | 走**官方 `mcode-public` 设备码 OAuth**（与桌面端同种会话），请求打 MiniMax Code 的**托管网关** `agent.minimax.cn`：按 Token Plan 计费、享官方**闲时 0.5×**（北京时间 23:00–09:00），每日签到也走官方接口（同一份 token，不需要桌面客户端和辅助功能权限）。请求只带 `Authorization: Bearer`，不发 API key 占位符、不冒充客户端。 |
 | **[火山方舟](docs/providers/ark.md)** | 模型名与 key **一律不进代码**，模型表全来自本地 `ark.json` |
