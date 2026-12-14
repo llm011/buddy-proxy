@@ -190,7 +190,7 @@ function renderKimiPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? kimi.quota.items || [] : 'empty', 'kimi');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Kimi</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'Kimi Code 订阅'}</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}</span>

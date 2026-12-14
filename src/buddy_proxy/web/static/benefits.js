@@ -964,7 +964,7 @@ function renderBenefits(opts) {
     // 可轮转，摆个按钮只会让人以为按下去有作用。
     const accN = _quota_account_count(q.items || []);
     return `<div class="chart-card" style="margin-bottom:12px">
-      <div class="provider-quota-head" style="display:flex;align-items:center;gap:8px;margin-bottom:4px" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="provider-quota-head" style="display:flex;align-items:center;gap:8px;margin-bottom:4px" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span style="font-weight:600">${esc(p.name)}</span>
         ${q.level ? `<span class="tag">${esc(q.level)}</span>` : ''}${fold.badge}
         ${p.id === 'zcode' && q.reset_tickets && q.reset_tickets.supported && q.reset_tickets.total_count > 0

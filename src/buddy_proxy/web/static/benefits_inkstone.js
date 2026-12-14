@@ -36,7 +36,7 @@ function renderInkstonePanel() {
   }).join('');
   // 有账号卡时保持展开：查询失败不是额度为零，失败原因要在卡里直接可见。
   const fold = quotaProviderFold(count ? null : 'empty', 'inkstone');
-  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
     <span class="name">书生·端砚</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
     <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
     <span class="pat-head-actions">${providerLoadBalanceToggle('inkstone', count > 1)}

@@ -276,7 +276,7 @@ function renderCodexPanel() {
   const fold = quotaProviderFold(allGrps.size ? codex.quota?.items || [] : 'empty', 'codex');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Codex</span>
         <span class="tag" title="${multi ? '429/403 自动冷却换号（按账号顺位）' : '额度耗尽自动切换下一个账号'}">${multi ? '多账号 · 自动切换' : 'ChatGPT 订阅 · 自动切换'}</span>${fold.badge}
         <span class="pat-head-mid"></span>

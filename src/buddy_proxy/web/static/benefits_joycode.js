@@ -16,7 +16,7 @@ function renderJoyCodePanel() {
   const hint = st ? st.hint : '正在检测本地 API…';
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">JoyCode</span>
         <span class="tag">本地代理 · 仅转发客户端 System Prompt</span>${fold.badge}
         <span class="pat-head-mid"><span class="muted" style="font-size:11px">

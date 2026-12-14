@@ -694,7 +694,7 @@ function renderRaccoonPanel() {
 
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">商汤小浣熊</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'SenseTime Raccoon'}</span>${_raccoon_availability_html()}${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}

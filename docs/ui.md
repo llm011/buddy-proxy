@@ -194,7 +194,9 @@ expanded.
   (clicking ↻, import, load-balancing / session-rotation toggles, reset-ticket buttons and
   other labels only triggers those). The small chevron at the far right of the title row only
   shows the current state: pointing down ▾ when expanded, rotated right ▸ when collapsed (the
-  same chevron as the model list groups; it is not a button). The title row also has **expand
+  same chevron as the model list groups; it is not a button). The title row itself is
+  `role="button" tabindex="0"`: focus it with Tab and press Enter / Space to toggle too
+  (a focus outline shows where you are). The title row also has **expand
   all / collapse all** buttons (same pattern as the model list page); one click flips every
   rendered provider's outer fold and records it in `bp-quota-fold` (providers you never toggled
   individually also get an explicit entry, so an exhausted provider's default-collapsed state

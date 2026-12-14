@@ -168,7 +168,7 @@ function renderCodebuddyPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? cb.quota.items || [] : 'empty', 'codebuddy');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">CodeBuddy</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'CodeBuddy 订阅'}</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}
@@ -272,7 +272,7 @@ function renderCodebuddyIntlPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? provider.quota.items || [] : 'empty', 'codebuddyintl');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)"><span class="name">CodeBuddy 海外版</span>
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)"><span class="name">CodeBuddy 海外版</span>
         <span class="tag">Global · 额度与签到</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}</span>
         <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddyintl', groups.size > 1)}${providerRefreshButton('codebuddyintl')}${fold.toggle}</span>

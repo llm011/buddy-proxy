@@ -251,7 +251,7 @@ function renderCopilotPanel() {
   const fold = quotaProviderFold(ordered.length ? items : 'empty', 'copilot');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Copilot</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'GitHub Copilot 订阅 · 自动切换'}</span>${fold.badge}
         <span class="pat-head-mid">

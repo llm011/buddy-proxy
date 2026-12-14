@@ -33,7 +33,7 @@ function renderCodeArtsPanel() {
       ${acctToolbar('codearts', {acct, buttons})}</div>`;
   }).join('');
   const fold = quotaProviderFold(count ? null : 'empty', 'codearts');
-  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
     <span class="name">华为云 CodeArts Agent</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
     <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
     <span class="pat-head-actions">${providerLoadBalanceToggle('codearts', count > 1)}

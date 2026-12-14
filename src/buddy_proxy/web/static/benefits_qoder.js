@@ -178,7 +178,7 @@ function renderQoderPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? qoder.quota.items || [] : 'empty', 'qoder');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Qoder</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'Qoder 订阅'}</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}
@@ -287,7 +287,7 @@ function renderQoderIntlPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? provider.quota.items || [] : 'empty', 'qoderintl');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)"><span class="name">Qoder 海外版</span>
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)"><span class="name">Qoder 海外版</span>
         <span class="tag">Global · 额度与签到</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}</span>
         <span class="pat-head-actions">${providerLoadBalanceToggle('qoderintl', groups.size > 1)}${providerRefreshButton('qoderintl')}${fold.toggle}</span>

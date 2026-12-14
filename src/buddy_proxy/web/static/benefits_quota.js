@@ -348,19 +348,28 @@ function quotaProviderFold(items, key) {
 // 点击额度卡标题行任意非交互区域 → 折叠/展开该通道（右侧小三角只显示状态）。
 // 标题行里还有刷新 ↻、导入、负载均衡 / 会话轮转开关、重置券等按钮和标签，
 // 点到这些交互元素时直接放行给它们自己，不能顺带把整块面板折起来。
-// 带 onclick 的子元素（比如「已跳过 N 个」）也要排除；标题行自己也算「带
-// onclick」的祖先，所以用 hit !== head 区分。
 function quotaProviderHeaderClick(ev, head) {
   const target = ev && ev.target;
   if (!target || !head) return;
-  const hit = typeof target.closest === 'function'
+  // 标题行自己带 onclick / onkeydown，也会被选择器命中：标题行本身或它内部
+  // 的「带 onclick」子元素（比如「已跳过 N 个」）都不排除，只有别的交互控件才放行。
+  let hit = typeof target.closest === 'function'
     ? target.closest('button, a, input, select, textarea, label, [onclick]')
     : null;
-  if (hit && hit !== head) return;
+  if (hit === head) hit = null;
+  if (hit) return;
+  // 小三角是个 span，键盘 Enter/Space 也能切换（标题行 tabindex="0"）。
   const toggle = typeof head.querySelector === 'function'
     ? head.querySelector('.provider-quota-toggle[data-provider-fold]')
     : null;
   if (toggle) quotaProviderToggle(toggle);
+}
+
+// 标题行键盘操作：Enter / Space 等同点一下标题行（角色是 role="button"）。
+function quotaProviderHeaderKey(ev, head) {
+  if (!ev || (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'Spacebar')) return;
+  if (typeof ev.preventDefault === 'function') ev.preventDefault();
+  quotaProviderHeaderClick(ev, head);
 }
 
 function quotaProviderToggle(btn) {

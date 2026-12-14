@@ -98,7 +98,7 @@ function renderDumatePanel() {
   const fold = quotaProviderFold(items.length ? items : (showQuota ? 'empty' : null), 'dumate');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">百度搭子 (DuMate)</span>
         <span class="tag">本地代理 · 复用 App 登录态</span>${fold.badge}
         <span class="pat-head-mid">

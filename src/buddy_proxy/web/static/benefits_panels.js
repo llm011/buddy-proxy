@@ -42,7 +42,7 @@ function renderTraepatPanel() {
   const fold = quotaProviderFold(groups.size ? pat.quota.items || [] : 'empty', 'traepat');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Trae PAT</span>
         <span class="tag">多账号 · 自愈</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}

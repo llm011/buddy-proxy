@@ -355,8 +355,8 @@ def test_every_multi_account_panel_wires_the_total_in(name: str, want: int):
     """每个多账号面板都要接上（含海外版的两张卡）——漏一个就是「有的通道没有」。"""
     text = (STATIC / name).read_text(encoding="utf-8")
     assert text.count("quotaAccountTotal(groups") == want, f"{name} 接入处数不对"
-    # 每处都必须紧跟在面板标题行的 ``grow`` 之后（往前 280 字内能找到 ``.pat-head``；
-    # 标题行现在带整行点击的 onclick 属性，窗口要留出它的长度）
+    # 每处都必须紧跟在面板标题行的 ``grow`` 之后（往前 420 字内能找到 ``.pat-head``；
+    # 标题行现在带整行点击 + 键盘处理的 role/tabindex/onclick/onkeydown 属性，窗口要留出它们的长度）
     for m in re.finditer(r"quotaAccountTotal\(groups", text):
-        window = text[max(0, m.start() - 280):m.start()]
+        window = text[max(0, m.start() - 420):m.start()]
         assert 'class="pat-head"' in window, f"{name}: chip 被挤出面板标题行"

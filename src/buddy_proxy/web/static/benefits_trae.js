@@ -218,7 +218,7 @@ function renderTraePanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? trae.quota.items || [] : 'empty', 'trae');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Trae</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'Trae Work'}</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}
@@ -335,7 +335,7 @@ function renderTraeIntlPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? provider.quota.items || [] : 'empty', 'traeintl');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)"><span class="name">Trae 海外版</span>
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)"><span class="name">Trae 海外版</span>
         <span class="tag">Global · 海外额度</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}
           <span class="muted" style="font-size:11px">海外版无每日签到</span>

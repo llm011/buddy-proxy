@@ -241,7 +241,7 @@ function renderAntigravityPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? ag.quota.items || [] : 'empty', 'antigravity');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Antigravity</span>
         <span class="tag" title="429/403 自动冷却换号（按登录顺位）">多账号 · 自动切换</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}</span>

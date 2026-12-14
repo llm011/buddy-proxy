@@ -44,7 +44,8 @@ pytestmark = pytest.mark.skipif(
 _FNS = ("quotaSpent", "quotaRemaining", "quotaMoreButton", "quotaItemsHtml", "syncQuotaFold",
         "quotaFoldToggle", "quotaItemHtml", "fmtExpireMmdd", "quotaProviderExhausted",
         "_loadProviderFoldState", "_persistProviderFoldState",
-        "quotaProviderFold", "quotaProviderHeaderClick", "quotaProviderToggle",
+        "quotaProviderFold", "quotaProviderHeaderClick", "quotaProviderHeaderKey",
+        "quotaProviderToggle",
         "quotaProviderSetAll", "remainSpan")
 
 
@@ -968,6 +969,8 @@ const link = {closest: sel => sel.includes('a,') ? {} : null};
 const label = {closest: sel => sel.includes('label') ? {} : null};
 const onclickChild = {closest: sel => sel.includes('[onclick]') ? {} : null};
 const headItself = {closest: sel => head};
+let prevented = 0;
+const keyEv = key => ({key, target: plain, preventDefault: () => { prevented += 1; }});
 
 // 1. 普通区域（标题文字、空白等）→ 折叠
 quotaProviderHeaderClick({target: plain}, head);
@@ -989,12 +992,29 @@ quotaProviderHeaderClick({target: plain}, {querySelector: () => null});
 quotaProviderHeaderClick(null, head);
 quotaProviderHeaderClick({target: plain}, null);
 
-console.log(JSON.stringify({afterPlain, afterIgnored, afterHead}));
+// 5. 键盘：标题行 role="button"，Enter / Space 等同点一下；其它键不动
+quotaProviderHeaderKey(keyEv('Enter'), head);
+const afterEnter = [attrs['aria-expanded'], body.hidden, prevented];
+quotaProviderHeaderKey(keyEv(' '), head);
+const afterSpace = [attrs['aria-expanded'], body.hidden, prevented];
+quotaProviderHeaderKey(keyEv('a'), head);
+quotaProviderHeaderKey(null, head);
+const afterOther = [attrs['aria-expanded'], prevented];
+// 6. 没有小三角的标题行按 Enter 也不崩
+quotaProviderHeaderKey(keyEv('Enter'), {querySelector: () => null});
+const afterNoToggle = [attrs['aria-expanded'], prevented];
+
+console.log(JSON.stringify({afterPlain, afterIgnored, afterHead, afterEnter, afterSpace,
+  afterOther, afterNoToggle}));
 """)
     r = _last(out)
     assert r["afterPlain"] == ["false", True, False], r
     assert r["afterIgnored"] == ["false", True], r
     assert r["afterHead"] == ["true", False, True], r
+    assert r["afterEnter"] == ["false", True, 1], r
+    assert r["afterSpace"] == ["true", False, 2], r
+    assert r["afterOther"] == ["true", 2], r
+    assert r["afterNoToggle"] == ["true", 3], r
 
 
 def test_provider_header_click_wired_to_every_foldable_header():
@@ -1011,8 +1031,13 @@ def test_provider_header_click_wired_to_every_foldable_header():
         text = (STATIC / name).read_text(encoding="utf-8")
         toggles = text.count("${fold.toggle}")
         clicks = text.count('onclick="quotaProviderHeaderClick(event, this)"')
+        keys = text.count('onkeydown="quotaProviderHeaderKey(event, this)"')
         assert toggles >= 1, f"{name}: 没找到折叠开关"
         assert toggles == clicks, f"{name}: {toggles} 个折叠开关 vs {clicks} 个标题行点击"
+        assert toggles == keys, f"{name}: {toggles} 个折叠开关 vs {keys} 个标题行键盘处理"
+        # 键盘可达：标题行 role="button" + tabindex="0"（和点击、键盘处理挂在同一个标签上）
+        heads = text.count('role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)"')
+        assert toggles == heads, f"{name}: 标题行缺 role/tabindex：{heads}/{toggles}"
         # 小三角必须在标题行末尾（紧跟 </span> 或 </div>），不能再夹在按钮中间
         at_end = re.findall(r"\$\{fold\.toggle\}(?:</span>|\s*</div>)", text)
         assert len(at_end) == toggles, f"{name}: 小三角没有放到标题行最右"
@@ -1022,5 +1047,6 @@ def test_provider_header_click_wired_to_every_foldable_header():
     assert "quotaProviderHeaderClick" not in rh
     # 可折叠标题行才有手型与折叠旋转；复用全局 .chev 过渡
     css = (STATIC / "style.css").read_text(encoding="utf-8")
-    assert ".pat-head[onclick], .provider-quota-head { cursor: pointer; user-select: none; }" in css
+    assert ".pat-head[onclick], .provider-quota-head[onclick] { cursor: pointer; user-select: none; }" in css
+    assert ".pat-head[tabindex]:focus-visible" in css
     assert '.provider-quota-toggle[aria-expanded="false"] .chev { transform: rotate(-90deg); }' in css
