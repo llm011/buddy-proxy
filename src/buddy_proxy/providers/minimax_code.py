@@ -66,6 +66,23 @@ log = logging.getLogger(__name__)
 #: 托管网关的聊天上游路径（相对 :func:`oauth.api_base`）。
 _CHAT_PATH = "/messages"
 
+#: 托管网关里 DeepSeek-Flash 的对外 id（全站统一叫法，见 ``__init__`` 的注释）。
+_DEEPSEEK_PUBLIC_ID = "deepseek-v4.1-flash"
+
+#: 它的能力声明。**沿用自己的通道的既有条目**，不是新编的：托管网关是同一套
+#: 模型路由，M4 那几条的能力值在本通道已实测过；这里只放「目录要报出去」的字段，
+#: 刻意不写 ``context_window``——窗口没实测，写偏了 ``context_guard`` 会整条丢
+#: 中间历史（同 ``minimax.DEFAULT_MODELS`` 表头的规矩）。
+_DEEPSEEK_FLASH_SPEC: dict[str, Any] = {
+    "name": "DeepSeek-V4.1-Flash",
+    "description": "DeepSeek-V4.1-Flash (thinking, vision) — 能力沿用同源条目，待实测",
+    "images": True,
+    "input_modalities": ["text", "image"],
+    "max_output": 393216,
+    "tool_call": True,
+    "reasoning": True,
+}
+
 #: anthropic 端点的 ``max_tokens`` 必填。客户端没给时补这个值——缺了会被上游
 #: 400 整个请求打回，比「输出可能被截断」更糟。
 #:
@@ -535,6 +552,17 @@ class MiniMaxCodeProvider(BaseProvider):
             {"id": mid, "object": "model", "created": 0, "owned_by": self.id, **spec}
             for mid, spec in DEFAULT_MODELS.items()
         ]
+        # 对外只报统一名 ``deepseek-v4.1-flash``：全站（qoder / codebuddy / trae /
+        # deepseek）对同一个模型都用这个 id，这里再冒出一个 ``DeepSeek-Flash``
+        # 会让客户端把它当成两个模型。上游真要的是 ``DeepSeek-Flash``，靠
+        # ``MODEL_ALIASES`` 在请求体里换回真名（见 _translate 里的 upstream_model）。
+        self._models.append({
+            "id": _DEEPSEEK_PUBLIC_ID,
+            "object": "model",
+            "created": 0,
+            "owned_by": self.id,
+            **_DEEPSEEK_FLASH_SPEC,
+        })
 
     # ---- BaseProvider 接口 ----
 
