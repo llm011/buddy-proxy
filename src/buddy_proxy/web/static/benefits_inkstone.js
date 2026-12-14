@@ -36,11 +36,11 @@ function renderInkstonePanel() {
   }).join('');
   // 有账号卡时保持展开：查询失败不是额度为零，失败原因要在卡里直接可见。
   const fold = quotaProviderFold(count ? null : 'empty', 'inkstone');
-  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head">
+  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
     <span class="name">书生·端砚</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
     <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
-    <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('inkstone', count > 1)}
-      ${providerRefreshButton('inkstone')}<button class="ghost" ${INKSTONE_STATE.logging ? 'disabled' : ''} onclick="inkstoneBrowserLogin()">${INKSTONE_STATE.logging ? '等待浏览器登录…' : '浏览器登录'}</button><button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button></span>
+    <span class="pat-head-actions">${providerLoadBalanceToggle('inkstone', count > 1)}
+      ${providerRefreshButton('inkstone')}<button class="ghost" ${INKSTONE_STATE.logging ? 'disabled' : ''} onclick="inkstoneBrowserLogin()">${INKSTONE_STATE.logging ? '等待浏览器登录…' : '浏览器登录'}</button><button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button>${fold.toggle}</span>
     </div>${fold.bodyStart}${INKSTONE_STATE.logging ? '<div class="muted" style="padding:8px 0">请在 Chrome 官方页面完成登录和验证码，最长等待 10 分钟。</div>' : ''}${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号，请点击“浏览器登录”</div>'}${fold.bodyEnd}</div>`;
   loadInkstoneAccounts();
 }

@@ -44,7 +44,8 @@ pytestmark = pytest.mark.skipif(
 _FNS = ("quotaSpent", "quotaRemaining", "quotaMoreButton", "quotaItemsHtml", "syncQuotaFold",
         "quotaFoldToggle", "quotaItemHtml", "fmtExpireMmdd", "quotaProviderExhausted",
         "_loadProviderFoldState", "_persistProviderFoldState",
-        "quotaProviderFold", "quotaProviderToggle", "quotaProviderSetAll", "remainSpan")
+        "quotaProviderFold", "quotaProviderHeaderClick", "quotaProviderToggle",
+        "quotaProviderSetAll", "remainSpan")
 
 
 def _extract_fn(text: str, name: str) -> str:
@@ -681,7 +682,8 @@ console.log(JSON.stringify({
   qoderCollapsedHidden: qoderCollapsedEvenWithQuota.includes(' hidden'),
   reloadTraeHidden: afterReloadTrae.bodyStart.includes(' hidden'),
   reloadQoderHidden: afterReloadQoder.bodyStart.includes(' hidden'),
-  reloadQoderBtnText: afterReloadQoder.toggle.includes('展开 ▾'),
+  reloadQoderToggleCollapsed: afterReloadQoder.toggle.includes('aria-expanded="false"')
+    && afterReloadQoder.toggle.includes('<span class="chev" aria-hidden="true">▾</span>'),
 }));
 """)
     r = _last(out)
@@ -692,7 +694,7 @@ console.log(JSON.stringify({
     assert r["qoderCollapsedHidden"] is True
     assert r["reloadTraeHidden"] is False
     assert r["reloadQoderHidden"] is True
-    assert r["reloadQoderBtnText"] is True
+    assert r["reloadQoderToggleCollapsed"] is True
 
 
 def test_provider_fold_corrupt_storage_falls_back_gracefully():
@@ -858,15 +860,15 @@ console.log(JSON.stringify({afterExpand, expandedState, afterCollapse, collapsed
     r = _last(out)
     assert r["afterExpand"] == {"trae": True, "qoder": True, "kimi": True}
     assert r["expandedState"] == [
-        ["true", "收起 ▴", "收起面板", False],
-        ["true", "收起 ▴", "收起面板", False],
-        ["true", "收起 ▴", "收起面板", False],
+        ["true", "", "收起面板", False],
+        ["true", "", "收起面板", False],
+        ["true", "", "收起面板", False],
     ]
     assert r["afterCollapse"] == {"trae": False, "qoder": False, "kimi": False}
     assert r["collapsedState"] == [
-        ["false", "展开 ▾", "展开面板", True],
-        ["false", "展开 ▾", "展开面板", True],
-        ["false", "展开 ▾", "展开面板", True],
+        ["false", "", "展开面板", True],
+        ["false", "", "展开面板", True],
+        ["false", "", "展开面板", True],
     ]
     assert r["reloadTraeHidden"] is True
     assert r["reloadKimiHidden"] is True
@@ -932,8 +934,93 @@ def test_provider_set_all_selector_matches_fold_markup():
     js = BENEFITS_JS.read_text(encoding="utf-8")
     set_all = re.search(r"^function quotaProviderSetAll\(.*?\n\}\n", js, re.S | re.M).group(0)
     assert ".provider-quota-toggle[data-provider-fold]" in set_all
-    assert 'class="ghost provider-quota-toggle"' in js
+    assert 'class="provider-quota-toggle"' in js
     assert 'data-provider-fold="${esc(key)}"' in js
+    # 小三角只是状态指示（非按钮）：aria-expanded 驱动样式旋转
+    assert '<span class="chev" aria-hidden="true">▾</span>' in js
     # toggle 和 body 的 id 都由 aria-controls 关联，set_all 读的是同一个属性
     assert 'btn.getAttribute(\'aria-controls\')' in set_all
     assert 'aria-controls="${esc(id)}"' in js
+
+
+def test_provider_header_click_toggles_and_ignores_interactive_children():
+    """点标题行任意非交互区域折叠/展开；点到按钮/链接/输入/标签/带 onclick 的子元素
+    放行给它们自己，不能顺带折起整块面板。"""
+    out = _run("""
+const store = {};
+globalThis.localStorage = {
+  getItem: k => Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null,
+  setItem: (k, v) => { store[k] = String(v); },
+};
+const body = {hidden: false};
+globalThis.__providerBodies = {'provider-quota-trae': body};
+const attrs = {'aria-expanded': 'true', 'aria-controls': 'provider-quota-trae'};
+const toggle = {
+  dataset: {providerFold: 'trae'},
+  getAttribute: n => attrs[n] ?? null,
+  setAttribute: (n, v) => { attrs[n] = String(v); },
+  title: '', textContent: '',
+};
+const head = {querySelector: sel => sel === '.provider-quota-toggle[data-provider-fold]' ? toggle : null};
+const plain = {closest: () => null};
+const button = {closest: sel => sel.includes('button') ? {} : null};
+const link = {closest: sel => sel.includes('a,') ? {} : null};
+const label = {closest: sel => sel.includes('label') ? {} : null};
+const onclickChild = {closest: sel => sel.includes('[onclick]') ? {} : null};
+const headItself = {closest: sel => head};
+
+// 1. 普通区域（标题文字、空白等）→ 折叠
+quotaProviderHeaderClick({target: plain}, head);
+const afterPlain = [attrs['aria-expanded'], body.hidden, JSON.parse(store['bp-quota-fold']).trae];
+
+// 2. 点到按钮 / 链接 / 标签 / 带 onclick 的子元素 → 不动
+quotaProviderHeaderClick({target: button}, head);
+quotaProviderHeaderClick({target: link}, head);
+quotaProviderHeaderClick({target: label}, head);
+quotaProviderHeaderClick({target: onclickChild}, head);
+const afterIgnored = [attrs['aria-expanded'], body.hidden];
+
+// 3. 点到标题行自身（closest 返回 head，不是 head 内部子元素）→ 展开
+quotaProviderHeaderClick({target: headItself}, head);
+const afterHead = [attrs['aria-expanded'], body.hidden, JSON.parse(store['bp-quota-fold']).trae];
+
+// 4. 无 toggle / 无 target / 无 head 不崩溃
+quotaProviderHeaderClick({target: plain}, {querySelector: () => null});
+quotaProviderHeaderClick(null, head);
+quotaProviderHeaderClick({target: plain}, null);
+
+console.log(JSON.stringify({afterPlain, afterIgnored, afterHead}));
+""")
+    r = _last(out)
+    assert r["afterPlain"] == ["false", True, False], r
+    assert r["afterIgnored"] == ["false", True], r
+    assert r["afterHead"] == ["true", False, True], r
+
+
+def test_provider_header_click_wired_to_every_foldable_header():
+    """每个可折叠额度卡标题行都接上 quotaProviderHeaderClick，且小三角挪到最右。"""
+    files = (
+        "benefits_codearts.js", "benefits_comate.js", "benefits_copilot.js",
+        "benefits_antigravity.js", "benefits_joycode.js", "benefits_kimi.js",
+        "benefits_panels.js", "benefits_raccoon.js", "benefits_codebuddy.js",
+        "benefits_codex.js", "benefits_kiro.js", "benefits_dumate.js",
+        "benefits_inkstone.js", "benefits_qoder.js", "benefits_trae.js",
+        "benefits.js",
+    )
+    for name in files:
+        text = (STATIC / name).read_text(encoding="utf-8")
+        toggles = text.count("${fold.toggle}")
+        clicks = text.count('onclick="quotaProviderHeaderClick(event, this)"')
+        assert toggles >= 1, f"{name}: 没找到折叠开关"
+        assert toggles == clicks, f"{name}: {toggles} 个折叠开关 vs {clicks} 个标题行点击"
+        # 小三角必须在标题行末尾（紧跟 </span> 或 </div>），不能再夹在按钮中间
+        at_end = re.findall(r"\$\{fold\.toggle\}(?:</span>|\s*</div>)", text)
+        assert len(at_end) == toggles, f"{name}: 小三角没有放到标题行最右"
+        assert 'class="ghost provider-quota-toggle"' not in text
+    # 非可折叠的 .pat-head（RunningHub）不接点击
+    rh = (STATIC / "benefits_runninghub.js").read_text(encoding="utf-8")
+    assert "quotaProviderHeaderClick" not in rh
+    # 可折叠标题行才有手型与折叠旋转；复用全局 .chev 过渡
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    assert ".pat-head[onclick], .provider-quota-head { cursor: pointer; user-select: none; }" in css
+    assert '.provider-quota-toggle[aria-expanded="false"] .chev { transform: rotate(-90deg); }' in css

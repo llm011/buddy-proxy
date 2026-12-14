@@ -335,12 +335,32 @@ function quotaProviderFold(items, key) {
     open,
     badge: exhausted ? '<span class="tag ' + (empty ? '' : 'bad') + '">'
       + (empty ? '无额度数据' : '无剩余额度') + '</span>' : '',
-    toggle: `<button class="ghost provider-quota-toggle" data-provider-fold="${esc(key)}" ` +
-      `aria-expanded="${open}" aria-controls="${esc(id)}" title="${open ? '收起' : '展开'}面板" ` +
-      `onclick="quotaProviderToggle(this)">${open ? '收起 ▴' : '展开 ▾'}</button>`,
+    // 右侧小三角只是状态指示（非按钮）：展开朝下、折叠转 -90° 朝右；
+    // 整行标题可点击（quotaProviderHeaderClick），所以这里不再挂 onclick。
+    toggle: `<span class="provider-quota-toggle" data-provider-fold="${esc(key)}" ` +
+      `aria-expanded="${open}" aria-controls="${esc(id)}" title="${open ? '收起' : '展开'}面板">` +
+      `<span class="chev" aria-hidden="true">▾</span></span>`,
     bodyStart: `<div class="provider-quota-body" id="${esc(id)}"${open ? '' : ' hidden'}>`,
     bodyEnd: '</div>',
   };
+}
+
+// 点击额度卡标题行任意非交互区域 → 折叠/展开该通道（右侧小三角只显示状态）。
+// 标题行里还有刷新 ↻、导入、负载均衡 / 会话轮转开关、重置券等按钮和标签，
+// 点到这些交互元素时直接放行给它们自己，不能顺带把整块面板折起来。
+// 带 onclick 的子元素（比如「已跳过 N 个」）也要排除；标题行自己也算「带
+// onclick」的祖先，所以用 hit !== head 区分。
+function quotaProviderHeaderClick(ev, head) {
+  const target = ev && ev.target;
+  if (!target || !head) return;
+  const hit = typeof target.closest === 'function'
+    ? target.closest('button, a, input, select, textarea, label, [onclick]')
+    : null;
+  if (hit && hit !== head) return;
+  const toggle = typeof head.querySelector === 'function'
+    ? head.querySelector('.provider-quota-toggle[data-provider-fold]')
+    : null;
+  if (toggle) quotaProviderToggle(toggle);
 }
 
 function quotaProviderToggle(btn) {
@@ -356,7 +376,6 @@ function quotaProviderToggle(btn) {
   if (body) body.hidden = !open;
   btn.setAttribute('aria-expanded', String(open));
   btn.title = (open ? '收起' : '展开') + '面板';
-  btn.textContent = open ? '收起 ▴' : '展开 ▾';
   // 原本默认收起的面板初次展开时，里面 .qbody 的 scrollHeight 之前是 0，
   // 展开后再校准一次才能把「展开全部 N 项」按钮和裁剪高度算对。
   if (open && typeof syncQuotaFold === 'function') syncQuotaFold();
@@ -366,7 +385,7 @@ function quotaProviderToggle(btn) {
 // （就是把每个 provider-quota-toggle 挨个点一遍的效果），并写回 localStorage。
 // 关键点：**每个渲染出来的通道都显式记一条偏好**（不能只改已有 override 的
 // 键）——否则耗尽通道默认收起，点「全部展开」后那些没记载的通道仍会被默认
-// 规则重新收起，按钮看着没反应。没渲染出按钮的通道不动，留着它们的偏好。
+// 规则重新收起，按钮看着没反应。没渲染出三角的通道不动，留着它们的偏好。
 function quotaProviderSetAll(collapse) {
   if (!PROVIDER_QUOTA_FOLD._loaded) {
     PROVIDER_QUOTA_FOLD._loaded = true;
@@ -380,7 +399,6 @@ function quotaProviderSetAll(collapse) {
     if (body) body.hidden = !open;
     btn.setAttribute('aria-expanded', String(open));
     btn.title = (open ? '收起' : '展开') + '面板';
-    btn.textContent = open ? '收起 ▴' : '展开 ▾';
   });
   _persistProviderFoldState();
   // 展开后和单个展开一样：原本隐藏着的 .qbody 之前量到 0，要重算高度与按钮

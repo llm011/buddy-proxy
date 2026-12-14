@@ -33,12 +33,12 @@ function renderCodeArtsPanel() {
       ${acctToolbar('codearts', {acct, buttons})}</div>`;
   }).join('');
   const fold = quotaProviderFold(count ? null : 'empty', 'codearts');
-  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head">
+  panel.innerHTML = `<div class="chart-card" style="margin-top:14px"><div class="pat-head" onclick="quotaProviderHeaderClick(event, this)">
     <span class="name">华为云 CodeArts Agent</span><span class="tag">多账号 · 自动切换</span>${fold.badge}
     <span class="pat-head-mid">${quotaAccountTotal(groups, false)}<span class="muted">${count} 个账号</span></span>
-    <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('codearts', count > 1)}
+    <span class="pat-head-actions">${providerLoadBalanceToggle('codearts', count > 1)}
       ${providerRefreshButton('codearts')}<button class="ghost" ${CODEARTS_STATE.busy ? 'disabled' : ''} onclick="codeartsBrowserLogin()">浏览器登录</button>
-      <button class="ghost" ${CODEARTS_STATE.busy ? 'disabled' : ''} onclick="codeartsImportAccount()">从客户端导入</button></span></div>
+      <button class="ghost" ${CODEARTS_STATE.busy ? 'disabled' : ''} onclick="codeartsImportAccount()">从客户端导入</button>${fold.toggle}</span></div>
     ${fold.bodyStart}${CODEARTS_STATE.busy ? '<div class="muted" style="padding:8px 0">请在新打开的浏览器页面完成授权，或在钥匙串弹窗中允许读取登录态。</div>' : ''}
     ${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号。重复登录或切换桌面账号后导入，可添加多个账号。</div>'}${fold.bodyEnd}</div>`;
   loadCodeArtsAccounts();
