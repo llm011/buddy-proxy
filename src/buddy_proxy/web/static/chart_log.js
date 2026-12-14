@@ -335,17 +335,69 @@ function contextTraceHtml(row) {
       ${Number.isFinite(c.message_count) ? `消息 ${show(c.message_count)} 条 · JSON 字符：消息 ${show(c.messages_length)} / 工具 ${show(c.tools_length)} / system ${show(c.system_length)} / input ${show(c.input_length)}<br>` : ''}
       校准 ${esc(c.phase || '—')} · 样本 ${show(c.samples)} · 系数 ${show(c.factor)}</li>`;
   }).join('');
-  return `<details class="muted" style="white-space:normal;overflow-wrap:anywhere;max-width:32em">
-    <summary style="cursor:pointer">${esc(summary)}</summary><ol>${items}</ol></details>`;
+  return `<details class="muted context-trace">
+    <summary>${esc(summary)}</summary><ol>${items}</ol></details>`;
 }
 
-function usageTraceHtml(trace, expanded) {
+// 发送追踪在日志格只保留紧凑状态，完整明细双击（或键盘 Enter/Space）弹层查看。
+var USAGE_TRACES = new Map();
+var USAGE_TRACE_SEQ = 0;
+
+function usageTraceHtml(trace) {
   if (!trace) return '';
-  const reasons = (trace.send_reasons || []).map(esc).join('、') || '—';
-  return `<details class="usage-trace" data-request="${esc(trace.request_id)}" ${expanded ? 'open' : ''}>
-    <summary>发送 ${esc(trace.send_count ?? '未知')}${trace.interrupted ? ' · 已中断' : ''} · 详情</summary>
-    请求 ${esc(trace.request_id)}<br>会话 ${esc(trace.session_hash)}<br>来源 ${esc(trace.source)}<br>
-    发送原因 ${reasons}<br>中断 ${trace.interrupted ? '是' : '否'}</details>`;
+  const key = String(++USAGE_TRACE_SEQ);
+  USAGE_TRACES.set(key, trace);
+  const text = `发送 ${trace.send_count ?? '未知'}${trace.interrupted ? ' · 已中断' : ''}`;
+  return `<button type="button" class="ghost usage-trace-trigger" data-trace-key="${key}"
+    title="双击查看发送详情" aria-haspopup="dialog" aria-label="${esc(text + '，双击查看发送详情')}"
+    ondblclick="openUsageTrace(this)" onkeydown="usageTraceKeydown(event, this)">${esc(text)}</button>`;
+}
+
+function usageTraceKeydown(event, trigger) {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+  event.preventDefault();
+  openUsageTrace(trigger);
+}
+
+function openUsageTrace(trigger) {
+  const trace = trigger && USAGE_TRACES.get(trigger.dataset.traceKey);
+  const overlay = typeof document !== 'undefined' && document.getElementById('overlay');
+  if (!trace || !overlay) return;
+  const title = document.getElementById('modal-title');
+  const body = document.getElementById('modal-body');
+  if (!title || !body) return;
+  title.textContent = '发送追踪详情';
+  const field = (label, value) =>
+    `<span class="k">${label}</span><span class="mono">${esc(value)}</span>`;
+  const reasons = Array.isArray(trace.send_reasons) && trace.send_reasons.length
+    ? trace.send_reasons.map(esc).join('、') : '—';
+  body.innerHTML = `<div class="kv usage-trace-detail">
+      ${field('发送次数', trace.send_count ?? '未知')}
+      ${field('请求', trace.request_id ?? '—')}
+      ${field('会话', trace.session_hash ?? '—')}
+      ${field('来源', trace.source ?? '—')}
+      <span class="k">发送原因</span><span class="mono">${reasons}</span>
+      ${field('中断', trace.interrupted ? '是' : '否')}
+    </div>
+    <div class="muted" style="font-size:12px">发送次数是网关尝试发送次数，不代表上游确认收到或扣费。</div>`;
+  if (typeof setModalFoot === 'function') {
+    setModalFoot('');
+  } else {
+    const foot = document.getElementById('modal-foot');
+    if (foot) foot.innerHTML = '<button type="button" class="ghost" onclick="closeModal()">关闭</button>';
+  }
+  overlay.classList.add('show');
+  const closeBtn = overlay.querySelector('.modal-x');
+  if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
+  if (typeof MutationObserver === 'function' && trigger && typeof trigger.focus === 'function') {
+    const observer = new MutationObserver(() => {
+      if (!overlay.classList.contains('show')) {
+        observer.disconnect();
+        trigger.focus();
+      }
+    });
+    observer.observe(overlay, {attributes: true, attributeFilter: ['class']});
+  }
 }
 
 async function renderRecent() {
@@ -418,7 +470,8 @@ async function renderRecent() {
     pager.innerHTML = `<span class="muted">共 0 条</span>`;
     return;
   }
-  const expanded = new Set(Array.from(el.querySelectorAll('.usage-trace[open]'), d => d.dataset.request));
+  USAGE_TRACES = new Map();
+  USAGE_TRACE_SEQ = 0;
   el.innerHTML = rows.map(r => {
     const bad = (r.status >= 400 || r.error);
     const ttft = r.ttft_ms != null ? fmtMs(r.ttft_ms) : '—';
@@ -494,7 +547,7 @@ async function renderRecent() {
       : '';
     return `<tr>
       <td class="mono muted">${fmtTime(r.ts)}</td>
-      <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}${contextTraceHtml(r)}${r.usage_trace ? usageTraceHtml(r.usage_trace, expanded.has(r.usage_trace.request_id)) : ''}</td>
+      <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}${contextTraceHtml(r)}${r.usage_trace ? usageTraceHtml(r.usage_trace) : ''}</td>
       <td class="mono">${esc(r.model)}</td>
       <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : '<span class="muted">—</span>'}</td>
       <td class="num mono">${r.ttft_ms != null ? ttft : '—'}</td>
