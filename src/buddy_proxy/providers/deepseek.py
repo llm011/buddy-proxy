@@ -214,6 +214,8 @@ def _normalize_anthropic_thinking(body: dict[str, Any]) -> dict[str, Any]:
         msg_changed = False
         for block in content:
             if isinstance(block, dict) and block.get("type") == "redacted_thinking":
+                # 同轮已有真实 thinking 时只丢加密块，避免多出重复 thinking；
+                # 没有时才用占位块顶上（同时也满足 tool_use 的回传要求）。
                 msg_changed = True
                 if is_assistant and not has_thinking and not disabled:
                     new_blocks.append({
@@ -224,6 +226,7 @@ def _normalize_anthropic_thinking(body: dict[str, Any]) -> dict[str, Any]:
                 continue
             new_blocks.append(block)
         if has_tool_use and not has_thinking and not disabled:
+            # 放在最前面，保持历史里 thinking 位于 text/tool_use 之前的常见形状。
             new_blocks.insert(0, {
                 "type": "thinking",
                 "thinking": _ANTHROPIC_THINKING_PLACEHOLDER,
