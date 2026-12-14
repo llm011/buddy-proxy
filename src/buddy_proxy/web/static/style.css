@@ -592,9 +592,19 @@
      顶住应用顶栏下沿（--top-h 由 refreshStickyVars 动态量出），z-index 低于
      顶栏(30)、高于普通内容；背景用不透明 --card2，否则滚动内容会从表头透出来。
      不用 overflow:hidden 包卡片——那会让 sticky 失效（同 .group 的注释）。 */
+  .log-table-card { padding: 0; }
   .log-table-card thead th { position: sticky; top: var(--top-h, 0px); z-index: 11;
                              background: var(--card2); color: var(--muted);
                              border-bottom: 1px solid var(--line); }
+  /* 卡片不留内边距，避免表头灰底四周露出一圈白边；表头/末行自己收圆角，
+     11px = 卡片 12px 圆角 - 1px 边框；不能给卡片加 overflow:hidden（会禁掉内部 sticky 吸顶）。 */
+  .log-table-card thead th:first-child { border-top-left-radius: 11px; }
+  .log-table-card thead th:last-child { border-top-right-radius: 11px; }
+  .log-table-card tbody tr:last-child td:first-child { border-bottom-left-radius: 11px; }
+  .log-table-card tbody tr:last-child td:last-child { border-bottom-right-radius: 11px; }
+  .log-table-card thead th:first-child, .log-table-card tbody td:first-child { padding-left: 18px; }
+  .log-table-card thead th:last-child, .log-table-card tbody td:last-child { padding-right: 18px; }
+  .log-table-card .pager { margin: 10px 12px 8px; }
   /* 模型行双击高亮：只加浅金底色，不改变文字/标签颜色，也不持久化。 */
   #groups tbody tr.highlighted td { background: rgba(216,182,100,.13); }
   #groups tbody tr.highlighted:hover td { background: rgba(216,182,100,.17); }

@@ -73,6 +73,18 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     });
     assert.ok(traceLayout.triggerTop >= traceLayout.providerBottom - 0.5,
       '发送追踪应换行显示，不能和通道名粘在一起');
+    const flushLayout = await page.evaluate(() => {
+      const card = document.querySelector('.log-table-card').getBoundingClientRect();
+      const table = document.querySelector('.log-table-card table').getBoundingClientRect();
+      const th = document.querySelector('.log-table-card thead th').getBoundingClientRect();
+      return {cardLeft: card.left, cardTop: card.top, cardRight: card.right,
+        tableLeft: table.left, tableTop: table.top, tableRight: table.right,
+        thLeft: th.left, thTop: th.top};
+    });
+    assert.ok(Math.abs(flushLayout.tableLeft - flushLayout.cardLeft - 1) <= 1 &&
+      Math.abs(flushLayout.thTop - flushLayout.cardTop - 1) <= 1 &&
+      Math.abs(flushLayout.tableLeft - flushLayout.thLeft) <= 0.5,
+      '日志表格应贴满卡片，表头四周不能留白边');
     await page.click('.usage-trace-trigger');
     assert.equal(await page.locator('#overlay.show').count(), 0, '单击不应打开弹窗');
     await page.dblclick('.usage-trace-trigger');
