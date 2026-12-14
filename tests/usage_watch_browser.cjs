@@ -28,7 +28,7 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
       window.fetch = async (url, opts) => {
         const data = opts && JSON.parse(opts.body);
         calls.push(data || url);
-        if (url.startsWith('/ui/api/logs?')) return Response.json({rows: [row, {...row, usage_trace}]});
+        if (url.startsWith('/ui/api/logs?')) return Response.json({rows: [row, {...row, client: 'claude-code'}, {...row, client: 'claude-code', usage_trace}, {...row, usage_trace}]});
         if (url === '/ui/api/usage-watch?hours=24') return Response.json({totals: metrics,
           sessions: [{...metrics, client: value, session_hash: value}], alerts: [{ts: 1, scope: value, message: value}]});
         if (url === '/ui/api/input-limits' && (!opts || opts.method === 'POST'))
@@ -62,17 +62,22 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.ok((await page.innerText('#uw-alerts')).includes(evil));
     assert.ok((await page.innerText('#uw-sessions')).includes(evil));
     assert.equal(await page.locator('.usage-trace').count(), 0);
-    assert.match(await page.innerText('.usage-trace-trigger'), /发送次数未知 · 已中断/);
+    assert.equal(await page.innerText('.usage-trace-trigger'), '详情');
     assert.ok((await page.evaluate(() => usageTraceHtml({send_count: 1, interrupted: false})))
-      .includes('尝试发送 1 次'));
-    const traceLayout = await page.evaluate(() => {
+      .includes('onclick="openUsageTrace(this)"'));
+    const tracePlacement = await page.evaluate(() => {
       const trigger = document.querySelector('.usage-trace-trigger');
-      const provider = trigger.closest('td').querySelector('span.mono.muted');
-      return {triggerTop: trigger.getBoundingClientRect().top,
-              providerBottom: provider.getBoundingClientRect().bottom};
+      const td = trigger.closest('td');
+      return {colIndex: [...td.parentElement.children].indexOf(td) + 1,
+        text: td.innerText.replace(/\s+/g, ' ').trim()};
     });
-    assert.ok(traceLayout.triggerTop >= traceLayout.providerBottom - 0.5,
-      '发送追踪应换行显示，不能和通道名粘在一起');
+    assert.equal(tracePlacement.colIndex, 4, '发送追踪详情入口应放在客户端列');
+    assert.equal(tracePlacement.text, 'claude-code (详情)');
+    assert.ok((await page.evaluate(() => {
+      const cell = [...document.querySelectorAll('#recent td')].find(td =>
+        td.querySelector('.usage-trace-trigger') && !td.innerText.includes('claude-code'));
+      return !!cell && cell.innerText.trim() === '(详情)';
+    })), '无客户端值时只显示 (详情)，不要拼成 — (详情)');
     const flushLayout = await page.evaluate(() => {
       const card = document.querySelector('.log-table-card').getBoundingClientRect();
       const table = document.querySelector('.log-table-card table').getBoundingClientRect();
@@ -86,9 +91,7 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
       Math.abs(flushLayout.tableLeft - flushLayout.thLeft) <= 0.5,
       '日志表格应贴满卡片，表头四周不能留白边');
     await page.click('.usage-trace-trigger');
-    assert.equal(await page.locator('#overlay.show').count(), 0, '单击不应打开弹窗');
-    await page.dblclick('.usage-trace-trigger');
-    assert.equal(await page.locator('#overlay.show').count(), 1);
+    assert.equal(await page.locator('#overlay.show').count(), 1, '点击详情应打开弹窗');
     assert.equal(await page.textContent('#modal-title'), '发送追踪详情');
     const detail = await page.innerText('#modal-body');
     assert.ok(detail.includes(evil) && /中断\s*是/.test(detail));
@@ -106,13 +109,13 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.equal(await page.locator('#overlay.show').count(), 1);
     await page.click('.modal-x');
     assert.equal(await page.locator('#overlay.show').count(), 0);
-    await page.dblclick('.usage-trace-trigger');
+    await page.click('.usage-trace-trigger');
     await page.evaluate(() => { RECENT_QS = null; return renderRecent(); });
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#overlay.show').count(), 0);
     assert.equal(await page.evaluate(() => !!document.activeElement?.isConnected), true);
     assert.equal(await page.locator('.usage-trace').count(), 0);
-    assert.equal(await page.locator('.usage-trace-trigger').count(), 1);
+    assert.equal(await page.locator('.usage-trace-trigger').count(), 2);
     assert.deepEqual(await page.evaluate(() => calls.filter(x => !x.includes('/logs?'))), ['/ui/api/usage-watch?hours=24']);
     await page.click('#uw-config summary');
     await page.waitForSelector('#uw-limits:text("未配置")');
