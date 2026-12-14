@@ -62,7 +62,17 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.ok((await page.innerText('#uw-alerts')).includes(evil));
     assert.ok((await page.innerText('#uw-sessions')).includes(evil));
     assert.equal(await page.locator('.usage-trace').count(), 0);
-    assert.match(await page.innerText('.usage-trace-trigger'), /发送 未知 · 已中断/);
+    assert.match(await page.innerText('.usage-trace-trigger'), /发送次数未知 · 已中断/);
+    assert.ok((await page.evaluate(() => usageTraceHtml({send_count: 1, interrupted: false})))
+      .includes('尝试发送 1 次'));
+    const traceLayout = await page.evaluate(() => {
+      const trigger = document.querySelector('.usage-trace-trigger');
+      const provider = trigger.closest('td').querySelector('span.mono.muted');
+      return {triggerTop: trigger.getBoundingClientRect().top,
+              providerBottom: provider.getBoundingClientRect().bottom};
+    });
+    assert.ok(traceLayout.triggerTop >= traceLayout.providerBottom - 0.5,
+      '发送追踪应换行显示，不能和通道名粘在一起');
     await page.click('.usage-trace-trigger');
     assert.equal(await page.locator('#overlay.show').count(), 0, '单击不应打开弹窗');
     await page.dblclick('.usage-trace-trigger');
