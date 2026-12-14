@@ -185,7 +185,11 @@ def test_only_measured_vision_models_declare_images():
     客户端把图发过去、然后收到一句答非所问。
     """
     vision = {mid for mid, spec in DEFAULT_MODELS.items() if spec["images"]}
-    assert vision == {"MiniMax-M4", "MiniMax-M3.1-Flash"}
+    # ``DeepSeek-Flash`` 是例外：它不是 MiniMax 家族、没做过红图实测，``images``
+    # 是从同源条目（DeepSeek 官方 ``deepseek-flash`` = V4.1-Flash、qoder 的
+    # ``dfmodel`` 标 is_vl）沿用的。错报成纯文本会让客户端把图整张剥掉，比多报
+    # 一次「图看不见」更糟——额度恢复后要补实测，届时从这里移出。
+    assert vision == {"MiniMax-M4", "MiniMax-M3.1-Flash", "DeepSeek-Flash"}
 
 
 def test_default_models_never_declare_context_window():

@@ -147,6 +147,37 @@ DEFAULT_MODELS: dict[str, dict[str, Any]] = {
         "tool_call": True,
         "reasoning": False,
     },
+    # 2026-12-15 上游 ``/v1/models`` 新增的第三方模型（``created`` 1796021995），
+    # 与 ``minimax-*`` 家族无关，是 minimax 转售的 DeepSeek。
+    #
+    # **id 用的是上游原样大小写** ``DeepSeek-Flash``：官方托管网关照它匹配，
+    # 归一成小写反而 404。
+    #
+    # **能力字段不是实测的**（与上面几条不同，别被同一张表误导）：上游目录只报
+    # id/created/owned_by，一个能力字段都不给；本 key 的 Token Plan 在 2026-12-15
+    # 已耗尽（打任何模型都 429 code 2056），所以读图 / ``max_tokens`` 硬上限 /
+    # thinking 透传都**没验过**。下面这些值取自同源模型在别处的记录，用途只是
+    # 「在实测之前别让客户端按模型名瞎猜」：
+    #   * 窗口 1048576 / max_output 393216 / reasoning 与 vision 取自
+    #     ``providers/deepseek.py`` 里 DeepSeek 官方 ``deepseek-flash``
+    #     （即 V4.1-Flash）的条目；
+    #   * ``qoder/catalog.py`` 的 ``dfmodel`` 显示名同样是 ``DeepSeek-Flash``，
+    #     标 is_reasoning + is_vl，佐证这两项能力存在。
+    # 额度恢复后应补一次边界实测（图 + max_tokens 上限），再把这些注释放宽成实测。
+    #
+    # **刻意不填 ``context_window``**（与本表其余条目同一规矩，见上面的表头注释）：
+    # 窗口没实测过。这条尤其不能填——``truncate_body_for_window`` 超预算时是**整条
+    # 丢中间历史**，填一个偏小的数会让这条通道悄悄吃掉用户的上下文。留空时
+    # ``window_budget`` 返 0、守卫原样放行，交给上游判。
+    "DeepSeek-Flash": {
+        "name": "DeepSeek-Flash",
+        "description": "DeepSeek-Flash (thinking, vision) — 能力沿用同源条目，待实测",
+        "images": True,
+        "input_modalities": ["text", "image"],
+        "max_output": 393216,
+        "tool_call": True,
+        "reasoning": True,
+    },
 }
 
 #: 客户端可能照别家目录写的名字 → 官方当前真名。
@@ -163,6 +194,11 @@ MODEL_ALIASES: dict[str, str] = {
     "minimax-m2.7-highspeed": "MiniMax-M2.7-highspeed",
     "minimax-m2.5": "MiniMax-M2.5",
     "minimax-m2.5-highspeed": "MiniMax-M2.5-highspeed",
+    # 别家目录（CodeBuddy / qoder 的 ``dfmodel`` / DeepSeek 官方）都写作小写连字符，
+    # 而上游这条件要的是 ``DeepSeek-Flash`` 原样大小写，替上游兜一层。
+    "deepseek-flash": "DeepSeek-Flash",
+    "deepseek-v4.1-flash": "DeepSeek-Flash",
+    "deepseek-v4-flash": "DeepSeek-Flash",
 }
 
 #: 流式读超时对齐 ark/codex/deepseek：thinking 模型首 token 之前会有静默段。
