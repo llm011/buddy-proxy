@@ -597,7 +597,7 @@
                              background: var(--card2); color: var(--muted);
                              border-bottom: 1px solid var(--line); }
   /* 卡片不留内边距，避免表头灰底四周露出一圈白边；表头/末行自己收圆角，
-     不能给卡片加 overflow:hidden（会禁掉内部 sticky 吸顶）。 */
+     11px = 卡片 12px 圆角 - 1px 边框；不能给卡片加 overflow:hidden（会禁掉内部 sticky 吸顶）。 */
   .log-table-card thead th:first-child { border-top-left-radius: 11px; }
   .log-table-card thead th:last-child { border-top-right-radius: 11px; }
   .log-table-card tbody tr:last-child td:first-child { border-bottom-left-radius: 11px; }
