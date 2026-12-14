@@ -190,7 +190,11 @@ expanded.
   (`bp-quota-fold`), so it survives page reloads and the 30-second auto-refresh. A provider
   you have never touched defaults to expanded while it still has balance, and to collapsed
   with 「无剩余额度」(No quota left) / 「无额度数据」(No quota data) when it is exhausted or
-  empty. Errors, unknown balances, empty data, and Free / unlimited notices are **never**
+  empty. The right side of the title row has **expand all / collapse all** buttons (same
+  pattern as the model list page); one click flips every rendered provider's outer fold and
+  records it in `bp-quota-fold` (providers you never toggled individually also get an explicit
+  entry, so an exhausted provider's default-collapsed state cannot swallow "expand all").
+  Errors, unknown balances, empty data, and Free / unlimited notices are **never**
   treated as 0.
 - The title row has **one ↻ button for the whole provider** (not one per account). It
   invalidates and re-queries the entire provider, applying the returned snapshot directly.

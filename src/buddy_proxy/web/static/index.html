@@ -283,7 +283,12 @@
          条目由 renderBenefitsNav() 在每次额度数据渲染后重建（通道开关/
          登录状态变了导航也要跟着变）。 -->
     <nav class="sidenav" id="benefits-sidenav" aria-label="额度页通道导航"></nav>
-    <h2>额度 <span class="sub">按通道 · 资源包 / 余额 / 到期</span></h2>
+    <div class="sec-head quota-head">
+      <h2>额度 <span class="sub">按通道 · 资源包 / 余额 / 到期</span></h2>
+      <span class="spacer"></span>
+      <button class="ghost" id="quota-expand" onclick="quotaProviderSetAll(false)">全部展开</button>
+      <button class="ghost" id="quota-collapse" onclick="quotaProviderSetAll(true)">全部折叠</button>
+    </div>
     <div id="quota-list"><div class="chart-card"><div class="empty">加载中…</div></div></div>
     <div id="codebuddy-panel"></div>
     <div id="codebuddyintl-panel"></div>

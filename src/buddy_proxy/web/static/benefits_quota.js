@@ -362,6 +362,31 @@ function quotaProviderToggle(btn) {
   if (open && typeof syncQuotaFold === 'function') syncQuotaFold();
 }
 
+// 额度页标题行的「全部展开 / 全部折叠」：一次改完页面上所有通道的外层折叠
+// （就是把每个 provider-quota-toggle 挨个点一遍的效果），并写回 localStorage。
+// 关键点：**每个渲染出来的通道都显式记一条偏好**（不能只改已有 override 的
+// 键）——否则耗尽通道默认收起，点「全部展开」后那些没记载的通道仍会被默认
+// 规则重新收起，按钮看着没反应。没渲染出按钮的通道不动，留着它们的偏好。
+function quotaProviderSetAll(collapse) {
+  if (!PROVIDER_QUOTA_FOLD._loaded) {
+    PROVIDER_QUOTA_FOLD._loaded = true;
+    Object.assign(PROVIDER_QUOTA_FOLD.open, _loadProviderFoldState());
+  }
+  const open = !collapse;
+  document.querySelectorAll('.provider-quota-toggle[data-provider-fold]').forEach(btn => {
+    const key = btn.dataset.providerFold;
+    PROVIDER_QUOTA_FOLD.open[key] = open;
+    const body = document.getElementById(btn.getAttribute('aria-controls'));
+    if (body) body.hidden = !open;
+    btn.setAttribute('aria-expanded', String(open));
+    btn.title = (open ? '收起' : '展开') + '面板';
+    btn.textContent = open ? '收起 ▴' : '展开 ▾';
+  });
+  _persistProviderFoldState();
+  // 展开后和单个展开一样：原本隐藏着的 .qbody 之前量到 0，要重算高度与按钮
+  if (open && typeof syncQuotaFold === 'function') syncQuotaFold();
+}
+
 // 展开/收起按钮。**必须**紧跟 .qbody 渲染（syncQuotaFold 靠
 // ``box.nextElementSibling`` 找它）——早先它排在 .qbody 后面、但前面又插了
 // 一块 .qspent「已用完 N 项」，于是 syncQuotaFold 把 .qspent 当成了按钮，

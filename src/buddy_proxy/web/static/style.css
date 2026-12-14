@@ -305,7 +305,10 @@
      **作用域限定的**例外，而不是把上面那条改成 :first-of-type——那样其它页
      的 h2 会跟着丢掉上边距，连锁改版式。横幅默认 display:none，但 :first-child
      在 DOM 里照样算数，所以这条无条件生效。 */
-  #page-benefits > .expirybar + h2 { margin-top: 0; }
+  #page-benefits > .expirybar + .sec-head { margin-top: 0; }
+  /* 额度页标题行（h2 + 全部展开/全部折叠）：与模型页 .sec-head 同一套排法，
+     只把下边距从 14px 收到 10px，贴近原先 h2 的 10px 节奏。 */
+  .quota-head { margin-bottom: 10px; }
   /* 权益到期告警横幅（贴在「打卡 & 额度」页顶部）。
      配色沿用 .alertbar 的红系，但分两档：默认黄（临期，还行），
      含已过期项时加 .expired 转红（真出事了）。形态是 <details>，

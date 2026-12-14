@@ -44,7 +44,7 @@ pytestmark = pytest.mark.skipif(
 _FNS = ("quotaSpent", "quotaRemaining", "quotaMoreButton", "quotaItemsHtml", "syncQuotaFold",
         "quotaFoldToggle", "quotaItemHtml", "fmtExpireMmdd", "quotaProviderExhausted",
         "_loadProviderFoldState", "_persistProviderFoldState",
-        "quotaProviderFold", "quotaProviderToggle", "remainSpan")
+        "quotaProviderFold", "quotaProviderToggle", "quotaProviderSetAll", "remainSpan")
 
 
 def _extract_fn(text: str, name: str) -> str:
@@ -796,3 +796,131 @@ console.log(JSON.stringify({
     assert r["clippedAfter"] is True
     assert r["btnShownAfter"] is True
     assert r["btnTextAfter"] == "展开全部 12 项 ▾"
+
+
+def test_provider_set_all_expands_and_collapses_every_rendered_channel():
+    """标题行「全部展开 / 全部折叠」：把所有已渲染通道的外层折叠一次改齐并记忆。
+
+    包括从没单独点过的通道（耗尽默认收起 / 有余额默认展开都要被覆盖）。
+    """
+    out = _run("""
+const store = {};
+globalThis.localStorage = {
+  getItem: k => Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null,
+  setItem: (k, v) => { store[k] = String(v); },
+};
+const mkBtn = (key, expanded) => {
+  const attrs = {'aria-expanded': String(expanded), 'aria-controls': 'provider-quota-' + key};
+  return {
+    dataset: {providerFold: key},
+    getAttribute: n => attrs[n] ?? null,
+    setAttribute: (n, v) => { attrs[n] = String(v); },
+    title: '', textContent: '',
+    attrs,
+  };
+};
+const bodies = {};
+const btns = [];
+for (const [key, expanded] of [['trae', false], ['qoder', true], ['kimi', true]]) {
+  bodies['provider-quota-' + key] = {hidden: !expanded};
+  btns.push(mkBtn(key, expanded));
+}
+globalThis.__providerBodies = bodies;
+const origQsa = globalThis.document.querySelectorAll;
+globalThis.document.querySelectorAll = sel =>
+  sel === '.provider-quota-toggle[data-provider-fold]' ? btns : origQsa(sel);
+
+// 有余额通道 qoder 先手动收起 → 只有它有偏好；trae（耗尽）默认收起、kimi 默认展开
+quotaProviderToggle(mkBtn('qoder', true));
+
+// 全部展开：三个通道都写 true，body 都显示，按钮都变「收起 ▴」
+quotaProviderSetAll(false);
+const afterExpand = JSON.parse(store['bp-quota-fold']);
+const expandedState = btns.map(b => [b.attrs['aria-expanded'], b.textContent, b.title,
+  bodies['provider-quota-' + b.dataset.providerFold].hidden]);
+
+// 全部折叠：都写 false，body 全 hidden
+quotaProviderSetAll(true);
+const afterCollapse = JSON.parse(store['bp-quota-fold']);
+const collapsedState = btns.map(b => [b.attrs['aria-expanded'], b.textContent, b.title,
+  bodies['provider-quota-' + b.dataset.providerFold].hidden]);
+
+// 刷新后默认规则不再起作用（每个通道都有显式偏好）
+PROVIDER_QUOTA_FOLD.open = {};
+PROVIDER_QUOTA_FOLD._loaded = false;
+const reloadTrae = quotaProviderFold([{remaining: 0}], 'trae');
+const reloadKimi = quotaProviderFold([{remaining: 10}], 'kimi');
+
+console.log(JSON.stringify({afterExpand, expandedState, afterCollapse, collapsedState,
+  reloadTraeHidden: reloadTrae.bodyStart.includes(' hidden'),
+  reloadKimiHidden: reloadKimi.bodyStart.includes(' hidden')}));
+""")
+    r = _last(out)
+    assert r["afterExpand"] == {"trae": True, "qoder": True, "kimi": True}
+    assert r["expandedState"] == [
+        ["true", "收起 ▴", "收起面板", False],
+        ["true", "收起 ▴", "收起面板", False],
+        ["true", "收起 ▴", "收起面板", False],
+    ]
+    assert r["afterCollapse"] == {"trae": False, "qoder": False, "kimi": False}
+    assert r["collapsedState"] == [
+        ["false", "展开 ▾", "展开面板", True],
+        ["false", "展开 ▾", "展开面板", True],
+        ["false", "展开 ▾", "展开面板", True],
+    ]
+    assert r["reloadTraeHidden"] is True
+    assert r["reloadKimiHidden"] is True
+
+
+def test_provider_set_all_expand_recalculates_inner_quota_fold():
+    """全部展开后，原本隐藏面板里的 .qbody 也要重算裁剪与「展开全部」按钮。"""
+    out = _run("""
+const store = {};
+globalThis.localStorage = {
+  getItem: k => Object.prototype.hasOwnProperty.call(store, k) ? store[k] : null,
+  setItem: (k, v) => { store[k] = String(v); },
+};
+const {box, btn} = mkBox('trae:acct1', 0, 0, 12);
+const bodyEl = {hidden: true};
+Object.defineProperty(bodyEl, 'hidden', {
+  get() { return this._h; },
+  set(v) { this._h = v; box.scrollHeight = v ? 0 : 460; },
+});
+globalThis.__providerBodies = {'provider-quota-trae': bodyEl};
+const attrs = {'aria-expanded': 'false', 'aria-controls': 'provider-quota-trae'};
+const toggleBtn = {
+  dataset: {providerFold: 'trae'},
+  getAttribute: n => attrs[n] ?? null,
+  setAttribute: (n, v) => { attrs[n] = String(v); },
+  title: '', textContent: '',
+};
+const origQsa = globalThis.document.querySelectorAll;
+globalThis.document.querySelectorAll = sel =>
+  sel === '.provider-quota-toggle[data-provider-fold]' ? [toggleBtn] : origQsa(sel);
+quotaProviderSetAll(false);
+console.log(JSON.stringify({
+  clipped: box.classList.contains('clipped'),
+  btnShown: btn.hidden === false,
+  btnText: btn.textContent,
+}));
+""")
+    r = _last(out)
+    assert r["clipped"] is True
+    assert r["btnShown"] is True
+    assert r["btnText"] == "展开全部 12 项 ▾"
+
+
+def test_quota_header_has_expand_all_and_collapse_all_buttons():
+    """额度页标题行挂上「全部展开 / 全部折叠」，按模型页同一套排法。"""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    quota = html[html.index('id="page-benefits"'):]
+    assert quota.index('id="quota-expand"') < quota.index('id="quota-list"')
+    assert quota.index('id="quota-collapse"') < quota.index('id="quota-list"')
+    assert 'onclick="quotaProviderSetAll(false)">全部展开</button>' in quota
+    assert 'onclick="quotaProviderSetAll(true)">全部折叠</button>' in quota
+    head = quota[quota.index('class="sec-head'):quota.index('id="quota-list"')]
+    assert '额度 <span class="sub">按通道 · 资源包 / 余额 / 到期</span>' in head
+    assert head.index('id="quota-expand"') < head.index('id="quota-collapse"')
+    assert 'class="spacer"' in head
+    css = (STATIC / "style.css").read_text(encoding="utf-8")
+    assert "#page-benefits > .expirybar + .sec-head { margin-top: 0; }" in css
