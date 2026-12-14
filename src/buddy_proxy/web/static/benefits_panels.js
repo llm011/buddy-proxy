@@ -42,17 +42,17 @@ function renderTraepatPanel() {
   const fold = quotaProviderFold(groups.size ? pat.quota.items || [] : 'empty', 'traepat');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">Trae PAT</span>
         <span class="tag">多账号 · 自愈</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}
           <span class="pat-keeper" id="pat-keeper"></span>
         </span>
-        <span class="pat-head-actions">${fold.toggle}<span id="traepat-routing">${providerSessionRotationToggle('traepat', groups.size > 1)}</span>${providerRefreshButton('traepat')}
+        <span class="pat-head-actions"><span id="traepat-routing">${providerSessionRotationToggle('traepat', groups.size > 1)}</span>${providerRefreshButton('traepat')}
         <!-- 低频操作（从 IDE 导入 / 补签 Token）收进「…」：标题行按钮从 4 个降到 3 个，
              用户 2026-12-03 实报「开关太多」。用 modal，与账号卡「…」同一交互。 -->
         <button class="ghost" title="更多操作（从 IDE 导入 / 补签 Token）"
-                onclick="traepatMoreMenu(this)">…</button></span>
+                onclick="traepatMoreMenu(this)">…</button>${fold.toggle}</span>
       </div>
       ${fold.bodyStart}<div class="pat-quota-grid">${quotaHtml}</div>
       <div id="traepat-account-error"></div>

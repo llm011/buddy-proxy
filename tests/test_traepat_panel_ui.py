@@ -36,7 +36,7 @@ def test_low_frequency_header_actions_moved_into_menu():
     + 补签 Token）压成一排。
     """
     js = (_STATIC / "benefits_panels.js").read_text("utf-8")
-    head_start = js.index('<div class="pat-head">')
+    head_start = js.index('<div class="pat-head"')
     head_end = js.index('</div>', head_start)
     header = js[head_start:head_end]
 

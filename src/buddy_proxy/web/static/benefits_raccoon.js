@@ -694,15 +694,15 @@ function renderRaccoonPanel() {
 
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">商汤小浣熊</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'SenseTime Raccoon'}</span>${_raccoon_availability_html()}${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups)}
           <span class="muted" style="font-size:11px">积分制：按模型倍率扣分，倍率 0 = 限免</span>
         </span>
-        <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('raccoon', multi)}${providerRefreshButton('raccoon')}
+        <span class="pat-head-actions">${providerLoadBalanceToggle('raccoon', multi)}${providerRefreshButton('raccoon')}
         <button class="ghost" title="导入账号：手机号+密码（可自动续期）/ 粘 token / 桌面端复用"
-          onclick="openRaccoonImport()">导入账号</button></span>
+          onclick="openRaccoonImport()">导入账号</button>${fold.toggle}</span>
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
         : '<div class="empty" style="padding:12px 0">暂无账号额度数据</div>'}${fold.bodyEnd}

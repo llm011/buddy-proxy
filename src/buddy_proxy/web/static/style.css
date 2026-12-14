@@ -999,6 +999,16 @@
                                 gap: 6px; }
   .pat-head .pat-head-actions > * { flex-shrink: 0; }
   .pat-head .grow { flex: 1 1 auto; min-width: 0; }
+  /* 额度卡标题行可整行点击折叠/展开（quotaProviderHeaderClick）：只有带 onclick 的
+     可折叠标题行才显示手型，RunningHub 等纯展示 .pat-head 不受影响。右侧小三角是
+     非按钮状态指示：展开朝下，折叠转 -90° 朝右（复用全局 .chev 过渡与 .group 同款）。 */
+  .pat-head[onclick], .provider-quota-head[onclick] { cursor: pointer; user-select: none; }
+  .provider-quota-toggle { display: inline-flex; align-items: center; flex-shrink: 0; }
+  .provider-quota-toggle[aria-expanded="false"] .chev { transform: rotate(-90deg); }
+  /* 标题行现在是 role="button" tabindex="0"，键盘聚焦时给个轮廓，免得看不出焦点在哪
+    （div 本身不响应聚焦，:focus-visible 只在 tab 到达时出现）。 */
+  .pat-head[tabindex]:focus-visible, .provider-quota-head:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   /* 负载均衡开关（通道标题行）：带边框的小胶囊，与 .tag 同尺寸，勾选后高亮。
      用 accent-color 而不是自绘开关——原生 checkbox 在暗色主题下也跟随系统
      配色，不必再维护一套三态视觉。 */

@@ -24,14 +24,14 @@ function renderComatePanel() {
   const stateText = st ? (ready ? `已配置 ${st.accounts.length} 个账号 · 自动换号` : '未配置') : '检测中…';
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">文心快码 (Comate)</span>
         <span class="tag">云端直连 · 无需常驻客户端</span>${fold.badge}
         <span class="pat-head-mid"><span class="muted" style="font-size:11px">
           <i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${ready ? 'var(--ok)' : 'var(--warn)'}"></i>
           ${esc(stateText)}
         </span></span>
-        <span class="pat-head-actions">${fold.toggle}${providerRefreshButton('comate')}</span>
+        <span class="pat-head-actions">${providerRefreshButton('comate')}${fold.toggle}</span>
       </div>
       ${fold.bodyStart}<div class="pat-quota-grid">
         ${ready ? (st.accounts || []).map(a => `<div class="pat-pkg" data-comate-account="${esc(a.id)}">

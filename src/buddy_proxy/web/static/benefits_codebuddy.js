@@ -168,13 +168,13 @@ function renderCodebuddyPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? cb.quota.items || [] : 'empty', 'codebuddy');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">CodeBuddy</span>
         <span class="tag">${multi ? '多账号 · 自动切换' : 'CodeBuddy 订阅'}</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}
           <span class="muted" style="font-size:11px">${multi ? '401/额度尽自动冷却换号（按登录顺位）' : '401/额度尽自动切换下一个账号'}</span>
         </span>
-        <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}<button class="ghost" title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）" onclick="codebuddyOpenImport()">⬆ 导入</button>${fold.toggle}${providerRefreshButton('codebuddy')}</span>
+        <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}<button class="ghost" title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）" onclick="codebuddyOpenImport()">⬆ 导入</button>${providerRefreshButton('codebuddy')}${fold.toggle}</span>
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
         : `<div class="empty" style="padding:12px 0">${cb.quota && cb.quota.error ? `额度查询失败：${esc(cb.quota.error)}` : '暂无账号额度数据（未登录：跑 <span class="mono">buddy login codebuddy</span>）'}</div>`}${fold.bodyEnd}
@@ -272,10 +272,10 @@ function renderCodebuddyIntlPanel() {
   const fold = quotaProviderFold((groups.size || notices.length) ? provider.quota.items || [] : 'empty', 'codebuddyintl');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head"><span class="name">CodeBuddy 海外版</span>
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)"><span class="name">CodeBuddy 海外版</span>
         <span class="tag">Global · 额度与签到</span>${fold.badge}
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}</span>
-        <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('codebuddyintl', groups.size > 1)}${providerRefreshButton('codebuddyintl')}</span>
+        <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddyintl', groups.size > 1)}${providerRefreshButton('codebuddyintl')}${fold.toggle}</span>
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
         : '<div class="empty" style="padding:12px 0">暂无海外账号额度数据（<span class="mono">buddy login codebuddy --region global</span> 后重启 Buddy）</div>'}${fold.bodyEnd}

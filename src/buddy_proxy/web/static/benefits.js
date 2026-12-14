@@ -964,13 +964,13 @@ function renderBenefits(opts) {
     // 可轮转，摆个按钮只会让人以为按下去有作用。
     const accN = _quota_account_count(q.items || []);
     return `<div class="chart-card" style="margin-bottom:12px">
-      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+      <div class="provider-quota-head" style="display:flex;align-items:center;gap:8px;margin-bottom:4px" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span style="font-weight:600">${esc(p.name)}</span>
         ${q.level ? `<span class="tag">${esc(q.level)}</span>` : ''}${fold.badge}
         ${p.id === 'zcode' && q.reset_tickets && q.reset_tickets.supported && q.reset_tickets.total_count > 0
           ? `<button type="button" class="tag" style="cursor:pointer;border:1px solid var(--accent,#3ecf8e);color:var(--accent,#3ecf8e);background:transparent" onclick="openZcodeResetModal()" title="查看并使用 ZCode 重置券">🎫 ${q.reset_tickets.total_count} 张重置券</button>`
           : ''}
-        ${headSum}<span style="flex:1"></span>${fold.toggle}${providerLoadBalanceToggle(p.id, accN > 1)}${providerRefreshButton(p.id)}${loomyLogsButton(p.id)}${inkstoneLogsButton(p.id)}
+        ${headSum}<span style="flex:1"></span>${providerLoadBalanceToggle(p.id, accN > 1)}${providerRefreshButton(p.id)}${loomyLogsButton(p.id)}${inkstoneLogsButton(p.id)}${fold.toggle}
       </div>${fold.bodyStart}${items || '<div class="empty" style="padding:12px 0">无额度数据</div>'}${fold.bodyEnd}</div>`;
   }).join('') : '<div class="chart-card"><div class="empty" style="padding:14px 0">当前通道均不支持额度查询</div></div>';
   if (quiet) {

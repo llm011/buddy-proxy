@@ -98,7 +98,7 @@ function renderDumatePanel() {
   const fold = quotaProviderFold(items.length ? items : (showQuota ? 'empty' : null), 'dumate');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">百度搭子 (DuMate)</span>
         <span class="tag">本地代理 · 复用 App 登录态</span>${fold.badge}
         <span class="pat-head-mid">
@@ -107,7 +107,7 @@ function renderDumatePanel() {
             ${esc(stateText)}${esc(ver)}${st && st.bceconsole_authenticated ? ' · 已登录' : ''}
           </span>
         </span>
-        <span class="pat-head-actions">${fold.toggle}${providerLoadBalanceToggle('dumate', _dumate_multi(items))}${providerRefreshButton('dumate')}</span>
+        <span class="pat-head-actions">${providerLoadBalanceToggle('dumate', _dumate_multi(items))}${providerRefreshButton('dumate')}${fold.toggle}</span>
       </div>
       ${fold.bodyStart}<div class="pat-quota-grid">
         <div class="pat-pkg">

@@ -16,14 +16,14 @@ function renderJoyCodePanel() {
   const hint = st ? st.hint : '正在检测本地 API…';
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
-      <div class="pat-head">
+      <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">JoyCode</span>
         <span class="tag">本地代理 · 仅转发客户端 System Prompt</span>${fold.badge}
         <span class="pat-head-mid"><span class="muted" style="font-size:11px">
           <i style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${ready ? 'var(--ok)' : 'var(--warn)'}"></i>
           ${ready ? '已就绪' : '未就绪'}${st && st.app_version ? ` · v${esc(st.app_version)}` : ''}${st && st.authenticated ? ' · 已登录' : ''}
         </span></span>
-        <span class="pat-head-actions">${fold.toggle}${providerRefreshButton('joycode')}</span>
+        <span class="pat-head-actions">${providerRefreshButton('joycode')}${fold.toggle}</span>
       </div>
       ${fold.bodyStart}<div class="pat-quota-grid"><div class="pat-pkg">
         <span class="pat-pkg-name">${esc(acct ? (acct.display_name || acct.id) : '本机账号')}</span>
