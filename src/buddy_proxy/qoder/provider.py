@@ -336,6 +336,21 @@ class QoderProvider(BaseProvider):
             }
         return out
 
+    def cooldown_probe(self, model: str) -> bool | None:
+        """qoder 是多账号池：换档层打**通道级**冷却前先问这里。
+
+        排队（10605）等满预算后本通道会报本地 429，账号并没有坏；池里还有
+        健康号时，换档层不该因为这一次排队把整条 qoder 锁 60s（锁了之后的请求
+        全部跳过 qoder）。``None`` 表示探路失败，让换档层按老路径处理。
+
+        不拿 :meth:`resolve_model` 做前置门槛：``resolve_key`` 对未登记的新模型
+        原样返回（前向兼容），认得出与否都不影响「池里还有没有号」这个问题。
+        """
+        try:
+            return bool(failover.available_accounts(self._region.key))
+        except Exception:  # noqa: BLE001 - 探路失败不能反过来弄挂转发
+            return None
+
     # -- 每日活动权益（打卡） ------------------------------------------------
 
     async def _campaigns(self, account: AccountRef | None = None) -> CampaignClient:
@@ -839,6 +854,10 @@ class QoderProvider(BaseProvider):
         tried = 0
         last_status = 0
         last_detail = ""
+        # 排队等待是**请求级**总预算：不随账号/轮次重置。2026-12-15 实测一个
+        # 账号排两轮 60s、耗尽后换号才成功，TTFT 122s——用户要求 60s 就放弃。
+        queue_waited = 0.0
+        queue_exhausted = False
 
         for acct in accounts:
             if tried and time.monotonic() - started > _ATTEMPT_DEADLINE_S:
@@ -855,7 +874,6 @@ class QoderProvider(BaseProvider):
             if meta is not None:
                 meta["account"] = acct.id
 
-            queue_waited = 0.0
             gate: _Gate | None = None
 
             reg = with_cached_endpoints(resolve_region(cred.region))
@@ -894,14 +912,17 @@ class QoderProvider(BaseProvider):
                 gate = await _gate_first_event(resp, stream)
                 if gate.queue_wait_s <= 0:
                     break  # 正常提交 / 账号级错误 / EOF，交给下方原有分支处理
-                # 10605：上游明确要求等一会儿再试
+                # 10605：上游明确要求等一会儿再试。等待计入请求级总预算，
+                # 预算不够这一轮就不等了——不睡到满额再判，尽早放弃。
                 await _drain_and_close(gate.resp, client, gate.lines)
-                if _queue_round >= _QUEUE_WAIT_MAX_ROUNDS:
-                    last_status, last_detail = 403, (
-                        f"上游排队已等待 {queue_waited:.0f}s 仍未放行（code 10605）")
+                budget = _QUEUE_WAIT_MAX_S - queue_waited
+                wait = min(gate.queue_wait_s, budget)
+                if _queue_round >= _QUEUE_WAIT_MAX_ROUNDS or wait <= 0:
+                    last_status, last_detail = 429, (
+                        f"上游排队已等待 {queue_waited:.0f}s 仍未放行（code 10605，"
+                        f"总预算 {_QUEUE_WAIT_MAX_S:.0f}s）")
                     gate = None  # 别让下方把这条已关闭的响应当提交结果
                     break
-                wait = gate.queue_wait_s
                 log.info("qoder %s 上游排队（10605），%.0fs 后重试（%s）",
                          model, wait, acct.id)
                 await asyncio.sleep(wait)
@@ -1000,8 +1021,15 @@ class QoderProvider(BaseProvider):
             # chunk / 带内错误帧到达前没向客户端吐过任何字节，可以安全冷却换号；
             # 见到语义事件后绝不重放（防重复计费）。
             if gate is None:
-                # 排队等待用尽（响应已在循环里排空关闭）：不是账号故障——不冷却，
-                # 直接试下一个账号（多个账号同时被挡时等待也多半白等）。
+                # 排队预算用尽（响应已在循环里排空关闭）：不是账号故障——不冷却。
+                # 总预算已用完就别再换号空等（多个账号会同时被挡，等也多半白等），
+                # 直接退出交给 model_order 换档——排队超时对外报 429，属可重试，
+                # 会尽早切到下一档而不是让客户端干等。
+                # 用 epsilon：``queue_waited`` 是多次 ``+= wait`` 累加出来的，
+                # 浮点误差可能只到 59.999999，严格 ``>=`` 会判不中、继续换号空耗。
+                if queue_waited >= _QUEUE_WAIT_MAX_S - 1e-6:
+                    queue_exhausted = True
+                    break
                 continue
             if gate.account_error:
                 last_status, last_detail = gate.code, gate.message
@@ -1048,6 +1076,11 @@ class QoderProvider(BaseProvider):
         # 全部账号失败
         report = failover.cooldown_report()
         tail = f"最后错误 HTTP {last_status or 'n/a'}{(': ' + last_detail) if last_detail else ''}"
+        if queue_exhausted:
+            # 排队预算用尽：不是账号故障（不冷却），账号虽可用但此刻放不进来。
+            # 对外必须报 429（属 model_order 的可重试集）而不是 403——403 不会
+            # 换档，客户端只能干等；429 让它尽早切到下一档。
+            last_status = 429
         raise HTTPException(
             status_code=last_status if last_status in (401, 403, 429, 504) else 502,
             detail={"error": {
