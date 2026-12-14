@@ -468,7 +468,8 @@ def test_10605_waits_same_account_then_replays(monkeypatch):
 
 
 def test_10605_exhausted_fails_over_without_cooldown(monkeypatch):
-    """一直 10605：等满轮数后降级，换号且不冷却原账号。"""
+    """轮数用尽但请求级预算还有剩：不冷却，换下一个账号。"""
+    monkeypatch.setattr(qoder_provider, "_QUEUE_WAIT_MAX_ROUNDS", 1)
     _write_account("acct-a")
     _write_account("acct-b")
 
@@ -487,11 +488,73 @@ def test_10605_exhausted_fails_over_without_cooldown(monkeypatch):
         {"model": "deepseek-v4.1-flash",
          "messages": [{"role": "user", "content": "hi"}], "stream": True})
     assert b"from-b" in body_bytes
-    rounds = qoder_provider._QUEUE_WAIT_MAX_ROUNDS + 1
-    assert calls == ["uid-acct-a"] * rounds + ["uid-acct-b"]
-    assert len(waits) == qoder_provider._QUEUE_WAIT_MAX_ROUNDS
+    assert calls == ["uid-acct-a"] * 2 + ["uid-acct-b"]
+    assert waits == [1.0]
     assert failover.cooldown_left("acct-a")[0] <= 0
     assert meta.get("account") == "acct-b"
+
+
+def test_10605_wait_budget_is_request_level(monkeypatch):
+    """等满请求级总预算（60s）后立刻放弃：不再睡满下一轮，也不换号空等。"""
+    _write_account("acct-a")
+    _write_account("acct-b")
+
+    def always_queued(req):
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"},
+            stream=_ChunkedBody([_cosy_error(
+                "10605", '{"retryAfterSeconds":30}')]))
+
+    routes = {"uid-acct-a": always_queued, "uid-acct-b": always_queued}
+    waits: list[float] = []
+    _queue_then_ok(monkeypatch, waits)
+    with pytest.raises(Exception) as exc_info:
+        _run_stream(monkeypatch, routes,
+                    {"model": "deepseek-v4.1-flash",
+                     "messages": [{"role": "user", "content": "hi"}], "stream": True})
+    exc = exc_info.value
+    assert exc.status_code == 429, "排队超时必须是可重试的 429，model_order 才会换档"
+    assert exc.detail["error"]["type"] == "rate_limit_error"
+    # 30 + 30 = 60 打满；第三轮发现预算为 0，不睡
+    assert sum(waits) == qoder_provider._QUEUE_WAIT_MAX_S
+    assert all(w <= 30.0 for w in waits)
+    assert failover.cooldown_left("acct-a")[0] <= 0, "排队不是账号故障，不冷却"
+
+
+def test_10605_last_partial_wait_uses_remaining_budget(monkeypatch):
+    """总预算用尽后不再睡第二轮：只睡预算内的时长，然后立刻报 429。"""
+    monkeypatch.setattr(qoder_provider, "_QUEUE_WAIT_MAX_S", 30.0)
+    _write_account("acct-a")
+
+    def queued_huge(req):
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"},
+            stream=_ChunkedBody([_cosy_error(
+                "10605", '{"retryAfterSeconds":99999}')]))
+
+    waits: list[float] = []
+    _queue_then_ok(monkeypatch, waits)
+    # 上游要 99999s 被封顶到总预算 30s：睡满一轮；第二轮预算为 0 → 不睡，直接 429
+    with pytest.raises(Exception) as exc_info:
+        _run_stream(monkeypatch, {"uid-acct-a": queued_huge},
+                    {"model": "deepseek-v4.1-flash",
+                     "messages": [{"role": "user", "content": "hi"}], "stream": True})
+    assert exc_info.value.status_code == 429
+    assert exc_info.value.detail["error"]["type"] == "rate_limit_error"
+    assert waits == [30.0], "预算 30s 睡满一轮；第二轮预算为 0，不睡"
+    assert failover.cooldown_left("acct-a")[0] <= 0
+
+
+def test_cooldown_probe_reports_pool_state(monkeypatch):
+    """排队 429 之后换档层会问「池里还有号吗」：有号就不该锁整条通道。"""
+    prov = QoderProvider()
+    assert prov.cooldown_probe("deepseek-v4.1-flash") is False, "没账号就是没后备"
+    _write_account("acct-a")
+    _write_account("acct-b")
+    assert prov.cooldown_probe("deepseek-v4.1-flash") is True
+    failover.mark_cooldown("acct-a", quota=True, reason="测试")
+    failover.mark_cooldown("acct-b", quota=True, reason="测试")
+    assert prov.cooldown_probe("deepseek-v4.1-flash") is False, "全冷却 = 没后备"
 
 
 def test_empty_stream_before_first_event_fails_over(monkeypatch):

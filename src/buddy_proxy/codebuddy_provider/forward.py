@@ -210,19 +210,38 @@ def _should_mark_target_failed(
 
     1. 通道没答 ``cooldown_probe``（``None``）→ 老行为；
     2. 通道内部没有后备账号（``False``）→ 老行为；
-    3. 错误对象来自本代理总结的（``_LOCAL_ERROR_TYPES`` / 非 ``HTTPException``
+    3. 「排队放不进来」的本地限流（429 + ``rate_limit_error``，如 qoder 10605
+       等满预算）：账号是好的、池子里还有号，这一档的失败换档就绕开了 →
+       **不打**。必须放在第 4 条之前：这类错误全是本代理总结的，不加这一条
+       会把「一次排队」升级成整条通道 60s 冷却，池里其它号全被跳过；
+    4. 错误对象来自本代理总结的（``_LOCAL_ERROR_TYPES`` / 非 ``HTTPException``
        的传输层异常）→ 仍打冷却。这类错误几乎都发生在「所有号都试过了」之后，
        它本身就是「池子用完」的证据：如果只看 2，一个账号超时后账号级冷却还
        没生效的瞬间会读到「还有 5 个号」，于是连真故障也不冷却了；
-    4. 其余（上游原样透传的 4xx/5xx）→ **不打**。上游原样回 5xx/429 往往只是
+    5. 其余（上游原样透传的 4xx/5xx）→ **不打**。上游原样回 5xx/429 往往只是
        当前这个号的问题，其它号仍值得一试。
     """
     left = _provider_accounts_left(provider, model)
     if not left:
         return True
+    if _exc_is_discarded_queue(exc):
+        return False
     if not upstream_float:
         return True
     return False
+
+
+def _exc_is_discarded_queue(exc: BaseException | None) -> bool:
+    """「排队放不进来」：本地 429 + ``rate_limit_error``（账号健康，只是此刻进不去）。"""
+    if not isinstance(exc, HTTPException):
+        return False
+    detail = exc.detail
+    if not isinstance(detail, dict):
+        return False
+    err = detail.get("error")
+    if not isinstance(err, dict):
+        return False
+    return exc.status_code == 429 and str(err.get("type") or "") == "rate_limit_error"
 
 
 def _exc_is_upstream_float(exc: BaseException) -> bool:

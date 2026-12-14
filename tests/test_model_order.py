@@ -171,6 +171,14 @@ class _Provider(BaseProvider):
         if self.behavior == "json429":
             return JSONResponse(status_code=429,
                                 content={"error": {"message": "rate limited"}})
+        if self.behavior == "local429_rate_limit_until_pool_empty":
+            # qoder 排队预算用尽：本地总结的 429（非上游原样回包）。只有池子
+            # 真的空了才该冷却——排队时账号是好的。
+            raise HTTPException(
+                status_code=429,
+                detail={"error": {
+                    "message": "qoder 所有账号均不可用（上游排队已等待 60s 仍未放行）",
+                    "type": "rate_limit_error"}})
         if self.behavior == "json405":
             # zcode-start 风控拦截的真实形态（2026-10-06 /model 探测实测）：
             # 上游 405 + 3012「unusual activity」原样透传
@@ -1186,6 +1194,37 @@ def test_upstream_failure_with_pool_left_does_not_cool_target(tmp_path, monkeypa
     assert cooldown_mod.is_marked("pa", "m1") is False, \
         "池里还有号时不该给整条通道打冷却"
     assert a.probe_calls, "应该问过通道还剩几个号"
+
+
+def test_qoder_queue_exhausted_429_fails_over_but_does_not_cool_target(
+        tmp_path, monkeypatch):
+    """qoder 排队预算用尽 → 换档，但**不**把整条通道锁 60s。
+
+    复刻 2026-12-15 事故：排队出口原来是 403，不在 ``_RETRYABLE_STATUS`` 里，
+    model_order 不会换档，客户端只能干等 100+ 秒。qoder 的出口是本地总结的
+    429 + ``rate_limit_error``（排队的账号本身没坏），而「429 冷却 60s」统一
+    落在 ``mark_failed`` 里，会误伤池里其它健康号；这里断言只换档、不标记。
+    ``accounts_left=0`` 照旧冷却（见下一个用例）。
+    """
+    client, a, _b = _pool_env(tmp_path, monkeypatch, ["pa/m1", "pb/m1"],
+                              "local429_rate_limit_until_pool_empty",
+                              accounts_left=2)
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    assert r.json()["choices"][0]["message"]["content"] == "from-pb"
+    assert cooldown_mod.is_marked("pa", "m1") is False, \
+        "排队不是账号故障，不该把整条通道锁住"
+
+
+def test_qoder_queue_exhausted_429_still_cools_when_pool_is_empty(
+        tmp_path, monkeypatch):
+    """池子真用完了 + 本地 429 → 照旧冷却（真故障必须还能被标记）。"""
+    client, _a, _b = _pool_env(tmp_path, monkeypatch, ["pa/m1", "pb/m1"],
+                               "local429_rate_limit_until_pool_empty",
+                               accounts_left=0)
+    r = _post(client)
+    assert r.status_code == 200, r.text
+    assert cooldown_mod.is_marked("pa", "m1") is True
 
 
 def test_empty_content_with_pool_left_does_not_start_soft_backoff(tmp_path, monkeypatch):
