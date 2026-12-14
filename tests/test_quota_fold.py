@@ -924,3 +924,16 @@ def test_quota_header_has_expand_all_and_collapse_all_buttons():
     assert 'class="spacer"' in head
     css = (STATIC / "style.css").read_text(encoding="utf-8")
     assert "#page-benefits > .expirybar + .sec-head { margin-top: 0; }" in css
+
+
+def test_provider_set_all_selector_matches_fold_markup():
+    """quotaProviderSetAll 的选中的按钮必须与 quotaProviderFold 渲染的标记对得上，
+    否则真实 DOM 里一个都选不到（所有通道都用同一个 helper 出按钮）。"""
+    js = BENEFITS_JS.read_text(encoding="utf-8")
+    set_all = re.search(r"^function quotaProviderSetAll\(.*?\n\}\n", js, re.S | re.M).group(0)
+    assert ".provider-quota-toggle[data-provider-fold]" in set_all
+    assert 'class="ghost provider-quota-toggle"' in js
+    assert 'data-provider-fold="${esc(key)}"' in js
+    # toggle 和 body 的 id 都由 aria-controls 关联，set_all 读的是同一个属性
+    assert 'btn.getAttribute(\'aria-controls\')' in set_all
+    assert 'aria-controls="${esc(id)}"' in js
