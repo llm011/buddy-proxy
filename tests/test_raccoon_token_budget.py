@@ -42,31 +42,29 @@ from buddy_proxy.raccoon.token_budget import (
 def test_tpm_window_boundary():
     """1 分钟窗口：DEFAULT_TPM 放行，再多一个 token 就拦。
 
-    2026-12-15 从 1M 收紧到 400K：当天 9 个号连续 200109，封号前单号 1 分钟
-    峰值 45.5–54 万，旧 1M 闸门全程没触发。
+    2026-12-15 从 1M 收紧到 400K 后误解正常流量，按请求级模拟放宽到 1.5M。
     """
-    assert DEFAULT_TPM == 400_000
+    assert DEFAULT_TPM == 1_500_000
     b = TokenBudget(tpm=DEFAULT_TPM, tpm_5min=0, daily=0, pool_1h=0)
     now = 1000.0
     b.record("a", DEFAULT_TPM - 1, now=now)
     assert b.has_capacity("a", now=now) is True
     b.record("a", 1, now=now)
-    assert b.has_capacity("a", now=now) is False, "400K/min 到顶必须拦"
+    assert b.has_capacity("a", now=now) is False, "1.5M/min 到顶必须拦"
 
 
 def test_tpm_5min_window_boundary():
     """5 分钟窗口：DEFAULT_TPM_5MIN 放行，再多就拦（即使 1 分钟窗口还空）。
 
-    2026-12-15 从 4M 收紧到 1M：封号前单号 5 分钟峰值 131–149 万，旧 4M 远高于
-    危险线。
+    2026-12-15 收紧到 1M 后误伤正常日，按模拟放宽到 5M。
     """
-    assert DEFAULT_TPM_5MIN == 1_000_000
+    assert DEFAULT_TPM_5MIN == 5_000_000
     b = TokenBudget(tpm=0, tpm_5min=DEFAULT_TPM_5MIN, daily=0, pool_1h=0)
     now = 2000.0
     b.record("a", DEFAULT_TPM_5MIN - 1, now=now)
     assert b.has_capacity("a", now=now + 250) is True
     b.record("a", 1, now=now + 250)
-    assert b.has_capacity("a", now=now + 250) is False, "1M/5min 到顶必须拦"
+    assert b.has_capacity("a", now=now + 250) is False, "5M/5min 到顶必须拦"
 
 
 def test_daily_defaults_to_40m_hard_cap():
@@ -167,22 +165,22 @@ def test_daily_window_is_not_halved_by_cascade():
 
 
 def test_pool_1h_default_and_boundary():
-    """全池 1 小时窗口：默认 12M，所有账号共用同一个桶。"""
-    assert DEFAULT_POOL_1H == 12_000_000
-    assert TokenBudget().pool_1h == 12_000_000
+    """全池 1 小时窗口：默认 40M，所有账号共用同一个桶。"""
+    assert DEFAULT_POOL_1H == 40_000_000
+    assert TokenBudget().pool_1h == 40_000_000
     b = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=DEFAULT_POOL_1H)
     now = 6000.0
-    b.record("a", 6_000_000, now=now)
-    b.record("b", 5_999_999, now=now)
+    b.record("a", 20_000_000, now=now)
+    b.record("b", 19_999_999, now=now)
     assert b.has_capacity("a", now=now) is True
     assert b.has_capacity("c", now=now) is True
     b.record("c", 1, now=now)
     for aid in ("a", "b", "c"):
-        assert b.has_capacity(aid, now=now) is False, "全池 12M/1h 到顶所有号都拦"
+        assert b.has_capacity(aid, now=now) is False, "全池 40M/1h 到顶所有号都拦"
     r = b.stop_reason("a", now=now)
     assert r["kind"] == "pool_1h"
-    assert r["used"]["pool_1h"] == 12_000_000
-    assert r["limit"]["pool_1h"] == 12_000_000
+    assert r["used"]["pool_1h"] == 40_000_000
+    assert r["limit"]["pool_1h"] == 40_000_000
     assert r["cascade"] is False and r["slow_start"] is False
     assert r["seconds_left"] == pytest.approx(3600.0)
 
