@@ -137,6 +137,18 @@ def test_detail_dialogs_ignore_backdrop_click():
         assert "modal-no-dismiss" in js, name
 
 
+def test_run_test_modal_ignores_backdrop_click():
+    """模型「测试」弹窗点遮罩不关：请求在飞（最长 120s），误碰一下关掉就丢结果。"""
+    src = (_STATIC / "app_run_test.js").read_text(encoding="utf-8")
+    # runTest 打开弹窗时必须带 modal-no-dismiss
+    start = src.index("async function runTest(")
+    body = src[start:src.index("try {", start)]
+    assert "modal-no-dismiss" in body, "runTest 打开弹窗要带 modal-no-dismiss"
+    # 仍然有显式关闭入口：× / Esc / 底部关闭按钮
+    assert "closeModal()" in src
+    assert "Escape" in src
+
+
 def test_index_loads_shared_pager_before_consumers():
     html = (_STATIC / "index.html").read_text(encoding="utf-8")
     assert html.index("usage_log_pager.js") < html.index("benefits_usage_logs.js")

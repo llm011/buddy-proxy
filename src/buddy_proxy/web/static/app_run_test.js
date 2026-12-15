@@ -4,7 +4,7 @@ async function runTest(provider, model) {
   document.getElementById('modal-title').textContent = `测试 ${provider ? provider + '/' : ''}${model}`;
   document.getElementById('modal-body').innerHTML = '<span class="spin"></span>发送 "hi" 到上游，等待回复…（最长 120s）';
   setModalFoot('');  // 这个弹窗只有固定的「关闭」；不清空会残留上一个弹窗的按钮
-  overlay.classList.add('show');
+  overlay.classList.add('show', 'modal-no-dismiss');  // 误碰遮罩不关：测试请求在飞，关掉会丢结果
   try {
     const r = await api('/ui/api/test', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
