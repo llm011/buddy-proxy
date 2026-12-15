@@ -352,3 +352,66 @@ def test_routes_log_session_id_in_client_request_summary():
     logged = [c.kwargs.get("session_id") for c in log_mock.call_args_list]
     assert logged[:3] == ["log-sess-1", "log-sess-2", "log-sess-3"]
     assert logged[3].startswith("sha256:")
+
+
+# -- 7. Anthropic 内容块指纹（Claude Code 首条消息是块列表） -----------------
+
+
+def test_extract_session_key_infers_from_anthropic_content_blocks():
+    headers = {"User-Agent": "claude-cli/2.1.0 (external, cli)"}
+    first = {"model": "claude-sonnet-5-5", "messages": [
+        {"role": "user", "content": [
+            {"type": "text", "text": "修复登录页"},
+            {"type": "image", "source": {"type": "base64", "data": "AAAA" * 100}},
+        ]},
+    ]}
+    followup = {"model": "claude-sonnet-5-5", "messages": [
+        *first["messages"],
+        {"role": "assistant", "content": [{"type": "text", "text": "先看代码"}]},
+        {"role": "user", "content": [{"type": "text", "text": "继续"}]},
+    ]}
+    key = lb.extract_session_key(headers, first)
+    assert key.startswith("sha256:")
+    assert "修复登录页" not in key
+    assert lb.extract_session_key(headers, followup) == key
+    # 图片 base64 不参与指纹：同一开场换张图仍算同一会话。
+    same_text_other_image = {"model": "claude-sonnet-5-5", "messages": [
+        {"role": "user", "content": [
+            {"type": "text", "text": "修复登录页"},
+            {"type": "image", "source": {"type": "base64", "data": "BBBB" * 100}},
+        ]},
+    ]}
+    assert lb.extract_session_key(headers, same_text_other_image) == key
+    # 不同开场、不同客户端仍是不同会话。
+    other = {"model": "claude-sonnet-5-5", "messages": [
+        {"role": "user", "content": [{"type": "text", "text": "另一个任务"}]}]}
+    assert lb.extract_session_key(headers, other) != key
+    assert lb.extract_session_key(
+        {"User-Agent": "kimi-code-cli/2.8.1"}, first) != key
+
+
+def test_extract_session_key_anthropic_image_only_still_fingerprinted():
+    headers = {"User-Agent": "claude-cli/2.1.0 (external, cli)"}
+    body = {"messages": [{"role": "user", "content": [
+        {"type": "image", "source": {"type": "base64", "data": "AAAA"}}]}]}
+    key = lb.extract_session_key(headers, body)
+    assert key.startswith("sha256:")
+
+
+# -- 8. qoder 会话轮转对齐其它渠道 ------------------------------------------
+
+
+def test_qoder_rotates_and_sticks_like_other_providers():
+    st_obj = SimpleNamespace(session_rotation={"qoder"}, load_balance=set())
+    accts = [_Acct("a1"), _Acct("a2"), _Acct("a3")]
+    def _run(sid):
+        tok = lb.set_session_key(sid)
+        try:
+            return [a.id for a in lb.reorder(st_obj, "qoder", accts)]
+        finally:
+            lb.reset_session_key(tok)
+
+    assert _run("sess-q1") == ["a1", "a2", "a3"]
+    assert _run("sess-q1") == ["a1", "a2", "a3"]
+    assert _run("sess-q2") == ["a2", "a3", "a1"]
+    assert _run("sess-q1") == ["a1", "a2", "a3"]

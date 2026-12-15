@@ -182,6 +182,8 @@ stdout: {"machineToken": "...", "machineType": "...", "machineCode": "...", ...}
 
 **不在这一层强制轮询** —— 旧版按 UUID 排序强行轮转，导致未开负载均衡的 `qoderintl` 每隔几轮就把排在最后的 0 额度账号转到第一位。需要按剩余额度均衡或按会话轮转时，统一走上层 `core.load_balance.reorder`。
 
+**会话轮转**：在管理页 qoder 卡片的「会话轮转」开关（`settings.json` 的 `session_rotation`）打开后，同一会话固定同一账号（绑定按 `provider + model + session`，6 小时空闲过期），换会话才轮到下一个号。写缓存的前缀不再因为权重衰减被挪到别的号上。开关关闭时保持按权重顺位（权重随成败漂移）。
+
 ---
 
 ## 延伸

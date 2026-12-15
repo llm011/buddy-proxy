@@ -111,9 +111,26 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.equal(await page.locator('#overlay.show').count(), 1, '点击详情应打开弹窗');
     assert.equal(await page.textContent('#modal-title'), '发送追踪详情');
     const detail = await page.innerText('#modal-body');
-    assert.ok(detail.includes(evil) && /中断\s*是/.test(detail));
-    assert.match(detail, /发送次数\s*未知/);
+    assert.ok(detail.includes(evil) && detail.includes('未知'));
+    assert.ok(/发送\s+未知/.test(detail), '发送次数为 null 时显示 未知');
+    assert.ok(!detail.includes('来源'), '弹窗不再摆来源（background/client/probe 对排查没意义）');
+    assert.ok(!/^发送次数/m.test(detail), '发送次数并入「发送」一行，不再作为单独字段');
+    assert.ok(detail.includes('网关尝试发送次数'), '脚注用更短的「网关尝试发送次数」');
     assert.ok(detail.includes('不代表上游确认收到或扣费'));
+    // 中断状态也并进「发送」行：换一条带 send_count 的 trace 再点一次。
+    const interrupted = await page.evaluate(() => {
+      const trace = {request_id: 'r', session_hash: 's', send_count: 2, send_reasons: [], interrupted: true};
+      USAGE_TRACES.set('interrupted', trace);
+      const btn = document.createElement('button');
+      btn.dataset.traceKey = 'interrupted';
+      openUsageTrace(btn);
+      return document.getElementById('modal-body').innerText;
+    });
+    assert.ok(/发送\s+2 次（中途中断）/.test(interrupted), interrupted);
+    await page.evaluate(() => document.getElementById('overlay').classList.remove('show'));
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('#overlay.show').count(), 0);
+    await page.click('.usage-trace-trigger');
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#overlay.show').count(), 0);
     await page.waitForFunction(() => document.activeElement === document.querySelector('.usage-trace-trigger'));
