@@ -527,6 +527,37 @@ def _extract_metadata_session(metadata: Any) -> str:
     return ""
 
 
+def _first_content_fingerprint(content: Any) -> Any:
+    """把第一条 user 消息的内容归一成可哈希的指纹素材。
+
+    字符串照旧（Kimi Code / DSH 的 OpenAI 形态）。Anthropic 的 ``/v1/messages``
+    是 ``[{type: "text", text: "..."}, {type: "image", source: ...}]``：
+    只取 text 块拼起来，不带 image 的 base64——后者大、且每次新增图片都会变，
+    会把同一条会话拆成不同指纹。图片块只记个数当占位。其它非字符串、
+    非列表的内容（如块字典）转成 JSON 文本。
+    """
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        texts: list[str] = []
+        images = 0
+        for block in content:
+            if isinstance(block, str):
+                texts.append(block)
+            elif isinstance(block, dict):
+                kind = block.get("type")
+                if isinstance(block.get("text"), str):
+                    texts.append(block["text"])
+                elif kind in ("image", "image_url", "input_image"):
+                    images += 1
+        return "\n".join(texts) + (f"[images:{images}]" if images else "")
+    try:
+        return json.dumps(content, ensure_ascii=False, sort_keys=True,
+                          separators=(",", ":"))
+    except (TypeError, ValueError):
+        return ""
+
+
 def _inferred_session_key(headers: Mapping[str, str] | None, body: Any) -> str:
     """无显式 ID 时，用「客户端 + 第一条 user 消息」生成匿名会话指纹。
 
@@ -550,8 +581,8 @@ def _inferred_session_key(headers: Mapping[str, str] | None, body: Any) -> str:
     if first_user is None or "content" not in first_user:
         return ""
     try:
-        raw = json.dumps([client, first_user["content"]], ensure_ascii=False,
-                         sort_keys=True, separators=(",", ":"))
+        raw = json.dumps([client, _first_content_fingerprint(first_user["content"])],
+                         ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     except (TypeError, ValueError):
         return ""
     digest = hashlib.sha256(raw.encode("utf-8", errors="replace")).hexdigest()[:32]

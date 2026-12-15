@@ -336,15 +336,18 @@ function openUsageTrace(trigger) {
     `<span class="k">${label}</span><span class="mono">${esc(value)}</span>`;
   const reasons = Array.isArray(trace.send_reasons) && trace.send_reasons.length
     ? trace.send_reasons.map(esc).join('、') : '—';
+  const sessionHint = trace.session_hash ? '' :
+    '<span class="muted" style="font-size:12px">本次请求未带会话标识（客户端没发会话头，也推断不出首条消息）</span>';
+  // 发送次数与中断状态并在一行：单列「发送次数」+ 另一个中断字段是废话。
+  const sendText = trace.send_count == null ? '未知'
+    : `${trace.send_count} 次（${trace.interrupted ? '中途中断' : '已结束'}）`;
   body.innerHTML = `<div class="kv usage-trace-detail">
-      ${field('发送次数', trace.send_count ?? '未知')}
       ${field('请求', trace.request_id ?? '—')}
-      ${field('会话', trace.session_hash ?? '—')}
-      ${field('来源', trace.source ?? '—')}
+      <span class="k">会话</span><span class="mono">${esc(trace.session_hash || '—')}</span>${sessionHint}
+      ${field('发送', sendText)}
       <span class="k">发送原因</span><span class="mono">${reasons}</span>
-      ${field('中断', trace.interrupted ? '是' : '否')}
     </div>
-    <div class="muted" style="font-size:12px">发送次数是网关尝试发送次数，不代表上游确认收到或扣费。</div>`;
+    <div class="muted" style="font-size:12px">「发送」是网关尝试发送的次数，不代表上游确认收到或扣费。</div>`;
   if (typeof setModalFoot === 'function') {
     setModalFoot('');
   } else {
