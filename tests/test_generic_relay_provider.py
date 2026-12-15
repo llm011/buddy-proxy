@@ -283,6 +283,61 @@ def test_stream_passthrough():
     assert asyncio.run(run()) == b"".join(chunks)
 
 
+def test_stream_passthrough_backfills_done_on_clean_eof():
+    """上游干净 EOF 但漏发 [DONE]（内部 relay 的已知行为）→ 自动补一条。"""
+    chunks = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n']
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
+
+    provider = _provider(handler)
+
+    async def run():
+        response = await provider.forward({"model": "m", "stream": True}, "openai")
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk if isinstance(chunk, bytes) else chunk.encode()
+        return body
+
+    assert asyncio.run(run()) == b"".join(chunks) + b"data: [DONE]\n\n"
+
+
+def test_stream_passthrough_backfills_done_when_tail_lacks_newline():
+    chunks = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', b'data: {"x":1}']
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
+
+    provider = _provider(handler)
+
+    async def run():
+        response = await provider.forward({"model": "m", "stream": True}, "openai")
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk if isinstance(chunk, bytes) else chunk.encode()
+        return body
+
+    assert asyncio.run(run()) == b"".join(chunks) + b"\ndata: [DONE]\n\n"
+
+
+def test_stream_passthrough_does_not_duplicate_existing_done():
+    chunks = [b'data: {"a":1}\n\n', b"data: [DONE]\n\n"]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
+
+    provider = _provider(handler)
+
+    async def run():
+        response = await provider.forward({"model": "m", "stream": True}, "openai")
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk if isinstance(chunk, bytes) else chunk.encode()
+        return body
+
+    assert asyncio.run(run()).count(b"data: [DONE]") == 1
+
+
 def test_upstream_error_body_passthrough():
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(401, json={"error": {"message": "bad key"}})

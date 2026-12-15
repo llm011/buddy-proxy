@@ -1185,10 +1185,35 @@ def parse_quota(payload: Any, spec: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+_SSE_DONE = b"data: [DONE]\n\n"
+
+
+def _has_sse_done(tail: bytes) -> bool:
+    """流末尾是否以 ``data: [DONE]`` 收尾（容忍没有尾随空行/换行）。"""
+    return tail.rstrip().endswith(b"data: [DONE]")
+
+
 async def _pass_through_stream(response: httpx.Response) -> AsyncIterator[bytes]:
+    """原样透传上游 SSE；上游干净 EOF 但漏发 ``[DONE]`` 时补一条。
+
+    为什么补：有些 OpenAI 兼容网关（如内部 relay）正常生成完、usage chunk
+    也发了，却直接 EOF 不发 ``[DONE]`` —— 客户端 SDK 把「没有 [DONE]」当成
+    流被掐断（metrics 的 interrupted、ethan 的 salvage/truncated 都会误报）。
+    只在**上游正常结束**时补：异常（连接被重置等）原样上抛，不掩盖真中断；
+    客户端提前断开时生成器被 aclose，也走不到补发分支。
+    """
+    tail = b""
     try:
         async for chunk in response.aiter_bytes():
-            if chunk:
-                yield chunk
+            if not chunk:
+                continue
+            tail = (tail + chunk)[-64:]
+            yield chunk
+        if tail and not _has_sse_done(tail):
+            # 上游最后一行可能没有换行符（部分网关省略），补一个换行再发 [DONE]，
+            # 否则 [DONE] 会和上一行粘在一起被客户端丢弃。
+            if not tail.endswith(b"\n"):
+                yield b"\n"
+            yield _SSE_DONE
     finally:
         await response.aclose()
