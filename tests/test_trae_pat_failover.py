@@ -36,6 +36,10 @@ _OK = 'event: output\ndata: {"response":"ok"}\n\nevent: done\ndata: {}\n\n'
 @pytest.fixture(autouse=True)
 def _isolate_state_files(monkeypatch, tmp_path):
     """隔离真实状态文件：冷却/额度写入必须落在临时目录，不污染 ~/.buddy-proxy。"""
+    # profile 管理函数的 .env 写入默认是相对路径 Path(".env")；只隔离
+    # TRAE_PAT_TOKEN_FILE 不够；必须把 cwd 也切到 tmp，否则重排/改名用例会把
+    # 仓库根真实 .env 覆盖成 backup/primary 夹具（2026-12-14 账号全丢事故）。
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("TRAE_PAT_TOKEN_FILE", str(tmp_path / "trae_pat_token.json"))
     monkeypatch.setenv("TRAE_WORK_CRED_PATH", str(tmp_path / "trae_work.json"))
     monkeypatch.setenv("BUDDY_PROXY_STATE_DIR", str(tmp_path / "state"))
