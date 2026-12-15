@@ -304,11 +304,18 @@ def test_stream_passthrough_backfills_done_on_clean_eof():
 
 def test_stream_passthrough_backfills_done_when_tail_lacks_newline():
     chunks = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', b'data: {"x":1}']
+    tail = chunks[-1]
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=b"".join(chunks))
+    def _check(body: bytes) -> None:
+        assert body == b"".join(chunks) + b"\n\ndata: [DONE]\n\n"
+        # SSE 帧边界：最后一个 JSON 帧与 [DONE] 之间必须有空行，
+        # 否则 [DONE] 会粘进上一帧的 data 里（客户端解析不到）。
+        assert b'{"x":1}\n\ndata: [DONE]\n\n' in body
 
-    provider = _provider(handler)
+    provider = _provider(
+        lambda r: httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                 content=b"".join(chunks)),
+    )
 
     async def run():
         response = await provider.forward({"model": "m", "stream": True}, "openai")
@@ -317,7 +324,35 @@ def test_stream_passthrough_backfills_done_when_tail_lacks_newline():
             body += chunk if isinstance(chunk, bytes) else chunk.encode()
         return body
 
-    assert asyncio.run(run()) == b"".join(chunks) + b"\ndata: [DONE]\n\n"
+    _check(asyncio.run(run()))
+
+
+@pytest.mark.parametrize("tail,expected_sep", [
+    (b'data: {"x":1}\n', b"\n"),
+    (b'data: {"x":1}\r\n', b"\r\n"),
+    (b'data: {"x":1}\n\n', b""),
+    (b'data: {"x":1}\r\n\r\n', b""),
+])
+def test_stream_passthrough_backfill_respects_sse_frame_boundary(tail, expected_sep):
+    """尾部不同换行形态都要补到「空行」帧边界再发 [DONE]。
+
+    2026-12-15 踩过：上游最后一行缺换行时只补一个 \\n，[DONE] 会粘进上一帧
+    data（SSE 事件以空行分隔），OpenAI SDK 的 SSEDecoder 解析不到 [DONE]。
+    """
+    chunks = [b'data: {"choices":[{"delta":{"content":"hi"}}]}\n\n', tail]
+    provider = _provider(
+        lambda r: httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                 content=b"".join(chunks)),
+    )
+
+    async def run():
+        response = await provider.forward({"model": "m", "stream": True}, "openai")
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk if isinstance(chunk, bytes) else chunk.encode()
+        return body
+
+    assert asyncio.run(run()) == b"".join(chunks) + expected_sep + b"data: [DONE]\n\n"
 
 
 def test_stream_passthrough_does_not_duplicate_existing_done():
@@ -336,6 +371,86 @@ def test_stream_passthrough_does_not_duplicate_existing_done():
         return body
 
     assert asyncio.run(run()).count(b"data: [DONE]") == 1
+
+
+def test_stream_passthrough_skips_done_backfill_for_non_sse_response():
+    """上游 stream=true 却回 application/json（带内错误体）→ 不补 [DONE]，不污染 JSON。"""
+    body = b'{"error":{"message":"upstream busy"}}'
+
+    provider = _provider(
+        lambda r: httpx.Response(200, headers={"content-type": "application/json"}, content=body),
+    )
+
+    async def run():
+        response = await provider.forward({"model": "m", "stream": True}, "openai")
+        got = b""
+        async for chunk in response.body_iterator:
+            got += chunk if isinstance(chunk, bytes) else chunk.encode()
+        return got
+
+    assert asyncio.run(run()) == body
+
+
+def test_anthropic_native_stream_is_not_polluted_with_done():
+    """Anthropic 原生透传（wire=anthropic-messages, 客户端 anthropic）不补 [DONE]。"""
+    chunks = [
+        b'event: message_start\ndata: {"type":"message_start"}\n\n',
+        b'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ]
+    cfg = _relay_config(api="anthropic-messages")
+    provider = _provider(
+        lambda r: httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                 content=b"".join(chunks)),
+        cfg,
+    )
+
+    async def run():
+        response = await provider.forward({"model": "m", "stream": True}, "anthropic",
+                                          {"model": "m", "messages": [], "stream": True})
+        body = b""
+        async for chunk in response.body_iterator:
+            body += chunk if isinstance(chunk, bytes) else chunk.encode()
+        return body
+
+    body = asyncio.run(run())
+    assert body == b"".join(chunks)
+    assert b"[DONE]" not in body
+
+
+def test_stream_passthrough_does_not_backfill_when_client_disconnects_early():
+    """客户端提前断开（生成器被 aclose）不补 [DONE]——那会把真中断伪装成正常结束。"""
+    chunks = [b'data: {"a":1}\n\n', b'data: {"b":2}\n\n']
+
+    class TrackedStream(httpx.AsyncByteStream):
+        def __init__(self):
+            self.chunks = list(chunks)
+
+        async def __aiter__(self):
+            for chunk in self.chunks:
+                yield chunk
+
+    provider = _provider(
+        lambda r: httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                 stream=TrackedStream()),
+    )
+
+    async def run():
+        response = await provider.forward({"model": "m", "stream": True}, "openai")
+        iterator = response.body_iterator
+        first = await anext(iterator)
+        await iterator.aclose()
+        # aclose 后不能再吐出任何字节（补发的 [DONE] 会出现在下一次 anext）。
+        try:
+            await anext(iterator)
+        except StopAsyncIteration:
+            extra = b""
+        else:
+            extra = b"unexpected"
+        return first, extra
+
+    first, extra = asyncio.run(run())
+    assert first == chunks[0]
+    assert extra == b""
 
 
 def test_upstream_error_body_passthrough():

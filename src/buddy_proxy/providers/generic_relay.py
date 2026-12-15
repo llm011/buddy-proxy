@@ -920,7 +920,7 @@ class GenericRelayProvider(BaseProvider):
                     headers=_SSE_HEADERS,
                 )
             return StreamingResponse(
-                _pass_through_stream(response),
+                _pass_through_stream(response, ensure_done=protocol == "openai"),
                 media_type="text/event-stream",
                 headers=_SSE_HEADERS,
             )
@@ -1193,27 +1193,42 @@ def _has_sse_done(tail: bytes) -> bool:
     return tail.rstrip().endswith(b"data: [DONE]")
 
 
-async def _pass_through_stream(response: httpx.Response) -> AsyncIterator[bytes]:
-    """原样透传上游 SSE；上游干净 EOF 但漏发 ``[DONE]`` 时补一条。
+async def _pass_through_stream(response: httpx.Response, *, ensure_done: bool = False) -> AsyncIterator[bytes]:
+    """原样透传上游 SSE；上游干净 EOF 但漏发 ``[DONE]`` 时补一条（仅 OpenAI 协议）。
 
     为什么补：有些 OpenAI 兼容网关（如内部 relay）正常生成完、usage chunk
     也发了，却直接 EOF 不发 ``[DONE]`` —— 客户端 SDK 把「没有 [DONE]」当成
     流被掐断（metrics 的 interrupted、ethan 的 salvage/truncated 都会误报）。
     只在**上游正常结束**时补：异常（连接被重置等）原样上抛，不掩盖真中断；
     客户端提前断开时生成器被 aclose，也走不到补发分支。
+    ``ensure_done=False`` 用于 Anthropic 原生透传——Anthropic 协议没有
+    ``[DONE]`` 这个概念，往里塞会污染严格客户端的 SSE 解析。
     """
     tail = b""
+    # 只对明确的上游 SSE 响应补 [DONE]：有的网关在 stream=true 时仍回
+    # application/json（如带内错误体），往 JSON 尾巴塞 SSE 帧会把响应写坏。
+    content_type = (response.headers.get("content-type") or "").lower()
+    sse = "text/event-stream" in content_type
     try:
         async for chunk in response.aiter_bytes():
             if not chunk:
                 continue
             tail = (tail + chunk)[-64:]
             yield chunk
-        if tail and not _has_sse_done(tail):
-            # 上游最后一行可能没有换行符（部分网关省略），补一个换行再发 [DONE]，
-            # 否则 [DONE] 会和上一行粘在一起被客户端丢弃。
-            if not tail.endswith(b"\n"):
-                yield b"\n"
+        if ensure_done and sse and tail and not _has_sse_done(tail):
+            # SSE 事件以空行（\n\n）分隔。上游最后一行可能没有换行（部分网关省略），
+            # 只补一个 \n 会让 [DONE] 粘成上一帧 data 的一部分（同一事件），客户端
+            # 解析不到 [DONE]；必须按尾部形态补到「空行」帧边界再发。
+            if tail.endswith(b"\r\n\r\n") or tail.endswith(b"\n\n"):
+                sep = b""
+            elif tail.endswith(b"\r\n"):
+                sep = b"\r\n"
+            elif tail.endswith(b"\n"):
+                sep = b"\n"
+            else:
+                sep = b"\n\n"
+            if sep:
+                yield sep
             yield _SSE_DONE
     finally:
         await response.aclose()
