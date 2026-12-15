@@ -8,6 +8,7 @@
 
 - ``config``       profiles 严格校验、通道开关、常量与状态文件路径
 - ``models``       模型目录热加载（plus/public 分池 + function 覆盖）
+- ``catalog``      上游 get_detail_param 拉取与运行时新模型发现
 - ``store``        账号状态 v2 原子 JSON 与每账号刷新锁
 - ``credentials``  bearer 两步交换、账号级缓存刷新、请求头
 - ``cooldown``     撞码分级冷却、通道级 4031 快速失败、可用账号序
@@ -49,6 +50,8 @@ from .models import (  # noqa: F401
     pat_gateway_is_plus,
     pat_model_meta,
     pat_model_names,
+    clear_discovered_models,
+    merge_discovered_catalog,
 )
 from .store import (  # noqa: F401
     _refresh_locks,
@@ -65,6 +68,7 @@ from .cooldown import (  # noqa: F401
     _standard_pool_items,
 )
 from .status import fetch_pat_model_status  # noqa: F401
+from .catalog import refresh_pat_catalog  # noqa: F401
 from .quota import (  # noqa: F401
     _gateway_reachable,
     fetch_pat_ent_usage,
@@ -84,7 +88,7 @@ from .keeper import (  # noqa: F401
 )
 
 _SUBMODULES = ("config", "models", "store", "credentials", "cooldown", "status",
-               "quota", "chat", "keeper")
+               "catalog", "quota", "chat", "keeper")
 
 
 def __getattr__(name: str):

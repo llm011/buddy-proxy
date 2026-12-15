@@ -38,7 +38,7 @@ def test_old_class_imports_and_pat_super_dispatch():
     assert issubclass(TraePatProvider, facade.TraeProvider)
     assert inspect.isgeneratorfunction(facade.TraeProvider._stream)
     assert inspect.iscoroutinefunction(facade.TraeProvider.forward)
-    assert TraePatProvider.refresh_models is None
+    assert TraePatProvider.__dict__["refresh_models"].__module__ == "buddy_proxy.trae.pat_provider"
 
 
 def test_policy_old_function_reference_observes_rebound_globals(monkeypatch):

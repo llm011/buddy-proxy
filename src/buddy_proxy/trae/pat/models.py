@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import pathlib
 from typing import Any
 
@@ -57,6 +58,9 @@ PAT_MODEL_QUOTA_PACKS: dict[str, str] = {}
 # 实测方法与原始读数见 models_config.json 的 credit_rate / quota_pack 注释。
 PAT_MODEL_CREDIT_RATES: dict[str, float | None] = {}
 _config_mtime: float | None = None
+# 「重新拉取」发现的运行时模型：只活在当前进程，不写 models_config.json。
+# key 是对外小写 id；value 同时保留转发所需的 upstream/config 与展示元数据。
+PAT_DISCOVERED_MODELS: dict[str, dict[str, Any]] = {}
 
 
 def _parse_rate_limit(spec: Any) -> tuple[int, float] | None:
@@ -128,8 +132,71 @@ def _reload_pat_models() -> None:
     PAT_MODEL_CREDIT_RATES.update(credit_rates)
     PAT_MODELS.clear()
     PAT_MODELS.update({**plus, **public})
+    _apply_discovered_models()
     _config_mtime = mtime
     log.info("PAT 模型目录已加载：扩展 %d + 公网 %d", len(plus), len(public))
+
+
+def _apply_discovered_models() -> None:
+    """把运行时发现项重新挂到三个路由表里。
+
+    配置热加载会 clear 静态表；发现项不属于文件，必须在重建后补回，否则一次
+    models_config mtime 变化就会让刚拉到的新模型从转发白名单消失。
+    """
+    for model_id, record in PAT_DISCOVERED_MODELS.items():
+        pair = (record.get("upstream_model") or model_id,
+                record.get("config_name") or record.get("upstream_model") or model_id)
+        PAT_MODELS[model_id] = pair
+        # 目录来自 plus 网关 get_detail_param；新发现项默认走 plus 聊天网关。
+        # 已由静态配置声明 gateway 的模型不会进入 discovered（merge 时跳过）。
+        PAT_PLUS_MODELS[model_id] = pair
+        function = record.get("function")
+        # chat_v3 是转发默认值；写进覆盖表只会制造噪音，且热加载后语义不变。
+        default_function = os.environ.get("WB_TRAE_NATIVE_FUNCTION", "chat_v3")
+        if isinstance(function, str) and function and function != default_function:
+            PAT_MODEL_FUNCTIONS[model_id] = function
+
+
+def merge_discovered_catalog(entries: list[dict[str, Any]]) -> list[str]:
+    """合并上游目录记录，返回本次真正新增的对外 id。
+
+    静态配置里的同 id（忽略大小写）永远优先：刷新只补新模型，不能用上游目录
+    覆盖人工标定的费率、额度包、窗口或 gateway 分池。
+    """
+    _reload_pat_models()
+    static_ids = {model_id.lower() for model_id in PAT_MODELS}
+    added: list[str] = []
+    for entry in entries:
+        model_id = str(entry.get("id") or "").strip().lower()
+        config_name = str(entry.get("config_name") or entry.get("upstream_model") or model_id).strip()
+        if not model_id or not config_name:
+            continue
+        if model_id in static_ids:
+            continue
+        if model_id not in PAT_DISCOVERED_MODELS:
+            added.append(model_id)
+        PAT_DISCOVERED_MODELS[model_id] = {
+            "id": model_id,
+            "name": entry.get("display_name") or config_name,
+            "upstream_model": str(entry.get("upstream_model") or config_name),
+            "config_name": config_name,
+            "max_input": entry.get("max_input"),
+            "reasoning": bool(entry.get("reasoning")),
+            "images": bool(entry.get("images")),
+            "function": entry.get("function") or "",
+        }
+    _apply_discovered_models()
+    return added
+
+
+def clear_discovered_models() -> None:
+    """测试/重置用：清空运行时发现项并从路由表摘掉。"""
+    discovered_ids = set(PAT_DISCOVERED_MODELS)
+    PAT_DISCOVERED_MODELS.clear()
+    for model_id in discovered_ids:
+        PAT_MODELS.pop(model_id, None)
+        PAT_PLUS_MODELS.pop(model_id, None)
+        PAT_MODEL_FUNCTIONS.pop(model_id, None)
 
 
 def pat_model_names() -> list[str]:
@@ -139,12 +206,23 @@ def pat_model_names() -> list[str]:
 
 def pat_model_meta() -> dict[str, dict[str, Any]]:
     _ns._reload_pat_models()
+    meta: dict[str, dict[str, Any]] = {}
     try:
         data = json.loads(_MODEL_CONFIG_FILE.read_text("utf-8"))
-        return {str(model.get("id")): model for model in data.get("models", [])
+        meta = {str(model.get("id")): model for model in data.get("models", [])
                 if model.get("provider") == "traepat" and model.get("id")}
     except Exception:
-        return {}
+        meta = {}
+    for model_id, record in PAT_DISCOVERED_MODELS.items():
+        meta.setdefault(model_id, {
+            "id": model_id,
+            "name": record.get("name") or model_id,
+            "max_input": record.get("max_input"),
+            "reasoning": bool(record.get("reasoning")),
+            "images": bool(record.get("images")),
+            "catalog_discovered": True,
+        })
+    return meta
 
 
 def pat_gateway_is_plus(model: str) -> bool:
