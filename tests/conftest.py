@@ -32,7 +32,44 @@
 
 from __future__ import annotations
 
+import pathlib
+
 import pytest
+
+
+@pytest.fixture(autouse=True)
+def _guard_repo_dotenv_write(monkeypatch):
+    """禁止测试通过 PAT profile 写接口改写仓库根 ``.env``。
+
+    2026-12-14 事故：``test_pat_provider_declares_quota_epoch...`` 调用
+    ``reorder_profiles(["backup", "primary"])``，而生产函数默认写
+    ``Path(".env")``；测试只 monkeypatch 了环境变量，没有 chdir/传临时路径，
+    于是把真实的 11 个账号覆盖成 ``bearer-backup`` / ``bearer-primary`` 两个
+    测试夹具。这里在统一接缝处拦住仓库根写入；需要验证落盘的用例应显式
+    chdir 到 ``tmp_path`` 或传 ``env_path``。
+    """
+    repo_env = (pathlib.Path(__file__).resolve().parents[1] / ".env").resolve()
+    try:
+        from buddy_proxy.trae.pat import config as pat_config
+    except Exception:
+        return
+
+    real_update_env_file = pat_config._update_env_file
+
+    def guarded_update_env_file(env_path, serialized):
+        target = pathlib.Path(env_path)
+        try:
+            target = target.resolve()
+        except OSError:
+            pass
+        if target == repo_env:
+            raise AssertionError(
+                "测试禁止改写仓库根 .env；请 monkeypatch.chdir(tmp_path) "
+                "或把 env_path 指向 tmp_path/.env"
+            )
+        return real_update_env_file(target, serialized)
+
+    monkeypatch.setattr(pat_config, "_update_env_file", guarded_update_env_file)
 
 
 @pytest.fixture(autouse=True)
