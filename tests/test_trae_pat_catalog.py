@@ -9,6 +9,7 @@ import buddy_proxy.trae.pat as pat
 import pytest
 
 from buddy_proxy.core.context_guard import _window_from_models
+from buddy_proxy.trae.provider import TraeProvider
 from buddy_proxy.trae.pat_provider import TraePatProvider
 from buddy_proxy.web.model_list import dsh_capability_fields
 
@@ -100,4 +101,5 @@ def test_gpt62_catalog_routes_exact_variants_without_inventing_billing_or_capabi
     capabilities = dsh_capability_fields(listed[model_id])
     assert capabilities["context_window"] == window
     assert capabilities["max_output_tokens"] == output
-    assert provider.refresh_models is None
+    assert callable(provider.refresh_models)
+    assert provider.refresh_models.__func__ is not TraeProvider.refresh_models

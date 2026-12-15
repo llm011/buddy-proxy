@@ -86,16 +86,20 @@ def test_model_load_is_after_quota_and_uses_two_column_grid():
     assert "repeat(2, minmax(0, 1fr))" in css
 
 
-def test_pat_provider_has_no_probe_refresh():
-    """traepat 不得继承 work 通道的探测式 refresh_models。
+def test_pat_provider_has_safe_catalog_refresh_not_work_probe():
+    """traepat 可以有目录刷新，但不能继承 work 通道的探测式 refresh_models。
 
     继承版按 self._region（cn）取 work 模型表、拿 work 凭证逐模型发真实请求，
     再用探测结果过滤 PAT 的 models_config 静态列表——模型对不上还白付积分；
-    模型页按钮按 callable 判定，置 None 即不出现「重新拉取」（review 2026-10-12）。
+    2026-12-15 起改为 PAT 自己的 get_detail_param 全量目录拉取。模型页按钮按
+    callable 判定；这里钉死它不是 work 探测实现。
     """
+    import inspect
+
     from buddy_proxy.trae.pat_provider import TraePatProvider
 
-    assert TraePatProvider.refresh_models is None
+    assert inspect.iscoroutinefunction(TraePatProvider.refresh_models)
+    assert TraePatProvider.__dict__["refresh_models"].__module__ == "buddy_proxy.trae.pat_provider"
 
 
 def test_internal_account_shows_no_charge_hint():

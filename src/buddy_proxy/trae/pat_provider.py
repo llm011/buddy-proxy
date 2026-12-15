@@ -10,6 +10,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any, Sequence
 
 from fastapi import HTTPException
@@ -65,12 +66,17 @@ class TraePatProvider(TraeProvider):
             })
         return out
 
-    # 显式置 None：模型页的「重新拉取」按钮按 callable 判定（models_api.refresh），
-    # 继承的 TraeProvider.refresh_models 对 PAT 是错的——它按 self._region（cn）
-    # 取 work 模型表、拿 work 凭证逐模型发真实请求，再用探测结果过滤 PAT 的
-    # 静态列表（models_config），模型对不上还白付积分。PAT 目录是静态配置，
-    # 没有「可拉取」语义。
-    refresh_models = None  # type: ignore[assignment]
+    async def refresh_models(self, force: bool = False) -> list[dict[str, Any]]:
+        """从 PAT plus 网关重新拉取对话目录并合并运行时新模型。
+
+        不继承 TraeProvider.refresh_models：那条路径用个人 work 账号和逐模型
+        探测，会串身份、白付积分。PAT 的目录端点本身就是 get_detail_param，
+        一次拉全量；静态 models_config 的费率/额度包仍优先。
+        """
+        from .pat.catalog import refresh_pat_catalog
+
+        await asyncio.to_thread(refresh_pat_catalog)
+        return list(self.models())
 
     def ensure_auth(self) -> None:
         # 启动/健康检查只做本地严格配置校验；token 交换延迟到真实请求，避免阻塞。
