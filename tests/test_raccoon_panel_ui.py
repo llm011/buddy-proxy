@@ -411,6 +411,7 @@ def test_token_budget_stop_reason_is_shown_per_window():
      {label: '小浣熊 #1 · 积分总额', remaining: 100, total: 100, used: 0, percent: 0},
      {label: '小浣熊 #2 · 积分总额', remaining: 200, total: 200, used: 0, percent: 0},
      {label: '小浣熊 #3 · 积分总额', remaining: 300, total: 300, used: 0, percent: 0},
+     {label: '小浣熊 #4 · 积分总额', remaining: 400, total: 400, used: 0, percent: 0},
    ]},
  }]};
  globalThis.api = async () => ({enabled: true, accounts: [
@@ -426,6 +427,10 @@ def test_token_budget_stop_reason_is_shown_per_window():
     cooling:[{kind:'budget_tpm_5min', seconds_left:125, minutes_left:2.1,
       budget:{kind:'tpm_5min', used:{tpm_5min:2000000}, limit:{tpm_5min:2000000},
               scale:0.5, cascade:false, slow_start:true}}]},
+   {id:'u4', name:'全池到顶', alias:'', index:4, auto_renew:true, available:false,
+    cooling:[{kind:'budget_pool_1h', seconds_left:720, minutes_left:12,
+      budget:{kind:'pool_1h', used:{pool_1h:6000000}, limit:{pool_1h:6000000},
+              scale:0.5, cascade:true, slow_start:false}}]},
  ]});
  renderRaccoonPanel();
  await new Promise(r => setTimeout(r, 80));
@@ -434,14 +439,16 @@ def test_token_budget_stop_reason_is_shown_per_window():
    daily: html.includes('token 预算 · 今日 12.0M/12.0M · 剩余 2.0 小时'),
    tpmCascade: html.includes('token 预算 · 每分钟 500K/500K（池内有号被封，阈值减半） · 剩余 30 秒'),
    tpm5Slow: html.includes('token 预算 · 每 5 分钟 2.0M/2.0M（解封慢启动，阈值减半） · 剩余 2.1 分钟'),
-   allBlocked: html.includes('可用 0/3'),
+   pool1h: html.includes('token 预算 · 全池每小时 6.0M/6.0M（池内有号被封，阈值减半） · 剩余 12.0 分钟'),
+   allBlocked: html.includes('可用 0/4'),
  }));
  """)
     data = json.loads(out)
     assert data["daily"], "日窗口要显示「今日 用了/上限」和剩余小时"
     assert data["tpmCascade"], "级联减半要说明「池内有号被封」"
     assert data["tpm5Slow"], "慢启动要说明「解封慢启动」"
-    assert data["allBlocked"], "三个号都停用时汇总要显示 0/3"
+    assert data["pool1h"], "全池窗口要显示「全池每小时」与级联减半"
+    assert data["allBlocked"], "四个号都停用时汇总要显示 0/4"
 
 
 def test_import_modal_opens_without_openModal():

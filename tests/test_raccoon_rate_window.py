@@ -576,6 +576,107 @@ def test_probe_pending_survives_restart(monkeypatch):
     assert "acct-a" not in failover._probe_pending
 
 
+def _probe_env(monkeypatch, ids, *, kinds=None, inflight=None, pending=None):
+    """隔离探路相关的模块全局与外部依赖。"""
+    from buddy_proxy.raccoon import failover, token_budget
+
+    accts = [_acct(i) for i in ids]
+    monkeypatch.setattr(failover, "list_accounts", lambda: accts)
+    monkeypatch.setattr(failover, "cooldown_left", lambda aid: (0, ""))
+    monkeypatch.setattr(failover, "_probe_pending", set(pending or ()))
+    monkeypatch.setattr(failover, "_probe_kind", dict(kinds or {}))
+    monkeypatch.setattr(failover, "_client_probe_next_at", 0.0)
+    monkeypatch.setattr(failover, "_risk_last_hit", {})
+    monkeypatch.setattr(failover, "_risk_streak", {})
+    counts = dict(inflight or {})
+    monkeypatch.setattr(
+        rate_limit, "limiter",
+        lambda: SimpleNamespace(inflight=lambda aid: counts.get(aid, 0)),
+    )
+    monkeypatch.setattr(
+        token_budget, "budget",
+        lambda: SimpleNamespace(note_client_blocked=lambda aid: None),
+    )
+    return failover
+
+
+def test_client_probe_spacing_after_recovery(monkeypatch):
+    """200109 号探路成功后，下一个 200109 待探号要错开 15 分钟。"""
+    f = _probe_env(monkeypatch, ["a1", "a2"],
+                   kinds={"a1": "client_blocked", "a2": "client_blocked"},
+                   pending={"a1", "a2"})
+    now = time.time()
+    f.note_risk_recovered("a1")
+    assert "a1" not in f._probe_pending
+    assert f.probe_target(now=now + 60) is None, "刚成功一个，别立刻探下一个"
+    assert f.probe_target(now=now + f.CLIENT_PROBE_SPACING_S + 1) == "a2"
+
+
+def test_new_200109_fuses_client_probes(monkeypatch):
+    """新的 200109（含探路再次被拒）让全池 200109 探路暂停 1 小时。"""
+    f = _probe_env(monkeypatch, ["a1", "a2", "b1"],
+                   kinds={"a1": "client_blocked", "a2": "client_blocked"},
+                   pending={"a1", "a2"})
+    monkeypatch.setattr(f, "_tracker", SimpleNamespace(mark=lambda *a, **k: 1.0))
+    monkeypatch.setattr(f, "_client_blocked_seconds", lambda aid: 14400.0)
+    now = time.time()
+    f.mark_cooldown("b1", client_blocked=True)
+    assert f.probe_target(now=now + 60) is None, "熔断期内不该探路"
+    assert f.probe_target(now=now + f.CLIENT_PROBE_FUSE_S + 1) == "a1"
+
+
+def test_risk_control_probe_not_delayed_by_client_fuse(monkeypatch):
+    """200108（risk_control）探路不受 200109 错峰/熔断影响。"""
+    f = _probe_env(monkeypatch, ["a1", "r1"],
+                   kinds={"a1": "client_blocked", "r1": "risk_control"},
+                   pending={"a1", "r1"})
+    now = time.time()
+    monkeypatch.setattr(f, "_client_probe_next_at", now + 3600)
+    assert f.probe_target(now=now + 1) == "r1"
+
+
+def test_probe_pending_survives_expiry_via_state_file(monkeypatch):
+    """冷却已过期但未证明恢复的 200109 号，重启后靠 probe_pending.json 恢复。"""
+    from buddy_proxy.raccoon import failover
+
+    _probe_env(monkeypatch, ["a1", "a2"])
+    # 模拟旧进程：待探路标记已落盘，但冷却已到期（tracker 快照为空）
+    monkeypatch.setattr(failover, "_probe_pending", {"a1"})
+    monkeypatch.setattr(failover, "_probe_kind", {"a1": "client_blocked"})
+    monkeypatch.setattr(failover, "_client_probe_next_at", time.time() + 900)
+    failover._persist_probe_state()
+    assert failover._probe_state_path().exists()
+
+    # 模拟重启：内存清零 + 冷却快照已空
+    monkeypatch.setattr(failover, "_probe_pending", set())
+    monkeypatch.setattr(failover, "_probe_kind", {})
+    monkeypatch.setattr(failover, "_client_probe_next_at", 0.0)
+    monkeypatch.setattr(
+        failover, "_tracker",
+        SimpleNamespace(snapshot=lambda: {}, left=lambda aid: (0.0, "")),
+    )
+    failover._restore_probe_pending()
+    assert "a1" in failover._probe_pending, "过期未证明恢复的 200109 号不能丢"
+    assert failover._probe_kind.get("a1") == "client_blocked"
+    assert failover._client_probe_next_at > time.time() + 800, "错峰时间也要恢复"
+    assert failover.probe_target() is None
+    failover.note_risk_recovered("a1")
+    assert "a1" not in failover._probe_pending
+
+
+def test_probe_target_checks_all_pending_inflight(monkeypatch):
+    """任意待探号在途时都不放新探路，不是只检查遍历到的第一个。"""
+    f = _probe_env(monkeypatch, ["a1", "a2"],
+                   kinds={"a1": "risk_control", "a2": "risk_control"},
+                   pending={"a1", "a2"}, inflight={"a1": 0, "a2": 1})
+    assert f.probe_target() is None
+    monkeypatch.setattr(
+        rate_limit, "limiter",
+        lambda: SimpleNamespace(inflight=lambda aid: 0),
+    )
+    assert f.probe_target() == "a1"
+
+
 @pytest.mark.parametrize("status", [200, 429])
 def test_client_block_stops_before_second_account(monkeypatch, status):
     import httpx

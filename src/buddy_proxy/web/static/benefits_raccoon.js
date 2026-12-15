@@ -57,7 +57,7 @@ function _raccoon_cooling_text(c) {
     rate: '频率窗口',
     account: '账号冷却',
   };
-  // token 预算类：kind 形如 budget_tpm / budget_tpm_5min / budget_daily。
+  // token 预算类：kind 形如 budget_tpm / budget_tpm_5min / budget_daily / budget_pool_1h。
   // 文案要说清三件事：哪个窗口、用了多少/上限多少、为什么上限比平时低。
   if (typeof c.kind === 'string' && c.kind.startsWith('budget_')) {
     return _raccoon_budget_text(c);
@@ -75,7 +75,7 @@ function _raccoon_cooling_text(c) {
 /** token 预算停用文案。后端给的是结构化 budget（used/limit/scale/cascade/slow_start）。 */
 function _raccoon_budget_text(c) {
   const b = c.budget || {};
-  const winLabels = { tpm: '每分钟', tpm_5min: '每 5 分钟', daily: '今日' };
+  const winLabels = { tpm: '每分钟', tpm_5min: '每 5 分钟', daily: '今日', pool_1h: '全池每小时' };
   const win = winLabels[b.kind] || '预算';
   const fmt = n => {
     n = Number(n) || 0;

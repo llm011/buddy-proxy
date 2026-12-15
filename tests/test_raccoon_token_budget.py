@@ -1,4 +1,4 @@
-"""raccoon token 预算闸门：TPM 窗口 + 日累计 + 级联刹车 + 解封慢启动。
+"""raccoon token 预算闸门：单号短窗 + 全池 1h 窗口 + 日累计 + 级联刹车 + 解封慢启动。
 
 ## 为什么要有这组测试（2026-12-03 实测）
 
@@ -26,6 +26,7 @@ from buddy_proxy.raccoon import token_budget
 from buddy_proxy.raccoon.token_budget import (
     CASCADE_S,
     DEFAULT_DAILY,
+    DEFAULT_POOL_1H,
     DEFAULT_TPM,
     DEFAULT_TPM_5MIN,
     SLOW_START_S,
@@ -39,27 +40,33 @@ from buddy_proxy.raccoon.token_budget import (
 # ---------------------------------------------------------------------------
 
 def test_tpm_window_boundary():
-    """1 分钟窗口：DEFAULT_TPM 放行，再多一个 token 就拦。"""
-    assert DEFAULT_TPM == 1_000_000
-    b = TokenBudget(tpm=DEFAULT_TPM, tpm_5min=0, daily=0)
+    """1 分钟窗口：DEFAULT_TPM 放行，再多一个 token 就拦。
+
+    2026-12-15 从 1M 收紧到 400K：当天 9 个号连续 200109，封号前单号 1 分钟
+    峰值 45.5–54 万，旧 1M 闸门全程没触发。
+    """
+    assert DEFAULT_TPM == 400_000
+    b = TokenBudget(tpm=DEFAULT_TPM, tpm_5min=0, daily=0, pool_1h=0)
     now = 1000.0
     b.record("a", DEFAULT_TPM - 1, now=now)
     assert b.has_capacity("a", now=now) is True
     b.record("a", 1, now=now)
-    assert b.has_capacity("a", now=now) is False, "1M/min 到顶必须拦"
+    assert b.has_capacity("a", now=now) is False, "400K/min 到顶必须拦"
 
 
 def test_tpm_5min_window_boundary():
-    """5 分钟窗口：DEFAULT_TPM_5MIN 放行，再多就拦（即使 1 分钟窗口还空）。"""
-    assert DEFAULT_TPM_5MIN == 4_000_000
-    b = TokenBudget(tpm=0, tpm_5min=DEFAULT_TPM_5MIN, daily=0)
+    """5 分钟窗口：DEFAULT_TPM_5MIN 放行，再多就拦（即使 1 分钟窗口还空）。
+
+    2026-12-15 从 4M 收紧到 1M：封号前单号 5 分钟峰值 131–149 万，旧 4M 远高于
+    危险线。
+    """
+    assert DEFAULT_TPM_5MIN == 1_000_000
+    b = TokenBudget(tpm=0, tpm_5min=DEFAULT_TPM_5MIN, daily=0, pool_1h=0)
     now = 2000.0
-    # 分散在 5 分钟内、每分钟都不超 1M（这里 1 分钟窗口关了，只测 5 分钟）
-    for i in range(4):
-        b.record("a", 999_999, now=now + i * 70)
+    b.record("a", DEFAULT_TPM_5MIN - 1, now=now)
     assert b.has_capacity("a", now=now + 250) is True
-    b.record("a", 4, now=now + 250)
-    assert b.has_capacity("a", now=now + 250) is False, "4M/5min 到顶必须拦"
+    b.record("a", 1, now=now + 250)
+    assert b.has_capacity("a", now=now + 250) is False, "1M/5min 到顶必须拦"
 
 
 def test_daily_defaults_to_40m_hard_cap():
@@ -71,7 +78,7 @@ def test_daily_defaults_to_40m_hard_cap():
     """
     assert DEFAULT_DAILY == 40_000_000
     assert TokenBudget().daily == 40_000_000
-    b = TokenBudget(tpm=0, tpm_5min=0)  # 日窗口沿用默认 40M
+    b = TokenBudget(tpm=0, tpm_5min=0, pool_1h=0)  # 日窗口沿用默认 40M
     now = 3000.0
     b.record("a", 39_999_999, now=now)
     assert b.has_capacity("a", now=now) is True
@@ -90,6 +97,7 @@ def test_daily_disabled_by_env(monkeypatch):
     # 短窗也要关掉：from_env 同时读 TPM / 5min，单关日窗口时 10M 一条就会撞短窗
     monkeypatch.setenv("RACCOON_TPM", "0")
     monkeypatch.setenv("RACCOON_TPM_5MIN", "0")
+    monkeypatch.setenv("RACCOON_POOL_1H_TOKENS", "0")
     b = TokenBudget.from_env()
     assert b.daily == 0
     now = 3000.0
@@ -113,7 +121,8 @@ def test_daily_hit_does_not_report_downscale():
     回归：面板 ``_raccoon_budget_text`` 只看 ``cascade`` 就拼「（池内有号被封，
     阈值减半）」，日窗口重开后会出现「今日 40.0M/40.0M（阈值减半）」这种假说明。
     """
-    b = TokenBudget(tpm=1_000_000, tpm_5min=4_000_000, daily=40_000_000)
+    b = TokenBudget(tpm=1_000_000, tpm_5min=4_000_000, daily=40_000_000,
+                    pool_1h=0)
     now = 5000.0
     b.note_client_blocked("bad", now=now)  # 触发级联
     b.record("other", 40_000_000, now=now)
@@ -129,7 +138,7 @@ def test_daily_hit_does_not_report_downscale():
 
 def test_daily_window_boundary():
     """日窗口：显式开启时，到顶就拦。"""
-    b = TokenBudget(tpm=0, tpm_5min=0, daily=20_000_000)
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=20_000_000, pool_1h=0)
     now = 3000.0
     b.record("a", 20_000_000 - 1, now=now)
     assert b.has_capacity("a", now=now) is True
@@ -157,6 +166,87 @@ def test_daily_window_is_not_halved_by_cascade():
     assert r["scale"] == 0.5, "短窗仍然受级联影响"
 
 
+def test_pool_1h_default_and_boundary():
+    """全池 1 小时窗口：默认 12M，所有账号共用同一个桶。"""
+    assert DEFAULT_POOL_1H == 12_000_000
+    assert TokenBudget().pool_1h == 12_000_000
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=DEFAULT_POOL_1H)
+    now = 6000.0
+    b.record("a", 6_000_000, now=now)
+    b.record("b", 5_999_999, now=now)
+    assert b.has_capacity("a", now=now) is True
+    assert b.has_capacity("c", now=now) is True
+    b.record("c", 1, now=now)
+    for aid in ("a", "b", "c"):
+        assert b.has_capacity(aid, now=now) is False, "全池 12M/1h 到顶所有号都拦"
+    r = b.stop_reason("a", now=now)
+    assert r["kind"] == "pool_1h"
+    assert r["used"]["pool_1h"] == 12_000_000
+    assert r["limit"]["pool_1h"] == 12_000_000
+    assert r["cascade"] is False and r["slow_start"] is False
+    assert r["seconds_left"] == pytest.approx(3600.0)
+
+
+def test_pool_1h_slides_not_fixed_bucket():
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=1000)
+    t0 = 7000.0
+    b.record("a", 1000, now=t0)
+    assert b.has_capacity("b", now=t0 + 1) is False
+    assert b.has_capacity("b", now=t0 + 3600) is True
+
+
+def test_pool_1h_halved_by_cascade_not_slow_start():
+    """全池窗口跟短窗一样吃级联减半，但不吃单号慢启动 1/4。"""
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=1000)
+    now = 8000.0
+    b.note_client_blocked("bad", now=now)
+    b.record("other", 500, now=now)
+    assert b.has_capacity("other", now=now) is False, "级联期间全池窗口也要减半"
+    r = b.stop_reason("other", now=now)
+    assert r["kind"] == "pool_1h"
+    assert r["limit"]["pool_1h"] == 500
+    assert r["cascade"] is True and r["slow_start"] is False
+
+    # 慢启动只压单号，不压全池窗口：单号观察期 1/4 时全池仍是原额度。
+    b2 = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=1000)
+    b2.note_client_blocked("a", now=now)
+    b2._cascade_until = 0.0
+    b2.note_unblocked("a", now=now)
+    b2.record("a", 600, now=now + 1)
+    assert b2.has_capacity("a", now=now + 2) is True, "全池窗口不该被慢启动降到 250"
+    assert b2.stop_reason("a", now=now + 2) is None
+
+
+def test_pool_1h_env_override(monkeypatch):
+    monkeypatch.setenv("RACCOON_POOL_1H_TOKENS", "12345")
+    assert TokenBudget.from_env().pool_1h == 12345
+    monkeypatch.delenv("RACCOON_POOL_1H_TOKENS")
+    assert TokenBudget.from_env().pool_1h == DEFAULT_POOL_1H
+
+
+def test_pool_1h_prefers_daily_over_pool_and_pool_over_short():
+    b = TokenBudget(tpm=100, tpm_5min=1000, daily=0, pool_1h=500)
+    now = 9000.0
+    b.record("a", 600, now=now)
+    r = b.stop_reason("a", now=now)
+    assert r["kind"] == "pool_1h", "全池窗口恢复更慢，优先于短窗报告"
+
+    b2 = TokenBudget(tpm=100, tpm_5min=1000, daily=500, pool_1h=500)
+    b2.record("a", 600, now=now)
+    assert b2.stop_reason("a", now=now)["kind"] == "daily", "日窗口仍然最优先"
+
+
+def test_clear_single_account_keeps_pool_usage():
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=1000)
+    now = 10_000.0
+    b.record("a", 600, now=now)
+    b.record("b", 400, now=now)
+    b.clear("a")
+    assert b.has_capacity("b", now=now) is False, "删一个号不能清掉全池已用量"
+    b.clear()
+    assert b.has_capacity("b", now=now) is True
+
+
 def test_record_uses_full_prompt_not_uncached():
     """按完整 prompt_tokens 记账：``record`` 没有「扣缓存」的参数。
 
@@ -173,7 +263,7 @@ def test_record_uses_full_prompt_not_uncached():
 
 def test_zero_disables_all_windows():
     """0 = 关闭（与 AccountRateWindow 口径一致）。"""
-    b = TokenBudget(tpm=0, tpm_5min=0, daily=0)
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=0)
     now = 4000.0
     for _ in range(100):
         assert b.has_capacity("a", now=now)
@@ -528,6 +618,35 @@ def test_forward_all_at_token_budget_returns_429_with_reason(monkeypatch):
     # 结构化原因：面板/调用方据此分情况
     assert err["budget"] and err["budget"][0]["kind"] == "tpm"
     assert spy.sent_tokens == [], "全部到顶时不该碰上游"
+
+
+def test_forward_pool_1h_limit_returns_429_with_reason(monkeypatch):
+    """全池 1h 窗口到顶 → 所有号一起 429，文案点出 pool_1h，零上游调用。"""
+    import asyncio
+    import time
+    from fastapi import HTTPException
+    from buddy_proxy.raccoon.provider import RaccoonProvider
+
+    b = TokenBudget(tpm=0, tpm_5min=0, daily=0, pool_1h=1000)
+    now = time.monotonic()
+    b.record("a1", 1000, now=now)  # 全池桶由 a1 打满
+
+    provider = RaccoonProvider()
+    spy = _SpyClient()
+    _patch_forward_env(monkeypatch, provider, [_acct("a1"), _acct("a2")],
+                       budget=b, client=spy)
+
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(provider.forward(
+            {"model": "sn-glm-5-3", "stream": True, "messages": []}, "openai"))
+    assert ei.value.status_code == 429
+    err = ei.value.detail["error"]
+    assert "token 预算" in err["message"]
+    assert "pool_1h" in err["message"]
+    assert "未打上游" in err["message"]
+    assert err["budget"][0]["kind"] == "pool_1h"
+    assert err["retry_after_s"] > 0
+    assert spy.sent_tokens == []
 
 
 def test_record_prompt_tokens_reads_usage_from_payload():
