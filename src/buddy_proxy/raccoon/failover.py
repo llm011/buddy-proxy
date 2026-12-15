@@ -27,7 +27,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import threading
 import time
 from pathlib import Path
@@ -194,6 +196,68 @@ _risk_lock = threading.Lock()
 #: 说「没命中过」、盘说「曾经被封」——以盘为准，见 ``_restore_probe_pending``。
 _probe_pending: set[str] = set()
 
+#: 待探路账号的类别（``risk_control`` / ``client_blocked``）。200109 的探路要
+#: 错峰并带全池熔断，200108 不需要，所以不能只存一个集合。
+_probe_kind: dict[str, str] = {}
+
+#: 200109 半开探路的全局节流（2026-12-15 9 个号在同一小时陆续 200109 后加）。
+#: 即使一次只放一个探路请求，成功后下一请求立刻探下一个号，上游看到的仍是
+#: 「同一批号接连解封、接连试探」；探路再吃一次 200109 更说明池子还在被盯。
+#: * 一个 200109 号探路成功后，至少隔这么久才放下一个 200109 待探号；
+#: * 任何一次新的 200109（含探路再次被拒）都让全池 200109 探路暂停这么久。
+CLIENT_PROBE_SPACING_S = 15 * 60.0
+CLIENT_PROBE_FUSE_S = 60 * 60.0
+_client_probe_next_at = 0.0
+
+#: 探路状态落盘文件。``cooldowns.json`` 只保留未过期的冷却，重启时若一个
+#: 200109 号的冷却刚好已到期，它的「待探路」标记就会随过期条目一起消失，
+#: 重启后直接被当成健康号全速打。所以待探路集合（含已过期但未证明恢复的）
+#: 另存一份，跨重启保留到 ``note_risk_recovered`` 真正成功为止。
+_PROBE_STATE_FILE = "probe_pending.json"
+
+
+def _probe_state_path() -> Path:
+    return raccoon_state_dir() / _PROBE_STATE_FILE
+
+
+def _load_probe_state() -> tuple[dict[str, str], float]:
+    """读盘上的待探路状态；损坏/缺失都当空，不影响启动。"""
+    try:
+        raw = json.loads(_probe_state_path().read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        return {}, 0.0
+    if not isinstance(raw, dict):
+        return {}, 0.0
+    pending_raw = raw.get("pending")
+    pending: dict[str, str] = {}
+    if isinstance(pending_raw, dict):
+        for aid, kind in pending_raw.items():
+            if isinstance(aid, str) and aid and kind in _ACCOUNT_LEVEL_KINDS:
+                pending[aid] = str(kind)
+    next_raw = raw.get("client_probe_next_at")
+    next_at = (float(next_raw) if isinstance(next_raw, (int, float))
+               and not isinstance(next_raw, bool) else 0.0)
+    return pending, max(0.0, next_at)
+
+
+def _persist_probe_state() -> None:
+    """best-effort 原子写待探路状态：写失败只影响重启恢复，不能影响转发。"""
+    try:
+        with _risk_lock:
+            pending = {aid: _probe_kind.get(aid, "risk_control")
+                       for aid in _probe_pending}
+            next_at = _client_probe_next_at
+        path = _probe_state_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(
+            json.dumps({"version": 1, "pending": pending,
+                        "client_probe_next_at": next_at}),
+            encoding="utf-8",
+        )
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001
+        log.debug("raccoon probe state persist failed", exc_info=True)
 
 
 def _risk_cooldown_seconds(account_id: str) -> float:
@@ -215,23 +279,50 @@ def note_risk_recovered(account_id: str) -> None:
     """该账号成功请求了一次：清掉连续限制计数与待探路标记。
 
     只有真成功才清——这正是「半开」的含义：探路失败会再次 mark，计数继续
-    往上走，退避更长。
+    往上走，退避更长。200109 号探路成功还要把下一个 200109 待探号往后错开
+    ``CLIENT_PROBE_SPACING_S``，避免同一批解封号被接连试探。
     """
+    global _client_probe_next_at
+    now = time.time()
+    changed = False
     with _risk_lock:
         _risk_streak.pop(account_id, None)
         _risk_last_hit.pop(account_id, None)
-        _probe_pending.discard(account_id)
+        was_pending = account_id in _probe_pending
+        kind = _probe_kind.pop(account_id, None)
+        if was_pending:
+            _probe_pending.discard(account_id)
+            changed = True
+            if kind == "client_blocked":
+                _client_probe_next_at = max(
+                    _client_probe_next_at, now + CLIENT_PROBE_SPACING_S)
+    if changed:
+        _persist_probe_state()
 
 
 def _restore_probe_pending() -> None:
-    """从持久化冷却里恢复「待探路」账号（进程启动时调一次）。"""
+    """从持久化冷却 + 待探路状态文件恢复（进程启动时调一次）。"""
+    global _client_probe_next_at
     try:
-        active = {k for k, (left, kind) in _tracker.snapshot().items()
+        active = {k: kind for k, (left, kind) in _tracker.snapshot().items()
                   if left > 0 and kind in _ACCOUNT_LEVEL_KINDS}
     except Exception:  # noqa: BLE001 - 读不到快照就当没有，不影响启动
-        return
+        active = {}
+    persisted, persisted_next = _load_probe_state()
+    merged: dict[str, str] = dict(persisted)
+    merged.update(active)
+    # 对账掉已删账号；读不到账号列表（空/异常）时不动，避免误删待探路标记。
+    try:
+        alive = {str(a.id) for a in (list_accounts() or ())}
+    except Exception:  # noqa: BLE001
+        alive = set()
+    if alive:
+        merged = {aid: kind for aid, kind in merged.items() if aid in alive}
     with _risk_lock:
-        _probe_pending.update(active)
+        _probe_pending.update(merged)
+        _probe_kind.update(merged)
+        if persisted_next > _client_probe_next_at:
+            _client_probe_next_at = persisted_next
 
 
 def risk_streak(account_id: str) -> int:
@@ -382,12 +473,19 @@ def mark_cooldown(account_id: str, *, retry_after: str | None = None,
     ``risk_control`` 单独留档，避免面板把 200108 风控和 60s 网络/会话抖动
     都显示成同一种「账号冷却」；这个类别也会随长冷却一起落盘。
     """
+    global _client_probe_next_at
     if client_blocked:
         # 200109 单独一档：上游说「几小时、不支持提前恢复」，套用 200108 的
         # 12h 起步会白等一倍，套用 60s 兜底则等于每分钟去撞一次。
         seconds = retry_after or str(int(_client_blocked_seconds(account_id)))
+        now = time.time()
         with _risk_lock:
             _probe_pending.add(account_id)
+            _probe_kind[account_id] = "client_blocked"
+            # 新的 200109（包括探路再次被拒）→ 全池 200109 探路熔断这么久。
+            _client_probe_next_at = max(
+                _client_probe_next_at, now + CLIENT_PROBE_FUSE_S)
+        _persist_probe_state()
         # 200109 不只是这个号的事：池子里有一个被盯上，其它的会更快被牵连
         # （2026-12-03 远端 16:00 那轮，第一个号 50 条才倒、后面 24–31 条就倒）。
         # 所以同时触发全池 token 预算减半，并登记它的解封慢启动。
@@ -404,6 +502,8 @@ def mark_cooldown(account_id: str, *, retry_after: str | None = None,
         # 再犯」的账号会永远停在 12h、按 12h 周期反复撞，递进形同虚设。
         with _risk_lock:
             _probe_pending.add(account_id)
+            _probe_kind[account_id] = "risk_control"
+        _persist_probe_state()
         escalated = _risk_cooldown_seconds(account_id)
         # 时长仍优先尊重上游给的 Retry-After（那是一手信息），没有才用递进值。
         seconds = retry_after or str(int(escalated))
@@ -482,7 +582,7 @@ def risk_control_left(account_id: str) -> float:
     return left if kind in _ACCOUNT_LEVEL_KINDS and left > 0 else 0.0
 
 
-def probe_target() -> str | None:
+def probe_target(*, now: float | None = None) -> str | None:
     """挑一个「风控冷却刚到期、可以放一个请求试水」的账号；没有则 ``None``。
 
     **不需要手工还位**：占位由 ``rate_limit.limiter().inflight(id)`` 自动判定——
@@ -491,15 +591,28 @@ def probe_target() -> str | None:
     失败、上游 4xx、首事件闸门失败…），漏一条这个号就永远不再被探路，而且是
     静默失效。借在途计数就没有「谁忘了还」这个问题。
 
-    同一时刻全通道只放一个探路请求：只要有任何探路目标还在途，就返回 ``None``。
+    同一时刻全通道只放一个探路请求：只要**任何**待探路账号还在途，就返回
+    ``None``（原实现只检查遍历到的第一个待探号，别的待探号在途时可能放行
+    第二个）。200109 待探号还受全局 ``_client_probe_next_at`` 约束：成功探路
+    后错峰 ``CLIENT_PROBE_SPACING_S``，新的 200109/探路失败熔断
+    ``CLIENT_PROBE_FUSE_S``。
     """
-    for a in list_accounts():
+    now = time.time() if now is None else float(now)
+    accts = list_accounts()
+    with _risk_lock:
+        pending = set(_probe_pending)
+        kinds = dict(_probe_kind)
+        next_at = _client_probe_next_at
+    for a in accts:
+        if a.id in pending and rate_limit.limiter().inflight(a.id) > 0:
+            return None  # 上一次探路还没回来，先别放新的
+    for a in accts:
         if cooldown_left(a.id)[0] > 0:
             continue
-        if not _needs_probe(a.id):
+        if a.id not in pending:
             continue
-        if rate_limit.limiter().inflight(a.id) > 0:
-            return None  # 上一次探路还没回来，先别放新的
+        if kinds.get(a.id, "risk_control") == "client_blocked" and now < next_at:
+            continue
         return a.id
     return None
 
@@ -688,11 +801,15 @@ def accounts_status() -> dict[str, Any]:
 
 def _clear_all_cooldowns() -> None:
     """测试隔离用。"""
+    global _client_probe_next_at
     _tracker.clear_all()
     with _risk_lock:
         _probe_pending.clear()
+        _probe_kind.clear()
         _risk_streak.clear()
         _risk_last_hit.clear()
+        _client_probe_next_at = 0.0
+    _persist_probe_state()
 
 
 # 进程启动即从落盘冷却里恢复待探路集合——重启不该让一个被封过的号变成

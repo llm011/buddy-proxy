@@ -1,4 +1,5 @@
-"""raccoon 按 token 量的闸门：TPM 窗口（+ 可选的日累计）+ 级联刹车 + 解封慢启动。
+"""raccoon 按 token 量的闸门：单号短窗（1 分钟 / 5 分钟）+ 全池小时窗口 + 日累计
++ 级联刹车 + 解封慢启动。
 
 ## 为什么需要它（2026-12-03 实测）
 
@@ -25,8 +26,12 @@
 
 全部是从封号点**反推**的，偏保守：
 
-* ``DEFAULT_TPM`` / ``DEFAULT_TPM_5MIN``：被封的号 1 分钟峰值最低 1.16M，取 1M；
-  5 分钟最低 2.0M（但那个号当天累计最高），取 4M。
+* ``DEFAULT_TPM`` / ``DEFAULT_TPM_5MIN``：2026-12-03 初版取 1M / 4M；2026-12-15
+  9 个号连续 200109 的形态里旧闸门全程未触发（封号前单号 1 分钟峰值 45.5–54 万、
+  5 分钟 131–149 万），于是收紧到 400K / 1M。
+* ``DEFAULT_POOL_1H``：2026-12-15 新增全池滚动 1 小时窗口，默认 12M。当天 01 时
+  全池 3793 万、02 时 873 万，峰值 01:42 单分钟 381 万；历史命中簇前 60 分钟全池
+  常见 16–52M。单号闸门管不住「多号一起高频轮转」的池级形态。
 * ``DEFAULT_DAILY``：**2026-12-12 起默认 40M**，作为单号一天的硬顶（0 = 不限）。
   历史：12-06 从 12M 调到 10M，12-07 放宽到 20M，12-12 上午按用户要求临时去掉
   日上限，同日复核 ``logs/metrics.jsonl`` 后重新开成 40M —— 40M 取自实测最高
@@ -36,7 +41,8 @@
   触发的。短窗（TPM / 5 分钟）仍是 200109 的主力防护。
 * 级联刹车 ``CASCADE_S``：远端 16:00 那轮明显是级联——第一个号 50 条才倒，后面
   几个 24–31 条就倒。池子里有一个被盯上，其它的会更快被牵连，所以任一号吃
-  200109 就把其它号的阈值砍半一段时间，而不是只冷却那一个。
+  200109 就把其它号的阈值砍半一段时间，而不是只冷却那一个。全池 1h 窗口同样
+  吃级联减半，但不吃单号慢启动（慢启动只压那一个号）。
 
 ## 与 CooldownTracker 的关系
 
@@ -53,12 +59,14 @@ import time
 from collections import deque
 from typing import Any
 
-#: 单账号 1 分钟 prompt token 上限。被封的号 1 分钟峰值最低 1.16M，留 ~15%。
-DEFAULT_TPM = 1_000_000
+#: 单账号 1 分钟 prompt token 上限。2026-12-15 按当天 9 个号连续 200109 的数据
+#: 下调：本地闸门 1M/4M 全未触发，但封号前单号 1 分钟峰值 45.5–54 万、5 分钟
+#: 131–149 万。取 40 万，低于观察到的封号前峰值并留余量。
+DEFAULT_TPM = 400_000
 
-#: 单账号 5 分钟 prompt token 上限。被封的号 5 分钟最低 2.0M（但日累计最高），
-#: 中位 ~3.3M；取 4M 留余量。
-DEFAULT_TPM_5MIN = 4_000_000
+#: 单账号 5 分钟 prompt token 上限。封号前单号 5 分钟峰值 131–149 万（旧 4M 闸门
+#: 远高于此），取 1M 收紧到危险线以下。
+DEFAULT_TPM_5MIN = 1_000_000
 
 #: 单账号当日（滚动 24h）prompt token 上限。**0 = 不限制**。
 #: 2026-12-12 定为 40M 硬顶：实测单号最高一天跑过 44.7M（11-27 …2c85），而
@@ -67,6 +75,14 @@ DEFAULT_TPM_5MIN = 4_000_000
 #: 日窗口**不参与**级联/慢启动降档（见 ``_within``），否则池里一个号被封就把
 #: 全池日额度砍半。需要放开设 ``RACCOON_DAILY_TOKENS=0``。
 DEFAULT_DAILY = 40_000_000
+
+#: 全池（所有账号合计）滚动 1 小时 prompt token 上限。**0 = 不限制**。
+#: 2026-12-15 9 个号依次 200109 的当天：01 时全池 3793 万、02 时 873 万，峰值
+#: 01:42 单分钟 381 万；历史命中簇前 60 分钟全池常见 16–52M。单号闸门管不住
+#: 「多号一起高频轮转」这个上游看到的池级形态，所以补一个全池小时窗口，取 12M
+#: （观察到的危险线下沿 16M 之下留余量）。级联刹车时同样减半（与短窗一致）。
+#: 需要放开设 ``RACCOON_POOL_1H_TOKENS=0``。
+DEFAULT_POOL_1H = 12_000_000
 
 #: 级联刹车持续时长：任一账号吃 200109 后，其它账号阈值减半这么久。
 #: 2026-12-03 那次实战：四个号横跨 33 分钟陆续被封，30min 的级联根本覆盖不到
@@ -87,6 +103,7 @@ SLOW_START_SCALE = 0.25
 #: 三个窗口的秒数（写死：阈值是按这三个口径标定的）。
 _WIN_1MIN_S = 60.0
 _WIN_5MIN_S = 300.0
+_WIN_1H_S = 3600.0
 _WIN_DAY_S = 24 * 3600.0
 
 
@@ -105,12 +122,15 @@ class TokenBudget:
     """按账号的 token 预算（滑动窗口；只记账不排队，到顶由调用方换号）。"""
 
     def __init__(self, *, tpm: int | None = None, tpm_5min: int | None = None,
-                 daily: int | None = None) -> None:
+                 daily: int | None = None, pool_1h: int | None = None) -> None:
         self._tpm = DEFAULT_TPM if tpm is None else max(0, int(tpm))
         self._tpm_5min = DEFAULT_TPM_5MIN if tpm_5min is None else max(0, int(tpm_5min))
         self._daily = DEFAULT_DAILY if daily is None else max(0, int(daily))
+        self._pool_1h = DEFAULT_POOL_1H if pool_1h is None else max(0, int(pool_1h))
         # account_id -> deque[(ts, prompt_tokens)]
         self._events: dict[str, deque[tuple[float, int]]] = {}
+        # 全池滚动 1 小时事件（不按账号分桶）：上游看到的是整个池子的调用形态。
+        self._pool_events: deque[tuple[float, int]] = deque()
         self._lock = threading.Lock()
         # 级联刹车：到期时刻（monotonic）。0 = 没在刹车中。
         self._cascade_until = 0.0
@@ -126,6 +146,7 @@ class TokenBudget:
             tpm=_env_int("RACCOON_TPM", DEFAULT_TPM),
             tpm_5min=_env_int("RACCOON_TPM_5MIN", DEFAULT_TPM_5MIN),
             daily=_env_int("RACCOON_DAILY_TOKENS", DEFAULT_DAILY),
+            pool_1h=_env_int("RACCOON_POOL_1H_TOKENS", DEFAULT_POOL_1H),
         )
 
     # ---- 配置 ---------------------------------------------------------
@@ -141,6 +162,10 @@ class TokenBudget:
     @property
     def daily(self) -> int:
         return self._daily
+
+    @property
+    def pool_1h(self) -> int:
+        return self._pool_1h
 
     # ---- 级联 / 慢启动 -------------------------------------------------
 
@@ -178,6 +203,10 @@ class TokenBudget:
                 self._slow_pending.discard(account_id)
                 self._slow_until[account_id] = now + SLOW_START_S
 
+    def _cascade_scale(self, now: float) -> float:
+        """全池窗口的阈值系数：只有级联刹车减半，慢启动只针对单号。"""
+        return 0.5 if self._cascade_until > now else 1.0
+
     def _scale(self, account_id: str, now: float) -> float:
         """该账号此刻的阈值系数。1.0 = 全速；0.5 = 级联减半；0.25 = 再犯号观察期。
 
@@ -208,18 +237,30 @@ class TokenBudget:
         s1 = sum(tok for t, tok in dq if t > cutoff1)
         return s1, s5, s_day
 
+    def _pool_sum(self, now: float) -> int:
+        """修剪并返回全池滚动 1 小时的 prompt token 和。调用方须持有 ``_lock``。"""
+        cutoff = now - _WIN_1H_S
+        while self._pool_events and self._pool_events[0][0] <= cutoff:
+            self._pool_events.popleft()
+        return sum(tok for _, tok in self._pool_events)
+
     def has_capacity(self, account_id: str, *, now: float | None = None) -> bool:
-        """该账号此刻三个窗口是否都还有余量（**不**记账，供选号用）。"""
-        if self._tpm <= 0 and self._tpm_5min <= 0 and self._daily <= 0:
+        """该账号此刻所有窗口（含全池 1h）是否都还有余量（不记账，供选号用）。"""
+        if (self._tpm <= 0 and self._tpm_5min <= 0 and self._daily <= 0
+                and self._pool_1h <= 0):
             return True
         now = time.monotonic() if now is None else now
         with self._lock:
             dq = self._events.get(account_id)
-            if not dq:
-                return True
-            s1, s5, sd = self._sums(dq, now)
+            s1, s5, sd = self._sums(dq, now) if dq else (0, 0, 0)
+            p1 = self._pool_sum(now)
             scale = self._scale(account_id, now)
-        return self._within(s1, s5, sd, scale)
+            pool_scale = self._cascade_scale(now)
+        if not self._within(s1, s5, sd, scale):
+            return False
+        if self._pool_1h > 0 and p1 >= self._pool_1h * pool_scale:
+            return False
+        return True
 
     def _within(self, s1: int, s5: int, sd: int, scale: float) -> bool:
         if self._tpm > 0 and s1 >= self._tpm * scale:
@@ -238,13 +279,16 @@ class TokenBudget:
         """登记一次已结算的请求（按**完整** prompt_tokens，不扣缓存）。"""
         if prompt_tokens <= 0:
             return
-        if self._tpm <= 0 and self._tpm_5min <= 0 and self._daily <= 0:
+        if (self._tpm <= 0 and self._tpm_5min <= 0 and self._daily <= 0
+                and self._pool_1h <= 0):
             return
         now = time.monotonic() if now is None else now
         with self._lock:
             dq = self._events.setdefault(account_id, deque())
             self._sums(dq, now)
             dq.append((now, int(prompt_tokens)))
+            self._pool_sum(now)
+            self._pool_events.append((now, int(prompt_tokens)))
 
     def recovery_in(self, account_id: str, *, now: float | None = None) -> float:
         """距离该账号重新有余量还要多少秒（0 = 现在就有）。
@@ -255,12 +299,10 @@ class TokenBudget:
         now = time.monotonic() if now is None else now
         with self._lock:
             dq = self._events.get(account_id)
-            if not dq:
-                return 0.0
-            s1, s5, sd = self._sums(dq, now)
+            s1, s5, sd = self._sums(dq, now) if dq else (0, 0, 0)
+            p1 = self._pool_sum(now)
             scale = self._scale(account_id, now)
-            if self._within(s1, s5, sd, scale):
-                return 0.0
+            pool_scale = self._cascade_scale(now)
             wait = 0.0
             if self._tpm > 0 and s1 >= self._tpm * scale:
                 cutoff1 = now - _WIN_1MIN_S
@@ -285,17 +327,28 @@ class TokenBudget:
                         break
             if self._daily > 0 and sd >= self._daily:
                 acc = sd
-                for t, tok in dq:
+                for t, tok in dq or ():
                     acc -= tok
                     if acc < self._daily:
                         wait = max(wait, t + _WIN_DAY_S - now)
+                        break
+            if self._pool_1h > 0 and p1 >= self._pool_1h * pool_scale:
+                cutoff1h = now - _WIN_1H_S
+                acc = p1
+                for t, tok in self._pool_events:
+                    if t <= cutoff1h:
+                        continue
+                    acc -= tok
+                    if acc < self._pool_1h * pool_scale:
+                        wait = max(wait, t + _WIN_1H_S - now)
                         break
         return max(0.0, wait)
 
     def stop_reason(self, account_id: str, *, now: float | None = None) -> dict[str, Any] | None:
         """该账号若因预算到顶而不可用，返回结构化原因；否则 ``None``。
 
-        面板据此分情况展示：``tpm`` / ``tpm_5min`` / ``daily`` 三档，再叠加
+        面板据此分情况展示：``tpm`` / ``tpm_5min`` / ``pool_1h`` / ``daily``
+        四档（优先级 daily > pool_1h > tpm_5min > tpm），再叠加
         ``cascade`` / ``slow_start`` 说明「为什么阈值比平时低」。
 
         **命中 ``daily`` 时不报降档**：日窗口不参与级联/慢启动（见 :meth:`_within`），
@@ -308,12 +361,16 @@ class TokenBudget:
         with self._lock:
             dq = self._events.get(account_id)
             s1, s5, sd = self._sums(dq, now) if dq else (0, 0, 0)
+            p1 = self._pool_sum(now)
             scale = self._scale(account_id, now)
+            pool_scale = self._cascade_scale(now)
             cascade = self._cascade_until > now
             slow = self._slow_until.get(account_id, 0.0) > now
         hit = None
         if self._daily > 0 and sd >= self._daily:
             hit = "daily"
+        elif self._pool_1h > 0 and p1 >= self._pool_1h * pool_scale:
+            hit = "pool_1h"
         elif self._tpm_5min > 0 and s5 >= self._tpm_5min * scale:
             hit = "tpm_5min"
         elif self._tpm > 0 and s1 >= self._tpm * scale:
@@ -322,16 +379,18 @@ class TokenBudget:
             return None
         return {
             "kind": hit,
-            "used": {"tpm": s1, "tpm_5min": s5, "daily": sd},
+            "used": {"tpm": s1, "tpm_5min": s5, "daily": sd, "pool_1h": p1},
             "limit": {
                 "tpm": int(self._tpm * scale),
                 "tpm_5min": int(self._tpm_5min * scale),
                 "daily": int(self._daily),
+                "pool_1h": int(self._pool_1h * pool_scale),
             },
             "scale": scale,
             # 日窗口不参与降档，命中 daily 时不得报「阈值减半」，否则面板说明是假的。
             "cascade": cascade and hit != "daily",
-            "slow_start": slow and hit != "daily",
+            # 全池窗口只吃级联降档，不吃单号慢启动。
+            "slow_start": slow and hit not in ("daily", "pool_1h"),
             "seconds_left": round(self.recovery_in(account_id, now=now), 1),
         }
 
@@ -341,6 +400,9 @@ class TokenBudget:
         with self._lock:
             return {
                 "tpm": self._tpm, "tpm_5min": self._tpm_5min, "daily": self._daily,
+                "pool_1h": self._pool_1h,
+                "pool_1h_sum": self._pool_sum(now),
+                "pool_scale": self._cascade_scale(now),
                 "cascade_left_s": round(max(0.0, self._cascade_until - now), 1),
                 "accounts": {
                     aid: {"sums": self._sums(dq, now),
@@ -354,6 +416,7 @@ class TokenBudget:
         with self._lock:
             if account_id is None:
                 self._events.clear()
+                self._pool_events.clear()
                 self._cascade_until = 0.0
             else:
                 self._events.pop(account_id, None)
