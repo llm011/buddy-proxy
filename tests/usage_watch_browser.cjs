@@ -115,7 +115,7 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.ok(/发送\s+未知/.test(detail), '发送次数为 null 时显示 未知');
     assert.ok(!detail.includes('来源'), '弹窗不再摆来源（background/client/probe 对排查没意义）');
     assert.ok(!/^发送次数/m.test(detail), '发送次数并入「发送」一行，不再作为单独字段');
-    assert.ok(detail.includes('「发送」是网关尝试发送的次数'), '脚注也应改说「发送」而不是「发送次数」');
+    assert.ok(detail.includes('网关尝试发送次数'), '脚注用更短的「网关尝试发送次数」');
     assert.ok(detail.includes('不代表上游确认收到或扣费'));
     // 中断状态也并进「发送」行：换一条带 send_count 的 trace 再点一次。
     const interrupted = await page.evaluate(() => {

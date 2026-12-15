@@ -347,7 +347,7 @@ function openUsageTrace(trigger) {
       ${field('发送', sendText)}
       <span class="k">发送原因</span><span class="mono">${reasons}</span>
     </div>
-    <div class="muted" style="font-size:12px">「发送」是网关尝试发送的次数，不代表上游确认收到或扣费。</div>`;
+    <div class="muted" style="font-size:12px">网关尝试发送次数，不代表上游确认收到或扣费。</div>`;
   if (typeof setModalFoot === 'function') {
     setModalFoot('');
   } else {
