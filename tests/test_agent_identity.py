@@ -39,6 +39,7 @@ from buddy_proxy.core.agent_identity import (
     COMPETITOR_IDENTITY_MARKERS,
     IDENTITY_MASK,
     neutralize_agent_identity,
+    neutralize_git_status_text,
     neutralize_identity_text,
     strip_billing_header_text,
 )
@@ -679,3 +680,60 @@ def test_strip_billing_header_text_passes_through_clean_string():
     text = "You are a helpful assistant."
     patched, hit = strip_billing_header_text(text)
     assert patched is text and hit is False
+
+
+# ---------------------------------------------------------------------------
+# Claude Code gitStatus 分支指纹行（2026-12-17 新增）
+# ---------------------------------------------------------------------------
+
+GIT_BRANCH_LINE = "Main branch (you will usually use this for PRs): main"
+
+
+def test_git_status_branch_fingerprint_is_neutralized():
+    """Claude CLI 在 git 仓库里注入的 gitStatus 块中，这条分支说明行是 11128 触发点。
+
+    实测（codebuddy）：带括号说明 → 400/11128；改成 ``Main branch: main`` → 200。
+    只抹掉指纹说明，分支名与 gitStatus 其余行保持不变。
+    """
+    text = (
+        "CWD: /repo\n\ngitStatus: This is the git status at the start of the conversation.\n\n"
+        "Current branch: main\n\n"
+        + GIT_BRANCH_LINE
+        + "\n\nStatus:\n(clean)"
+    )
+    out = neutralize_agent_identity(_msgs(("system", text), ("user", "hi")))
+    content = out[0]["content"]
+    assert "(you will usually use this for PRs)" not in content
+    assert "Main branch: main" in content
+    assert "Current branch: main" in content
+    assert "Status:\n(clean)" in content
+
+
+def test_git_status_fingerprint_in_content_blocks():
+    original = _msgs(("system", [
+        {"type": "text", "text": CLAUDE},
+        {"type": "text", "text": GIT_BRANCH_LINE, "cache_control": {"type": "ephemeral"}},
+    ]))
+    out = neutralize_agent_identity(original)
+    assert out[0]["content"][1]["text"] == "Main branch: main"
+    assert out[0]["content"][1]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_git_status_lookalikes_are_untouched():
+    """``Main branch: main`` 实测 200 放行，不能改；未命中返回原对象。"""
+    original = _msgs(("system", "Main branch: main"))
+    assert neutralize_agent_identity(original) is original
+
+
+def test_git_status_fingerprint_is_idempotent():
+    once = neutralize_agent_identity(_msgs(("system", GIT_BRANCH_LINE)))
+    twice = neutralize_agent_identity(once)
+    assert twice is once, "第二次不该再产生新对象"
+
+
+def test_neutralize_git_status_text_returns_hit_flag():
+    patched, hit = neutralize_git_status_text(GIT_BRANCH_LINE)
+    assert patched == "Main branch: main" and hit is True
+    clean = "nothing here"
+    same, none = neutralize_git_status_text(clean)
+    assert same is clean and none is False
