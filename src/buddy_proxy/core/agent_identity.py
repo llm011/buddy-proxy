@@ -116,6 +116,21 @@ Claude Code 2.1.278 在 system 首块里多塞了一行计费标记
 教训和 Kimi 那条一样：**别以为「身份声明」只有 persona 一种形态**。客户端
 每次大版本都可能往 system 里加新的自我标识，所以加完一道要拿**真实请求**
 （不是自己编的句式）回放验证，别只跑单条 marker 的单测。
+
+## 2026-12-17：gitStatus 块里的分支说明行也是指纹
+
+Claude CLI 在 git 仓库目录里启动时，会在 system prompt 末尾注入 gitStatus 块，
+其中固定带一行：
+
+    Main branch (you will usually use this for PRs): main
+
+实测（codebuddy）：带这行 → ``400 / 11128``；改成 ``Main branch: main`` → 200；
+整行去掉 → 200。触发点是括号里这句说明本身，与分支名、gitStatus 其他行无关。
+
+这就是为什么「App/Coder 里对话报 11128，任务对话却正常」：Coder 会话的工作
+目录通常是真实 git 仓库，CLI 会注入这行；任务会话用系统分配的非 git 空目录，
+CLI 不生成 gitStatus 块，于是碰不到这个指纹。处理方式是把括号说明抹成
+``Main branch:``（保留分支名，语义不变）。
 """
 
 from __future__ import annotations
@@ -350,8 +365,61 @@ def _strip_billing_header(content: Any) -> tuple[Any, bool]:
     return (blocks if changed else content), changed
 
 
+#: Claude CLI 在 git 仓库目录启动时会注入 gitStatus 块，其中固定带这一行；
+#: 2026-12-17 实测（codebuddy）：带这行 → 400/11128，改成 ``Main branch: …`` → 200。
+_GIT_STATUS_BRANCH_FINGERPRINT = "Main branch (you will usually use this for PRs):"
+_GIT_STATUS_BRANCH_SAFE = "Main branch:"
+
+
+def neutralize_git_status_text(text: str) -> tuple[str, bool]:
+    """抹掉 gitStatus 分支行里的 Claude Code 指纹说明，保留分支名。
+
+    返回 ``(新文本, 是否命中)``；未命中时第一项是**入参本身**（调用方可靠
+    ``is`` 判断是否改动），与 :func:`strip_billing_header_text` 保持一致。
+    """
+    if not text or _GIT_STATUS_BRANCH_FINGERPRINT not in text:
+        return text, False
+    return text.replace(_GIT_STATUS_BRANCH_FINGERPRINT, _GIT_STATUS_BRANCH_SAFE), True
+
+
+def _has_git_status_fingerprint(content: Any) -> bool:
+    """只判断、不改动：``content`` 里有没有 gitStatus 指纹行。"""
+    if isinstance(content, str):
+        return _GIT_STATUS_BRANCH_FINGERPRINT in content
+    if isinstance(content, list):
+        return any(
+            isinstance(block, dict) and isinstance(block.get("text"), str)
+            and _GIT_STATUS_BRANCH_FINGERPRINT in block["text"]
+            for block in content
+        )
+    return False
+
+
+def _neutralize_git_status(content: Any) -> tuple[Any, bool]:
+    """处理一个 message 的 ``content``（字符串或 blocks 数组）。"""
+    if isinstance(content, str):
+        patched, hit = neutralize_git_status_text(content)
+        return (patched if hit else content), hit
+    if not isinstance(content, list):
+        return content, False
+    changed = False
+    blocks: list[Any] = []
+    for block in content:
+        if isinstance(block, dict) and isinstance(block.get("text"), str):
+            patched, hit = neutralize_git_status_text(block["text"])
+            if hit:
+                changed = True
+                blocks.append({**block, "text": patched})
+                continue
+        blocks.append(block)
+    return (blocks if changed else content), changed
+
+
 def neutralize_agent_identity(messages: Any) -> Any:
-    """把首条 system/developer 里的竞品身份声明中性化，并删掉计费标记行。
+    """把首条 system/developer 里的竞品身份声明中性化，并处理另外两类指纹。
+
+    三道处理：竞品身份声明、gitStatus 分支指纹行、计费标记行；命中任意一道都
+    会拷贝该条消息。
 
     未命中时返回**原对象**（同一引用，不复制）——绝大多数请求走这条路径，
     不该为一份低频的防御性改写给每条消息都做一次深拷贝。
@@ -359,12 +427,13 @@ def neutralize_agent_identity(messages: Any) -> Any:
     只**改**首条 system/developer：实测第二条 system 里同一签名上游照常放行，
     多改只会篡改用户的 prompt。
 
-    两道处理**互相独立**，命中一道不代表另一道干净：Claude Code 2.1.278 的
-    真实请求同时带 persona 和计费标记行，只做一道照样被 11128 拦。
+    三道处理**互相独立**，命中一道不代表另外两道干净：Claude Code 2.1.278 的
+    真实请求同时带 persona 和计费标记行，只做一道照样被 11128 拦；2026-12-17
+    的 gitStatus 分支指纹行同样能单独触发 11128，不能指望前两道顺带处理。
 
-    非首条 system/developer 里出现计费标记行时**不改**（实测只有首行才拦），
-    但记一条 warning：客户端哪天把它挪了位置，日志里能直接看见，而不是像
-    2026-12-13 之前那样静默失效一整天。
+    非首条 system/developer 里出现计费标记行或 gitStatus 指纹行时**不改**
+    （实测只有首行才拦），但记一条 warning：客户端哪天把它挪了位置，日志里
+    能直接看见，而不是像 2026-12-13 之前那样静默失效一整天。
     """
     if not isinstance(messages, list):
         return messages
@@ -381,16 +450,24 @@ def neutralize_agent_identity(messages: Any) -> Any:
                     "（上游只扫首行），仅告警——若上游判据变了这里会漏",
                     message.get("role"),
                 )
+            if _has_git_status_fingerprint(message.get("content")):
+                log.warning(
+                    "非首条 %s 消息里出现 Claude Code gitStatus 指纹行，未处理，仅告警",
+                    message.get("role"),
+                )
             continue
         first_seen = True
         patched, hit = _neutralize_content(message.get("content"))
+        patched, git_status_hit = _neutralize_git_status(patched)
         patched, billing_hit = _strip_billing_header(patched)
-        if hit is None and not billing_hit:
+        if hit is None and not billing_hit and not git_status_hit:
             continue
         if hit is not None:
             log.info("上游会拦这个客户端身份声明，已中性化：%r", hit[:48])
         if billing_hit:
             log.info("上游会拦 Claude Code 计费标记行，已整行移除")
+        if git_status_hit:
+            log.info("上游会拦 Claude Code gitStatus 指纹行，已中性化")
         result = list(messages)
         result[idx] = {**message, "content": patched}
     return result
