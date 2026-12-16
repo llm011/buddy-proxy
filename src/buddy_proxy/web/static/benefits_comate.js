@@ -132,6 +132,31 @@ function _comateConfigHtml() {
     </form>`;
 }
 
+function _comateConfigOpen() {
+  const overlay = document.getElementById('overlay');
+  const title = document.getElementById('modal-title');
+  // 只认标题是「Comate 配置」的弹窗：别的弹窗（测试 / 明细）开着时不能去改它。
+  return !!(overlay && overlay.classList.contains('show') && title
+    && title.textContent === 'Comate 配置');
+}
+
+/** 弹窗开着时，状态刷新后重画正文（保留用户正在输入的草稿，不抢焦点）。 */
+function _comateRefreshConfig() {
+  if (!_comateConfigOpen()) return;
+  const body = document.getElementById('modal-body');
+  if (!body) return;
+  // 先记住用户已经敲进去的内容，重画后再放回去。
+  const draftLicense = (document.getElementById('comate-license') || {}).value || '';
+  const draftCookie = (document.getElementById('comate-cookie') || {}).value || '';
+  const focused = document.activeElement && document.activeElement.id;
+  body.innerHTML = _comateConfigHtml();
+  const lic = document.getElementById('comate-license');
+  const ck = document.getElementById('comate-cookie');
+  if (lic) lic.value = draftLicense;
+  if (ck) ck.value = draftCookie;
+  if (focused && document.getElementById(focused)) document.getElementById(focused).focus();
+}
+
 function openComateConfig() {
   document.getElementById('modal-title').textContent = 'Comate 配置';
   document.getElementById('modal-body').innerHTML = _comateConfigHtml();
@@ -181,6 +206,8 @@ async function loadComateStatus() {
     if (JSON.stringify(prev) !== JSON.stringify(next)) {
       renderComatePanel();
       syncQuotaFold();
+      // 配置弹窗开着时也要跟着更新 Cookie 状态，否则看到的是打开那一刻的旧值。
+      _comateRefreshConfig();
     }
   } catch (_) { COMATE_STATE.status = null; }
 }

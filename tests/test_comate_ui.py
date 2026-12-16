@@ -152,6 +152,7 @@ def test_account_card_shows_availability_from_probe_and_live_cooldown():
     assert "acct.cooling === true" in avail
     assert "probe.state === 'rejected'" in avail and "不可用" in avail
     assert "probe.state === 'unknown'" in avail and "状态未知" in avail
+    assert "_comateRefreshConfig()" in panel or "loadComateStatus" in panel
     # 「查不到」绝不能落进「不可用」那一档，否则一次网络抖动就把好号标红。
     unknown_line = next(line for line in avail.splitlines() if "probe.state === 'unknown'" in line)
     assert "cls: 'warn'" in unknown_line and "cls: 'bad'" not in unknown_line
@@ -168,3 +169,15 @@ def test_web_balance_is_not_dropped_when_there_are_several_accounts():
     panel = _js_function(js, "renderComatePanel")
     assert "items.filter(q => !q.account_id)" in panel
     assert 'data-comate-channel="web"' in panel
+
+
+def test_config_modal_follows_live_status_updates_without_dropping_drafts():
+    """弹窗开着时状态刷新（30 秒配额刷新会改 COMATE_STATE.status）必须跟着更新，
+    且不能把用户正在粘贴的 License / Cookie 冲掉。"""
+    js = (_STATIC / "benefits_comate.js").read_text("utf-8")
+    load = _js_function(js, "loadComateStatus")
+    assert "_comateRefreshConfig()" in load
+    refresh = _js_function(js, "_comateRefreshConfig")
+    assert "_comateConfigOpen()" in refresh
+    assert "draftLicense" in refresh and "draftCookie" in refresh
+    assert "body.innerHTML = _comateConfigHtml()" in refresh

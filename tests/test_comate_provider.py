@@ -735,7 +735,6 @@ def test_quota_network_failure_is_unknown_not_unusable(monkeypatch):
 @pytest.mark.parametrize("payload", [
     {"status": "UNAUTHORIZED", "message": "没有授权!", "data": None},
     {"code": 401, "data": None},
-    {"success": False, "data": None},
 ])
 def test_quota_200_error_envelope_is_rejected(monkeypatch, payload):
     """上游把「没授权」塞在 200 的信封里；只看状态码会给用不了的号挂绿标。"""
@@ -743,6 +742,21 @@ def test_quota_200_error_envelope_is_rejected(monkeypatch, payload):
     with _daily_cost(payload=payload):
         result = ComateProvider().quota()
     assert result["accounts"][0]["state"] == "rejected"
+    assert result["query_failed"] is True
+
+
+@pytest.mark.parametrize("payload", [
+    {"status": "RATE_LIMITED", "data": None},
+    {"code": 500, "data": None},
+    {"success": False, "data": None},
+])
+def test_quota_200_transient_envelope_is_unknown_not_unusable(monkeypatch, payload):
+    """限流、服务忙这类非 OK 状态过一会儿自己会好；标成「不可用」会让用户
+    以为号坏了去删号重登。只有 UNAUTHORIZED/FORBIDDEN 才是 rejected。"""
+    _one_env_license(monkeypatch)
+    with _daily_cost(payload=payload):
+        result = ComateProvider().quota()
+    assert result["accounts"][0]["state"] == "unknown"
     assert result["query_failed"] is True
 
 

@@ -103,13 +103,20 @@ def _daily_cost_state(payload: Any) -> tuple[str, str]:
         return "unknown", "上游返回了非预期响应"
     status = payload.get("status")
     if isinstance(status, str) and status.strip() and status.strip().upper() != "OK":
-        return "rejected", f"上游拒绝（{status.strip()}）"
+        label = status.strip()
+        # 只有「没授权」是用户能动手修的（去重登 / 换号）；其余非 OK 状态
+        # （限流、服务忙）过一会儿自己会好，标成「不可用」会让人以为号坏了
+        # 去删号重登。区分开：UNAUTHORIZED / FORBIDDEN 才算 rejected。
+        if label.upper() in ("UNAUTHORIZED", "FORBIDDEN"):
+            return "rejected", f"上游拒绝（{label}）"
+        return "unknown", f"上游异常（{label}）"
     code = payload.get("code")
     if (isinstance(code, (int, float)) and not isinstance(code, bool)
             and not 200 <= code < 300):
-        return "rejected", f"上游拒绝（code {code:g}）"
+        return ("rejected", f"上游拒绝（code {code:g}）") if code in (401, 403) \
+            else ("unknown", f"上游异常（code {code:g}）")
     if payload.get("success") is False:
-        return "rejected", "上游拒绝（success=false）"
+        return "unknown", "上游异常（success=false）"
     return "ok", ""
 
 
