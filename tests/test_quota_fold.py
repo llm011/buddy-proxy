@@ -41,7 +41,8 @@ pytestmark = pytest.mark.skipif(
     shutil.which("node") is None, reason="需要 node 跑前端 JS（CI 有，本机可选）"
 )
 
-_FNS = ("quotaSpent", "quotaRemaining", "quotaMoreButton", "quotaItemsHtml", "syncQuotaFold",
+_FNS = ("quotaSpent", "quotaRemaining", "quotaMoreButton", "quotaItemsHtml",
+        "quotaBoxContentClipped", "syncQuotaFold",
         "quotaFoldToggle", "quotaItemHtml", "fmtExpireMmdd", "quotaProviderExhausted",
         "_loadProviderFoldState", "_persistProviderFoldState",
         "quotaProviderFold", "quotaProviderHeaderClick", "quotaProviderHeaderKey",
@@ -68,11 +69,13 @@ _DOM_STUB = """
 globalThis.__boxes = [];
 globalThis.__boxesOf = key => globalThis.__boxes.filter(b => b.dataset.qfold === key);
 
-// mkBox(key, scrollHeight, spentCount, actCount) → {box, btn}；btn 是 box 的
+// mkBox(key, scrollHeight, spentCount, actCount, lastBottom) → {box, btn}；btn 是 box 的
 // 下一个兄弟（真实 DOM 里 quotaItemsHtml 就是这么排的，见 test_fold_button_
 // follows_body_in_markup）。actCount 默认 3——留出「还有没用完的」这个常见
-// 情形，全用完的场景显式传 0。
-globalThis.mkBox = (key, scrollHeight, spentCount, actCount) => {
+// 情形，全用完的场景显式传 0。lastBottom 给定时模拟「最后一条可见内容的边框
+// 底边相对 box 顶」的真实几何（quotaBoxContentClipped 走矩形判定）；不给则
+// children 为空，回退 scrollHeight 判定（旧用例的桩面）。
+globalThis.mkBox = (key, scrollHeight, spentCount, actCount, lastBottom) => {
   const act = actCount === undefined ? 3 : actCount;
   const cls = new Set();
   const spent = spentCount ? {hidden: false, count: spentCount} : null;
@@ -87,6 +90,10 @@ globalThis.mkBox = (key, scrollHeight, spentCount, actCount) => {
     querySelector: sel => sel === '.qspent' ? spent : null,
     parentElement: {},
     _spent: spent,
+    getBoundingClientRect: () => ({top: 0, bottom: 208}),
+    children: lastBottom === undefined ? [] : [
+      {hidden: false, getBoundingClientRect: () => ({bottom: lastBottom, top: lastBottom - 31})},
+    ],
   };
   const btn = {
     dataset: {qfold: key, act: String(act), spent: String(spentCount || 0),
@@ -468,6 +475,41 @@ console.log(JSON.stringify([
 ]));
 """)
     assert _last(out) == [False, False, True], out
+
+
+def test_sync_pat_five_items_trailing_margin_is_not_clipped():
+    """Trae PAT 每组恰好 5 条日包：内容全可见时不能因尾边距误裁、多给展开钮。
+
+    真机实测（1440 宽，.pat-quota-grid 两列）：每条 31px、条间 9px，最后一条
+    边框底边 201.9px，裁剪线 208px；但 scrollHeight=211（多出的 3px 是最后
+    一条的下边距）。旧判定 ``211 > 209`` 误判 clipped，按钮「展开全部 5 项」
+    纯多余（用户 2026-12-16 报障：本来就只有 5 项，为啥还要展开）。
+    """
+    out = _run("""
+// 真机几何：scrollHeight 含尾边距 211，最后一条内容底边 201.9
+mkBox('pat:PAT #1', 211, 0, 5, 201.9);
+syncQuotaFold();
+const box = __boxesOf('pat:PAT #1')[0];
+console.log(JSON.stringify({
+  clipped: box._cls.has('clipped'),
+  hidden: box.nextElementSibling.hidden,
+  text: box.nextElementSibling.textContent,
+}));
+""")
+    assert _last(out) == {"clipped": False, "hidden": True,
+                          "text": "展开全部 5 项 ▾"}, out
+
+
+def test_sync_content_bottom_beyond_limit_still_clips():
+    """内容底边真的越过裁剪线时，即便 scrollHeight 口径不同也照常裁+给按钮。"""
+    out = _run("""
+mkBox('trae', 413, 0, 10, 403.8);   // 10 条真实超高（真机 trae:Trae #3）
+syncQuotaFold();
+const box = __boxesOf('trae')[0];
+console.log(JSON.stringify({clipped: box._cls.has('clipped'),
+                           hidden: box.nextElementSibling.hidden}));
+""")
+    assert _last(out) == {"clipped": True, "hidden": False}, out
 
 
 def test_sync_reads_limit_from_css_variable():

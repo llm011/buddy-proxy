@@ -474,19 +474,42 @@ function quotaItemsHtml(items, key) {
 //
 // 高度上限只写在 CSS 变量 --qfold-max 一处，这里读它——两边各写一个 208，
 // 改了 CSS 忘了 JS 就会出现「已经裁了但按钮不出现」的死角。
+// 收起态内容是否真的被裁剪线切掉。不能只比 scrollHeight：它把最后一条的
+// 下边距也算进自然高度。实测 Trae PAT 每组恰好 5 条日包、每条 31px、条间 9px，
+// 最后一条边框底边在 202px、裁剪线 208px（5 条全可见），scrollHeight 却有
+// 211px（=202 + 9px 尾边距）——旧判定 211 > 209 误判 clipped，给本来全可见
+// 的 5 项卡片多塞一枚「展开全部 5 项」（用户 2026-12-16 报障）。
+// 改成看最后一个可见子节点的边框底边是否越过裁剪线；没有布局 API 的极简
+// 测试桩回退到 scrollHeight 判定。
+function quotaBoxContentClipped(box, limit) {
+  const borderBottom = parseFloat(getComputedStyle(box).borderBottomWidth) || 0;
+  const clipLine = limit - borderBottom; // max-height 是 border-box
+  const br = typeof box.getBoundingClientRect === 'function' ? box.getBoundingClientRect() : null;
+  const kids = box.children || [];
+  for (let i = kids.length - 1; i >= 0; i--) {
+    const el = kids[i];
+    if (el.hidden) continue;
+    if (getComputedStyle(el).display === 'none') continue;
+    if (br && typeof el.getBoundingClientRect === 'function') {
+      const bottom = el.getBoundingClientRect().bottom - br.top;
+      return bottom > clipLine + 0.5;
+    }
+    return box.scrollHeight > limit + 1;
+  }
+  return box.scrollHeight > limit + 1;
+}
+
 function syncQuotaFold() {
   document.querySelectorAll('.qbody[data-qfold]').forEach(box => {
     const open = !!QUOTA_FOLD.open[box.dataset.qfold];
     // 先定已用完区块的显隐，再量高度：收起时量的正是「没消耗完的那部分」
     const spent = box.querySelector('.qspent');
     if (spent) spent.hidden = !open;
-    // scrollHeight 报的是内容自然高度，不被 max-height 夹住（headless Chrome
-    // 实测：12 条时 465，而 clientHeight 被夹到 208），所以不必先摘掉 clipped
-    // 类再量。加不加类量到的**不完全相等**（实测差 18px：overflow:hidden 让
-    // 盒子自成 BFC，首尾两条 .qitem 的 9px 外边距不再塌陷出去），所以这里
-    // 只拿它跟上限比大小、不拿它当精确像素用。
+    // 上限只认 CSS 变量 --qfold-max（headless Chrome 实测 12 条时内容 465、
+    // clientHeight 被夹到 208）。是否真裁看最后一条内容的边框底边，而不是
+    // 含尾边距的 scrollHeight，见 quotaBoxContentClipped 的说明。
     const limit = parseFloat(getComputedStyle(box).getPropertyValue('--qfold-max')) || 208;
-    const clipped = !open && box.scrollHeight > limit + 1;
+    const clipped = !open && quotaBoxContentClipped(box, limit);
     box.classList.toggle('open', open);
     box.classList.toggle('clipped', clipped);
     // 按钮只认「紧跟着 .qbody 的 .qmore」——不能拿 ``nextElementSibling`` 直接
