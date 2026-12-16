@@ -440,9 +440,9 @@ async function openUiSettings() {
       ${providers.map(p => {
         // 没注册、又没有独立开关的通道（traepat / *intl）：勾不了，只给真实开法
         if (p.registered === false && !p.can_enable) {
-          return `<div class="prov-static" title="${esc(p.hint || '')}">
+          return `<div class="prov-static">
           <span class="prov-name muted">${esc(p.name)}</span>
-          <span class="muted prov-hint">${esc(p.hint || '')}</span>
+          ${p.hint ? `<span class="prov-help" tabindex="0" role="img" aria-label="配置说明" data-tip="${esc(p.hint)}" data-tip-wrap="1">?</span>` : ''}
         </div>`;
         }
         const pending = p.registered === false;
@@ -452,6 +452,7 @@ async function openUiSettings() {
           <input type="checkbox" ${p.enabled ? 'checked' : ''} ${p.id === 'codebuddy' ? 'disabled' : ''}
                  onchange='toggleProvider(${jsq(p.id)}, this.checked)'>
           <span class="prov-name">${esc(p.name)}</span>
+          ${p.hint ? `<span class="prov-help" tabindex="0" role="img" aria-label="配置说明" data-tip="${esc(p.hint)}" data-tip-wrap="1">?</span>` : ''}
           ${pending ? '<span class="muted prov-pending">（需重启）</span>' : ''}
         </label>`;
       }).join('')}
@@ -521,6 +522,7 @@ syncRunningHubVisibility();
     }
     describedTarget = target;
     tip.textContent = text;
+    tip.classList.toggle('bp-tooltip-wrap', target.getAttribute('data-tip-wrap') === '1');
     tip.classList.add('show');
     const r = target.getBoundingClientRect();
     const tw = tip.offsetWidth;
