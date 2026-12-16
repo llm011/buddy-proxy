@@ -34,6 +34,11 @@ const TIP = {
     add(c) { this._s.add(c); },
     remove(c) { this._s.delete(c); },
     contains(c) { return this._s.has(c); },
+    toggle(c, force) {
+      if (force === undefined) force = !this._s.has(c);
+      if (force) this._s.add(c); else this._s.delete(c);
+      return force;
+    },
   },
 };
 globalThis.__TIP = TIP;
@@ -112,6 +117,32 @@ console.log(JSON.stringify({
     assert data["first"]["shown"], "首次悬停就该显示，不等原生 ~1s"
     assert data["second"]["attrs"] == data["first"]["attrs"], "第二次悬停不应重复迁移"
     assert data["second"]["shown"] and data["hiddenAfterOut"]
+
+
+def test_wrap_class_toggles_with_data_tip_wrap():
+    """长提示目标加 wrap class；切回普通 tooltip 时必须移除，不能一直换行。"""
+    out = _run_js("""
+    function mkTipTarget(attrs) {
+      return {
+        attrs, dataset: {},
+        hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+        getAttribute(k) { return this.hasAttribute(k) ? this.attrs[k] : null; },
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        removeAttribute(k) { delete this.attrs[k]; },
+        closest() { return this; },
+        getBoundingClientRect() { return {left: 10, width: 20, top: 10, bottom: 30}; },
+        contains() { return false; },
+      };
+    }
+    const wide = mkTipTarget({'data-tip': '这是一段需要换行的完整配置说明', 'data-tip-wrap': '1'});
+    LISTENERS.mouseover({target: wide});
+    const wrapped = TIP.classList.contains('bp-tooltip-wrap');
+    const plain = mkTipTarget({'data-tip': '短提示'});
+    LISTENERS.mouseover({target: plain});
+    const unwrapped = !TIP.classList.contains('bp-tooltip-wrap');
+    console.log(JSON.stringify({wrapped, unwrapped}));
+    """)
+    assert _last_json(out) == {"wrapped": True, "unwrapped": True}
 
 
 def test_non_button_title_and_existing_data_tip_are_not_clobbered():

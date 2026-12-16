@@ -95,6 +95,9 @@ def test_hint_is_help_icon_with_tooltip_instead_of_visible_block():
     assert 'class="prov-help"' in js
     assert 'data-tip="${esc(p.hint)}"' in js
     assert 'data-tip-wrap="1"' in js
+    assert js.count('onclick="event.preventDefault()"') == 1
+    assert "（未启用）' + esc(p.hint || '')" not in js
+    assert "（未启用，需重启）" in js
     assert "prov-hint" not in js
 
     help_css = re.search(r"\.prov-help \{[^}]*\}", css)
