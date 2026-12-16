@@ -675,7 +675,9 @@ def _auth() -> tuple[str, str]:
     for edition in ("cn", "sg", "solo"):
         try:
             data = find_auth_data(edition)
-            token, user_id = _extract_auth_fields(data)
+            fields = _extract_auth_fields(data)
+            token = fields["token"]
+            user_id = fields["userId"]
             if token:
                 log.info("Trae auth loaded via %s decrypt", edition)
                 return token, user_id

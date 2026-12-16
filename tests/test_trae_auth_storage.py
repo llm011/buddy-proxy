@@ -38,3 +38,19 @@ def test_remove_pkcs7_padding_is_idempotent_for_json() -> None:
 
     assert auth_storage._remove_pkcs7_padding(padded) == plaintext
     assert auth_storage._remove_pkcs7_padding(plaintext) == plaintext
+
+
+def test_extract_auth_fields_reads_nested_data() -> None:
+    fields = auth_storage._extract_auth_fields({
+        "data": {
+            "token": "nested-jwt",
+            "userId": "nested-user",
+            "expiredAt": "2099-11-02T11:41:14+08:00",
+        }
+    })
+
+    assert fields == {
+        "token": "nested-jwt",
+        "userId": "nested-user",
+        "expiredAt": "2099-11-02T11:41:14+08:00",
+    }
