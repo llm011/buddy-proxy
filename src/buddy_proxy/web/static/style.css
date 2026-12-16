@@ -1964,3 +1964,7 @@ button.danger { color: var(--err) !important; }
   button.ghost.usage-trace-trigger:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
   .usage-trace-detail { grid-template-columns: 84px minmax(0, 1fr); }
   .usage-trace-detail .mono { overflow-wrap: anywhere; }
+  /* 会话缺失提示放在「会话」值单元格内换行，不能作为独立 grid 项：.kv 是两列网格，
+     多塞一个单元格会把后面「发送 / 发送原因」的标签和值整体挤错列。 */
+  .usage-trace-session { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+  .usage-trace-hint { font-size: 12px; line-height: 1.45; }

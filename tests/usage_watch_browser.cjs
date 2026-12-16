@@ -127,6 +127,35 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
       return document.getElementById('modal-body').innerText;
     });
     assert.ok(/发送\s+2 次（中途中断）/.test(interrupted), interrupted);
+    // 会话缺失提示必须留在「会话」值单元格内：若作为独立 grid 项塞进 .kv，
+    // 会把后面「发送 / 发送原因」的标签和值整体挤错列（截图里标签跑到右列）。
+    const layout = await page.evaluate(() => {
+      const trace = {request_id: 'r', session_hash: '', send_count: 1, send_reasons: [], interrupted: false};
+      USAGE_TRACES.set('no-session', trace);
+      const btn = document.createElement('button');
+      btn.dataset.traceKey = 'no-session';
+      openUsageTrace(btn);
+      const body = document.getElementById('modal-body');
+      const detail = body.querySelector('.usage-trace-detail');
+      const labels = [...detail.querySelectorAll(':scope > .k')];
+      const hint = detail.querySelector('.usage-trace-hint');
+      const sessionValue = detail.querySelector('.usage-trace-session');
+      const lefts = nodes => nodes.map(n => Math.round(n.getBoundingClientRect().left));
+      return {
+        labelLefts: lefts(labels),
+        hintInSessionCell: !!hint && !!sessionValue && sessionValue.contains(hint),
+        hintLeft: hint ? Math.round(hint.getBoundingClientRect().left) : null,
+        sessionValueLeft: sessionValue ? Math.round(sessionValue.getBoundingClientRect().left) : null,
+        labelLeft: Math.round(labels[0].getBoundingClientRect().left),
+        labels: labels.map(n => n.innerText.trim()),
+      };
+    });
+    assert.ok(layout.hintInSessionCell, '会话缺失提示应渲染在「会话」值单元格内');
+    assert.deepEqual(layout.labels, ['请求', '会话', '发送', '发送原因']);
+    assert.ok(layout.labelLefts.every(x => x === layout.labelLefts[0]),
+      `标签应全部左对齐在同一列: ${layout.labelLefts}`);
+    assert.ok(layout.hintLeft > layout.labelLeft && Math.abs(layout.hintLeft - layout.sessionValueLeft) <= 1,
+      `提示应与会话值同列而不是占标签列: hint=${layout.hintLeft} label=${layout.labelLeft} value=${layout.sessionValueLeft}`);
     await page.evaluate(() => document.getElementById('overlay').classList.remove('show'));
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#overlay.show').count(), 0);

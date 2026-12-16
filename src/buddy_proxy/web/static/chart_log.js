@@ -337,13 +337,13 @@ function openUsageTrace(trigger) {
   const reasons = Array.isArray(trace.send_reasons) && trace.send_reasons.length
     ? trace.send_reasons.map(esc).join('、') : '—';
   const sessionHint = trace.session_hash ? '' :
-    '<span class="muted" style="font-size:12px">本次请求未带会话标识（客户端没发会话头，也推断不出首条消息）</span>';
+    '<span class="muted usage-trace-hint">本次请求未带会话标识（客户端没发会话头，也推断不出首条消息）</span>';
   // 发送次数与中断状态并在一行：单列「发送次数」+ 另一个中断字段是废话。
   const sendText = trace.send_count == null ? '未知'
     : `${trace.send_count} 次（${trace.interrupted ? '中途中断' : '已结束'}）`;
   body.innerHTML = `<div class="kv usage-trace-detail">
       ${field('请求', trace.request_id ?? '—')}
-      <span class="k">会话</span><span class="mono">${esc(trace.session_hash || '—')}</span>${sessionHint}
+      <span class="k">会话</span><div class="usage-trace-session"><span class="mono">${esc(trace.session_hash || '—')}</span>${sessionHint}</div>
       ${field('发送', sendText)}
       <span class="k">发送原因</span><span class="mono">${reasons}</span>
     </div>
