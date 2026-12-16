@@ -18,6 +18,15 @@ from .common import _ensure_local
 from .models_api import _model_exists_anywhere, _normalize_model_ref, _validate_model
 
 
+# 没有独立 --flag、注册前只能展示配置指引的通道：别把内部 id 直接丢给用户。
+_STATIC_PROVIDER_NAMES = {
+    "traepat": "Trae PAT (服务账号直连)",
+    "traeintl": "Trae 海外版",
+    "qoderintl": "Qoder 海外版",
+    "codebuddyintl": "CodeBuddy 海外版",
+}
+
+
 @app.get("/ui/api/settings")
 async def ui_settings_get(request: Request):
     _ensure_local(request)
@@ -57,7 +66,7 @@ async def ui_settings_get(request: Request):
             continue
         providers.append({
             "id": pid,
-            "name": pid,
+            "name": _STATIC_PROVIDER_NAMES.get(pid, pid),
             "enabled": pid in pending_enabled,
             "registered": False,
             "can_enable": pid in settings_mod.FLAG_PROVIDER_IDS,
