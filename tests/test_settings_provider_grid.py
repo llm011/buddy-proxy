@@ -86,3 +86,14 @@ def test_codebuddy_title_explains_disabled():
     assert m, "app.js 里找不到通道开关渲染模板"
     tpl = m.group(1)
     assert "（默认通道，不可关闭）" in tpl, "codebuddy 的 title 没解释禁用原因"
+
+
+def test_static_setup_rows_span_both_columns():
+    """traepat/*intl 的开通提示较长；半列会把命令压成难读的两三行，
+    这类不可勾选的配置行应跨满两列并保留换行。"""
+    css = _css()
+    m = re.search(r"\.prov-grid \.prov-static \{[^}]*\}", css)
+    assert m, "缺少 .prov-static 规则"
+    rule = m.group(0)
+    assert "grid-column: 1 / -1" in rule
+    assert "white-space: normal" not in rule

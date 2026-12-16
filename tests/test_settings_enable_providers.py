@@ -162,6 +162,15 @@ def test_toggle_unregistered_flag_provider_writes_enabled_and_waits_restart(clie
     assert row["can_enable"] is True
 
 
+def test_unregistered_static_providers_use_friendly_names(client):
+    api, _state = client
+    rows = {r["id"]: r for r in api.get("/ui/api/settings").json()["providers"]}
+
+    assert rows["traepat"]["name"] == "Trae PAT (服务账号直连)"
+    assert rows["traeintl"]["name"] == "Trae 海外版"
+    assert "从 IDE 导入" in rows["traepat"]["hint"]
+
+
 def test_toggle_unregistered_drops_blacklist_so_restart_actually_enables(client):
     """历史黑名单里留着它时，勾选启用要顺手摘掉——否则重启后是「注册了但仍停用」。"""
     api, state = client
@@ -311,7 +320,7 @@ def _render_settings(providers: list[dict]) -> str:
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="需要 node 跑前端 JS")
 def test_provider_grid_renders_three_states():
-    """未注册通道的三种渲染：已注册可勾 / 未注册可勾（带「未启用」） / 未注册不可勾（灰+开法）。"""
+    """未注册通道的三种渲染：已注册可勾 / 未注册可勾（名字后带「需重启」） / 未注册不可勾（灰+开法）。"""
     html = _render_settings([
         {"id": "codebuddy", "name": "CodeBuddy", "enabled": True,
          "registered": True, "can_enable": False, "hint": ""},
@@ -325,11 +334,11 @@ def test_provider_grid_renders_three_states():
          "registered": False, "can_enable": False, "hint": "设 TRAE_PAT_BEARER 后随 --trae 一起注册"},
     ])
 
-    # 未注册但有独立开关：可勾、带「未启用」标；enabled 决定勾没勾上
+    # 未注册但有独立开关：可勾、名字后带「需重启」；enabled 决定勾没勾上
     assert 'onchange=\'toggleProvider("glm", this.checked)\'' in html
     assert not re.search(r'<input type="checkbox" checked[^>]*toggleProvider\("glm"', html)
     assert re.search(r'<input type="checkbox" checked[^>]*toggleProvider\("minimax-code"', html)
-    assert '<span class="muted prov-pending">未启用</span>' in html
+    assert '<span class="muted prov-pending">（需重启）</span>' in html
     assert "buddy restart" in html
 
     # 没独立开关的：不能勾，但真实开法要摆在眼前
@@ -339,4 +348,3 @@ def test_provider_grid_renders_three_states():
 
     # 已注册的老行为不变
     assert 'onchange=\'toggleProvider("trae", this.checked)\'' in html
-

@@ -452,7 +452,7 @@ async function openUiSettings() {
           <input type="checkbox" ${p.enabled ? 'checked' : ''} ${p.id === 'codebuddy' ? 'disabled' : ''}
                  onchange='toggleProvider(${jsq(p.id)}, this.checked)'>
           <span class="prov-name">${esc(p.name)}</span>
-          ${pending ? '<span class="muted prov-pending">未启用</span>' : ''}
+          ${pending ? '<span class="muted prov-pending">（需重启）</span>' : ''}
         </label>`;
       }).join('')}
     </div>

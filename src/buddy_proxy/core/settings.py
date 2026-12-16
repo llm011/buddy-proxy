@@ -331,7 +331,7 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
     "joycode": "加 --joycode（或设 JOYCODE_ENABLED=1），并确保 JoyCode 桌面端已登录且在运行",
     "trae": "加 --trae（或设 TRAE_ENABLED=1）",
     # traepat 没独立开关：先配 TRAE_PAT_BEARER(_PROFILES)，再开 --trae
-    "traepat": "配置 TRAE_PAT_BEARER（或 TRAE_PAT_BEARER_PROFILES）后加 --trae",
+    "traepat": "先在 Trae CN 登录并到 Trae PAT 面板点「从 IDE 导入」；或配置 TRAE_PAT_BEARER（/TRAE_PAT_BEARER_PROFILES）后随 --trae 启动",
     # 海外通道同样没独立开关：先登录海外区账号，再开 --trae / --qoder
     "traeintl": "先 `buddy login trae --region global` 登录海外账号，再加 --trae",
     "qoderintl": "先 `buddy login qoder --region global` 登录海外账号，再加 --qoder",
