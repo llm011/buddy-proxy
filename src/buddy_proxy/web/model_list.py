@@ -6,6 +6,7 @@ import json
 import pathlib
 from typing import Any
 
+from buddy_proxy.core.model_config import load_models_config
 from buddy_proxy.core.state import diagnostic
 
 
@@ -127,15 +128,11 @@ def normalize_model_format(remote_model: dict[str, Any]) -> dict[str, Any]:
 
 def load_models_from_local_config() -> list[dict[str, Any]]:
     """从本地配置文件加载模型列表"""
-    config_file = pathlib.Path(__file__).parent / "models_config.json"
-
     try:
-        if not config_file.exists():
-            diagnostic("local_config_missing", path=str(config_file))
+        config_data = load_models_config()
+        if not config_data.get("models"):
+            diagnostic("local_config_missing")
             return build_model_list_static()
-
-        with open(config_file, "r", encoding="utf-8") as f:
-            config_data = json.load(f)
 
         models = config_data.get("models", [])
         diagnostic("local_config_loaded", models_count=len(models))
@@ -149,7 +146,7 @@ def load_models_from_local_config() -> list[dict[str, Any]]:
         return normalized_models
 
     except Exception as e:
-        diagnostic("local_config_error", error=str(e), path=str(config_file))
+        diagnostic("local_config_error", error=str(e))
         return build_model_list_static()
 
 
