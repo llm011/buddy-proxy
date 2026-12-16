@@ -372,7 +372,10 @@ function openUsageTrace(trigger) {
   const sameChannelFallback = accountSwitches > 0 || retries > 0 ||
     (typeof trace.send_count === 'number' && trace.send_count > 1);
   const orderSteps = contextTrace.filter(Boolean);
-  const orderFallback = orderSteps.length > 1 || orderSteps.some(step => step.reason);
+  const orderHasSkip = orderSteps.some(step => step.reason);
+  // context_trace 会带上当前候选；成功跨档时至少有“前序失败候选 + 当前候选”两条。
+  // 只有一条带 reason 的记录可能是本地拒绝/超窗，不能算已经换到下一档。
+  const orderFallback = orderSteps.length > 1;
   const accountText = row.account_name
     ? `${row.account_name}（${row.account || ''}）`
     : (row.account || '—');
@@ -412,9 +415,11 @@ function openUsageTrace(trigger) {
   const sameFallbackText = accountSwitches
     ? `是 · 换号 ${accountSwitches} 次`
     : retries ? `是 · 同号重试 ${retries} 次` : '是 · 多次发送';
-  const orderFallbackText = orderFallback
-    ? `是 · ${orderSteps.length} 个候选`
-    : '否';
+  const orderBadge = orderFallback
+    ? `<span class="tag warn">是 · ${orderSteps.length} 个候选</span>`
+    : orderHasSkip
+      ? '<span class="tag bad">未换道 · 候选被拦截</span>'
+      : '<span class="tag ok">否</span>';
   const errorHtml = row.error
     ? `<div class="trace-error"><b>错误：</b>${esc(row.error)}</div>` : '';
   body.innerHTML = `
@@ -425,7 +430,7 @@ function openUsageTrace(trigger) {
       ${field('结果', `${statusText} · 总耗时 ${durationText} · 首 token ${ttftText}`)}
       ${field('发送次数', sendText)}
       <span class="k">同渠道兜底</span><span>${fallbackBadge(sameChannelFallback, sameFallbackText)}</span>
-      <span class="k">顺序兜底</span><span>${fallbackBadge(orderFallback, orderFallbackText)}</span>
+      <span class="k">顺序兜底</span><span>${orderBadge}</span>
     </div>
     ${errorHtml}
     <section class="trace-section">

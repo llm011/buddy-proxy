@@ -123,6 +123,8 @@ def test_trace_detail_shows_actionable_failover_and_cache_tooltip():
     css = (STATIC / 'style.css').read_text(encoding='utf-8')
     assert 'fmtTimeSec(row.ts)' in js
     assert '同渠道兜底' in js and '顺序兜底' in js
+    assert 'const orderFallback = orderSteps.length > 1;' in js
+    assert '未换道 · 候选被拦截' in js
     assert '同渠道发送时间线' in js and '模型顺序 / 跨渠道候选' in js
     assert 'traceReasonText' in js and '同渠道换号' in js
     assert 'cacheTitle' in js and '本次缓存命中 ${fmtNum(cachedNum)} tokens' in js
