@@ -182,7 +182,17 @@ async def ui_traepat_import_ide(request: Request):
         res = await asyncio.to_thread(import_from_ide)
     except _PatConfigError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}})
-    await asyncio.to_thread(refresh_missing_tokens)
+    except Exception as exc:
+        log.exception("traepat import-ide failed")
+        raise HTTPException(
+            status_code=500,
+            detail={"error": {"message": f"从 Trae IDE 导入失败：{type(exc).__name__}: {exc}"[:300]}},
+        ) from None
+    try:
+        await asyncio.to_thread(refresh_missing_tokens)
+    except Exception:
+        # 导入和 .env 写入已经成功；补签失败不应让前端误以为导入失败。
+        log.exception("traepat post-import token refresh failed")
+        res["refresh_warning"] = "账号已导入，但首次补签失败；可稍后在面板重试"
     return res
-
 

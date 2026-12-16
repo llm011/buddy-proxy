@@ -100,3 +100,24 @@ def test_import_from_ide_creates_and_updates_profile(monkeypatch, tmp_path):
     monkeypatch.setattr(auth_storage, "find_auth_data", lambda _ed: None)
     with pytest.raises(_PatConfigError):
         import_from_ide(env_path=env_file)
+
+
+def test_import_from_ide_creates_missing_env_file(monkeypatch, tmp_path):
+    from buddy_proxy.trae import auth_storage
+    from buddy_proxy.trae.pat.config import import_from_ide
+
+    env_file = tmp_path / "nested" / ".env"
+    monkeypatch.delenv("TRAE_PAT_BEARER_PROFILES", raising=False)
+    monkeypatch.setattr(auth_storage, "find_auth_data", lambda ed: {"ok": ed} if ed == "cn" else None)
+    monkeypatch.setattr(
+        auth_storage,
+        "_extract_auth_fields",
+        lambda _d: {"token": "jwt-from-ide", "userId": "u1"},
+    )
+
+    res = import_from_ide(env_path=env_file)
+
+    assert res["id"] == "desktop-cn"
+    assert env_file.exists()
+    assert (env_file.stat().st_mode & 0o777) == 0o600
+    assert "jwt-from-ide" in env_file.read_text(encoding="utf-8")
