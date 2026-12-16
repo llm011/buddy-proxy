@@ -68,6 +68,16 @@ def _aes_cbc_decrypt_pure(key: bytes, iv: bytes, data: bytes) -> bytes:
     return aes_cbc_decrypt(key, iv, data)
 
 
+def _remove_pkcs7_padding(data: bytes) -> bytes:
+    """去掉 PKCS#7 填充；输入可能已经被纯 Python AES 兜底去填充。"""
+    if not data:
+        return data
+    pad_len = data[-1]
+    if 1 <= pad_len <= 16 and pad_len <= len(data) and data[-pad_len:] == bytes([pad_len]) * pad_len:
+        return data[:-pad_len]
+    return data
+
+
 def decrypt_storage_value(base64_value: str) -> str:
     """解密单个 tc 格式加密值。
 
@@ -97,9 +107,11 @@ def decrypt_storage_value(base64_value: str) -> str:
     # AES-128-CBC 解密
     decrypted = _aes_cbc_decrypt(aes_key, iv, encrypted)
 
-    # 校验: 前 64B 是 SHA-512 hash
+    # 校验: 前 64B 是 SHA-512 hash。cryptography 分支不会自动去 PKCS#7；
+    # 纯 Python 兜底已经去填充。两种路径都归一到“哈希覆盖的明文”，不能把
+    # padding 算进哈希，否则装了 cryptography 的机器会误报 hash 校验失败。
     stored_hash = decrypted[:64]
-    plaintext = decrypted[64:]
+    plaintext = _remove_pkcs7_padding(decrypted[64:])
     computed = hashlib.sha512(plaintext).digest()
     if stored_hash != computed:
         raise ValueError("hash 校验失败，解密可能不正确")
@@ -175,4 +187,3 @@ def _extract_auth_fields(data: dict[str, Any]) -> tuple[str, str]:
         or ""
     )
     return str(token), str(user_id)
-
