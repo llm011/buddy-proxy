@@ -315,19 +315,48 @@ function recentPages(cur, total) {
 var USAGE_TRACES = new Map();
 var USAGE_TRACE_SEQ = 0;
 
-function usageTraceHtml(trace) {
+function usageTraceHtml(row) {
+  const trace = row && row.usage_trace;
   if (!trace) return '';
   const key = String(++USAGE_TRACE_SEQ);
-  USAGE_TRACES.set(key, trace);
+  USAGE_TRACES.set(key, row);
   return `<button type="button" class="ghost usage-trace-trigger" data-trace-key="${key}"
     title="查看发送追踪详情" aria-haspopup="dialog" aria-label="查看发送追踪详情"
     onclick="openUsageTrace(this)">详情</button>`;
 }
 
+function traceReasonText(reason) {
+  const map = {
+    initial: '首次发送',
+    retry: '同账号重试',
+    account_switch: '同渠道换号',
+    cooldown: '冷却跳过',
+    gated: '停用/时段限制',
+    channel_blocked: '风控拦截',
+    context_window_exceeded: '上下文超窗',
+    channel_unavailable: '通道不可用',
+    channel_unknown_model: '通道无此模型',
+    channel_block: '通道拦截',
+    transport_error: '传输错误',
+  };
+  if (map[reason]) return map[reason];
+  const http = /^http_(\d+)$/.exec(String(reason || ''));
+  if (http) return `HTTP ${http[1]}`;
+  return reason ? String(reason) : '已派发';
+}
+
+function traceReasonTone(reason) {
+  if (reason === 'initial') return 'ok';
+  if (reason === 'account_switch' || reason === 'retry') return 'warn';
+  if (!reason) return 'ok';
+  return 'bad';
+}
+
 function openUsageTrace(trigger) {
-  const trace = trigger && USAGE_TRACES.get(trigger.dataset.traceKey);
+  const row = trigger && USAGE_TRACES.get(trigger.dataset.traceKey);
   const overlay = typeof document !== 'undefined' && document.getElementById('overlay');
-  if (!trace || !overlay) return;
+  if (!row || !overlay) return;
+  const trace = row.usage_trace || {};
   const title = document.getElementById('modal-title');
   const body = document.getElementById('modal-body');
   if (!title || !body) return;
@@ -335,19 +364,88 @@ function openUsageTrace(trigger) {
   const field = (label, value) =>
     `<span class="k">${label}</span><span class="mono">${esc(value)}</span>`;
   const reasons = Array.isArray(trace.send_reasons) && trace.send_reasons.length
-    ? trace.send_reasons.map(esc).join('、') : '—';
-  const sessionHint = trace.session_hash ? '' :
-    '<span class="muted usage-trace-hint">本次请求未带会话标识（客户端没发会话头，也推断不出首条消息）</span>';
-  // 发送次数与中断状态并在一行：单列「发送次数」+ 另一个中断字段是废话。
+    ? trace.send_reasons : [];
+  const attempts = Array.isArray(trace.attempts) ? trace.attempts : [];
+  const contextTrace = Array.isArray(row.context_trace) ? row.context_trace : [];
+  const accountSwitches = reasons.filter(r => r === 'account_switch').length;
+  const retries = reasons.filter(r => r === 'retry').length;
+  const sameChannelFallback = accountSwitches > 0 || retries > 0 ||
+    (typeof trace.send_count === 'number' && trace.send_count > 1);
+  const orderSteps = contextTrace.filter(Boolean);
+  const orderFallback = orderSteps.length > 1 || orderSteps.some(step => step.reason);
+  const accountText = row.account_name
+    ? `${row.account_name}（${row.account || ''}）`
+    : (row.account || '—');
+  const statusText = row.status ? String(row.status) : '—';
+  const durationText = row.duration_ms ? fmtMs(row.duration_ms) : '—';
+  const ttftText = row.ttft_ms != null ? fmtMs(row.ttft_ms) : '—';
+  const fallbackBadge = (yes, text) =>
+    `<span class="tag ${yes ? 'warn' : 'ok'}">${yes ? esc(text) : '否'}</span>`;
+
+  const attemptRows = attempts.length ? attempts.map((a, i) => {
+    const reason = a.reason || (i === 0 ? 'initial' : 'retry');
+    return `<li class="trace-step">
+      <span class="trace-step-time mono">${esc(fmtClockMs(a.ts_ms))}</span>
+      <span class="tag ${traceReasonTone(reason)}">${esc(traceReasonText(reason))}</span>
+      <span class="mono trace-step-account">${esc(a.account || '未记录账号')}</span>
+    </li>`;
+  }).join('') : reasons.length ? `<div class="trace-chips">${reasons.map(reason =>
+    `<span class="tag ${traceReasonTone(reason)}">${esc(traceReasonText(reason))}</span>`).join('')}</div>
+    <div class="muted usage-trace-hint">旧日志只保存原因序列，没有每次发送的秒级时间和账号。</div>`
+    : '<div class="muted">没有实际发送记录（可能是本地拒绝，或该通道尚未埋点）。</div>';
+
+  const orderRows = orderSteps.length ? orderSteps.map((step, i) => {
+    const reason = step.reason || '';
+    const contextText = step.estimated_tokens != null
+      ? `上下文 ${fmtNum(step.estimated_tokens)}${step.window ? ` / ${fmtNum(step.window)}` : ''}`
+      : '';
+    return `<li class="trace-step">
+      <span class="trace-step-index mono">${i + 1}</span>
+      <span class="tag ${traceReasonTone(reason)}">${esc(traceReasonText(reason))}</span>
+      <span class="mono trace-step-target">${esc(step.provider || '?')} / ${esc(step.model || '?')}</span>
+      ${contextText ? `<span class="muted trace-step-meta">${esc(contextText)}</span>` : ''}
+    </li>`;
+  }).join('') : '<div class="muted">这条日志没有模型顺序候选轨迹；单通道直连或旧记录会这样。</div>';
+
   const sendText = trace.send_count == null ? '未知'
     : `${trace.send_count} 次（${trace.interrupted ? '中途中断' : '已结束'}）`;
-  body.innerHTML = `<div class="kv usage-trace-detail">
-      ${field('请求', trace.request_id ?? '—')}
-      <span class="k">会话</span><div class="usage-trace-session"><span class="mono">${esc(trace.session_hash || '—')}</span>${sessionHint}</div>
-      ${field('发送', sendText)}
-      <span class="k">发送原因</span><span class="mono">${reasons}</span>
+  const sameFallbackText = accountSwitches
+    ? `是 · 换号 ${accountSwitches} 次`
+    : retries ? `是 · 同号重试 ${retries} 次` : '是 · 多次发送';
+  const orderFallbackText = orderFallback
+    ? `是 · ${orderSteps.length} 个候选`
+    : '否';
+  const errorHtml = row.error
+    ? `<div class="trace-error"><b>错误：</b>${esc(row.error)}</div>` : '';
+  body.innerHTML = `
+    <div class="kv usage-trace-detail">
+      ${field('时间', fmtTimeSec(row.ts))}
+      ${field('渠道/模型', `${row.provider || '—'} / ${row.model || '—'}`)}
+      ${field('账号', accountText)}
+      ${field('结果', `${statusText} · 总耗时 ${durationText} · 首 token ${ttftText}`)}
+      ${field('发送次数', sendText)}
+      <span class="k">同渠道兜底</span><span>${fallbackBadge(sameChannelFallback, sameFallbackText)}</span>
+      <span class="k">顺序兜底</span><span>${fallbackBadge(orderFallback, orderFallbackText)}</span>
     </div>
-    <div class="muted" style="font-size:12px">网关尝试发送次数，不代表上游确认收到或扣费。</div>`;
+    ${errorHtml}
+    <section class="trace-section">
+      <h4>同渠道发送时间线</h4>
+      ${attemptRows}
+    </section>
+    <section class="trace-section">
+      <h4>模型顺序 / 跨渠道候选</h4>
+      ${orderSteps.length ? `<ol class="trace-timeline">${orderRows}</ol>` : orderRows}
+    </section>
+    <details class="trace-tech">
+      <summary>技术标识</summary>
+      <div class="kv usage-trace-detail">
+        ${field('日志 ID', row.log_id || '—')}
+        ${field('请求 ID', trace.request_id || '—')}
+        ${field('会话哈希', trace.session_hash || '—')}
+        ${field('来源', trace.source || '—')}
+      </div>
+    </details>
+    <div class="muted trace-note">时间为网关本机时间；“同渠道兜底”看重试/换号，“顺序兜底”看模型顺序里的跳过或跨渠道候选。</div>`;
   if (typeof setModalFoot === 'function') {
     setModalFoot('');
   } else {
@@ -466,9 +564,17 @@ async function renderRecent() {
       const prevTxt = r.prev_prompt_tokens ? `上一轮 prompt ${fmtNum(r.prev_prompt_tokens)}` : '无上一轮可比（首请求/重启/换账号）';
       const pct = reuse == null ? '—' : `${Math.round(reuse * 100)}%`;
       const tone = reuse == null ? 'muted' : (reuse >= 0.9 ? 'ok' : (reuse < 0.1 ? 'bad' : 'warn'));
-      reuseBadge = ` <span class="tag ${tone}" title="前缀复用率：本次缓存命中 ÷ ${prevTxt}。` +
-        `100% = 上一轮内容完整命中；0% = 缓存失效或换了账号；— = 没有可比对象">↺ ${pct}</span>`;
-      tokTitle += ` · 前缀复用 ${pct}（${prevTxt}）`;
+      const cachedNum = Number(r.cached_tokens || 0);
+      const promptNum = Number(r.prompt_tokens || 0);
+      const cacheShare = promptNum > 0 ? Math.round(cachedNum / promptNum * 100) : null;
+      const cacheTitle = [
+        `本次缓存命中 ${fmtNum(cachedNum)} tokens`,
+        cacheShare == null ? '' : `占本次输入 ${fmtNum(promptNum)} tokens 的 ${cacheShare}%`,
+        `前缀复用率：本次缓存命中 ÷ ${prevTxt}`,
+        '100% = 上一轮内容完整命中；0% = 缓存失效或换了账号；— = 没有可比对象',
+      ].filter(Boolean).join('；');
+      reuseBadge = ` <span class="tag ${tone}" title="${esc(cacheTitle)}">↺ ${pct}</span>`;
+      tokTitle += ` · 缓存命中 ${fmtNum(cachedNum)} tokens · 前缀复用 ${pct}（${prevTxt}）`;
     }
     // 积分列**只展示本次请求的真实消耗**（上游实扣或本地估算）。
     //
@@ -517,7 +623,7 @@ async function renderRecent() {
       <td class="mono muted">${fmtTime(r.ts)}</td>
       <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}</td>
       <td class="mono">${esc(r.model)}</td>
-      <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : r.usage_trace ? '' : '<span class="muted">—</span>'}${r.usage_trace ? `${r.client ? ' ' : ''}${usageTraceHtml(r.usage_trace)}` : ''}</td>
+      <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : r.usage_trace ? '' : '<span class="muted">—</span>'}${r.usage_trace ? `${r.client ? ' ' : ''}${usageTraceHtml(r)}` : ''}</td>
       <td class="num mono">${r.ttft_ms != null ? ttft : '—'}</td>
       <td class="num mono">${r.duration_ms ? fmtMs(r.duration_ms) : '—'}</td>
       <td class="num mono" title="${esc(tokTitle)}">${tok}${reuseBadge}</td>

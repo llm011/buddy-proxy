@@ -48,6 +48,20 @@ function fmtTime(ts) {
   const pad = n => String(n).padStart(2, '0');
   return `${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
+function fmtTimeSec(ts) {
+  if (!ts) return '—';
+  const d = new Date(ts * 1000);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+function fmtClockMs(ms) {
+  if (!ms) return '—';
+  const d = new Date(Number(ms));
+  if (!Number.isFinite(d.getTime())) return '—';
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
 // action（可选）：{text, href, onclick} —— 在文案后挂一个可点的链接。带链接的 toast
 // 停留更久（5s）：用户要有时间读完再去点，2.6s 够读字、不够点。
 function toast(msg, isErr, action) {

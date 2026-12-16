@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import time
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -39,6 +40,7 @@ class SendTrace:
         self.session_hash = session_hash(current_session_key())
         self.count = 0 if provider in _COVERED else None
         self.reasons: list[str] = []
+        self.attempts: list[dict] = []
         self.last_account = ""
 
     @contextmanager
@@ -52,6 +54,7 @@ class SendTrace:
     def snapshot(self, *, interrupted: bool = False) -> dict:
         return dict(request_id=self.request_id, session_hash=self.session_hash,
                     send_count=self.count, send_reasons=self.reasons.copy(),
+                    attempts=[dict(item) for item in self.attempts],
                     source=self.source, interrupted=interrupted)
 
 
@@ -69,3 +72,11 @@ def note_send(account: str = "") -> None:
     trace.count = (trace.count or 0) + 1
     if len(trace.reasons) < 32:
         trace.reasons.append(reason)
+    if len(trace.attempts) < 32:
+        # 只保留排障需要的坐标；不记录 URL、请求体或响应。ts_ms 让前端能按秒展示，
+        # 同秒多次发送仍保留顺序和账号/原因。
+        trace.attempts.append({
+            "ts_ms": int(time.time() * 1000),
+            "account": account or "",
+            "reason": reason,
+        })
