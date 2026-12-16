@@ -29,7 +29,7 @@ def test_usage_trace_whitelist_and_dispatches(tmp_path):
     data = path.read_text()
     assert 'secret' not in data
     rows = list(map(json.loads, data.splitlines()))
-    assert rows[0]['usage_trace'] == trace
+    assert rows[0]['usage_trace'] == {**trace, 'attempts': []}
     assert rows[2]['usage_trace']['send_reasons'] == []
     assert 'usage_trace' not in rows[3]
     result = metrics.usage_watch()
@@ -97,15 +97,41 @@ async def test_usage_watch_local_and_offloaded(monkeypatch):
     assert calls == [(24, True)]
 
 
-def test_trace_detail_session_hint_is_not_a_grid_item():
-    """「会话」缺失提示必须留在会话值单元格里，不能当 .kv 的独立 grid 项。
+def test_safe_trace_attempts_keep_only_safe_timeline_fields():
+    from buddy_proxy.core.usage_watch import safe_trace
 
-    .kv 是两列网格；旧实现把提示直接塞在 <span>会话</span><span>值</span> 后面，
-    它自动落到下一行第一列，把「发送 / 发送原因」的标签和值整体挤错列。
-    """
+    safe = safe_trace({
+        'send_count': 2,
+        'attempts': [
+            {'ts_ms': 1_797_411_734_570, 'account': 'u@example.com',
+             'reason': 'account_switch'},
+            {'ts_ms': 'bad', 'account': 'bad\naccount', 'reason': 'not a reason'},
+            {'ts_ms': 123, 'account': 'ok', 'reason': 'retry', 'extra': 'secret'},
+        ],
+    })
+
+    assert safe['attempts'] == [
+        {'ts_ms': 1_797_411_734_570, 'account': 'u@example.com',
+         'reason': 'account_switch'},
+        {'ts_ms': 123, 'account': 'ok', 'reason': 'retry'},
+    ]
+
+
+def test_trace_detail_shows_actionable_failover_and_cache_tooltip():
+    """弹窗要直接回答时间、跨顺序兜底、同渠道换号；缓存百分比 hover 给具体 token。"""
     js = (STATIC / 'chart_log.js').read_text(encoding='utf-8')
     css = (STATIC / 'style.css').read_text(encoding='utf-8')
-    assert '<span class="k">会话</span><div class="usage-trace-session">' in js
-    assert '<span class="muted usage-trace-hint">' in js
-    assert 'style="font-size:12px">本次请求未带会话标识' not in js
-    assert '.usage-trace-session {' in css and '.usage-trace-hint {' in css
+    assert 'fmtTimeSec(row.ts)' in js
+    assert '同渠道兜底' in js and '顺序兜底' in js
+    assert 'const orderFallback = orderSteps.length > 1;' in js
+    assert '未换道 · 候选被拦截' in js
+    assert '同渠道发送时间线' in js and '模型顺序 / 跨渠道候选' in js
+    assert 'traceReasonText' in js and '同渠道换号' in js
+    assert 'cacheTitle' in js and '本次缓存命中 ${fmtNum(cachedNum)} tokens' in js
+    assert 'Math.min(100, cacheShareRaw)' in js
+    assert '时间按浏览器时区显示' in js
+    assert 'title="${esc(cacheTitle)}"' in js
+    assert '.trace-timeline {' in css and '.trace-step {' in css
+    # 技术 ID 收进折叠区，不再占据弹窗主视野。
+    assert '<details class="trace-tech">' in js
+    assert '网关尝试发送次数，不代表上游确认收到或扣费' not in js

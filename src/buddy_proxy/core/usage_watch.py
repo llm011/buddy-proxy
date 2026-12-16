@@ -6,10 +6,44 @@ import re
 
 
 _LABEL = re.compile(r"[a-zA-Z0-9_.:-]{1,80}")
+_ACCOUNT_LABEL = re.compile(r"[A-Za-z0-9_.:@+\-]{1,80}")
 
 
 def _label(value) -> str:
     return value if isinstance(value, str) and _LABEL.fullmatch(value) else ""
+
+
+def _account_label(value) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    return text if _ACCOUNT_LABEL.fullmatch(text) else ""
+
+
+def _ts_ms(value) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    if not (0 < value < 2_000_000_000_000):
+        return None
+    return int(value)
+
+
+def _safe_attempts(trace: dict) -> list[dict]:
+    attempts = trace.get("attempts")
+    if not isinstance(attempts, list):
+        return []
+    result = []
+    for item in attempts[:32]:
+        if not isinstance(item, dict):
+            continue
+        safe = {
+            "ts_ms": _ts_ms(item.get("ts_ms")),
+            "account": _account_label(item.get("account")),
+            "reason": _label(item.get("reason")),
+        }
+        if any(value not in (None, "") for value in safe.values()):
+            result.append(safe)
+    return result
 
 
 def safe_trace(trace: dict) -> dict:
@@ -22,6 +56,7 @@ def safe_trace(trace: dict) -> dict:
         "source": _label(trace.get("source")),
         "send_count": count if type(count) is int and count >= 0 else None,
         "send_reasons": [r for r in reasons[:32] if _label(r)] if isinstance(reasons, list) else [],
+        "attempts": _safe_attempts(trace),
         "interrupted": trace.get("interrupted") is True,
     }
 

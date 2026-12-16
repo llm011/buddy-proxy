@@ -1981,3 +1981,25 @@ button.danger { color: var(--err) !important; }
      多塞一个单元格会把后面「发送 / 发送原因」的标签和值整体挤错列。 */
   .usage-trace-session { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
   .usage-trace-hint { font-size: 12px; line-height: 1.45; }
+  .trace-section { margin-top: 14px; }
+  .trace-section h4 { margin: 0 0 8px; font-size: 13px; font-weight: 650; }
+  .trace-timeline { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+  .trace-step { display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+                padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px;
+                background: var(--card2); font-size: 12px; min-width: 0; }
+  .trace-step-time { flex: 0 0 auto; color: var(--muted); font-variant-numeric: tabular-nums; }
+  .trace-step-index { flex: 0 0 auto; width: 18px; height: 18px; border-radius: 50%;
+                      border: 1px solid var(--line); background: var(--card);
+                      display: inline-flex; align-items: center; justify-content: center;
+                      color: var(--muted); font-size: 11px; }
+  .trace-step-target, .trace-step-account { min-width: 0; overflow-wrap: anywhere; flex: 1 1 160px; }
+  .trace-step-account { color: var(--muted); flex-basis: 120px; }
+  .trace-step-meta { flex: 0 1 auto; font-size: 11px; }
+  .trace-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .trace-error { margin: 8px 0; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--err) 45%, var(--line));
+                 border-radius: 8px; color: var(--err); background: color-mix(in srgb, var(--err) 8%, transparent);
+                 font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+  .trace-tech { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 8px; }
+  .trace-tech summary { cursor: pointer; color: var(--muted); font-size: 12px; }
+  .trace-tech[open] summary { margin-bottom: 8px; }
+  .trace-note { margin-top: 10px; font-size: 12px; line-height: 1.5; }

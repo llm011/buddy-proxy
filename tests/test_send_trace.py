@@ -55,10 +55,22 @@ def test_route_groups_dispatches_not_sends(state, monkeypatch, route):
     asyncio.run(route(req))
     a, b, c, d = traces(state)
     assert a["request_id"] == b["request_id"] != c["request_id"] == d["request_id"]
-    assert a == dict(request_id=a["request_id"], source="client", interrupted=False,
-                     session_hash=hashlib.sha256(b"private-session").hexdigest()[:16],
-                     send_count=3, send_reasons=["initial", "retry", "account_switch"])
+    assert {
+        key: a[key] for key in (
+            "request_id", "source", "interrupted", "session_hash",
+            "send_count", "send_reasons",
+        )
+    } == dict(request_id=a["request_id"], source="client", interrupted=False,
+              session_hash=hashlib.sha256(b"private-session").hexdigest()[:16],
+              send_count=3, send_reasons=["initial", "retry", "account_switch"])
+    assert [item["reason"] for item in a["attempts"]] == [
+        "initial", "retry", "account_switch"]
+    assert [item["account"] for item in a["attempts"]] == [
+        "private-account", "private-account", "other"]
+    assert all(isinstance(item["ts_ms"], int) and item["ts_ms"] > 0
+               for item in a["attempts"])
     assert b["send_count"] is None and b["send_reasons"] == []
+    assert b["attempts"] == []
     assert "private-session" not in str(state.write_log.call_args_list)
 
 

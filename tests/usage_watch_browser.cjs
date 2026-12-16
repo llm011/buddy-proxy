@@ -66,7 +66,9 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.equal(await page.locator('.context-trace').count(), 0, '通道列不再显示上下文详情');
     assert.ok(!(await page.innerText('#recent')).includes('上下文详情'));
     assert.equal(await page.innerText('.usage-trace-trigger'), '详情');
-    const traceHtml = await page.evaluate(() => usageTraceHtml({send_count: 1, interrupted: false}));
+    const traceHtml = await page.evaluate(() => usageTraceHtml({
+      usage_trace: {send_count: 1, interrupted: false},
+    }));
     assert.ok(traceHtml.includes('onclick="openUsageTrace(this)"'));
     assert.ok(!traceHtml.trim().startsWith('(') && !traceHtml.trim().endsWith(')'),
       '详情入口不带括号');
@@ -110,52 +112,78 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     await page.click('.usage-trace-trigger');
     assert.equal(await page.locator('#overlay.show').count(), 1, '点击详情应打开弹窗');
     assert.equal(await page.textContent('#modal-title'), '发送追踪详情');
-    const detail = await page.innerText('#modal-body');
-    assert.ok(detail.includes(evil) && detail.includes('未知'));
-    assert.ok(/发送\s+未知/.test(detail), '发送次数为 null 时显示 未知');
-    assert.ok(!detail.includes('来源'), '弹窗不再摆来源（background/client/probe 对排查没意义）');
-    assert.ok(!/^发送次数/m.test(detail), '发送次数并入「发送」一行，不再作为单独字段');
-    assert.ok(detail.includes('网关尝试发送次数'), '脚注用更短的「网关尝试发送次数」');
-    assert.ok(detail.includes('不代表上游确认收到或扣费'));
+    const detailText = await page.evaluate(() => document.getElementById('modal-body').textContent);
+    const detailVisible = (await page.innerText('#modal-body')).replace(/\s+/g, ' ');
+    assert.ok(detailText.includes(evil) && detailText.includes('未知'));
+    assert.ok(/发送次数\s*未知/.test(detailVisible), '发送次数为 null 时显示 未知');
+    for (const label of ['时间', '渠道/模型', '账号', '结果', '发送次数', '同渠道兜底', '顺序兜底'])
+      assert.ok(detailVisible.includes(label), `新弹窗应展示 ${label}`);
+    assert.ok(detailVisible.includes('未换道 · 候选被拦截'), '单候选带 reason 不应误报跨档兜底');
+    assert.ok(detailVisible.includes('上下文超窗'));
+    assert.ok(detailVisible.includes('时间按浏览器时区显示'));
+    assert.ok(!detailText.includes('网关尝试发送次数'), '旧免责长句应移除');
+    assert.ok(!detailText.includes('不代表上游确认收到或扣费'), '旧免责长句应移除');
     // 中断状态也并进「发送」行：换一条带 send_count 的 trace 再点一次。
     const interrupted = await page.evaluate(() => {
-      const trace = {request_id: 'r', session_hash: 's', send_count: 2, send_reasons: [], interrupted: true};
-      USAGE_TRACES.set('interrupted', trace);
+      const row = {ts: 1797411734, provider: 'p', model: 'm', status: 200,
+        usage_trace: {request_id: 'r', session_hash: 's', send_count: 2,
+          send_reasons: [], interrupted: true}};
+      USAGE_TRACES.set('interrupted', row);
       const btn = document.createElement('button');
       btn.dataset.traceKey = 'interrupted';
       openUsageTrace(btn);
-      return document.getElementById('modal-body').innerText;
+      return document.getElementById('modal-body').innerText.replace(/\s+/g, ' ');
     });
-    assert.ok(/发送\s+2 次（中途中断）/.test(interrupted), interrupted);
-    // 会话缺失提示必须留在「会话」值单元格内：若作为独立 grid 项塞进 .kv，
-    // 会把后面「发送 / 发送原因」的标签和值整体挤错列（截图里标签跑到右列）。
+    assert.ok(interrupted.includes('发送次数 2 次（中途中断）'), interrupted);
+    // 摘要字段仍是两列 .kv 网格；所有标签必须在同一左列，不能因新增字段挤错。
     const layout = await page.evaluate(() => {
-      const trace = {request_id: 'r', session_hash: '', send_count: 1, send_reasons: [], interrupted: false};
-      USAGE_TRACES.set('no-session', trace);
+      const row = {ts: 1797411734, provider: 'p', model: 'm', account: '', status: 200,
+        usage_trace: {request_id: 'r', session_hash: '', send_count: 1,
+          send_reasons: [], interrupted: false}, context_trace: []};
+      USAGE_TRACES.set('summary-layout', row);
       const btn = document.createElement('button');
-      btn.dataset.traceKey = 'no-session';
+      btn.dataset.traceKey = 'summary-layout';
       openUsageTrace(btn);
       const body = document.getElementById('modal-body');
       const detail = body.querySelector('.usage-trace-detail');
       const labels = [...detail.querySelectorAll(':scope > .k')];
-      const hint = detail.querySelector('.usage-trace-hint');
-      const sessionValue = detail.querySelector('.usage-trace-session');
       const lefts = nodes => nodes.map(n => Math.round(n.getBoundingClientRect().left));
       return {
         labelLefts: lefts(labels),
-        hintInSessionCell: !!hint && !!sessionValue && sessionValue.contains(hint),
-        hintLeft: hint ? Math.round(hint.getBoundingClientRect().left) : null,
-        sessionValueLeft: sessionValue ? Math.round(sessionValue.getBoundingClientRect().left) : null,
         labelLeft: Math.round(labels[0].getBoundingClientRect().left),
         labels: labels.map(n => n.innerText.trim()),
       };
     });
-    assert.ok(layout.hintInSessionCell, '会话缺失提示应渲染在「会话」值单元格内');
-    assert.deepEqual(layout.labels, ['请求', '会话', '发送', '发送原因']);
+    assert.deepEqual(layout.labels, ['时间', '渠道/模型', '账号', '结果',
+      '发送次数', '同渠道兜底', '顺序兜底']);
     assert.ok(layout.labelLefts.every(x => x === layout.labelLefts[0]),
       `标签应全部左对齐在同一列: ${layout.labelLefts}`);
-    assert.ok(layout.hintLeft > layout.labelLeft && Math.abs(layout.hintLeft - layout.sessionValueLeft) <= 1,
-      `提示应与会话值同列而不是占标签列: hint=${layout.hintLeft} label=${layout.labelLeft} value=${layout.sessionValueLeft}`);
+
+    const fallbackDetail = await page.evaluate(() => {
+      const row = {
+        ts: 1797411734, provider: 'traepat', model: 'deepseek-x', account: 'a', status: 200,
+        usage_trace: {send_count: 3, interrupted: false,
+          send_reasons: ['initial', 'retry', 'account_switch'],
+          attempts: [
+            {ts_ms: 1797411734000, account: 'a', reason: 'initial'},
+            {ts_ms: 1797411735000, account: 'a', reason: 'retry'},
+            {ts_ms: 1797411736000, account: 'b', reason: 'account_switch'},
+          ]},
+        context_trace: [
+          {provider: 'glm', model: 'm', reason: 'http_429'},
+          {provider: 'traepat', model: 'deepseek-x'},
+        ],
+      };
+      USAGE_TRACES.set('fallback', row);
+      const btn = document.createElement('button');
+      btn.dataset.traceKey = 'fallback';
+      openUsageTrace(btn);
+      return document.getElementById('modal-body').innerText.replace(/\s+/g, ' ');
+    });
+    assert.ok(fallbackDetail.includes('同渠道兜底 是 · 换号 1 次'), fallbackDetail);
+    assert.ok(fallbackDetail.includes('顺序兜底 是 · 2 个候选'), fallbackDetail);
+    assert.ok(fallbackDetail.includes('HTTP 429'), fallbackDetail);
+    assert.ok(fallbackDetail.includes('同渠道发送时间线'), fallbackDetail);
     await page.evaluate(() => document.getElementById('overlay').classList.remove('show'));
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#overlay.show').count(), 0);
