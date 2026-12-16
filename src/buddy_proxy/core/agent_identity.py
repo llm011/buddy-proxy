@@ -416,7 +416,10 @@ def _neutralize_git_status(content: Any) -> tuple[Any, bool]:
 
 
 def neutralize_agent_identity(messages: Any) -> Any:
-    """把首条 system/developer 里的竞品身份声明中性化，并删掉计费标记行。
+    """把首条 system/developer 里的竞品身份声明中性化，并处理另外两类指纹。
+
+    三道处理：竞品身份声明、gitStatus 分支指纹行、计费标记行；命中任意一道都
+    会拷贝该条消息。
 
     未命中时返回**原对象**（同一引用，不复制）——绝大多数请求走这条路径，
     不该为一份低频的防御性改写给每条消息都做一次深拷贝。
@@ -424,12 +427,13 @@ def neutralize_agent_identity(messages: Any) -> Any:
     只**改**首条 system/developer：实测第二条 system 里同一签名上游照常放行，
     多改只会篡改用户的 prompt。
 
-    两道处理**互相独立**，命中一道不代表另一道干净：Claude Code 2.1.278 的
-    真实请求同时带 persona 和计费标记行，只做一道照样被 11128 拦。
+    三道处理**互相独立**，命中一道不代表另外两道干净：Claude Code 2.1.278 的
+    真实请求同时带 persona 和计费标记行，只做一道照样被 11128 拦；2026-12-17
+    的 gitStatus 分支指纹行同样能单独触发 11128，不能指望前两道顺带处理。
 
-    非首条 system/developer 里出现计费标记行时**不改**（实测只有首行才拦），
-    但记一条 warning：客户端哪天把它挪了位置，日志里能直接看见，而不是像
-    2026-12-13 之前那样静默失效一整天。
+    非首条 system/developer 里出现计费标记行或 gitStatus 指纹行时**不改**
+    （实测只有首行才拦），但记一条 warning：客户端哪天把它挪了位置，日志里
+    能直接看见，而不是像 2026-12-13 之前那样静默失效一整天。
     """
     if not isinstance(messages, list):
         return messages

@@ -645,7 +645,7 @@ def test_billing_header_in_later_system_message_only_warns(caplog):
 
 
 def test_billing_header_and_persona_are_independent():
-    """只带标记行、不带 persona，也必须处理（两道互相独立）。"""
+    """只带标记行、不带 persona，也必须处理（各道互相独立）。"""
     out = neutralize_agent_identity(_msgs(("system", BILLING), ("user", "hi")))
     assert out[0]["content"] == ""
 
