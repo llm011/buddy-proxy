@@ -238,8 +238,12 @@ def _parse_expires_at(raw: Any) -> float:
 
 
 def _update_env_file(env_path: pathlib.Path, serialized: str) -> None:
+    # 新机器可能还没有 .env；导入 IDE 登录态本身就应负责创建它。旧实现直接
+    # return 会导致只写进当前进程环境，重启后账号消失，用户还以为导入失败。
+    env_path.parent.mkdir(parents=True, exist_ok=True)
     if not env_path.exists():
-        return
+        env_path.write_text("", encoding="utf-8")
+        os.chmod(env_path, 0o600)
     content = env_path.read_text(encoding="utf-8")
     line = f"{_BEARER_PROFILES}='{serialized}'"
     pattern = re.compile(
