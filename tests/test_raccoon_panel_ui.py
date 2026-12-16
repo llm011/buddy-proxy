@@ -19,7 +19,9 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
+import tempfile
 from pathlib import Path
 
 STATIC = Path(__file__).resolve().parents[1] / "src" / "buddy_proxy" / "web" / "static"
@@ -157,8 +159,22 @@ def _run_js(body: str, *, accts=None) -> str:
         marker = "\n" + (STATIC / "benefits_raccoon.js").read_text(encoding="utf-8")
         override = "\nfunction renderRaccoonPanel() {}\n"
         script = script.replace(marker, marker + override, 1)
-    proc = subprocess.run(["node", "-e", script], capture_output=True,
-                          text=True, timeout=30)
+    # 脚本是 ui_format + benefits_quota + benefits_accounts + benefits_raccoon
+    # 四个完整文件再拼内联用例，最大的几个 body 让单个 ``node -e`` 参数在 Linux
+    # 上撞 MAX_ARG_STRLEN（单参数 128KiB，E2BIG「Argument list too long」；
+    # macOS 的 ARG_MAX 大得多，本地不会暴露）。写临时文件执行，绕开单参数上限，
+    # 也避免以后前端 JS 再增长时反复顶爆。
+    fd, tmp_path = tempfile.mkstemp(prefix="raccoon-ui-", suffix=".js")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(script)
+        proc = subprocess.run(["node", tmp_path], capture_output=True,
+                              text=True, timeout=30)
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
     assert proc.returncode == 0, f"node 执行失败:\n{proc.stderr}"
     return proc.stdout
 
