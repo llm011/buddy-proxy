@@ -225,7 +225,12 @@ def _token_file() -> pathlib.Path:
 
 def _parse_expires_at(raw: Any) -> float:
     if isinstance(raw, (int, float)) and raw > 0:
-        return float(raw)
+        value = float(raw)
+        # 同名字段在不同 Trae/IDE 版本里可能是毫秒；秒级时间戳约 1.7e9，
+        # 毫秒级约 1.7e12。和 auth/trae_work_login 的归一约定保持一致。
+        if value > 10**12:
+            value /= 1000.0
+        return value
     if isinstance(raw, str) and raw.strip():
         from datetime import datetime
 
@@ -392,8 +397,16 @@ def import_from_ide(
     editions = (edition,) if edition else ("cn", "global")
     picked_ed = ""
     fields: dict[str, Any] = {}
+    find_error: Exception | None = None
     for ed in editions:
-        data = find_auth_data(ed)
+        try:
+            data = find_auth_data(ed)
+        except RuntimeError as exc:
+            # find_auth_data 的真实契约是“找不到/解不开就抛 RuntimeError”，
+            # 不是返回 None。这里继续尝试其它 edition，最后统一转成可操作的
+            # _PatConfigError，避免接口把本机缺登录态报成 500。
+            find_error = exc
+            continue
         if not data:
             continue
         extracted = _extract_auth_fields(data)
@@ -402,7 +415,9 @@ def import_from_ide(
             fields = extracted
             break
     if not picked_ed:
-        raise _PatConfigError("未找到本机 Trae IDE 登录态，请先在 Trae 客户端登录")
+        raise _PatConfigError(
+            "未找到本机 Trae IDE 登录态，请先在 Trae 客户端登录"
+        ) from find_error
 
     token = str(fields.get("token") or "").strip()
     uid = str(fields.get("userId") or "").strip()
