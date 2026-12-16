@@ -283,8 +283,11 @@ def test_quota_falls_back_to_daily_cost_and_stays_unknown_on_null(monkeypatch, t
     fake_client.__enter__.return_value.get.return_value = fake_response
     with mock.patch("buddy_proxy.comate.provider.httpx.Client", return_value=fake_client):
         result = ComateProvider().quota()
-    assert result["query_failed"] is True
-    assert "items" not in result
+    # 新契约：不是「查询失败」，而是带 accounts 的正常返回；账号可用、额度未知。
+    assert "query_failed" not in result
+    assert result["items"] == []
+    assert result["accounts"][0]["state"] == "ok"
+    assert result["accounts"][0]["note"] == "上游不提供日用量"
 
 
 # --- 面板与接口 ------------------------------------------------------------
