@@ -88,12 +88,19 @@ def test_codebuddy_title_explains_disabled():
     assert "（默认通道，不可关闭）" in tpl, "codebuddy 的 title 没解释禁用原因"
 
 
-def test_static_setup_rows_span_both_columns():
-    """traepat/*intl 的开通提示较长；半列会把命令压成难读的两三行，
-    这类不可勾选的配置行应跨满两列并保留换行。"""
+def test_hint_is_help_icon_with_tooltip_instead_of_visible_block():
+    """长开通提示不再直接铺在设置页；名字后放 ? 图标，hover/focus 用气泡展示。"""
     css = _css()
-    m = re.search(r"\.prov-grid \.prov-static \{[^}]*\}", css)
-    assert m, "缺少 .prov-static 规则"
-    rule = m.group(0)
-    assert "grid-column: 1 / -1" in rule
-    assert "white-space: normal" not in rule
+    js = _js()
+    assert 'class="prov-help"' in js
+    assert 'data-tip="${esc(p.hint)}"' in js
+    assert 'data-tip-wrap="1"' in js
+    assert js.count('onclick="event.preventDefault()"') == 1
+    assert "（未启用）' + esc(p.hint || '')" not in js
+    assert "（未启用，需重启）" in js
+    assert "prov-hint" not in js
+
+    help_css = re.search(r"\.prov-help \{[^}]*\}", css)
+    assert help_css and "border-radius: 50%" in help_css.group(0)
+    wrap_css = re.search(r"#bp-tooltip\.bp-tooltip-wrap \{[^}]*\}", css)
+    assert wrap_css and "white-space: normal" in wrap_css.group(0)
