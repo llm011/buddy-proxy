@@ -450,7 +450,7 @@ function openUsageTrace(trigger) {
         ${field('来源', trace.source || '—')}
       </div>
     </details>
-    <div class="muted trace-note">时间为网关本机时间；“同渠道兜底”看重试/换号，“顺序兜底”看模型顺序里的跳过或跨渠道候选。</div>`;
+    <div class="muted trace-note">时间按浏览器时区显示；“同渠道兜底”看重试/换号，“顺序兜底”看模型顺序里的跳过或跨渠道候选。</div>`;
   if (typeof setModalFoot === 'function') {
     setModalFoot('');
   } else {
@@ -571,10 +571,16 @@ async function renderRecent() {
       const tone = reuse == null ? 'muted' : (reuse >= 0.9 ? 'ok' : (reuse < 0.1 ? 'bad' : 'warn'));
       const cachedNum = Number(r.cached_tokens || 0);
       const promptNum = Number(r.prompt_tokens || 0);
-      const cacheShare = promptNum > 0 ? Math.round(cachedNum / promptNum * 100) : null;
+      const cacheShareRaw = promptNum > 0 ? Math.round(cachedNum / promptNum * 100) : null;
+      // 上游计数抖动/旧脏数据可能让 cached > prompt；和后端 min(cached,prompt) 一样封顶，
+      // 不把 120% 这种矛盾数字直接展示给用户。
+      const cacheShare = cacheShareRaw == null ? null : Math.min(100, cacheShareRaw);
+      const cacheShareText = cacheShareRaw != null && cacheShareRaw > 100
+        ? `缓存计数高于输入，按 100% 展示（原始 ${cacheShareRaw}%，可能是上游计数抖动）`
+        : cacheShare == null ? '' : `占本次输入 ${fmtNum(promptNum)} tokens 的 ${cacheShare}%`;
       const cacheTitle = [
         `本次缓存命中 ${fmtNum(cachedNum)} tokens`,
-        cacheShare == null ? '' : `占本次输入 ${fmtNum(promptNum)} tokens 的 ${cacheShare}%`,
+        cacheShareText,
         `前缀复用率：本次缓存命中 ÷ ${prevTxt}`,
         '100% = 上一轮内容完整命中；0% = 缓存失效或换了账号；— = 没有可比对象',
       ].filter(Boolean).join('；');
