@@ -10,6 +10,8 @@ from buddy_proxy.core.metrics import MetricsCollector, _date_str
 from buddy_proxy.core.usage_watch import aggregate
 from buddy_proxy.web.ui import queries
 
+STATIC = __import__('pathlib').Path(__file__).resolve().parents[1] / 'src' / 'buddy_proxy' / 'web' / 'static'
+
 
 def test_usage_trace_whitelist_and_dispatches(tmp_path):
     path = tmp_path / 'metrics.jsonl'
@@ -93,3 +95,17 @@ async def test_usage_watch_local_and_offloaded(monkeypatch):
                 assert response.json() == aggregate(())
                 assert (await client.get('/ui/api/usage-watch?hours=0')).status_code == 422
     assert calls == [(24, True)]
+
+
+def test_trace_detail_session_hint_is_not_a_grid_item():
+    """「会话」缺失提示必须留在会话值单元格里，不能当 .kv 的独立 grid 项。
+
+    .kv 是两列网格；旧实现把提示直接塞在 <span>会话</span><span>值</span> 后面，
+    它自动落到下一行第一列，把「发送 / 发送原因」的标签和值整体挤错列。
+    """
+    js = (STATIC / 'chart_log.js').read_text(encoding='utf-8')
+    css = (STATIC / 'style.css').read_text(encoding='utf-8')
+    assert '<span class="k">会话</span><div class="usage-trace-session">' in js
+    assert '<span class="muted usage-trace-hint">' in js
+    assert 'style="font-size:12px">本次请求未带会话标识' not in js
+    assert '.usage-trace-session {' in css and '.usage-trace-hint {' in css
