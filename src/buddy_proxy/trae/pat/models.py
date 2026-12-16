@@ -12,6 +12,8 @@ import os
 import pathlib
 from typing import Any
 
+from buddy_proxy.core.model_config import config_signature, load_models_config
+
 # 接缝约定：函数体内对「测试可注入接缝」（monkeypatch 打在本包命名空间上的
 # 名字，见包 __init__ 兼容约定）及包内共享状态经 _ns 调用期解析。
 import buddy_proxy.trae.pat as _ns
@@ -57,7 +59,7 @@ PAT_MODEL_QUOTA_PACKS: dict[str, str] = {}
 #   None     → 走日包：余额维度不扣，但花的是包里按 token 折的点，不是免费
 # 实测方法与原始读数见 models_config.json 的 credit_rate / quota_pack 注释。
 PAT_MODEL_CREDIT_RATES: dict[str, float | None] = {}
-_config_mtime: float | None = None
+_config_signature: tuple[int, int] | None = None
 # 「重新拉取」发现的运行时模型：只活在当前进程，不写 models_config.json。
 # key 是对外小写 id；value 同时保留转发所需的 upstream/config 与展示元数据。
 PAT_DISCOVERED_MODELS: dict[str, dict[str, Any]] = {}
@@ -78,12 +80,12 @@ def _parse_rate_limit(spec: Any) -> tuple[int, float] | None:
 
 
 def _reload_pat_models() -> None:
-    global _config_mtime
+    global _config_signature
     try:
-        mtime = _MODEL_CONFIG_FILE.stat().st_mtime
+        signature = config_signature()
     except OSError:
         return
-    if _config_mtime == mtime:
+    if _config_signature == signature:
         return
     plus: dict[str, tuple[str, str]] = {}
     public: dict[str, tuple[str, str]] = {}
@@ -92,7 +94,7 @@ def _reload_pat_models() -> None:
     quota_packs: dict[str, str] = {}
     credit_rates: dict[str, float | None] = {}
     try:
-        data = json.loads(_MODEL_CONFIG_FILE.read_text("utf-8"))
+        data = load_models_config()
         for model in data.get("models", []):
             if model.get("provider") != "traepat":
                 continue
@@ -133,7 +135,7 @@ def _reload_pat_models() -> None:
     PAT_MODELS.clear()
     PAT_MODELS.update({**plus, **public})
     _apply_discovered_models()
-    _config_mtime = mtime
+    _config_signature = signature
     log.info("PAT 模型目录已加载：扩展 %d + 公网 %d", len(plus), len(public))
 
 
@@ -208,7 +210,7 @@ def pat_model_meta() -> dict[str, dict[str, Any]]:
     _ns._reload_pat_models()
     meta: dict[str, dict[str, Any]] = {}
     try:
-        data = json.loads(_MODEL_CONFIG_FILE.read_text("utf-8"))
+        data = load_models_config()
         meta = {str(model.get("id")): model for model in data.get("models", [])
                 if model.get("provider") == "traepat" and model.get("id")}
     except Exception:
