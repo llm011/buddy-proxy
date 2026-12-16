@@ -2546,14 +2546,6 @@ def test_import_from_ide_preserves_priority_and_alias(monkeypatch, tmp_path):
         auth_storage, "find_auth_data",
         lambda ed: {"token": "new-token", "userId": "u1", "expiredAt": "2099-01-01T00:00:00Z"} if ed == "cn" else {},
     )
-    # import_from_ide 的代码期望 _extract_auth_fields 返回 dict（.get("token")），
-    # 但 auth_storage 的实现返回 tuple——这是已有 bug，不在本 PR 修。测试 mock 成
-    # dict 以匹配 import_from_ide 的期望。
-    monkeypatch.setattr(
-        auth_storage, "_extract_auth_fields",
-        lambda data: data,
-    )
-
     from buddy_proxy.trae.pat.config import import_from_ide
     import_from_ide(edition="cn")
 

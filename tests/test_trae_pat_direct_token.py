@@ -121,3 +121,36 @@ def test_import_from_ide_creates_missing_env_file(monkeypatch, tmp_path):
     assert env_file.exists()
     assert (env_file.stat().st_mode & 0o777) == 0o600
     assert "jwt-from-ide" in env_file.read_text(encoding="utf-8")
+
+
+def test_import_from_ide_uses_real_extract_fields_contract(monkeypatch, tmp_path):
+    """真实 auth_storage 提取器必须和 import_from_ide 的 dict 契约一致。
+
+    2026-12-16 同学机器上报 ``'tuple' object has no attribute 'get'``：
+    生产提取器返回 ``(token, user_id)``，导入流程却按 dict 调 ``.get``。
+    旧测试把提取器 mock 成 dict，正好把这个契约漂移遮住了。
+    """
+    from buddy_proxy.trae import auth_storage
+    from buddy_proxy.trae.pat.config import _load_profiles, import_from_ide
+
+    env_file = tmp_path / ".env"
+    monkeypatch.delenv("TRAE_PAT_BEARER_PROFILES", raising=False)
+    auth_data = {
+        "token": "jwt-real-ide",
+        "userId": "u-real",
+        "expiredAt": "2099-11-02T11:41:14+08:00",
+    }
+    monkeypatch.setattr(
+        auth_storage, "find_auth_data",
+        lambda edition: auth_data if edition == "cn" else None,
+    )
+
+    res = import_from_ide(env_path=env_file)
+
+    assert res["id"] == "desktop-cn"
+    assert res["uid"] == "u-real"
+    assert res["expires_at"] > 4_000_000_000
+    desktop = next(p for p in _load_profiles() if p.id == "desktop-cn")
+    assert desktop.cloud_ide_token == "jwt-real-ide"
+    assert desktop.uid == "u-real"
+    assert desktop.expires_at > 4_000_000_000

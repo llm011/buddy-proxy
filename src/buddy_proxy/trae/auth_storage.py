@@ -169,14 +169,21 @@ def find_auth_data(edition: str = "cn") -> dict[str, Any]:
     raise RuntimeError(f"无法解密 Trae {edition} 认证数据")
 
 
-def _extract_auth_fields(data: dict[str, Any]) -> tuple[str, str]:
-    """从解密数据提取 (token, userId)。"""
+def _extract_auth_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """从解密数据提取导入所需的 token / userId / 过期时间。
+
+    导入流程需要保留 ``expiredAt`` 写入 profiles，因此这里返回 dict；
+    旧的 tuple 形状曾让 ``import_from_ide()`` 调 ``.get()`` 直接抛
+    ``'tuple' object has no attribute 'get'``。
+    """
+    nested = data.get("data")
+    nested = nested if isinstance(nested, dict) else {}
     # 常见字段名（不同版本存储结构略有差异）
     token = (
         data.get("token")
         or data.get("Token")
         or data.get("access_token")
-        or (data.get("data") or {}).get("token")
+        or nested.get("token")
         or ""
     )
     user_id = (
@@ -184,6 +191,23 @@ def _extract_auth_fields(data: dict[str, Any]) -> tuple[str, str]:
         or data.get("UserID")
         or data.get("user_id")
         or data.get("uid")
+        or nested.get("userId")
+        or nested.get("UserID")
+        or nested.get("user_id")
+        or nested.get("uid")
         or ""
     )
-    return str(token), str(user_id)
+    expired_at = (
+        data.get("expiredAt")
+        or data.get("expiresAt")
+        or data.get("expires_at")
+        or nested.get("expiredAt")
+        or nested.get("expiresAt")
+        or nested.get("expires_at")
+        or ""
+    )
+    return {
+        "token": str(token or ""),
+        "userId": str(user_id or ""),
+        "expiredAt": expired_at,
+    }
