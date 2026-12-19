@@ -633,11 +633,11 @@ async function renderRecent() {
     const bad = (r.status >= 400 || r.error);
     const ttft = r.ttft_ms != null ? fmtMs(r.ttft_ms) : '—';
     const hasTok = (r.prompt_tokens || r.completion_tokens || r.cached_tokens);
-    let tok = '—', tokTitle = '';
+    let tok = '—', tokTip = '';
     if (hasTok) {
-      const cacheTxt = r.cached_tokens ? ` · 其中缓存命中 ${fmtNum(r.cached_tokens)}` : '';
+      const cacheTxt = r.cached_tokens ? ` · 缓存 ${fmtNum(r.cached_tokens)}` : '';
       tok = `↑${fmtNum(r.prompt_tokens)} ↓${fmtNum(r.completion_tokens)}`;
-      tokTitle = `输入 ${r.prompt_tokens}（↑ 含缓存命中）· 输出 ${r.completion_tokens}${cacheTxt}`;
+      tokTip = `输入 ${fmtNum(r.prompt_tokens)} · 输出 ${fmtNum(r.completion_tokens)}${cacheTxt}`;
     }
     // 前缀复用率徽标：**这是判断「缓存有没有失效」唯一正确的读数**。
     //
@@ -652,7 +652,6 @@ async function renderRecent() {
     const reuse = (typeof r.prefix_reuse === 'number') ? r.prefix_reuse : null;
     let reuseBadge = '';
     if (r.cached_tokens || reuse != null) {
-      const prevTxt = r.prev_prompt_tokens ? `上一轮 prompt ${fmtNum(r.prev_prompt_tokens)}` : '无上一轮可比（首请求/重启/换账号）';
       const pct = reuse == null ? '—' : `${Math.round(reuse * 100)}%`;
       const tone = reuse == null ? 'muted' : (reuse >= 0.9 ? 'ok' : (reuse < 0.1 ? 'bad' : 'warn'));
       const cachedNum = Number(r.cached_tokens || 0);
@@ -661,17 +660,16 @@ async function renderRecent() {
       // 上游计数抖动/旧脏数据可能让 cached > prompt；和后端 min(cached,prompt) 一样封顶，
       // 不把 120% 这种矛盾数字直接展示给用户。
       const cacheShare = cacheShareRaw == null ? null : Math.min(100, cacheShareRaw);
-      const cacheShareText = cacheShareRaw != null && cacheShareRaw > 100
-        ? `缓存计数高于输入，按 100% 展示（原始 ${cacheShareRaw}%，可能是上游计数抖动）`
-        : cacheShare == null ? '' : `占本次输入 ${fmtNum(promptNum)} tokens 的 ${cacheShare}%`;
-      const cacheTitle = [
-        `本次缓存命中 ${fmtNum(cachedNum)} tokens`,
-        cacheShareText,
-        `前缀复用率：本次缓存命中 ÷ ${prevTxt}`,
-        '100% = 上一轮内容完整命中；0% = 缓存失效或换了账号；— = 没有可比对象',
-      ].filter(Boolean).join('；');
-      reuseBadge = ` <span class="tag ${tone}" title="${esc(cacheTitle)}">↺ ${pct}</span>`;
-      tokTitle += ` · 缓存命中 ${fmtNum(cachedNum)} tokens · 前缀复用 ${pct}（${prevTxt}）`;
+      const shareTxt = cacheShare == null ? '' : `（占输入 ${cacheShare}%）`;
+      const prevTxt = r.prev_prompt_tokens
+        ? `（= 命中 ÷ 上一轮输入 ${fmtNum(r.prev_prompt_tokens)}）`
+        : '（无上一轮可比）';
+      // hover 主要看数字：命中量、占输入比例、复用率，说明压到括号里。
+      // 挂 data-tip 走全局即时 tooltip；span 上的原生 title 不在 app.js 的选靶范围，
+      // 要悬停约 1 秒才弹，逐行扫日志时很慢。
+      const cacheTitle = `缓存命中 ${fmtNum(cachedNum)} tokens${shareTxt} · 复用 ${pct}${prevTxt}`;
+      reuseBadge = ` <span class="tag ${tone}" data-tip="${esc(cacheTitle)}">↺ ${pct}</span>`;
+      tokTip += ` · 缓存 ${fmtNum(cachedNum)} · 复用 ${pct}`;
     }
     // 积分列**只展示本次请求的真实消耗**（上游实扣或本地估算）。
     //
@@ -723,7 +721,7 @@ async function renderRecent() {
       <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : r.usage_trace ? '' : '<span class="muted">—</span>'}${r.usage_trace ? `${r.client ? ' ' : ''}${usageTraceHtml(r)}` : ''}</td>
       <td class="num mono">${r.ttft_ms != null ? ttft : '—'}</td>
       <td class="num mono">${r.duration_ms ? fmtMs(r.duration_ms) : '—'}</td>
-      <td class="num mono" title="${esc(tokTitle)}">${tok}${reuseBadge}</td>
+      <td class="num mono" data-tip="${esc(tokTip)}">${tok}${reuseBadge}</td>
       <td class="num mono">${creditTxt == null ? '<span class="muted" title="该上游未提供单次积分消耗">—</span>'
         : r.credit_estimated
           ? `<b style="color:var(--ok)" title="${esc(estTitle)}">≈${creditTxt}</b>`

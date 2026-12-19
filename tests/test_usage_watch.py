@@ -127,10 +127,15 @@ def test_trace_detail_shows_actionable_failover_and_cache_tooltip():
     assert '未换道 · 候选被拦截' in js
     assert '同渠道发送时间线' in js and '模型顺序 / 跨渠道候选' in js
     assert 'traceReasonText' in js and '同渠道换号' in js
-    assert 'cacheTitle' in js and '本次缓存命中 ${fmtNum(cachedNum)} tokens' in js
+    assert 'cacheTitle' in js and '缓存命中 ${fmtNum(cachedNum)} tokens' in js
     assert 'Math.min(100, cacheShareRaw)' in js
     assert '时间按浏览器时区显示' in js
-    assert 'title="${esc(cacheTitle)}"' in js
+    # 缓存徽标走全局即时 tooltip（data-tip），不再用原生 title（要悬停 ~1 秒）。
+    assert 'data-tip="${esc(cacheTitle)}"' in js
+    assert 'title="${esc(cacheTitle)}"' not in js
+    # hover 文案收敛成一行数字：命中量 / 占输入 / 复用率，不再铺解释长句。
+    assert '占输入 ${cacheShare}%' in js
+    assert '100% = 上一轮内容完整命中' not in js
     assert '.trace-timeline {' in css and '.trace-step {' in css
     # 技术 ID 收进折叠区，不再占据弹窗主视野。
     assert '<details class="trace-tech">' in js
