@@ -950,7 +950,7 @@ class MetricsCollector:
         models: Optional[list[str]] = None,
         clients: Optional[list[str]] = None,
         *,
-        max_points: int = 12000,
+        max_points: int = 400,
     ) -> dict[str, Any]:
         """返回落在筛选条件下的 TTFT / 总耗时时间序列（ts 升序）。
 
@@ -959,11 +959,10 @@ class MetricsCollector:
         一漂移，用户就会看到弹窗里的点比列表少。默认排除 local_rejection
         （本地拒绝没有真实上游耗时，混进曲线会把 p50 拉平）。
 
-        每个采样点尽量保留原样，不按秒/分钟聚合：一条请求一个点，TTFT 缺失
-        时前端把线断开（``ttft_ms: null``），而不是拿 0 顶替。超过
-        ``max_points`` 才按时间等分桶，每桶保留耗时与 TTFT 的极值点——抽稀
-        只允许丢冗余中间点，长尾极值不能丢，否则用户点开曲线看到的「最慢
-        那一次」会凭空消失。
+        每个采样点保留原样，不按秒/分钟聚合：一条请求一个点，TTFT 缺失时
+        前端把线断开（``ttft_ms: null``），而不是拿 0 顶替。超过
+        ``max_points`` 只保留最新的 ``max_points`` 个点：曲线是看最近趋势，
+        几千个点挤在 375px 弹窗里会糊成一片；总条数仍通过 ``total`` 告知。
         """
         rows = self._logs_in_range(start, end)
         matched: list[dict[str, Any]] = []
@@ -988,39 +987,16 @@ class MetricsCollector:
             points.append({"ts": r["ts"], "ttft_ms": ttft, "duration_ms": dur})
 
         total = len(points)
-        drawn = total
-        downsampled = False
-        if total > max(1, int(max_points or 0)):
-            buckets = max(1, int(max_points) // 4)
-            t0 = points[0]["ts"]
-            t1 = points[-1]["ts"]
-            span = (t1 - t0) or 1.0
-            # 首尾点固定保留：桶内极值可能恰好落在中间，丢掉端点会让 x 轴
-            # 两端的时间悄悄收缩，看起来像那段时间没有请求。
-            keep: set[int] = {0, len(points) - 1}
-            bucket_rows: list[list[int]] = [[] for _ in range(buckets)]
-            for i, p in enumerate(points):
-                bi = min(buckets - 1, int((p["ts"] - t0) / span * buckets))
-                bucket_rows[bi].append(i)
-            for idxs in bucket_rows:
-                if not idxs:
-                    continue
-                dims = ("duration_ms", "ttft_ms")
-                for key in dims:
-                    vals = [(points[i][key], i) for i in idxs
-                            if points[i][key] is not None]
-                    if not vals:
-                        continue
-                    keep.add(min(vals)[1])
-                    keep.add(max(vals)[1])
-            points = [points[i] for i in sorted(keep)]
-            drawn = len(points)
-            downsampled = True
+        limit = max(1, int(max_points or 0))
+        truncated = total > limit
+        if truncated:
+            points = points[-limit:]
+        drawn = len(points)
         return {
             "points": points,
             "total": total,
             "drawn": drawn,
-            "downsampled": downsampled,
+            "downsampled": truncated,
             "ttft_count": sum(1 for p in points if p["ttft_ms"] is not None),
             "duration_count": sum(1 for p in points if p["duration_ms"] is not None),
         }
