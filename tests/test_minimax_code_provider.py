@@ -872,3 +872,195 @@ def test_health_reports_gateway_and_scope():
     assert health["configured"] is True
     assert health["base_url"] == oauth.DEFAULT_API_BASE
     assert health["plan"] == "agent.default"
+
+
+# ---------------------------------------------------------------------------
+# DSML 文本工具调用兜底 / DeepSeek thinking 预算
+# ---------------------------------------------------------------------------
+
+_V41_DSML_CALL = (
+    '<｜DSML｜ calls> '
+    '<｜DSML｜ invoke name="recall_memory"> '
+    '<｜DSML｜ parameter name="query" string="true">MiniMax 语音模型 ASR</｜DSML｜ parameter> '
+    '<｜DSML｜ parameter name="intent" string="true">查 MiniMax 语音模型相关记忆</｜DSML｜ parameter> '
+    '</｜DSML｜ invoke> </｜DSML｜ calls>'
+)
+
+
+def _dsml_sse(*, stop_reason: str = "end_turn", prefix: str = "") -> bytes:
+    """上游 anthropic SSE：正文分片吐出 DSML 文本（模拟 DeepSeek 泄漏）。"""
+    text = prefix + _V41_DSML_CALL
+    mid = len(text) // 2
+    parts = [p for p in (text[:mid], text[mid:]) if p]
+    lines = [
+        {"type": "message_start", "message": {
+            "id": "msg_dsml", "type": "message", "role": "assistant",
+            "model": "DeepSeek-Flash", "content": [], "stop_reason": None,
+            "usage": {"input_tokens": 5, "output_tokens": 0}}},
+        {"type": "content_block_start", "index": 0,
+         "content_block": {"type": "text", "text": ""}},
+    ]
+    for part in parts:
+        lines.append({"type": "content_block_delta", "index": 0,
+                      "delta": {"type": "text_delta", "text": part}})
+    lines.extend([
+        {"type": "content_block_stop", "index": 0},
+        {"type": "message_delta", "delta": {"stop_reason": stop_reason},
+         "usage": {"input_tokens": 5, "output_tokens": 20}},
+        {"type": "message_stop"},
+    ])
+    out = []
+    for item in lines:
+        out.append(f"event: {item['type']}\ndata: {json.dumps(item, ensure_ascii=False)}\n\n")
+    return "".join(out).encode("utf-8")
+
+
+def _sse_json_frames(body: str) -> list[dict]:
+    frames = []
+    for block in body.split("\n\n"):
+        data = [ln[5:].strip() for ln in block.splitlines() if ln.startswith("data:")]
+        if not data:
+            continue
+        raw = "\n".join(data)
+        if raw == "[DONE]":
+            continue
+        frames.append(json.loads(raw))
+    return frames
+
+
+def test_openai_stream_dsml_text_becomes_tool_calls():
+    sse = _dsml_sse(prefix="我来查一下记忆。")
+
+    def handler(r):
+        return httpx.Response(200, content=sse,
+                              headers={"content-type": "text/event-stream"})
+
+    p = _provider(handler)
+
+    async def run():
+        resp = await p.forward(
+            {"model": "deepseek-v4.1-flash", "stream": True,
+             "messages": [{"role": "user", "content": "查记忆"}]}, "openai")
+        return await _drain(resp)
+
+    frames = _sse_json_frames(asyncio.run(run()))
+    content = "".join(
+        str((c.get("delta") or {}).get("content") or "")
+        for f in frames for c in (f.get("choices") or []))
+    assert "我来查一下记忆。" in content
+    for marker in ("DSML", "invoke", "parameter", "recall_memory"):
+        assert marker not in content, f"DSML 标记泄漏: {content!r}"
+    tool_deltas = [d for f in frames for c in (f.get("choices") or [])
+                   for d in ((c.get("delta") or {}).get("tool_calls") or [])]
+    assert tool_deltas, frames
+    assert tool_deltas[0]["function"]["name"] == "recall_memory"
+    args = json.loads(tool_deltas[0]["function"]["arguments"])
+    assert args == {"query": "MiniMax 语音模型 ASR",
+                    "intent": "查 MiniMax 语音模型相关记忆"}
+    finishes = [c.get("finish_reason") for f in frames
+                for c in (f.get("choices") or []) if c.get("finish_reason")]
+    assert finishes[-1] == "tool_calls", finishes
+
+
+def test_openai_nonstream_dsml_text_becomes_tool_calls():
+    def handler(r):
+        return httpx.Response(200, content=_dsml_sse(),
+                              headers={"content-type": "text/event-stream"})
+
+    p = _provider(handler)
+    resp = asyncio.run(p.forward(
+        {"model": "deepseek-v4.1-flash", "stream": False,
+         "messages": [{"role": "user", "content": "查记忆"}]}, "openai"))
+    body = json.loads(resp.body)
+    msg = body["choices"][0]["message"]
+    assert "DSML" not in (msg.get("content") or "")
+    assert msg["tool_calls"][0]["function"]["name"] == "recall_memory"
+    assert body["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_anthropic_stream_dsml_rewrites_to_tool_use():
+    def handler(r):
+        return httpx.Response(200, content=_dsml_sse(),
+                              headers={"content-type": "text/event-stream"})
+
+    p = _provider(handler)
+    original = {"model": "deepseek-v4.1-flash", "max_tokens": 1024, "stream": True,
+                "messages": [{"role": "user", "content": "查记忆"}]}
+
+    async def run():
+        resp = await p.forward(
+            {"model": "deepseek-v4.1-flash", "stream": True,
+             "messages": [{"role": "user", "content": "查记忆"}]},
+            "anthropic", original=original)
+        return await _drain(resp)
+
+    events = [json.loads(ln[5:].strip()) for ln in asyncio.run(run()).splitlines()
+              if ln.startswith("data:")]
+    text = "".join(d.get("text", "") for e in events
+                   if e.get("type") == "content_block_delta"
+                   for d in [e.get("delta") or {}] if d.get("type") == "text_delta")
+    assert "DSML" not in text and "recall_memory" not in text, text
+    starts = [e for e in events if e.get("type") == "content_block_start"
+              and (e.get("content_block") or {}).get("type") == "tool_use"]
+    assert starts and starts[0]["content_block"]["name"] == "recall_memory"
+    partials = "".join(str((e.get("delta") or {}).get("partial_json") or "")
+                       for e in events if e.get("type") == "content_block_delta"
+                       and (e.get("delta") or {}).get("type") == "input_json_delta")
+    assert json.loads(partials)["query"] == "MiniMax 语音模型 ASR"
+    msg_delta = [e for e in events if e.get("type") == "message_delta"]
+    assert msg_delta[-1]["delta"]["stop_reason"] == "tool_use"
+
+
+def test_anthropic_stream_dsml_length_keeps_max_tokens():
+    def handler(r):
+        return httpx.Response(200, content=_dsml_sse(stop_reason="max_tokens"),
+                              headers={"content-type": "text/event-stream"})
+
+    p = _provider(handler)
+    original = {"model": "deepseek-v4.1-flash", "max_tokens": 1024, "stream": True,
+                "messages": [{"role": "user", "content": "查记忆"}]}
+
+    async def run():
+        resp = await p.forward(
+            {"model": "deepseek-v4.1-flash", "stream": True,
+             "messages": [{"role": "user", "content": "查记忆"}]},
+            "anthropic", original=original)
+        return await _drain(resp)
+
+    events = [json.loads(ln[5:].strip()) for ln in asyncio.run(run()).splitlines()
+              if ln.startswith("data:")]
+    msg_delta = [e for e in events if e.get("type") == "message_delta"]
+    assert msg_delta[-1]["delta"]["stop_reason"] == "max_tokens"
+
+
+def test_deepseek_missing_max_tokens_gets_higher_default():
+    """DeepSeek thinking 会把 8192 预算吃满直接 length，兜底要单独抬高。"""
+    from buddy_proxy.providers.minimax_code import (
+        _DEFAULT_MAX_TOKENS,
+        _DEEPSEEK_DEFAULT_MAX_TOKENS,
+    )
+
+    assert _DEEPSEEK_DEFAULT_MAX_TOKENS > _DEFAULT_MAX_TOKENS
+    p, seen = _recording_provider()
+    asyncio.run(p.forward(
+        {"model": "deepseek-v4.1-flash", "stream": False,
+         "messages": [{"role": "user", "content": "hi"}]}, "openai"))
+    assert seen["body"]["max_tokens"] == _DEEPSEEK_DEFAULT_MAX_TOKENS
+
+
+def test_responses_nonstream_dsml_text_becomes_function_call():
+    def handler(r):
+        return httpx.Response(200, content=_dsml_sse(),
+                              headers={"content-type": "text/event-stream"})
+
+    p = _provider(handler)
+    original = {"model": "deepseek-v4.1-flash", "input": "查记忆", "stream": False}
+    resp = asyncio.run(p.forward(
+        {"model": "deepseek-v4.1-flash", "messages": [], "stream": False},
+        "responses", original=original))
+    body = json.loads(resp.body)
+    assert body["status"] == "completed"
+    calls = [item for item in body.get("output") or []
+             if item.get("type") == "function_call"]
+    assert calls and calls[0]["name"] == "recall_memory"
+    assert json.loads(calls[0]["arguments"])["query"] == "MiniMax 语音模型 ASR"

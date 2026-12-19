@@ -128,7 +128,18 @@ def parse_invoke_parameters(invoke_body: str) -> Dict[str, Any]:
                     # CDATA 块：提取原始内容，不进行 HTML 解码
                     params[param_name] = value_text[9:-3]
                 else:
-                    params[param_name] = html.unescape(value_text)
+                    value = html.unescape(value_text)
+                    # DSML 的 ``string`` 属性：true 表示原始字符串，false 表示
+                    # JSON 字面量（数字/布尔/对象/数组）。缺省按字符串处理，
+                    # 与旧行为一致。字符串化错会让工具拿到 '"false"' 而非 false。
+                    string_attr = next(
+                        (v for k, v in attrs.items() if k.lower() == "string"), None)
+                    if isinstance(string_attr, str) and string_attr.lower() == "false":
+                        try:
+                            value = json.loads(value)
+                        except json.JSONDecodeError:
+                            pass
+                    params[param_name] = value
         else:
             # 方法 2: <cmd>...</cmd> (仅当参数名尚未存在时)
             param_name = tag.name

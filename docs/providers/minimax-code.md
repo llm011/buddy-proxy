@@ -49,7 +49,7 @@ buddy start --minimax-code
 
 | 客户端协议 | 上游 | 处理 |
 |---|---|---|
-| `anthropic` | `/messages` | 原生直通：流式 SSE 字节原样；非流式从同一套翻译器聚合 |
+| `anthropic` | `/messages` | 原生直通：流式 SSE 字节原样（仅过一层 DSML 兜底，无 DSML 不改写）；非流式从同一套翻译器聚合 |
 | `openai`（chat） | `/messages` | 本地 chat ↔ anthropic 转换，出口是 `chat.completion(.chunk)` |
 | `responses` | `/messages` | Responses → chat → anthropic 两跳；出口是 Responses 事件 / `response` |
 
@@ -61,7 +61,15 @@ buddy start --minimax-code
 - **模型名用裸名**（`MiniMax-M4`）。带 `anthropic/` 前缀会被上游 400 `unknown model`；
   别名（`minimax-m4`）发上游前归一。
 - 上游永远要 SSE（`stream: true`），非流式也在本地从流里聚合，两条路共用一套映射。
-- `max_tokens` 未给时补保守值 `8192`（anthropic 必填；按模型上限补会先占满 Token Plan 窗口）。
+- **DSML 文本工具调用兜底**：DeepSeek 有时不输出原生 `tool_use`，而是把
+  `<｜DSML｜ calls>...` 写进正文（V4.1 规范为单全角竖线 + 标签名带空格）。本通道三种
+  协议都会清洗正文并把 DSML 解析成 `tool_calls` / `tool_use`，`end_turn` 正常收尾的
+  `stop_reason` 改写为 `tool_use`，`max_tokens` 截断语义不覆盖；原生 `tool_use`
+  优先，同条消息已有原生工具时不注入。anthropic 流式在无 DSML 时保持上游字节原样。
+- `max_tokens` 未给时补兜底值：普通模型 `8192`（anthropic 必填；按模型上限补会先占满
+  Token Plan 窗口）；**DeepSeek 给 `32768`**——它是 thinking 模型，思考 token 和正文
+  共用预算，8192 会被思考吃满导致 `stop_reason=max_tokens`（dsh TUI 表现为
+  `turn max-tokens`），仍远低于模型上限、不至于一上来占掉大半窗口。
 - `MINIMAX_CODE_BASE_URL` 只为自建反代/压测留口子，正常不设。
 
 ---

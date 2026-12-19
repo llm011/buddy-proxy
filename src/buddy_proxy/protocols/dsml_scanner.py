@@ -32,7 +32,11 @@ class ToolMarkupTag:
 # ============================================================================
 
 DSML_MARKER = "｜｜DSML｜｜"
-DSML_VARIANTS = ["｜｜DSML｜｜", "||DSML||", "|DSML|"]
+#: DSML 前缀变体。带单全角竖线的 ``｜DSML｜`` 是 DeepSeek V4.1 的规范写法
+#: （标签名与括号间带空格：``<｜DSML｜ calls>``），不能只认双竖线变体。
+DSML_VARIANTS = ["｜｜DSML｜｜", "｜DSML｜", "||DSML||", "|DSML|"]
+
+_FULLWIDTH_ASCII = {code: code - 0xFEE0 for code in range(0xFF01, 0xFF5F)}
 
 TOOL_MARKUP_NAMES = [
     ("tool_calls", "tool_calls", False),
@@ -269,24 +273,27 @@ def normalize_fullwidth_ascii(text: str, start: int) -> Tuple[str, int]:
     return ch, 1
 
 
+def _match_dsml_variant_at(text: str, start: int) -> Optional[str]:
+    """返回 ``text[start:]`` 命中的 DSML 前缀变体；未命中返回 ``None``。
+
+    按**变体自身长度**切片比较，再做全角 ASCII 归一化——旧实现硬编码 8 个
+    字符，对 6 字符的 ``|DSML|`` / 7 字符的 ``｜DSML｜`` 归一化路径永远不成立。
+    """
+    for variant in DSML_VARIANTS:
+        end = start + len(variant)
+        chunk = text[start:end]
+        if len(chunk) < len(variant):
+            continue
+        if chunk == variant:
+            return variant
+        if chunk.translate(_FULLWIDTH_ASCII) == variant:
+            return variant
+    return None
+
+
 def has_dsml_prefix_at(text: str, start: int) -> bool:
     """检查位置是否是 DSML 前缀"""
-    for variant in DSML_VARIANTS:
-        if text[start:start+len(variant)] == variant:
-            return True
-    
-    if start + 8 < len(text):
-        normalized = ""
-        pos = start
-        for _ in range(8):
-            ch, length = normalize_fullwidth_ascii(text, pos)
-            normalized += ch
-            pos += length
-        
-        if normalized in DSML_VARIANTS:
-            return True
-    
-    return False
+    return _match_dsml_variant_at(text, start) is not None
 
 
 def consume_dsml_prefix(text: str, idx: int) -> Tuple[int, bool]:
@@ -294,22 +301,10 @@ def consume_dsml_prefix(text: str, idx: int) -> Tuple[int, bool]:
     消费 DSML 前缀
     返回: (next_position, found)
     """
-    for variant in DSML_VARIANTS:
-        if text[idx:idx+len(variant)] == variant:
-            return idx + len(variant), True
-    
-    if idx + 8 < len(text):
-        normalized = ""
-        pos = idx
-        for _ in range(8):
-            ch, length = normalize_fullwidth_ascii(text, pos)
-            normalized += ch
-            pos += length
-        
-        if normalized in DSML_VARIANTS:
-            return pos, True
-    
-    return idx, False
+    variant = _match_dsml_variant_at(text, idx)
+    if variant is None:
+        return idx, False
+    return idx + len(variant), True
 
 
 def match_tool_markup_name(text: str, start: int) -> Tuple[str, int, bool]:
