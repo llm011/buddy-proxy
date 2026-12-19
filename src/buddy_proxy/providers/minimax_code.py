@@ -1037,7 +1037,7 @@ async def _stream_anthropic_dsml(resp: httpx.Response) -> AsyncIterator[bytes]:
                 for tool_frame in _inject_tool_frames():
                     yield tool_frame
                 delta = payload.get("delta")
-                if isinstance(delta, dict) and pending_calls_emitted(
+                if isinstance(delta, dict) and _should_rewrite_stop_reason(
                         tools_injected, native_tool_seen, payload):
                     new_payload = dict(payload)
                     new_delta = dict(delta)
@@ -1056,7 +1056,7 @@ async def _stream_anthropic_dsml(resp: httpx.Response) -> AsyncIterator[bytes]:
         await resp.aclose()
 
 
-def pending_calls_emitted(tools_injected: bool, native_tool_seen: bool,
+def _should_rewrite_stop_reason(tools_injected: bool, native_tool_seen: bool,
                           payload: dict[str, Any]) -> bool:
     """消息收尾时是否应把 stop_reason 从正常结束改写成 ``tool_use``。
 
