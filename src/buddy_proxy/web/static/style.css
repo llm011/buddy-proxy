@@ -610,6 +610,12 @@
   /* 模型行双击高亮：只加浅金底色，不改变文字/标签颜色，也不持久化。 */
   #groups tbody tr.highlighted td { background: rgba(216,182,100,.13); }
   #groups tbody tr.highlighted:hover td { background: rgba(216,182,100,.17); }
+  /* 一次性置顶（📌）：比「双击高亮」的底色再淡一档，左侧一道竖条。
+     竖条用 inset 阴影而不是 border-left：加 border 会让这行的格子整体右移
+     1px，跟上下行错位。高亮的叠色规则仍在上面的 tr.highlighted，两者叠加
+     不冲突（用户可能先置顶再双击）。 */
+  #groups tbody tr.model-top td { background: rgba(216,182,100,.07); }
+  #groups tbody tr.model-top td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   /* 请求日志「通道」列的账号名：alias 是用户自由文本（rename 允许 64 字符），
      不限宽会把整行撑开，把后面的模型/客户端列挤出视口；完整原始值已在
      hover title 里，所以这里舍得狠切。9em 是实测值：再宽（原 14em）在

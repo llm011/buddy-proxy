@@ -3034,3 +3034,90 @@ def test_disabled_accounts_validation(env):
     assert env.client.post("/ui/api/settings",
                            json={"disabled_accounts": ["codebuddy:a1"]}).status_code == 400
     assert env.state.disabled_accounts == set()
+
+
+# ---------------------------------------------------------------------------
+# 模型页一次性「置顶」（2026-12-19）
+# ---------------------------------------------------------------------------
+def _models_pin_top(env, provider="fakeprov", model="fake-model"):
+    r = env.client.post("/ui/api/model-order/top",
+                        json={"provider": provider, "model": model})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def test_models_top_is_consumed_by_next_list_and_not_persistent(env):
+    """「置顶」是一次性的：下一次 GET /ui/api/models 排第一，再下一次就回到 id 序。"""
+    env.state.model_order = {"zzz-model": ["fakeprov/zzz-model"],
+                             "fake-model": ["fakeprov/fake-model"]}
+    settings_mod.save_settings({"model_order": env.state.model_order})
+
+    body = _models_pin_top(env)
+    assert [(x["provider"], x["model"]) for x in body["pinned_top"]] == [("fakeprov", "fake-model")]
+    assert body["created_order"] is False
+
+    first = env.client.get("/ui/api/models").json()
+    assert [(x["provider"], x["model"]) for x in first["pinned_top"]] == [
+        ("fakeprov", "fake-model")]
+    # 读一次就兑现：第二次不再置顶（30 秒后的自动刷新回到按 id 排序）。
+    assert env.client.get("/ui/api/models").json()["pinned_top"] == []
+    assert settings_mod.load_settings()["model_order_top"] == []
+
+
+def test_models_top_creates_order_card_matching_auto_routing(env):
+    """没有顺序卡片时顺手建一张，候选 = 转发侧自动匹配的那一个（不改路由）。"""
+    assert "fake-model" not in env.state.model_order
+    body = _models_pin_top(env)
+    assert body["created_order"] is True
+    assert env.state.model_order["fake-model"] == ["fakeprov/fake-model"]
+    saved = settings_mod.load_settings()
+    assert saved["model_order"]["fake-model"] == ["fakeprov/fake-model"]
+    # 已有卡片时绝不覆盖用户自己排的候选
+    env.state.model_order["fake-model"] = ["fakestream/fake-stream-model"]
+    settings_mod.save_settings({"model_order": env.state.model_order})
+    assert _models_pin_top(env)["created_order"] is False
+    assert env.state.model_order["fake-model"] == ["fakestream/fake-stream-model"]
+
+
+def test_models_top_remembers_targets_for_later_card_rebuild(env):
+    """建卡候选存在置顶条目里：卡片之后被删掉，再点置顶时按原来的候选重建。"""
+    env.state.model_order = {}
+    first = _models_pin_top(env)
+    assert first["created_order"] is True
+    # targets 是内部实现，不进接口响应；但已记在 settings 里，卡片被删后置顶
+    # 按原候选重建
+    assert "targets" not in first["pinned_top"][0]
+    saved = settings_mod.load_settings()["model_order_top"]
+    assert saved[0]["targets"] == ["fakeprov/fake-model"]
+    env.state.model_order = {}
+    settings_mod.save_settings({"model_order": {}})
+    second = env.client.post("/ui/api/model-order/top",
+                             json={"provider": "fakeprov", "model": "fake-model"}).json()
+    assert second["created_order"] is True
+    assert env.state.model_order["fake-model"] == ["fakeprov/fake-model"]
+
+
+def test_models_top_keeps_latest_first_and_drops_stale_entries(env):
+    env.state.model_order = {"a": ["fakeprov/a"], "b": ["fakeprov/b"]}
+    settings_mod.save_settings({"model_order": env.state.model_order,
+                                "model_order_top": [{"provider": "fakeprov", "model": "gone"}]})
+    # 目录里/顺序卡片里都没有的 gone 会被剔掉，只留最新置顶的
+    assert _models_pin_top(env)["pinned_top"] == [
+        {"provider": "fakeprov", "model": "fake-model"}]
+
+
+@pytest.mark.parametrize("payload, expected", [
+    ({}, 400),
+    ({"provider": "fakeprov"}, 400),
+    ({"model": "fake-model"}, 400),
+    ({"provider": "", "model": "fake-model"}, 400),
+    ({"provider": "fakeprov", "model": 1}, 400),
+    ({"provider": "nope", "model": "fake-model"}, 400),
+    ({"provider": "fakeprov", "model": "missing-model"}, 400),
+])
+def test_models_top_rejects_invalid_input(env, payload, expected):
+    settings_mod.save_settings({})
+    r = env.client.post("/ui/api/model-order/top", json=payload)
+    assert r.status_code == expected, r.text
+    assert "model_order_top" not in settings_mod.load_settings()
+    assert env.state.model_order == {}

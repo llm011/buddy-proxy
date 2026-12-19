@@ -13,14 +13,18 @@ import pytest
 STATIC = pathlib.Path(__file__).resolve().parents[1] / "src" / "buddy_proxy" / "web" / "static"
 STATE = STATIC / "chart_models.js"
 RENDER = STATIC / "chart_log.js"
+# renderGroups 调一次性置顶的纯函数（topHitOf / orderTopGroups），切片时一起带上
+TOP_RE = re.compile(r"window\.MODELS_TOP = \[\];.*?(?=\n// 行内「置顶」)", re.S)
 
 pytestmark = pytest.mark.skipif(shutil.which("node") is None, reason="需要 node")
 
 
 def _run(body: str) -> dict:
     state = STATE.read_text(encoding="utf-8")
-    render = re.search(r"function renderGroups\(\) \{.*?(?=\nlet RECENT_PAGE)", RENDER.read_text(encoding="utf-8"), re.S)
-    assert render
+    render_text = RENDER.read_text(encoding="utf-8")
+    render = re.search(r"function renderGroups\(\) \{.*?(?=\nlet RECENT_PAGE)", render_text, re.S)
+    top = TOP_RE.search(render_text)
+    assert render and top
     script = f"""
 const listeners = new Map(), elements = new Map();
 function element(id) {{
@@ -53,6 +57,9 @@ globalThis.MODELS = {{groups: [
   {{id: 'trae', name: 'Trae', models: [{{id: 'gpt-6', name: 'GPT 6'}}, {{id: 'claude', name: 'Claude'}}]}},
   {{id: 'qoder', name: 'Qoder', models: [{{id: 'gpt-6', name: 'GPT 6'}}]}},
 ]}};
+const window = globalThis;
+window.MODELS_TOP = [];
+{top.group(0)}
 {state}
 {render.group(0)}
 function fire(id, type, ev) {{ (listeners.get(id + ':' + type) || []).forEach(fn => fn(ev)); }}

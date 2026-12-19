@@ -19,6 +19,7 @@ from buddy_proxy.core.state import app, get_state
 from buddy_proxy.core.send_trace import request_scope
 from buddy_proxy.web.model_list import load_models_from_local_config
 from buddy_proxy.codebuddy_provider import forward_chat
+from buddy_proxy.codebuddy_provider.forward import _resolve_auto, _resolved_model_id
 from buddy_proxy.codebuddy_provider.health import account_health as codebuddy_account_health
 from buddy_proxy.codebuddy_provider.provider import _channel_block_remaining
 
@@ -489,8 +490,11 @@ async def ui_models(request: Request):
     # 本就该让位（停用的整组沉底优先于同族相邻）。
     groups.sort(key=lambda g: 1 if g.get("disabled") else 0)
 
+    # 一次性置顶：由模型页行内「置顶」（POST /ui/api/model-order/top）写入，
+    # 这里读一次就清空（见 ``_take_top``），顺手剔掉已不在顺序卡片里的条目。
+    pinned_top = _take_top(state)
     return {"groups": groups, "default_model": default_model,
-            "hidden_models": hidden_items}
+            "hidden_models": hidden_items, "pinned_top": pinned_top}
 
 
 @app.post("/ui/api/models/refresh")
@@ -1027,6 +1031,131 @@ async def ui_model_order_pin(request: Request):
         current = [m for m in current if m != model]
     settings_mod.save_settings({_MODEL_ORDER_PINNED_KEY: current})
     return {"ok": True, "model": model, "pinned": pinned_flag, "pinned_list": current}
+
+
+#: settings.json 里存「模型页一次性置顶」的键。列表，每项
+#: ``{"provider": ..., "model": ..., "targets": [...]}``，**最近置顶的在最前**。
+#:
+#: 为什么要连 ``targets`` 一起存：模型页的行只是「某通道发布了它」，而「置顶」
+#: 要的是「这个模型在**全局**跨通道排序里排第一」——那得有一张顺序页卡片
+#: （``model_order``）。没有就顺手建一张，候选取转发侧本来就会用的「按模型 id
+#: 自动匹配」那一个（路由不变，只是多了一条显式配置）；候选记在置顶条目里，
+#: 卡片之后被删掉时按原样重建。
+_MODEL_ORDER_TOP_KEY = "model_order_top"
+
+
+def _matched_targets(bare: str, state: Any) -> list[str]:
+    """转发侧「按模型 id 自动匹配」时**第一个**会命中的目标。
+
+    不能把「发布了这个名字的通道」全列上：那等于悄悄加了换档（codebuddy 也发布
+    deepseek 时，一失败就会改道过去），而自动匹配只认最先解析到的那个。所以只取
+    ``_resolve_auto`` 的同一个答案；解析不到（静态表里的 codebuddy 模型，不在
+    ``providers`` 里）就落回 codebuddy —— 那正是转发侧的兜底通道。
+    """
+    owner = _resolve_auto(state, bare)
+    if owner is None:
+        return [f"codebuddy/{bare}"]
+    return [f"{owner.id}/{_resolved_model_id(owner, bare)}"]
+
+
+def _read_top(state: Any) -> list[dict[str, Any]]:
+    """读置顶列表，剔掉已失效的：模型已不在任何顺序卡片的键里。"""
+    raw = (settings_mod.load_settings() or {}).get(_MODEL_ORDER_TOP_KEY)
+    if not isinstance(raw, list):
+        return []
+    order = getattr(state, "model_order", None) or {}
+    keys = set(order) if isinstance(order, dict) else set()
+    # 保留 ``targets``：建卡是很久以前做的一次性动作，卡片之后被删掉时这里要能
+    # 看出「该补一张，候选是这些」——否则置顶会把一张关键卡片悄悄建回去，候选
+    # 还可能和当初不一样。
+    out: list[dict[str, Any]] = []
+    seen: set[tuple[str, str]] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        pid = str(item.get("provider") or "").strip()
+        name = str(item.get("model") or "").strip()
+        pair = (pid, name)
+        if not pid or not name or pair in seen:
+            continue
+        if not (name in keys or f"{pid}/{name}" in keys):
+            continue
+        seen.add(pair)
+        targets = item.get("targets")
+        entry: dict[str, Any] = {"provider": pid, "model": name}
+        if isinstance(targets, list) and targets:
+            entry["targets"] = [str(t) for t in targets if isinstance(t, str) and t.strip()]
+        out.append(entry)
+    return out
+
+
+def _take_top(state: Any) -> list[dict[str, Any]]:
+    """读一次列表就把置顶兑现完：返回后立刻清空，下一次刷新不再排前面。
+
+    用户要的是「这一次跑到第一位」，不是永久固定（2026-12-19）。先写后读：
+    两个并发的 GET 也不会各自拿到同一份而多显示一轮。
+    """
+    top = _read_top(state)
+    if isinstance((settings_mod.load_settings() or {}).get(_MODEL_ORDER_TOP_KEY), list):
+        settings_mod.save_settings({_MODEL_ORDER_TOP_KEY: []})
+    return top
+
+
+@app.post("/ui/api/model-order/top")
+async def ui_model_order_top(request: Request):
+    """模型页行内「置顶」：让这个模型排到模型列表第一位（**一次性**，不固定）。
+
+    与 ``model_order/pin`` 的区别：那个是顺序页的持久置顶（可多个、重启不丢）；
+    这个是模型页的临时排序——下一次列表刷新（30 秒）就回到按 id 排序。
+    """
+    _ensure_local(request)
+    try:
+        body = await request.json()
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise HTTPException(
+            status_code=400, detail={"error": {"message": "请求体须为 JSON 对象"}}) from None
+    if not isinstance(body, dict):
+        raise HTTPException(
+            status_code=400, detail={"error": {"message": "请求体须为 JSON 对象"}})
+    provider = body.get("provider")
+    model = body.get("model")
+    if not isinstance(provider, str) or not provider.strip():
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 provider"}})
+    if not isinstance(model, str) or not model.strip():
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 model"}})
+    provider = provider.strip()
+    bare = _bare_model_id(model.strip(), provider)
+    state = get_state()
+    # 只认「这个通道确实发布了这个模型」：400 走 `_validate_model`，模型页那一行
+    # 本来就是从同一份目录画的，前端不会传来没发布过的组合。
+    _validate_model(provider, bare, state)
+    existing = _read_top(state)
+    prev = next((it for it in existing
+                 if (it["provider"], it["model"]) == (provider, bare)), None)
+    top = [it for it in existing if (it["provider"], it["model"]) != (provider, bare)]
+    entry: dict[str, Any] = {"provider": provider, "model": bare}
+    if prev and prev.get("targets"):
+        entry["targets"] = prev["targets"]
+
+    # 让它在**全局**排序里排第一，得有顺序页卡片。没有就按「自动匹配」的候选
+    # 建一张——这正是转发侧对这个模型本来就会做的事，路由不变。
+    created = False
+    order = getattr(state, "model_order", None) or {}
+    keys = set(order) if isinstance(order, dict) else set()
+    if bare not in keys and f"{provider}/{bare}" not in keys:
+        targets = _matched_targets(bare, state)
+        if not targets:
+            targets = [f"{provider}/{bare}"]
+        entry["targets"] = targets
+        settings_mod.save_settings({"model_order": {**order, bare: targets}})
+        state.model_order = {**order, bare: targets}
+        created = True
+    top.insert(0, entry)
+    settings_mod.save_settings({_MODEL_ORDER_TOP_KEY: top})
+    # ``targets`` 是内部实现（建卡候选，供卡片被删后重建），不进入接口响应。
+    public = [{k: v for k, v in it.items() if k != "targets"} for it in top]
+    return {"ok": True, "provider": provider, "model": bare,
+            "created_order": created, "pinned_top": public}
 
 
 @app.post("/ui/api/model-order/mark-clear")

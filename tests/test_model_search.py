@@ -25,6 +25,11 @@ RENDER_RE = re.compile(r"function renderGroups\(\) \{.*?(?=\nlet RECENT_PAGE)", 
 COPY_RE = re.compile(
     r"function _copyBtnHtml\(provider, model\).*?(?=\nfunction renderGroups\(\))", re.S
 )
+# 一次性置顶的纯函数（topHitOf / orderTopGroups）由 renderGroups 调用；切片渲染
+# 本体时一并带上，否则测试里 ReferenceError。不切 modelMoveToTopFromRow（它要 api）。
+TOP_RE = re.compile(
+    r"window\.MODELS_TOP = \[\];.*?(?=\n// 行内「置顶」)", re.S
+)
 
 MODELS = {
     "default_model": "gpt-6",
@@ -47,6 +52,8 @@ def _run_search_js(body: str, collapsed: list[str] | None = None,
     state, render = STATE_RE.search(text), RENDER_RE.search(render_text)
     copy = COPY_RE.search(render_text)
     assert state and render, "charts.js 里找不到模型分组搜索/渲染切片"
+    top = TOP_RE.search(render_text)
+    assert top, "chart_log.js 里找不到置顶 helper 切片"
     if with_copy:
         assert copy, "charts.js 里找不到复制 helper 切片"
         copy = copy.group(0)
@@ -103,6 +110,8 @@ globalThis.document.body = {{ appendChild() {{}}, removeChild() {{}} }};
 globalThis.fmtNum = n => String(n);
 globalThis.refreshStickyVars = () => {{}};
 globalThis.MODELS = {json.dumps(MODELS)};
+globalThis.window.MODELS_TOP = [];
+{top.group(0)}
 {state.group(0)}
 {render.group(0)}
 {(copy or "") if with_copy else ""}
@@ -274,7 +283,8 @@ MODELS.groups = [{id: 'traepat', name: 'PAT', models: [
   {id: 'glm-5.3', quota_pack: 'Trae 账号余额', credit_rate: 1}
 ]}];
 renderGroups();
-console.log(JSON.stringify(getEl('groups').innerHTML.match(/<tr>[\s\S]*?<\/tr>/g).slice(1)));
+// 置顶行的 <tr> class 可能非空（如「 highlighted / model-top」），按 <tr 开标签匹配
+console.log(JSON.stringify(getEl('groups').innerHTML.match(/<tr[^>]*>[\s\S]*?<\/tr>/g).slice(1)));
 """)
     for row in data[:2]:
         assert "未做生成及扣费验证" in row
