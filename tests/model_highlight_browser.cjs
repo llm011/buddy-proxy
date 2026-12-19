@@ -5,8 +5,9 @@ const {chromium} = require(process.env.BUDDY_PLAYWRIGHT_MODULE);
 const staticDir = path.resolve(__dirname, '../src/buddy_proxy/web/static');
 const css = fs.readFileSync(path.join(staticDir, 'style.css'), 'utf8');
 const state = fs.readFileSync(path.join(staticDir, 'chart_models.js'), 'utf8');
-const render = fs.readFileSync(path.join(staticDir, 'chart_log.js'), 'utf8')
-  .match(/function renderGroups\(\) \{[\s\S]*?(?=\nlet RECENT_PAGE)/)[0];
+const chartLog = fs.readFileSync(path.join(staticDir, 'chart_log.js'), 'utf8');
+const render = chartLog.match(/function renderGroups\(\) \{[\s\S]*?(?=\nlet RECENT_PAGE)/)[0];
+const topHelpers = chartLog.match(/window\.MODELS_TOP = \[\];[\s\S]*?(?=\n\/\/ 行内「置顶」)/)[0];
 
 (async () => {
   const browser = await chromium.launch({executablePath: process.env.BUDDY_CHROME_PATH, headless: true});
@@ -27,6 +28,7 @@ const render = fs.readFileSync(path.join(staticDir, 'chart_log.js'), 'utf8')
       window.fmtMs = ms => ms + 'ms', window.fmtNum = n => String(n), window.refreshStickyVars = () => {};
       window._copyBtnHtml = (provider, model) => '<button>复制</button>';
       ${state}
+      ${topHelpers}
       ${render}
       renderGroups();
       </script></body></html>`;

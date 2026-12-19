@@ -40,6 +40,71 @@ async function copyModelName(btn, full) {
   }
 }
 
+// 模型页「置顶」（2026-12-19，一次性）：把一行挪到列表**全局**最前，不固定。
+//
+// 模型页是**按通道切块**的（codebuddy 一段、zrae 一段…），所以「跑到第一位」=
+// 把该行所在通道块整体提到最前，再把这几行排在块内最前。置顶数据来自
+// /ui/api/models 的 pinned_top，后端读一次就清空——下一次取列表（切页签、
+// 手动刷新，models 页本身没有自动轮询）自然回到原来的排序，不需要用户再点
+// 一次「取消」。
+// 放 window 上而不是顶层 `let`：离线浏览器测试用 CDP `Runtime.evaluate` 读全局，
+// `let` 的绑定它看不到（读到 undefined，测试里改的值也和页面里不是同一个）。
+window.MODELS_TOP = [];
+
+function topHitOf(g) {
+  if (!window.MODELS_TOP.length) return null;
+  const models = new Set();
+  let best = -1;
+  for (let i = 0; i < window.MODELS_TOP.length; i++) {
+    const it = window.MODELS_TOP[i];
+    if (it.provider !== g.id) continue;
+    if (!(g.models || []).some(m => bareModelId(m.id, g.id) === it.model)) continue;
+    models.add(it.model);
+    if (best < 0) best = i;
+  }
+  return best < 0 ? null : {rank: best, models};
+}
+
+// 稳定排序：有置顶的通道按「最近置顶的在最前」；没有的保持后端给的顺序。
+function orderTopGroups(groups) {
+  if (!window.MODELS_TOP.length) return groups;
+  return groups.map((g, i) => ({g, i, hit: topHitOf(g)}))
+    .sort((a, b) => {
+      const ra = a.hit ? a.hit.rank : Infinity;
+      const rb = b.hit ? b.hit.rank : Infinity;
+      return ra === rb ? a.i - b.i : (ra < rb ? -1 : 1);
+    })
+    .map(x => x.g);
+}
+
+// 行内「置顶」：REST 落库 → 内存里也提一份（立刻显示 📌）→ 重取列表。
+// 后端下一次 GET 会把它作为 pinned_top 下发并清空，所以这里存进 MODELS_TOP
+// 后重画即可；若此时列表数据还没回来，renderGroups 会先用这份本地值。
+// **必须清掉旧数据里的 pinned_top**：上一轮消费掉的那条若还挂在 MODELS 上，
+// renderGroups 一进来就会拿它把刚存下的置顶覆盖回去，表现是「点完立刻恢复」。
+async function modelMoveToTopFromRow(provider, model) {
+  const bare = bareModelId(model, provider);
+  try {
+    const r = await api('/ui/api/model-order/top', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({provider, model: bare}),
+    });
+    // 清掉列表数据里那一轮消费掉的 pinned_top：renderGroups 只在拿到新的
+    // pinned_top 时才覆盖本地置顶，但留着旧的会让「双击后再重画」的路径误读回
+    // 上一条已兑现的置顶。
+    if (MODELS) MODELS.pinned_top = null;
+    window.MODELS_TOP = [{provider, model: bare}];
+    renderGroups();
+    toast(`已置顶 ${bare}（一次性：下次刷新恢复）`);
+    if (r && r.created_order) {
+      // 新下的顺序卡片要进顺序页/页面数据：不强制重取的话，顺序页可能还停在没有
+      // 这张卡的状态。这里只作废缓存，当前页仍是模型页，不会白跑一次渲染。
+      ensureData('order', true).catch(() => {});
+    }
+    ensureData('models', true).catch(() => {});
+  } catch (e) { toast('置顶失败: ' + e.message, true); }
+}
+
 function renderGroups() {
   // 实测费率倍数（以 glm-5.3 = 1.0 为基准）。三种取值语义不同，
   // 不能合并：
@@ -91,7 +156,14 @@ function renderGroups() {
       if (cb) cb.checked = window.TRAE_MAX_MODE !== false;  // 缺省 true
     }
   }
-  const groups = searching ? filteredModelGroups(all, MODEL_QUERY) : all;
+  // 后端读一次就清空：这次的 pinned_top 只够画一轮，下一次 GET /ui/api/models
+  // （切页签、手动刷新等）拿到的是空数组，自然回到按 id 排序。
+  //
+  // 只在列表数据**带着** pinned_top 时才覆盖本地那份：行内「置顶」先写本地再
+  // 用当前（旧的）MODELS 重画，若此时无条件覆盖，会把刚置顶的条目抹掉——表现
+  // 就是「点完立刻恢复原序」。
+  if (Array.isArray(MODELS.pinned_top)) window.MODELS_TOP = MODELS.pinned_top;
+  const groups = orderTopGroups(searching ? filteredModelGroups(all, MODEL_QUERY) : all);
   const shownModels = groups.reduce((n, g) => n + g.models.length, 0);
   const dm = MODELS.default_model || '';
   document.getElementById('model-summary').textContent = searching
@@ -113,6 +185,8 @@ function renderGroups() {
   }
   el.innerHTML = groups.map(g => {
     const h = g.health || {};
+    // 一次性置顶（2026-12-19）：整体排到最前的通道组，以及组内那几行
+    const topHit = topHitOf(g);
     const okFlag = (g.id === 'codebuddy')
       ? (h.authenticated && (h.token_valid !== false || h.accounts_usable > 0))
       : ('configured' in h ? h.configured !== false : (h.ready !== false && h.started !== false));
@@ -166,7 +240,8 @@ function renderGroups() {
           + ordBlocks.map(k => `<span class="tag bad" title="${esc('渠道封禁：' + markDetail(k) + '；独立于模型冷却，清候选冷却不会解除')}" >⛔ ${k.target === g.id + '/*' ? '本通道渠道封禁' : '候选渠道封禁：' + esc(k.target)}</span>`).join('')
         : '';
       const highlighted = HIGHLIGHTED_MODELS.has(modelHighlightKey(g.id, m.id));
-      return `<tr${highlighted ? ' class="highlighted"' : ''}>
+      const topPin = topHit && topHit.models.has(bareModelId(m.id, g.id));
+      return `<tr class="${[highlighted ? 'highlighted' : '', topPin ? 'model-top' : ''].filter(Boolean).join(' ')}">
         <td${dim} data-model-key="${esc(modelHighlightKey(g.id, m.id))}"><span class="mono">${esc(bareModelId(m.id, g.id))}</span>
             ${_copyBtnHtml(g.id, bareModelId(m.id, g.id))}
             ${m.is_default ? '<span class="badge-default">✦ 默认</span>' : ''}
@@ -192,6 +267,7 @@ function renderGroups() {
               <div class="row-more-menu">
                 ${(m.is_default || dis) ? '' : `<button class="ghost" title="客户端请求未带 model 字段时，自动改用此模型（不影响已指定 model 的请求）" onclick='setDefault(${jsq(g.id)},${jsq(m.id)})'>设为默认</button>`}
                 <button class="ghost" title="设置限时可用时段：仅在窗口内可调用，窗口外直接失败（支持跨天）" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
+                <button class="ghost" title="把这个模型排到列表最前面（一次性，下次刷新恢复原顺序）" onclick='modelMoveToTopFromRow(${jsq(g.id)},${jsq(m.id)})'>置顶</button>
                 <button class="ghost" title="追加到名字最匹配的那张「顺序」卡片末位；没有匹配的就新建一张" onclick='orderAppendFromRow(${jsq(g.id)},${jsq(m.id)})'>加入顺序</button>
                 <button class="ghost" title="只从模型列表和选择器隐藏；直接点名仍可调用" onclick='hideModel(${jsq(g.id)},${jsq(m.id)})'>隐藏</button>
               </div>
@@ -202,11 +278,12 @@ function renderGroups() {
     const isDefaultProv = g.id === 'codebuddy';
     const swTitle = isDefaultProv ? '默认兜底通道，不能停用'
       : (gdis ? '重新启用该通道' : '停用该通道：调用直接失败，额度页不再展示，顺序页模型置灰');
-    return `<div class="group${!searching && COLLAPSED.has(g.id) ? ' collapsed' : ''}" data-gid="${esc(g.id)}"${gdis ? ' style="opacity:.55"' : ''}>
+    return `<div class="group${!searching && COLLAPSED.has(g.id) ? ' collapsed' : ''}${topHit ? ' model-top-group' : ''}" data-gid="${esc(g.id)}"${gdis ? ' style="opacity:.55"' : ''}>
       <div class="group-head" title="点击折叠/展开">
         <span class="dot" style="background:${gdis ? 'var(--muted)' : (okFlag ? 'var(--ok)' : 'var(--err)')}"></span>
         <span class="name">${esc(g.name)}</span>
         <span class="provider-id muted">${g.id}</span>
+        ${topHit ? '<span class="tag ok" title="刚置顶的模型在这个通道；下一次刷新自动恢复原顺序">📌 置顶</span>' : ''}
         ${gdis ? '<span class="tag bad">已停用</span>' : ''}
         <span class="provider-health ${okFlag ? 'ok' : 'bad'}">${healthTxt}</span>
         <label class="provider-enable" title="${swTitle}" onclick="event.stopPropagation()">
