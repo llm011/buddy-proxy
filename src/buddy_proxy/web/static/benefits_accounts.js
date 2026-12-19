@@ -810,7 +810,8 @@ function acctApplySnapshotAndRender(quotaEntry, renderFn) {
   }
   // 走 globalThis：经典脚本里 refreshAll 来自 app.js，裸名在这里会被解析成
   // 当前脚本作用域里提升后的那个（undefined 时不报错，但也不刷新）。
-  if (typeof globalThis.refreshAll === 'function') globalThis.refreshAll();
+  // 传 quiet=true：别让随后的「已刷新」把调用方刚弹的「已移到顺位 #N」盖掉。
+  if (typeof globalThis.refreshAll === 'function') globalThis.refreshAll(true);
   return true;
 }
 

@@ -202,14 +202,14 @@ function dataForTab(name) {
 // 否则「写操作 → 拿到写前快照 → 覆盖刚渲染好的新值」。
 // 注意：只对真正发起/命中的键渲染，避免「全部已缓存」时白跑一次 render()
 // —— render() 里的日志页分支会打最慢的 /ui/api/logs，重复 render 会放大成多次请求。
-async function loadData(keys, manual, poll) {
+async function loadData(keys, manual, poll, quiet) {
   const want = [...new Set(keys)];
   const seq = ++LOAD_SEQ;  // 本次调用的序号：只有最后到达的那次负责渲染
   if (manual) invalidateRecent();  // 手动刷新/写操作后：日志视图需重取
   try {
     await Promise.all(want.map(k => ensureData(k, manual || poll)));
     if (seq !== LOAD_SEQ) return;  // 已有更晚的 loadData 在跑，由它渲染
-    render(); if (manual) toast('已刷新');
+    render(); if (manual && !quiet) toast('已刷新');
   } catch (e) { toast('加载失败: ' + e.message, true); }
 }
 
@@ -231,11 +231,13 @@ async function loadAll(manual, poll) {
 
 // 写操作（改默认模型/启停/时段/打卡/测试）后强制重取：数据已变，不能吃缓存。
 // models/benefits 是写操作本身所属的页，其数据都要跟着刷新。
-function refreshAll() {
+// quiet：调用方刚弹了更具体的操作成功提示（如「已移到顺位 #N」），别再拿
+// 迟到的「已刷新」把它盖掉。
+function refreshAll(quiet) {
   const cur = currentTab();
   const keys = ['overview', 'stats', ...dataForTab(cur)];
   if (cur === 'models') keys.push('benefits');
-  return loadData([...new Set(keys)], true);
+  return loadData([...new Set(keys)], true, false, quiet);
 }
 
 // 渲染当前激活页签（数据未就绪的页跳过，由 ensureData 拉回后再渲染）。
