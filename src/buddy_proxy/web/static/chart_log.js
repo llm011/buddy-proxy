@@ -453,7 +453,7 @@ function traceFilterTagsHtml(filters) {
     const shown = kind === 'client' ? fmtClient(raw) : raw;
     return `<button type="button" class="tag trace-filter-tag" data-trace-filter="${kind}"
       onclick="traceRemoveFilter('${kind}')" title="点击去掉该筛选：${esc(raw)}">
-      <span class="trace-filter-k">${label}</span>${esc(shown)}<span class="x" aria-hidden="true">×</span></button>`;
+      <span class="trace-filter-k">${label}</span><span class="trace-filter-v">${esc(shown)}</span><span class="x" aria-hidden="true">×</span></button>`;
   }).join('') || '<span class="muted" style="font-size:12px">当前未按通道 / 模型 / 客户端筛选</span>';
 }
 
@@ -508,7 +508,9 @@ function traceChartSvg(metric, points, color) {
   }).join('');
   let d = '';
   let prevValid = false;
-  const xs = [], tsList = [];
+  // 直接存点对象而不是 ts：并发请求的 ts 可能落到同一毫秒，靠 ts find 会
+  // 在 tooltip 里显示成另一个点的值。
+  const drawnPoints = [];
   const circles = [];
   const many = vals.length > 600;
   for (const p of points) {
@@ -518,7 +520,7 @@ function traceChartSvg(metric, points, color) {
     const x = xOf(p.ts), y = yOf(v);
     d += (prevValid ? 'L' : 'M') + x.toFixed(2) + ' ' + y.toFixed(2) + ' ';
     prevValid = true;
-    xs.push(x); tsList.push(p.ts);
+    drawnPoints.push(p);
     if (!many) circles.push(`<circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="1.7" fill="${color}"></circle>`);
   }
   const hit = `<rect class="hitzone" x="${padL}" y="${padT}" width="${innerW}" height="${innerH}"
@@ -533,7 +535,7 @@ function traceChartSvg(metric, points, color) {
     <text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="var(--muted)" font-size="10">${esc(fmtTime(t1))}</text>
     ${hit}
   </svg>`;
-  return {svg, geom: {xs, ts: tsList, W, padL, innerW, t0, t1}};
+  return {svg, geom: {points: drawnPoints, W, padL, innerW, t0, t1}};
 }
 
 function traceCurvesHtml(resp) {
@@ -601,22 +603,22 @@ function traceCurveMove(event, svg) {
   const wrap = svg.closest ? svg.closest('.trace-chart') : null;
   const metric = wrap && wrap.dataset ? wrap.dataset.metric : '';
   const geom = st.charts[metric];
-  if (!geom || !geom.ts.length) return;
+  if (!geom || !geom.points.length) return;
   const rect = svg.getBoundingClientRect();
   if (!rect.width) return;
   const sx = (event.clientX - rect.left) / rect.width * geom.W;
   const ratio = (sx - geom.padL) / geom.innerW;
   const targetTs = geom.t0 + Math.max(0, Math.min(1, ratio)) * (geom.t1 - geom.t0);
-  // geom.ts 按时间升序（与 points 顺序一致），二分找最近的采样点。
-  let lo = 0, hi = geom.ts.length - 1;
+  // geom.points 按时间升序（与 points 顺序一致），二分找最近的采样点。
+  let lo = 0, hi = geom.points.length - 1;
   while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (geom.ts[mid] < targetTs) lo = mid + 1; else hi = mid;
+    if (geom.points[mid].ts < targetTs) lo = mid + 1; else hi = mid;
   }
   let idx = lo;
-  if (idx > 0 && Math.abs(geom.ts[idx - 1] - targetTs) <= Math.abs(geom.ts[idx] - targetTs)) idx -= 1;
-  const ts = geom.ts[idx];
-  const point = (st.data && st.data.points || []).find(p => p.ts === ts);
+  if (idx > 0 && Math.abs(geom.points[idx - 1].ts - targetTs)
+      <= Math.abs(geom.points[idx].ts - targetTs)) idx -= 1;
+  const point = geom.points[idx];
   if (!point) return;
   const tip = `<div class="t-date">${esc(fmtTimeSec(point.ts))}</div>` +
     `<div class="t-p">TTFT <b>${point.ttft_ms != null ? esc(fmtMs(point.ttft_ms)) : '—'}</b></div>` +

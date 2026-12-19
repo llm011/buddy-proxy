@@ -2011,10 +2011,12 @@ button.danger { color: var(--err) !important; }
   .trace-note { margin-top: 10px; font-size: 12px; line-height: 1.5; }
   .trace-filter-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; min-width: 0; }
   .trace-filter-tag { appearance: none; -webkit-appearance: none; cursor: pointer;
-                      display: inline-flex; align-items: center; gap: 4px;
+                      display: inline-flex; align-items: center; gap: 4px; box-sizing: border-box;
                       font-family: inherit; line-height: 1.6; max-width: 100%; min-width: 0; }
-  .trace-filter-tag .trace-filter-k { color: var(--muted); font-size: 10px; }
-  .trace-filter-tag > span { overflow: hidden; text-overflow: ellipsis; }
+  .trace-filter-tag .trace-filter-k { flex: none; color: var(--muted); font-size: 10px; }
+  /* 长模型名/客户端不能把弹窗撑出横向滚动；值自己省略，叉始终可见。 */
+  .trace-filter-tag .trace-filter-v { min-width: 0; overflow: hidden;
+                      text-overflow: ellipsis; white-space: nowrap; }
   .trace-filter-tag .x { flex: none; font-size: 12px; line-height: 1; color: var(--muted); }
   .trace-filter-tag:hover, .trace-filter-tag:focus-visible { color: var(--text);
                       border-color: var(--accent); outline: none; }
