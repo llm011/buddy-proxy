@@ -215,7 +215,9 @@ console.log(JSON.stringify({missing, html: element('chart-credits-providers').in
 """)
     assert data["missing"] == [{"provider": "raccoon", "count": 1205},
                                {"provider": "trae", "count": 3}]
-    assert "未上报（点击展开）" in data["html"]
+    assert "另有 2 个通道积分为 0 / 未上报" in data["html"]
+    # 未上报通道直接平铺展示，不再套 details 让用户多点一次（用户实报折叠无意义）。
+    assert "<details class=\"overview-credit-missing\"" not in data["html"]
     assert "raccoon" in data["html"] and "1205" in data["html"]
     # 已上报的通道不重复出现在「未上报」里
     assert data["html"].count(">qoder<") == 1

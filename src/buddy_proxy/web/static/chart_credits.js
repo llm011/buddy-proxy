@@ -9,7 +9,6 @@
 // 消耗（含用户直接在 App 里用的量，不止经本代理转发的）。
 let CREDITS_VIEW = [];
 const CREDITS_OPEN = new Set();
-let CREDITS_MISSING_OPEN = false;
 function creditsByProvider() {
   const per = new Map();  // provider -> {real, est}
   for (const b of (STATS && STATS.model_daily) || []) {
@@ -49,8 +48,6 @@ function renderCreditsBars() {
     if (row.open) CREDITS_OPEN.add(row.dataset.creditProvider);
     else CREDITS_OPEN.delete(row.dataset.creditProvider);
   });
-  const missingEl = el.querySelector && el.querySelector('[data-credit-missing]');
-  if (missingEl) CREDITS_MISSING_OPEN = !!missingEl.open;
   // 模型行的展开态也存活在这里：data-model-toggle 在 innerHTML 重建后
   // 都是新元素，旧 DOM 上的 hidden 状态不会被带过来，必须在生成 HTML
   // 时按 Set 直接写 hidden 属性。
@@ -135,15 +132,16 @@ function renderCreditsBars() {
   }).join('') + creditsUnreportedHtml(missing);
 }
 
-// 「有流量、无积分上报」的通道默认折叠隐藏，点击可展开查看所有。
+// 「有流量、无积分上报」的通道直接平铺在底部：通常只有一两个，再套一层
+// details 让用户多点一次才能看到，纯属多余（2026-12-20 用户实报）。
 function creditsUnreportedHtml(missing) {
   if (!missing || !missing.length) return '';
-  return `<details class="overview-credit-missing" data-credit-missing${CREDITS_MISSING_OPEN ? ' open' : ''}>` +
-    `<summary style="cursor:pointer">另有 ${missing.length} 个通道积分为 0 / 未上报（点击展开）</summary>` +
-    `<div style="margin-top:6px;display:flex;flex-wrap:wrap;gap:6px">` +
+  return `<div class="overview-credit-missing" data-credit-missing>` +
+    `<span class="overview-credit-missing-label">另有 ${missing.length} 个通道积分为 0 / 未上报：</span>` +
     `${missing.map(m => `<span class="overview-credit-missing-item">` +
       `<i style="background:${pcolor(m.provider)}"></i>${esc(m.provider)} ` +
-      `<small>${fmtNum(m.count)} 次</small></span>`).join('')}</div></details>`;
+      `<small>${fmtNum(m.count)} 次</small></span>`).join('')}` +
+    `</div>`;
 }
 
 function renderCreditsDaily() {
