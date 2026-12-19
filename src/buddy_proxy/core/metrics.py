@@ -939,6 +939,93 @@ class MetricsCollector:
         }
 
     # ------------------------------------------------------------------
+    # 查询（发送追踪详情弹窗）：同通道/模型/客户端的耗时趋势点
+    # ------------------------------------------------------------------
+
+    def trace_series(
+        self,
+        start: Optional[str] = None,
+        end: Optional[str] = None,
+        providers: Optional[list[str]] = None,
+        models: Optional[list[str]] = None,
+        clients: Optional[list[str]] = None,
+        *,
+        max_points: int = 12000,
+    ) -> dict[str, Any]:
+        """返回落在筛选条件下的 TTFT / 总耗时时间序列（ts 升序）。
+
+        数据源与 ``logs_scan`` 共用 ``_logs_in_range`` + ``log_matches``：
+        「发送追踪详情」里看到的曲线必须和日志表是同一批行，否则筛选口径
+        一漂移，用户就会看到弹窗里的点比列表少。默认排除 local_rejection
+        （本地拒绝没有真实上游耗时，混进曲线会把 p50 拉平）。
+
+        每个采样点尽量保留原样，不按秒/分钟聚合：一条请求一个点，TTFT 缺失
+        时前端把线断开（``ttft_ms: null``），而不是拿 0 顶替。超过
+        ``max_points`` 才按时间等分桶，每桶保留耗时与 TTFT 的极值点——抽稀
+        只允许丢冗余中间点，长尾极值不能丢，否则用户点开曲线看到的「最慢
+        那一次」会凭空消失。
+        """
+        rows = self._logs_in_range(start, end)
+        matched: list[dict[str, Any]] = []
+        for r in rows:
+            if not isinstance(r.get("ts"), (int, float)):
+                continue
+            if not log_matches(r, start=start, end=end, providers=providers,
+                               models=models, clients=clients):
+                continue
+            matched.append(r)
+        matched.sort(key=lambda r: r["ts"])
+
+        def metric(v: Any) -> Optional[int]:
+            return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+        points: list[dict[str, Any]] = []
+        for r in matched:
+            ttft = metric(r.get("ttft_ms"))
+            dur = metric(r.get("duration_ms"))
+            if ttft is None and dur is None:
+                continue
+            points.append({"ts": r["ts"], "ttft_ms": ttft, "duration_ms": dur})
+
+        total = len(points)
+        drawn = total
+        downsampled = False
+        if total > max(1, int(max_points or 0)):
+            buckets = max(1, int(max_points) // 4)
+            t0 = points[0]["ts"]
+            t1 = points[-1]["ts"]
+            span = (t1 - t0) or 1.0
+            # 首尾点固定保留：桶内极值可能恰好落在中间，丢掉端点会让 x 轴
+            # 两端的时间悄悄收缩，看起来像那段时间没有请求。
+            keep: set[int] = {0, len(points) - 1}
+            bucket_rows: list[list[int]] = [[] for _ in range(buckets)]
+            for i, p in enumerate(points):
+                bi = min(buckets - 1, int((p["ts"] - t0) / span * buckets))
+                bucket_rows[bi].append(i)
+            for idxs in bucket_rows:
+                if not idxs:
+                    continue
+                dims = ("duration_ms", "ttft_ms")
+                for key in dims:
+                    vals = [(points[i][key], i) for i in idxs
+                            if points[i][key] is not None]
+                    if not vals:
+                        continue
+                    keep.add(min(vals)[1])
+                    keep.add(max(vals)[1])
+            points = [points[i] for i in sorted(keep)]
+            drawn = len(points)
+            downsampled = True
+        return {
+            "points": points,
+            "total": total,
+            "drawn": drawn,
+            "downsampled": downsampled,
+            "ttft_count": sum(1 for p in points if p["ttft_ms"] is not None),
+            "duration_count": sum(1 for p in points if p["duration_ms"] is not None),
+        }
+
+    # ------------------------------------------------------------------
     # 查询（请求日志页头部饼图）：按日期范围聚合各模型请求次数
     # ------------------------------------------------------------------
 

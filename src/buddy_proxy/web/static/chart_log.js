@@ -400,6 +400,9 @@ function recentPages(cur, total) {
 // 发送追踪在客户端列以蓝色「详情」展示，点击（或键盘 Enter/Space）弹层查看明细。
 var USAGE_TRACES = new Map();
 var USAGE_TRACE_SEQ = 0;
+// 弹窗内的 TTFT / 总耗时趋势状态：每次打开弹窗换一份对象，异步响应回来时
+// 按对象身份核对，避免上一份请求（或已被关掉的弹窗）把曲线写进新弹窗。
+var TRACE_STATE = null;
 
 function usageTraceHtml(row) {
   const trace = row && row.usage_trace;
@@ -436,6 +439,202 @@ function traceReasonTone(reason) {
   if (reason === 'account_switch' || reason === 'retry') return 'warn';
   if (!reason) return 'ok';
   return 'bad';
+}
+
+function traceFilterTagsHtml(filters) {
+  const defs = [
+    ['provider', '通道'],
+    ['model', '模型'],
+    ['client', '客户端'],
+  ];
+  return defs.map(([kind, label]) => {
+    const raw = filters[kind];
+    if (!raw) return '';
+    const shown = kind === 'client' ? fmtClient(raw) : raw;
+    return `<button type="button" class="tag trace-filter-tag" data-trace-filter="${kind}"
+      onclick="traceRemoveFilter('${kind}')" title="点击去掉该筛选：${esc(raw)}">
+      <span class="trace-filter-k">${label}</span><span class="trace-filter-v">${esc(shown)}</span><span class="x" aria-hidden="true">×</span></button>`;
+  }).join('') || '<span class="muted" style="font-size:12px">当前未按通道 / 模型 / 客户端筛选</span>';
+}
+
+function traceRemoveFilter(kind) {
+  const st = TRACE_STATE;
+  if (!st || !st.filters || !st.filters[kind]) return;
+  st.filters[kind] = '';
+  traceRenderTags();
+  traceLoadCurves();
+}
+
+function traceRenderTags() {
+  const st = TRACE_STATE;
+  if (!st || !st.body || typeof st.body.querySelector !== 'function') return;
+  const el = st.body.querySelector('[data-trace-tags]');
+  if (el) el.innerHTML = traceFilterTagsHtml(st.filters || {});
+}
+
+function traceSeriesUrl(filters) {
+  const qs = [];
+  if (typeof RANGE !== 'undefined' && RANGE) {
+    if (RANGE.start) qs.push('start=' + encodeURIComponent(RANGE.start));
+    if (RANGE.end) qs.push('end=' + encodeURIComponent(RANGE.end));
+  }
+  for (const [kind, param] of [['provider', 'provider'], ['model', 'model'], ['client', 'client']]) {
+    const v = filters[param];
+    if (v) qs.push(kind + '=' + encodeURIComponent(v));
+  }
+  return '/ui/api/trace-series' + (qs.length ? '?' + qs.join('&') : '');
+}
+
+// 用全部点画折线；某个指标为 null 时断开（不能连到下一个有效点，否则会把
+// 两次不同请求的耗时连成一条看似连续的线）。点数少时额外画点标记，点位多时
+// 只保留折线顶点，避免几千个 circle 拖慢弹窗。
+function traceChartSvg(metric, points, color) {
+  const W = 560, H = 170, padL = 46, padR = 10, padT = 10, padB = 22;
+  const innerW = W - padL - padR, innerH = H - padT - padB;
+  const t0 = points[0].ts, t1 = points[points.length - 1].ts;
+  const vals = points.map(p => p[metric]).filter(v => typeof v === 'number' && isFinite(v));
+  if (!vals.length) return '';
+  const maxVal = Math.max(...vals);
+  const yMax = maxVal > 0 ? maxVal : 1;
+  const xOf = ts => t1 > t0 ? padL + (ts - t0) / (t1 - t0) * innerW : padL + innerW / 2;
+  // 对数轴：耗时分布长尾严重（真实数据中位数 1.7s、最大 55s），线性轴会把
+  // 绝大多数点压在底部几像素里，只剩几根尖刺；log1p 让 1s 档和 50s 档都能看清。
+  const logMax = Math.log1p(yMax / 1000);
+  const yOf = v => padT + innerH * (1 - Math.log1p(v / 1000) / logMax);
+  const grid = [0, 1, 2, 3, 4].map(i => {
+    const ratio = i / 4;
+    const v = 1000 * Math.expm1(logMax * ratio);
+    const y = padT + innerH * (1 - ratio);
+    return `<line x1="${padL}" y1="${y.toFixed(2)}" x2="${W - padR}" y2="${y.toFixed(2)}"
+      stroke="var(--line-soft)" stroke-width="1"></line>
+      <text x="${padL - 6}" y="${(y + 3).toFixed(2)}" text-anchor="end"
+        fill="var(--muted)" font-size="10">${esc(fmtMs(Math.round(v)))}</text>`;
+  }).join('');
+  let d = '';
+  let prevValid = false;
+  // 直接存点对象而不是 ts：并发请求的 ts 可能落到同一毫秒，靠 ts find 会
+  // 在 tooltip 里显示成另一个点的值。
+  const drawnPoints = [];
+  const circles = [];
+  const many = vals.length > 600;
+  for (const p of points) {
+    const v = p[metric];
+    const valid = typeof v === 'number' && isFinite(v);
+    if (!valid) { prevValid = false; continue; }
+    const x = xOf(p.ts), y = yOf(v);
+    d += (prevValid ? 'L' : 'M') + x.toFixed(2) + ' ' + y.toFixed(2) + ' ';
+    prevValid = true;
+    drawnPoints.push(p);
+    if (!many) circles.push(`<circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="1.7" fill="${color}"></circle>`);
+  }
+  const hit = `<rect class="hitzone" x="${padL}" y="${padT}" width="${innerW}" height="${innerH}"
+    fill="transparent"></rect>`;
+  const svg = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(metric)} 趋势"
+    onmousemove="traceCurveMove(event, this)" onmouseleave="traceCurveLeave()">
+    ${grid}
+    <path d="${d.trim()}" fill="none" stroke="${color}" stroke-width="1.5"
+      stroke-linejoin="round" stroke-linecap="round"></path>
+    ${circles.join('')}
+    <text x="${padL}" y="${H - 5}" fill="var(--muted)" font-size="10">${esc(fmtTime(t0))}</text>
+    <text x="${W - padR}" y="${H - 5}" text-anchor="end" fill="var(--muted)" font-size="10">${esc(fmtTime(t1))}</text>
+    ${hit}
+  </svg>`;
+  return {svg, geom: {points: drawnPoints, W, padL, innerW, t0, t1}};
+}
+
+function traceCurvesHtml(resp) {
+  const st = TRACE_STATE;
+  const points = Array.isArray(resp && resp.points) ? resp.points : [];
+  const total = Number(resp && resp.total != null ? resp.total : points.length);
+  const drawn = Number(resp && resp.drawn != null ? resp.drawn : points.length);
+  const downsampled = !!(resp && resp.downsampled);
+  const note = total
+    ? `共 ${fmtNum(total)} 条日志` +
+      (downsampled ? `；点数过多，按时间分桶保留极值后绘制 ${fmtNum(drawn)} 个点`
+                   : `；曲线使用全部 ${fmtNum(points.length)} 个点，TTFT 缺失处断开`)
+    : '';
+  if (!points.length) {
+    if (st) st.charts = {};
+    return `<div class="empty">当前筛选条件下没有可用的耗时数据</div>`;
+  }
+  if (st) st.charts = {};
+  const charts = [
+    ['ttft_ms', 'TTFT（首 token 耗时）', 'var(--accent)'],
+    ['duration_ms', '总耗时', 'var(--ok)'],
+  ];
+  const html = charts.map(([metric, title, color]) => {
+    const built = traceChartSvg(metric, points, color);
+    if (!built) return `<div class="trace-chart" data-metric="${metric}">
+      <div class="trace-chart-head"><b>${title}</b></div>
+      <div class="empty">没有 ${title} 数据（该指标未记录）</div></div>`;
+    if (st) st.charts[metric] = built.geom;
+    const valid = points.filter(p => typeof p[metric] === 'number' && isFinite(p[metric]));
+    const max = Math.max(...valid.map(p => p[metric]));
+    const last = valid[valid.length - 1][metric];
+    return `<div class="trace-chart" data-metric="${metric}">
+      <div class="trace-chart-head"><b>${title}</b>
+        <span>${fmtNum(valid.length)} 个点 · 最高 ${esc(fmtMs(max))} · 最新 ${esc(fmtMs(last))}</span></div>
+      ${built.svg}
+    </div>`;
+  }).join('');
+  return html + (note ? `<div class="muted trace-curve-note">${esc(note)}</div>` : '');
+}
+
+async function traceLoadCurves() {
+  const st = TRACE_STATE;
+  if (!st || !st.body || typeof st.body.querySelector !== 'function') return;
+  const el = st.body.querySelector('[data-trace-body]');
+  if (!el) return;
+  const seq = ++st.seq;
+  traceCurveLeave();
+  el.innerHTML = '<div class="empty">加载中…</div>';
+  let resp;
+  try {
+    if (typeof api !== 'function') throw new Error('接口加载失败');
+    resp = await api(traceSeriesUrl(st.filters || {}));
+  } catch (e) {
+    if (TRACE_STATE !== st || st.seq !== seq) return;
+    el.innerHTML = `<div class="trace-error">加载趋势失败：${esc(e && e.message || e)}</div>`;
+    return;
+  }
+  if (TRACE_STATE !== st || st.seq !== seq) return;
+  st.data = resp;
+  el.innerHTML = traceCurvesHtml(resp || {});
+}
+
+function traceCurveMove(event, svg) {
+  const st = TRACE_STATE;
+  if (!st || !st.charts || !svg || typeof event !== 'object') return;
+  const wrap = svg.closest ? svg.closest('.trace-chart') : null;
+  const metric = wrap && wrap.dataset ? wrap.dataset.metric : '';
+  const geom = st.charts[metric];
+  if (!geom || !geom.points.length) return;
+  const rect = svg.getBoundingClientRect();
+  if (!rect.width) return;
+  const sx = (event.clientX - rect.left) / rect.width * geom.W;
+  const ratio = (sx - geom.padL) / geom.innerW;
+  const targetTs = geom.t0 + Math.max(0, Math.min(1, ratio)) * (geom.t1 - geom.t0);
+  // geom.points 按时间升序（与 points 顺序一致），二分找最近的采样点。
+  let lo = 0, hi = geom.points.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (geom.points[mid].ts < targetTs) lo = mid + 1; else hi = mid;
+  }
+  let idx = lo;
+  if (idx > 0 && Math.abs(geom.points[idx - 1].ts - targetTs)
+      <= Math.abs(geom.points[idx].ts - targetTs)) idx -= 1;
+  const point = geom.points[idx];
+  if (!point) return;
+  const tip = `<div class="t-date">${esc(fmtTimeSec(point.ts))}</div>` +
+    `<div class="t-p">TTFT <b>${point.ttft_ms != null ? esc(fmtMs(point.ttft_ms)) : '—'}</b></div>` +
+    `<div class="t-p">总耗时 <b>${point.duration_ms != null ? esc(fmtMs(point.duration_ms)) : '—'}</b></div>`;
+  if (typeof showChartTip === 'function') {
+    showChartTip(tip, {left: event.clientX, top: rect.top + 4, width: 0, bottom: rect.top + 44});
+  }
+}
+
+function traceCurveLeave() {
+  if (typeof hideChartTip === 'function') hideChartTip();
 }
 
 function openUsageTrace(trigger) {
@@ -527,6 +726,11 @@ function openUsageTrace(trigger) {
       <h4>模型顺序 / 跨渠道候选</h4>
       ${orderSteps.length ? `<ol class="trace-timeline">${orderRows}</ol>` : orderRows}
     </section>
+    <section class="trace-section trace-curves">
+      <h4>TTFT / 总耗时趋势</h4>
+      <div class="trace-filter-tags" data-trace-tags></div>
+      <div class="trace-curve-body" data-trace-body><div class="empty">加载中…</div></div>
+    </section>
     <details class="trace-tech">
       <summary>技术标识</summary>
       <div class="kv usage-trace-detail">
@@ -544,13 +748,33 @@ function openUsageTrace(trigger) {
     if (foot) foot.innerHTML = '<button type="button" class="ghost" onclick="closeModal()">关闭</button>';
   }
   overlay.classList.add('show');
+  const rawClient = typeof row.client === 'string' ? row.client.trim() : (row.client || '');
+  TRACE_STATE = {
+    row,
+    body,
+    overlay,
+    seq: 0,
+    charts: {},
+    filters: {
+      provider: row.provider || '',
+      model: row.model || '',
+      client: rawClient,
+    },
+  };
+  traceRenderTags();
+  traceLoadCurves();
   const closeBtn = overlay.querySelector('.modal-x');
   if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
-  if (typeof MutationObserver === 'function' && trigger && typeof trigger.focus === 'function') {
+  // 即使调用方给的 trigger 没有 focus（测试桩/合成行），关闭时也必须清掉
+  // 悬停浮层，不能把 chart-tip 留在页面上盖住别的弹窗。
+  if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(() => {
       if (!overlay.classList.contains('show')) {
         observer.disconnect();
-        if (trigger.isConnected) trigger.focus();
+        traceCurveLeave();
+        if (trigger && typeof trigger.focus === 'function' && trigger.isConnected) {
+          trigger.focus();
+        }
       }
     });
     observer.observe(overlay, {attributes: true, attributeFilter: ['class']});

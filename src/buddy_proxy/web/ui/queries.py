@@ -195,6 +195,28 @@ async def ui_logs(request: Request, start: str = "", end: str = "",
     return result
 
 
+@app.get("/ui/api/trace-series")
+async def ui_trace_series(request: Request, start: str = "", end: str = "",
+                          provider: str = "", model: str = "", client: str = ""):
+    """「发送追踪详情」弹窗的 TTFT / 总耗时趋势数据。
+
+    provider/model/client 与 /ui/api/logs 同语义：逗号分隔白名单、组内 OR、
+    组间 AND。弹窗默认把当前行的「通道 + 模型 + 客户端」三项都带上，用户点掉
+    某个 Tag 后就少传那一项，其余条件不变。
+    """
+    _ensure_local(request)
+    state = get_state()
+    metrics = getattr(state, "metrics", None)
+    if metrics is None:
+        return {"points": [], "total": 0, "drawn": 0, "downsampled": False,
+                "ttft_count": 0, "duration_count": 0}
+    provs = [p.strip() for p in provider.split(",") if p.strip()] or None
+    mds = [m.strip() for m in model.split(",") if m.strip()] or None
+    cls = [c.strip() for c in client.split(",") if c.strip()] or None
+    return await _run_ui_query(
+        metrics.trace_series, start or None, end or None, provs, mds, cls)
+
+
 # ---------------------------------------------------------------------------
 # 请求日志「通道」列的账号名解析
 # ---------------------------------------------------------------------------
