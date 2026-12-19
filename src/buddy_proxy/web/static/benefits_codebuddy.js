@@ -132,6 +132,9 @@ async function _codebuddy_flush_order() {
           const r0 = await api('/ui/api/codebuddy/accounts');
           CODEBUDDY_ACCTS = r0.accounts || [];
           if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
+          // 乐观重排改过额度条目的 #N/顺序：失败回滚时连额度一起重拉，别让
+          // 卡片编号和服务端账号对不上到下一轮轮询。
+          if (typeof globalThis.refreshAll === 'function') await globalThis.refreshAll(true);
         } catch (_) { /* 快照也拉不回来就等下一轮 30s 轮询 */ }
         return;
       }
