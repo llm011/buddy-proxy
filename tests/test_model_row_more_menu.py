@@ -60,6 +60,16 @@ def test_more_menu_is_keyboard_and_screen_reader_friendly():
     assert "<summary" in _CHART_LOG
 
 
+def test_menu_items_carry_no_native_tooltip():
+    """说明只挂「…」上：菜单项各带一条 title 时，鼠标滑进浮层会逐条跳变
+    （2026-12-19 用户实报「tooltip 没啥用」）。菜单项文字已说清做什么。"""
+    _, inside = _operation_cell()
+    menu = re.search(r'<div class="row-more-menu">(.*?)</div>', inside, re.S)
+    assert menu and " title=" not in menu.group(1)
+    assert inside.count(" title=") == 1, "只有「…」自己带一条说明"
+    assert 'title="设为默认 · 时段 · 置顶 · 加入顺序 · 隐藏"' in _CHART_LOG
+
+
 def test_menu_closes_on_outside_click_item_click_and_escape():
     assert "function closeRowMenus" in _RUN_TEST
     assert "details.row-more[open]" in _RUN_TEST

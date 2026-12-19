@@ -263,13 +263,22 @@ function renderGroups() {
             <!-- 低频操作收进「…」：设为默认 / 时段 / 加入顺序 / 隐藏。用原生 details，
                  键盘与读屏免费可用；点外面/按 Esc/点菜单项由 closeRowMenus 收起。 -->
             <details class="row-more">
-              <summary class="ghost" title="更多操作" aria-label="更多操作：设为默认、时段、加入顺序、隐藏">…</summary>
+              <!-- 说明只挂在「…」上、菜单项一律不带 title（2026-12-19 用户实报）：
+                   每项各有一条 title 时，鼠标从「…」滑进菜单会逐条跳变，而且浮层
+                   盖住了触发点，看起来像同一条提示在乱换。菜单项文字本身已经
+                   说清做什么，下面括号里的补充写在这条 HTML 注释里备查：
+                     - 设为默认：客户端未带 model 时自动改用此模型（不影响已指定 model 的请求）
+                     - 时段：仅在窗口内可调用，窗口外直接失败（支持跨天）
+                     - 置顶：一次性排到列表最前，下次取列表恢复原顺序
+                     - 加入顺序：追加到名字最匹配的「顺序」卡片末位；没有就新建一张
+                     - 隐藏：只从模型列表和选择器隐藏；直接点名仍可调用 -->
+              <summary class="ghost" title="设为默认 · 时段 · 置顶 · 加入顺序 · 隐藏" aria-label="更多操作：设为默认、时段、置顶、加入顺序、隐藏">…</summary>
               <div class="row-more-menu">
-                ${(m.is_default || dis) ? '' : `<button class="ghost" title="客户端请求未带 model 字段时，自动改用此模型（不影响已指定 model 的请求）" onclick='setDefault(${jsq(g.id)},${jsq(m.id)})'>设为默认</button>`}
-                <button class="ghost" title="设置限时可用时段：仅在窗口内可调用，窗口外直接失败（支持跨天）" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
-                <button class="ghost" title="把这个模型排到列表最前面（一次性，下次刷新恢复原顺序）" onclick='modelMoveToTopFromRow(${jsq(g.id)},${jsq(m.id)})'>置顶</button>
-                <button class="ghost" title="追加到名字最匹配的那张「顺序」卡片末位；没有匹配的就新建一张" onclick='orderAppendFromRow(${jsq(g.id)},${jsq(m.id)})'>加入顺序</button>
-                <button class="ghost" title="只从模型列表和选择器隐藏；直接点名仍可调用" onclick='hideModel(${jsq(g.id)},${jsq(m.id)})'>隐藏</button>
+                ${(m.is_default || dis) ? '' : `<button class="ghost" onclick='setDefault(${jsq(g.id)},${jsq(m.id)})'>设为默认</button>`}
+                <button class="ghost" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
+                <button class="ghost" onclick='modelMoveToTopFromRow(${jsq(g.id)},${jsq(m.id)})'>置顶</button>
+                <button class="ghost" onclick='orderAppendFromRow(${jsq(g.id)},${jsq(m.id)})'>加入顺序</button>
+                <button class="ghost" onclick='hideModel(${jsq(g.id)},${jsq(m.id)})'>隐藏</button>
               </div>
             </details>
         </td></tr>`;
