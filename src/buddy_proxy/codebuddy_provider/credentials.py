@@ -43,7 +43,9 @@ from buddy_proxy.core import net as core_net
 from buddy_proxy.core.account_store import (
     ACCOUNT_ID_RE,
     AccountStore,
+    atomic_write_json,
     is_valid_account_id,
+    read_json_dict,
 )
 from buddy_proxy.core.paths import state_dir
 
@@ -120,6 +122,31 @@ def index_path() -> Path:
 def account_cred_path(account_id: str) -> Path:
     """单账号 cred 文件路径。id 形状在生成处已校验，这里再防一道手滑。"""
     return _STORE.cred_path(account_id)
+
+
+#: 上次已判定额度耗尽的账号 id（按区存，跨重启保留）。
+#: 为什么不放在内存：网关重启后第一次额度查询若忘了「这个号早已耗尽是用户
+#: 手动摆的位置」，会再次把它贬到末尾——用户刚调好的顺位又被打回。
+_EXHAUSTED_SEEN_FILE = "exhausted_seen.json"
+
+
+def load_exhausted_seen(region: str) -> set[str]:
+    """读取该区上次已记为「额度耗尽」的账号 id（文件缺失/损坏当空集）。"""
+    data = read_json_dict(codebuddy_state_dir() / _EXHAUSTED_SEEN_FILE)
+    ids = data.get(region) or []
+    return {str(x) for x in ids} if isinstance(ids, list) else set()
+
+
+def save_exhausted_seen(region: str, ids: set[str]) -> None:
+    """按区记录额度耗尽账号集合；只有值变化时才落盘（0600 原子写）。"""
+    with _STORE.guard():
+        path = codebuddy_state_dir() / _EXHAUSTED_SEEN_FILE
+        data = read_json_dict(path)
+        new = sorted(ids)
+        if data.get(region) == new:
+            return
+        data[region] = new
+        atomic_write_json(path, data)
 
 
 def legacy_session_path() -> Path:

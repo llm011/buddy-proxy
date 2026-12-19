@@ -6,7 +6,9 @@
 // 各资源包是并存份额（后端 sum_items: true），quotaHeadSum 走 sum_items 分支合计。
 // 签到仍在上方「各通道签到」卡里（supports_checkin=True），本面板只管额度。
 let CODEBUDDY_ACCTS = null;  // 最近一次 accounts 快照；render 先用它，避免每 30s 闪回「CodeBuddy #N」
-let CODEBUDDY_MOVING = false;  // 面板账号操作（重排/删除）在途：期间忽略新的点按
+let CODEBUDDY_MOVING = false;  // 重排请求提交循环在途（连点时合并到同一循环）
+let CODEBUDDY_PENDING_IDS = null;  // 待提交的最新完整顺位（连点 ▲▼ 只发最后一份）
+let CODEBUDDY_DELETING = false;  // 删除在途：期间忽略顺位调整，避免和删除竞态
 
 function _codebuddy_acct_for(idx) {
   // idx=null（单账号组名无 CodeBuddy #N 前缀）只在恰有一个账号时能对上
@@ -64,8 +66,89 @@ function codebuddyConfirmDelete(id) {
   });
 }
 
-async function codebuddyMoveAccount(idx, delta, id, pin) {
+/** 乐观重排：立刻改本地账号快照 + 额度条目的「CodeBuddy #N」编号。
+ *
+ * 卡片顺序与「#N」都来自额度快照的 label；只改账号快照的话要等后端重查完
+ * 11 个账号的额度（实测 7s+）才重绘，期间连点 ▲▼ 还因为「在飞锁」被吞掉，
+ * 用户看到的就是「点了完全没反应」（2026-12-19 实报）。返回是否改了额度条目
+ * （额度尚未到时无需重绘，等响应合并后再画）。
+ */
+function _codebuddy_apply_order(ids, accts) {
+  if (!Array.isArray(ids) || !ids.length || !Array.isArray(accts)) return false;
+  const byId = new Map(accts.map(a => [a.id, a]));
+  const newIndex = new Map(ids.map((aid, i) => [aid, i + 1]));
+  const oldToNew = new Map();
+  for (const a of accts) {
+    if (newIndex.has(a.id)) oldToNew.set(a.index, newIndex.get(a.id));
+  }
+  CODEBUDDY_ACCTS = ids.map((aid, i) => {
+    const a = byId.get(aid);
+    return a ? Object.assign({}, a, {index: i + 1}) : null;
+  }).filter(Boolean);
+  const benefits = (typeof BENEFITS !== 'undefined') ? BENEFITS : null;
+  const entry = benefits && Array.isArray(benefits.providers)
+    ? benefits.providers.find(p => p.id === 'codebuddy') : null;
+  const q = entry && entry.quota;
+  if (!q || !Array.isArray(q.items)) return false;
+  // 面板按 items 数组顺序分组，光改 label 里的 #N 不改数组顺序 → 卡片原位不动；
+  // 必须按新顺位重排条目（同账号内的多个资源包保持原相对顺序）。
+  const numbered = [];
+  const others = [];
+  q.items.forEach((it, pos) => {
+    if (!it || typeof it.label !== 'string') { others.push(it); return; }
+    const m = it.label.match(/^(CodeBuddy #)(\d+)( · .*)$/);
+    if (!m) { others.push(it); return; }  // 查询失败说明条等无编号条目留在前面
+    const oldIdx = Number(m[2]);
+    const ni = oldToNew.has(oldIdx) ? oldToNew.get(oldIdx) : oldIdx;
+    numbered.push({
+      it: Object.assign({}, it, {label: `${m[1]}${ni}${m[3]}`}),
+      ni, pos,
+    });
+  });
+  numbered.sort((x, y) => (x.ni - y.ni) || (x.pos - y.pos));
+  q.items = [...others, ...numbered.map(x => x.it)];
+  return true;
+}
+
+/** 顺序提交循环：同一时刻只有一发在飞；期间的新点击合并成「最新完整顺序」
+ * 等当前这发结束再发，避免旧响应把新顺序盖回去，也避免连点发一串请求。 */
+async function _codebuddy_flush_order() {
   if (CODEBUDDY_MOVING) return;
+  CODEBUDDY_MOVING = true;
+  try {
+    while (CODEBUDDY_PENDING_IDS) {
+      const ids = CODEBUDDY_PENDING_IDS;
+      CODEBUDDY_PENDING_IDS = null;
+      let r;
+      try {
+        r = await api('/ui/api/codebuddy/accounts/order', {
+          method: 'POST', headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ids, region: 'cn'})});
+      } catch (e) {
+        // 失败：丢弃排队改动，回读服务端真实顺序（别把乐观顺序留在界面上）
+        CODEBUDDY_PENDING_IDS = null;
+        toast('调整失败: ' + e.message, true);
+        try {
+          const r0 = await api('/ui/api/codebuddy/accounts');
+          CODEBUDDY_ACCTS = r0.accounts || [];
+          if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
+          // 乐观重排改过额度条目的 #N/顺序：失败回滚时连额度一起重拉，别让
+          // 卡片编号和服务端账号对不上到下一轮轮询。
+          if (typeof globalThis.refreshAll === 'function') await globalThis.refreshAll(true);
+        } catch (_) { /* 快照也拉不回来就等下一轮 30s 轮询 */ }
+        return;
+      }
+      if (CODEBUDDY_PENDING_IDS) continue;  // 期间又点了：中间态不覆盖乐观顺序
+      CODEBUDDY_ACCTS = r.accounts || [];
+      // 重排响应带回重查过的额度快照：先并入 BENEFITS 再重绘，卡片顺序才真的变。
+      // 主卡只改 CN 子集：重绘走 CN 卡自己的渲染，海外卡不受这次重排影响。
+      acctApplySnapshotAndRender(r.quota, () => renderCodebuddyPanel());
+    }
+  } finally { CODEBUDDY_MOVING = false; }
+}
+
+async function codebuddyMoveAccount(idx, delta, id, pin) {
+  if (CODEBUDDY_DELETING) return;
   try {
     if (!CODEBUDDY_ACCTS) {  // 按钮随额度数据先到、账号状态可能还没回：补一次快照
       // 这里**不走** acctFetch：加载器整个在飞去重，借到的可能是重排前那趟，
@@ -75,30 +158,27 @@ async function codebuddyMoveAccount(idx, delta, id, pin) {
     }
     const accts = CODEBUDDY_ACCTS;
     // 按 id 校正到快照里的真实位次（面板重绘滞后于快照时 idx 会过期）。
-    const plan = acctMovePlan(accts, idx, delta, id, pin, CODEBUDDY_MOVING);
+    const plan = acctMovePlan(accts, idx, delta, id, pin, false);
     if (!plan) return;
-    CODEBUDDY_MOVING = true;  // 在飞锁只覆盖提交窗口：更早置上会被自己的 plan 当成「上一发还在飞」
-    const r = await api('/ui/api/codebuddy/accounts/order', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ids: plan.ids, region: 'cn'})});
-    CODEBUDDY_ACCTS = r.accounts || [];
-    // 重排响应带回重查过的额度快照：先并入 BENEFITS 再重绘，卡片顺序才真的变。
-    // refreshAll 若因「数据未变」早退，也不会再画回旧「#N」。
-    // 主卡只改 CN 子集：重绘走 CN 卡自己的渲染，海外卡不受这次重排影响。
-    acctApplySnapshotAndRender(r.quota, () => renderCodebuddyPanel());
     const movedAcct = accts.find(a => a.id === plan.moved) || {};
     const movedName = movedAcct.alias || movedAcct.nickname || movedAcct.name || plan.moved;
+    // 先本地生效：立刻重绘 + 提示，不等后端（后端要重查上游额度）。
+    CODEBUDDY_PENDING_IDS = plan.ids;
+    if (_codebuddy_apply_order(plan.ids, accts)) {
+      renderCodebuddyPanel();
+      if (typeof syncQuotaFold === 'function') syncQuotaFold();
+    }
     toast(`${movedName} 已移到顺位 #${plan.to}`);
+    await _codebuddy_flush_order();
   } catch (e) { toast('调整失败: ' + e.message, true); }
-  finally { CODEBUDDY_MOVING = false; }
 }
 
 async function codebuddyDeleteAccount(id) {
-  if (CODEBUDDY_MOVING) return;
+  if (CODEBUDDY_MOVING || CODEBUDDY_PENDING_IDS || CODEBUDDY_DELETING) return;
   if (!(await codebuddyConfirmDelete(id))) return;
   const a = (CODEBUDDY_ACCTS || []).find(x => x.id === id);
   const name = (a && (a.alias || a.nickname || a.id)) || id;
-  CODEBUDDY_MOVING = true;
+  CODEBUDDY_DELETING = true;
   try {
     const r = await api('/ui/api/codebuddy/accounts/delete', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -108,7 +188,7 @@ async function codebuddyDeleteAccount(id) {
     refreshAll();
   } catch (e) { toast('删除失败: ' + e.message, true); }
   finally {
-    CODEBUDDY_MOVING = false;
+    CODEBUDDY_DELETING = false;
     ACCT_CONFIRM_OPEN = false;
   }
 }
@@ -203,6 +283,9 @@ function fillCodebuddyAccounts(accts) {
 }
 
 async function loadCodebuddyAccounts() {
+  // 重排在飞（含乐观重排后刚触发的那次 GET）：服务端快照还是旧顺序，别把
+  // 本地刚挪好的顺序冲回去；等提交循环结束后由响应/下一轮 30s 轮询校准。
+  if (CODEBUDDY_MOVING || CODEBUDDY_PENDING_IDS || CODEBUDDY_DELETING) return;
   try {
     // 同一通道在飞时复用（acctFetch）：30s 轮询 + 整页重绘叠加不再并排多发
     const r = await acctFetch('codebuddy', () => api('/ui/api/codebuddy/accounts'));

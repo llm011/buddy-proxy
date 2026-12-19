@@ -469,14 +469,35 @@ class CodeBuddyProvider(BaseProvider):
         # 账号 id -> 该账号所有包的剩余总量（只收查询成功的）
         remaining_by_id: dict[str, float] = {}
         level = None
+        # 并发查询：各账号的额度查询只读、互不相干，且每个号要连打 summary +
+        # resource 两个接口；串行 11 个号实测 7s+，管理页每次刷新/调顺位都卡在
+        # 这里（2026-12-19 用户实报）。与 claim() 的并发探测同一个理由：只读
+        # 查询不该为写操作的频控让路。结果按账号原顺序聚合，序号不变。
+        outcomes: dict[str, Any] = {}
+        if len(accounts) == 1:
+            try:
+                outcomes[accounts[0].id] = self._quota_one_account(accounts[0])
+            except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞整页
+                outcomes[accounts[0].id] = e
+        else:
+            with ThreadPoolExecutor(max_workers=min(len(accounts), 8)) as pool:
+                futs = {pool.submit(self._quota_one_account, acct): acct
+                        for acct in accounts}
+                for fut, acct in futs.items():
+                    try:
+                        outcomes[acct.id] = fut.result()
+                    except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞整页
+                        outcomes[acct.id] = e
         for pos, acct in enumerate(accounts, 1):
             i = didx.get(acct.id, pos)
-            try:
-                packs, lv = self._quota_one_account(acct)
-            except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞整页
-                log.warning("codebuddy 额度查询失败（%s）: %s", acct.id, e)
+            out = outcomes.get(acct.id)
+            if isinstance(out, Exception):
+                log.warning("codebuddy 额度查询失败（%s）: %s", acct.id, out)
                 failed.append(f"#{i}")
                 continue
+            if out is None:
+                continue
+            packs, lv = out
             if level is None:
                 level = lv
             remaining_by_id[acct.id] = sum(
@@ -503,44 +524,64 @@ class CodeBuddyProvider(BaseProvider):
 
     def _demote_exhausted_accounts(self, accounts: list[Any],
                                    remaining_by_id: dict[str, float]) -> None:
-        """把额度耗尽的账号挪到顺位末尾（写回 index.json 的 priority）。
+        """把**新**额度耗尽的账号挪到顺位末尾（写回 index.json 的 priority）。
 
         判定：**所有包剩余合计 <= 0**（``_EXHAUSTED_REMAINING`` 同口径的
         0.05 阈值——界面 ``fmtNum`` 会把它显示成「剩 0」，判空口径必须对齐
         展示精度，否则用户看到「剩 0」却还排在第一位）。
 
+        只对**本轮新耗尽**的账号自动调序（已耗尽的号记录下来，按区分存）：
+        用户手动把耗尽号调到前面后，后续每次额度刷新不该再把它打回末尾
+        （2026-12-19 实报：点 ▲ 把耗尽号上移「没反应」——重排接口里的额度重查
+        当场又把它贬回原位，且每次刷新都会重来一次）。恢复后再耗尽才算新事件。
+
         - 只调**本次查询成功**的账号：查不到的账号 `remaining_by_id` 里没有
-          条目，绝不因为「没查到」就把它贬到最后（那会把网络抖动变成路由变化）。
-        - 保持其余账号的相对顺序不变，多个耗尽账号按原顺序追加到末尾。
+          条目，绝不因为「没查到」就把它贬到最后（那会把网络抖动变成路由变化）；
+          查不到的号沿用上次的耗尽记录，避免下次查到又当成「新耗尽」再贬一次。
+        - 保持其余账号的相对顺序不变，多个新耗尽账号按原顺序追加到末尾。
         - 只在**顺序真的会变**时才写盘，避免每次额度查询都重写 index.json
           （额度查询是高频动作，无谓写盘会让 index.json 的 mtime 一直跳）。
         - 写盘失败只记日志、不影响额度返回：调顺位是附带优化，不该让整页失败。
         """
         if len(accounts) < 2:
             return
-        exhausted: list[str] = []
-        alive: list[str] = []
+        try:
+            seen = creds.load_exhausted_seen(self._region)
+        except Exception:  # noqa: BLE001 - 记录读不出就当首次观测
+            seen = set()
+        current_exhausted: set[str] = set()
+        newly_exhausted: list[str] = []
         for acct in accounts:
             if acct.id not in remaining_by_id:
-                alive.append(acct.id)   # 查询失败：不动它
-            elif remaining_by_id[acct.id] <= _EXHAUSTED_REMAINING:
-                exhausted.append(acct.id)
-            else:
-                alive.append(acct.id)
-        if not exhausted:
-            return
-        # 已经是「活的在前、死的在后」就不用动
-        current = [a.id for a in accounts]
-        desired = alive + exhausted
-        if current == desired:
-            return
-        try:
-            creds.reorder_accounts(desired, self._region)
-        except Exception as exc:  # noqa: BLE001 - 调序失败不影响额度展示
-            log.warning("codebuddy 额度耗尽自动调序失败: %s", type(exc).__name__)
-            return
-        log.info("codebuddy 额度耗尽，已自动调到顺位末尾: %s",
-                 "、".join(exhausted))
+                # 查询失败：不动它；但它之前若已记为耗尽就保留标记，别让一次
+                # 网络抖动把它重新算成「新耗尽」再调一次序。
+                if acct.id in seen:
+                    current_exhausted.add(acct.id)
+                continue
+            if remaining_by_id[acct.id] <= _EXHAUSTED_REMAINING:
+                current_exhausted.add(acct.id)
+                if acct.id not in seen:
+                    newly_exhausted.append(acct.id)
+        if newly_exhausted:
+            new_set = set(newly_exhausted)
+            alive = [a.id for a in accounts if a.id not in new_set]
+            exhausted = [a.id for a in accounts if a.id in new_set]
+            current = [a.id for a in accounts]
+            desired = alive + exhausted
+            # 已经是「活的在前、死的在后」就不用动
+            if current != desired:
+                try:
+                    creds.reorder_accounts(desired, self._region)
+                except Exception as exc:  # noqa: BLE001 - 调序失败不影响额度展示
+                    log.warning("codebuddy 额度耗尽自动调序失败: %s", type(exc).__name__)
+                    return
+                log.info("codebuddy 额度耗尽，已自动调到顺位末尾: %s",
+                         "、".join(newly_exhausted))
+        if current_exhausted != seen:
+            try:
+                creds.save_exhausted_seen(self._region, current_exhausted)
+            except Exception as exc:  # noqa: BLE001 - 记录失败不影响额度展示
+                log.warning("codebuddy 耗尽状态记录失败: %s", type(exc).__name__)
 
 
     def _quota_one_account(self, acct: Any) -> tuple[list[dict[str, Any]], str | None]:

@@ -163,3 +163,69 @@ def test_reorder_only_touches_codebuddy_accounts(three_accounts, monkeypatch):
     CodeBuddyProvider().quota()
     # codebuddy 的 index.json 里仍然只有这三个账号
     assert sorted(_order()) == ["a", "b", "c"]
+
+
+def test_manual_reorder_sticks_across_quota_refresh(three_accounts, monkeypatch):
+    """用户手动把已耗尽账号调到前面后，额度刷新不得再把它打回末尾。
+
+    2026-12-19 实报：点 ▲ 把耗尽号上移「没反应」——重排接口会重查额度，旧逻辑
+    每次都把耗尽号贬到末尾，响应回来位置纹丝不动，每次刷新还重来一遍。
+    """
+    _fake_quota(monkeypatch, {"a": 0.0, "b": 500.0, "c": 300.0})
+    prov = CodeBuddyProvider()
+    prov.quota()  # 首次观测：a 耗尽 → 自动调到末尾，并记录「已耗尽」
+    assert _order() == ["b", "c", "a"]
+    creds.reorder_accounts(["a", "b", "c"], "cn")  # 用户手动把 a 调回 #1
+    prov.quota()
+    assert _order() == ["a", "b", "c"], "已记过耗尽的号不能每次刷新都被贬回末尾"
+    # 耗尽记录落盘：网关重启后也不该再把它打回去
+    CodeBuddyProvider().quota()
+    assert _order() == ["a", "b", "c"], "重启后仍应尊重用户手动顺位"
+
+
+def test_failed_query_keeps_exhausted_record(three_accounts, monkeypatch):
+    """查不到额度不等于恢复：别把之前的耗尽记录清掉，下次查到又当新耗尽贬一次。"""
+    _fake_quota(monkeypatch, {"a": 0.0, "b": 500.0, "c": 300.0})
+    prov = CodeBuddyProvider()
+    prov.quota()
+    creds.reorder_accounts(["a", "b", "c"], "cn")
+    _fake_quota(monkeypatch, {"a": None, "b": 500.0, "c": 300.0})
+    prov.quota()
+    assert _order() == ["a", "b", "c"]
+    _fake_quota(monkeypatch, {"a": 0.0, "b": 500.0, "c": 300.0})
+    prov.quota()
+    assert _order() == ["a", "b", "c"], "查询失败不该把耗尽记录清掉"
+
+
+def test_recovered_then_exhausted_demotes_again(three_accounts, monkeypatch):
+    """额度恢复后再耗尽属于新事件，应重新自动调到末尾。"""
+    prov = CodeBuddyProvider()
+    _fake_quota(monkeypatch, {"a": 0.0, "b": 500.0, "c": 300.0})
+    prov.quota()
+    assert _order() == ["b", "c", "a"]
+    creds.reorder_accounts(["a", "b", "c"], "cn")
+    _fake_quota(monkeypatch, {"a": 500.0, "b": 500.0, "c": 300.0})
+    prov.quota()  # 恢复 → 清掉耗尽记录
+    assert _order() == ["a", "b", "c"]
+    _fake_quota(monkeypatch, {"a": 0.0, "b": 500.0, "c": 300.0})
+    prov.quota()
+    assert _order() == ["b", "c", "a"]
+
+
+def test_quota_fetches_accounts_concurrently(three_accounts, monkeypatch):
+    """各账号额度查询必须并发：串行 11 个号要 7s+，刷新/调顺位全卡在等待。"""
+    import threading
+
+    barrier = threading.Barrier(3, timeout=5)
+
+    def fake(self, acct):
+        barrier.wait()  # 串行时第一个永远等不到另外两个 → 超时失败
+        return ([{"label": "资源包", "used": 1.0, "total": 100.0,
+                  "remaining": 50.0, "percent": 1,
+                  "reset_ts": None, "expire_ts": None, "unit": "credit"}], "pro")
+
+    monkeypatch.setattr(CodeBuddyProvider, "_quota_one_account", fake)
+    out = CodeBuddyProvider().quota()
+    assert out is not None
+    assert len(out["items"]) == 3
+    assert all(not it.get("query_failed") for it in out["items"])
