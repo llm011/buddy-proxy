@@ -2009,3 +2009,21 @@ button.danger { color: var(--err) !important; }
   .trace-tech summary { cursor: pointer; color: var(--muted); font-size: 12px; }
   .trace-tech[open] summary { margin-bottom: 8px; }
   .trace-note { margin-top: 10px; font-size: 12px; line-height: 1.5; }
+  .trace-filter-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; min-width: 0; }
+  .trace-filter-tag { appearance: none; -webkit-appearance: none; cursor: pointer;
+                      display: inline-flex; align-items: center; gap: 4px;
+                      font-family: inherit; line-height: 1.6; max-width: 100%; min-width: 0; }
+  .trace-filter-tag .trace-filter-k { color: var(--muted); font-size: 10px; }
+  .trace-filter-tag > span { overflow: hidden; text-overflow: ellipsis; }
+  .trace-filter-tag .x { flex: none; font-size: 12px; line-height: 1; color: var(--muted); }
+  .trace-filter-tag:hover, .trace-filter-tag:focus-visible { color: var(--text);
+                      border-color: var(--accent); outline: none; }
+  .trace-filter-tag:hover .x, .trace-filter-tag:focus-visible .x { color: var(--err); }
+  .trace-chart { border: 1px solid var(--line-soft); border-radius: 8px; background: var(--card2);
+                 padding: 8px 8px 4px; margin-top: 8px; min-width: 0; }
+  .trace-chart-head { display: flex; align-items: baseline; justify-content: space-between;
+                      gap: 8px; flex-wrap: wrap; font-size: 11px; color: var(--muted);
+                      margin-bottom: 2px; }
+  .trace-chart-head b { color: var(--text); font-size: 12px; font-weight: 600; }
+  .trace-chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
+  .trace-curve-note { margin-top: 6px; font-size: 11px; line-height: 1.45; }

@@ -30,6 +30,12 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
         const data = opts && JSON.parse(opts.body);
         calls.push(data || url);
         if (url.startsWith('/ui/api/logs?')) return Response.json({rows: [row, {...row, client: 'claude-code'}, {...row, client: 'claude-code', usage_trace}, {...row, usage_trace}]});
+        if (url.startsWith('/ui/api/trace-series?')) return Response.json({
+          points: [
+            {ts: 1797411600, ttft_ms: 120, duration_ms: 900},
+            {ts: 1797411700, ttft_ms: null, duration_ms: 1500},
+            {ts: 1797411800, ttft_ms: 80, duration_ms: 400},
+          ], total: 3, drawn: 3, downsampled: false, ttft_count: 2, duration_count: 3});
         if (url === '/ui/api/usage-watch?hours=24') return Response.json({totals: metrics,
           sessions: [{...metrics, client: value, session_hash: value}], alerts: [{ts: 1, scope: value, message: value}]});
         if (url === '/ui/api/input-limits' && (!opts || opts.method === 'POST'))
@@ -207,7 +213,43 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.equal(await page.evaluate(() => !!document.activeElement?.isConnected), true);
     assert.equal(await page.locator('.usage-trace').count(), 0);
     assert.equal(await page.locator('.usage-trace-trigger').count(), 2);
-    assert.deepEqual(await page.evaluate(() => calls.filter(x => !x.includes('/logs?'))), ['/ui/api/usage-watch?hours=24']);
+    // 趋势弹窗：三个 Tag 各带一个叉，点掉一个后两个图表一起按新条件重拉。
+    const curveInfo = await page.evaluate(async () => {
+      const start = calls.length;
+      const row = {ts: 1797411734, provider: 'test', model: 'm', client: 'claude-code',
+        status: 200, usage_trace: {send_count: 1, interrupted: false}, context_trace: []};
+      USAGE_TRACES.set('curves', row);
+      const btn = document.createElement('button');
+      btn.dataset.traceKey = 'curves';
+      openUsageTrace(btn);
+      const wait = ms => new Promise(r => setTimeout(r, ms));
+      await wait(60);
+      const body = document.getElementById('modal-body');
+      const tags = [...body.querySelectorAll('.trace-filter-tag')].map(t => t.innerText.replace(/\s+/g, ' ').trim());
+      const charts = body.querySelectorAll('.trace-chart svg').length;
+      const paths = [...body.querySelectorAll('.trace-chart svg path')].map(p => p.getAttribute('d'));
+      body.querySelector('[data-trace-filter="client"]').click();
+      await wait(60);
+      return {tags, charts, paths,
+        tagsAfter: [...body.querySelectorAll('.trace-filter-tag')].map(t => t.dataset.traceFilter),
+        chartsAfter: body.querySelectorAll('.trace-chart svg').length,
+        calls: calls.slice(start)};
+    });
+    assert.equal(curveInfo.tags.length, 3, '初始应有通道/模型/客户端三个 Tag');
+    assert.ok(curveInfo.tags.every(t => t.includes('×')), '每个 Tag 都应带一个叉');
+    assert.equal(curveInfo.charts, 2, 'TTFT 与总耗时两张图');
+    assert.equal(curveInfo.chartsAfter, 2, '点掉 Tag 后两张图仍在');
+    assert.deepEqual(curveInfo.tagsAfter, ['provider', 'model'], '点叉应去掉客户端 Tag');
+    const traceCalls = curveInfo.calls.filter(x => x.startsWith('/ui/api/trace-series?'));
+    assert.equal(traceCalls.length, 2, '去掉 Tag 应重新拉一次趋势');
+    assert.ok(traceCalls[0].includes('client=claude-code'));
+    assert.ok(!traceCalls[1].includes('client='), '去掉后不再带客户端筛选');
+    assert.ok(traceCalls[1].includes('provider=test') && traceCalls[1].includes('model=m'));
+    assert.ok(curveInfo.paths.every(d => (d.match(/[ML]/g) || []).length >= 2),
+      'TTFT 缺失处应断开而不是连成一条线');
+    assert.deepEqual(await page.evaluate(() => calls.filter(x =>
+      !x.includes('/logs?') && !x.includes('/trace-series?'))), ['/ui/api/usage-watch?hours=24']);
+    await page.evaluate(() => closeModal());
     await page.click('#uw-config summary');
     await page.waitForSelector('#uw-limits:text("未配置")');
     await page.fill('[name=model]', evil);
