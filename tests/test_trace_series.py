@@ -86,36 +86,26 @@ def test_series_filters_date_range_locally(collector):
     assert collector.trace_series(providers=["trae"])["total"] == 1
 
 
-def test_series_downsampling_keeps_extremes_and_order(tmp_path):
-    """点数超上限才抽稀；每桶保留 TTFT/总耗时极值，ts 仍升序。"""
+def test_series_keeps_latest_points_over_limit(tmp_path):
+    """点数超上限只保留最新的 max_points 个点，ts 仍升序；默认上限 400。"""
     path = tmp_path / "metrics.jsonl"
     rows = []
-    for i in range(200):
+    for i in range(500):
         rows.append(_row(float(i), duration_ms=100 + (i * 997) % 5000,
                          ttft_ms=10 + (i * 37) % 700))
-    # 首尾刻意设成中间值，不能因为不是桶内极值就被抽掉
-    rows[0].update(duration_ms=2000, ttft_ms=300)
-    rows[-1].update(duration_ms=2000, ttft_ms=300)
-    fresh_start, fresh_end = rows[0]["ts"], rows[-1]["ts"]
     _write_rows(path, rows)
     c = MetricsCollector(log_path=path)
     full = c.trace_series()
-    assert full["total"] == 200 and full["downsampled"] is False and len(full["points"]) == 200
+    assert full["total"] == 500 and full["downsampled"] is True
+    assert full["drawn"] == len(full["points"]) == 400
+    assert [p["ts"] for p in full["points"]] == [float(i) for i in range(100, 500)]
+    assert [p["ts"] for p in full["points"]] == sorted(p["ts"] for p in full["points"])
+    assert full["ttft_count"] == 400 and full["duration_count"] == 400
     small = c.trace_series(max_points=40)
-    assert small["downsampled"] is True
-    assert small["total"] == 200
-    assert len(small["points"]) < 200
-    assert [p["ts"] for p in small["points"]] == sorted(p["ts"] for p in small["points"])
-    assert small["points"][0]["ts"] == fresh_start
-    assert small["points"][-1]["ts"] == fresh_end
-    assert max(p["duration_ms"] for p in full["points"]) in {
-        p["duration_ms"] for p in small["points"]}
-    assert min(p["duration_ms"] for p in full["points"]) in {
-        p["duration_ms"] for p in small["points"]}
-    assert max(p["ttft_ms"] for p in full["points"]) in {
-        p["ttft_ms"] for p in small["points"]}
-    assert min(p["ttft_ms"] for p in full["points"]) in {
-        p["ttft_ms"] for p in small["points"]}
+    assert small["downsampled"] is True and small["total"] == 500
+    assert [p["ts"] for p in small["points"]] == [float(i) for i in range(460, 500)]
+    at_limit = c.trace_series(max_points=500)
+    assert at_limit["downsampled"] is False and at_limit["drawn"] == 500
 
 
 def test_endpoint_returns_series_with_filters(monkeypatch):
@@ -211,9 +201,9 @@ var USAGE_TRACES_FOR_TEST = USAGE_TRACES;
     body: bodyEl.innerHTML,
     urls: calls.slice(),
   };
-  // 抽稀提示文案
+  // 超出 400 点上限的提示文案
   const down = traceCurvesHtml({points: [{ts: 1, ttft_ms: 10, duration_ms: 20}],
-    total: 12000, drawn: 8000, downsampled: true});
+    total: 5237, drawn: 400, downsampled: true});
   // 长尾：1s 的点和 50s 的尖刺。线性轴 1s 会贴在底部（y≈145/170），
   // 对数轴应落在图高 80% 以内（y<136）。
   const tail = traceChartSvg('duration_ms', [
@@ -257,4 +247,6 @@ var USAGE_TRACES_FOR_TEST = USAGE_TRACES;
     assert "client=" not in second["urls"][1]
     assert "provider=codebuddy" in second["urls"][1] and "model=m" in second["urls"][1]
     assert second["body"].count("<svg") == 2
-    assert "按时间分桶保留极值后绘制 8,000 个点" in out["down"]
+    assert "共 5,237 条日志" in out["down"]
+    assert "仅显示最新 400 个点，TTFT 缺失处断开" in out["down"]
+    assert "分桶" not in out["down"]

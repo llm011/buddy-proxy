@@ -548,9 +548,11 @@ function traceCurvesHtml(resp) {
   const total = Number(resp && resp.total != null ? resp.total : points.length);
   const drawn = Number(resp && resp.drawn != null ? resp.drawn : points.length);
   const downsampled = !!(resp && resp.downsampled);
+  // 超过后端点上限（默认 400）时只展示最新的一段；总条数仍写出来，避免
+  // 用户以为更早的日志被删了。
   const note = total
     ? `共 ${fmtNum(total)} 条日志` +
-      (downsampled ? `；点数过多，按时间分桶保留极值后绘制 ${fmtNum(drawn)} 个点`
+      (downsampled ? `；仅显示最新 ${fmtNum(drawn)} 个点，TTFT 缺失处断开`
                    : `；曲线使用全部 ${fmtNum(points.length)} 个点，TTFT 缺失处断开`)
     : '';
   if (!points.length) {
