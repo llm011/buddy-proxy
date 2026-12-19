@@ -93,6 +93,10 @@ def test_series_downsampling_keeps_extremes_and_order(tmp_path):
     for i in range(200):
         rows.append(_row(float(i), duration_ms=100 + (i * 997) % 5000,
                          ttft_ms=10 + (i * 37) % 700))
+    # 首尾刻意设成中间值，不能因为不是桶内极值就被抽掉
+    rows[0].update(duration_ms=2000, ttft_ms=300)
+    rows[-1].update(duration_ms=2000, ttft_ms=300)
+    fresh_start, fresh_end = rows[0]["ts"], rows[-1]["ts"]
     _write_rows(path, rows)
     c = MetricsCollector(log_path=path)
     full = c.trace_series()
@@ -102,6 +106,8 @@ def test_series_downsampling_keeps_extremes_and_order(tmp_path):
     assert small["total"] == 200
     assert len(small["points"]) < 200
     assert [p["ts"] for p in small["points"]] == sorted(p["ts"] for p in small["points"])
+    assert small["points"][0]["ts"] == fresh_start
+    assert small["points"][-1]["ts"] == fresh_end
     assert max(p["duration_ms"] for p in full["points"]) in {
         p["duration_ms"] for p in small["points"]}
     assert min(p["duration_ms"] for p in full["points"]) in {
@@ -208,7 +214,14 @@ var USAGE_TRACES_FOR_TEST = USAGE_TRACES;
   // 抽稀提示文案
   const down = traceCurvesHtml({points: [{ts: 1, ttft_ms: 10, duration_ms: 20}],
     total: 12000, drawn: 8000, downsampled: true});
-  console.log(JSON.stringify({first, second, down}));
+  // 长尾：1s 的点和 50s 的尖刺。线性轴 1s 会贴在底部（y≈145/170），
+  // 对数轴应落在图高 80% 以内（y<136）。
+  const tail = traceChartSvg('duration_ms', [
+    {ts: 1, duration_ms: 1000}, {ts: 2, duration_ms: 1000},
+    {ts: 3, duration_ms: 50000}, {ts: 4, duration_ms: 1000},
+  ], '#f00');
+  const y1000 = [...tail.svg.matchAll(/[ML][\d.]+ ([\d.]+)/g)].map(m => +m[1])[0];
+  console.log(JSON.stringify({first, second, down, y1000}));
 })().catch(e => { console.error(e); process.exit(1); });
 """
     proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
@@ -230,6 +243,8 @@ var USAGE_TRACES_FOR_TEST = USAGE_TRACES;
     assert first["body"].count("<svg") == 2
     assert "TTFT（首 token 耗时）" in first["body"]
     assert "总耗时" in first["body"]
+    # 长尾分布下 1s 的点不能被压在底部（log 轴）
+    assert out["y1000"] < 136, out["y1000"]
     # TTFT 缺失处断开：两个有效点各成一段（两个 M、没有 L），总耗时三点连成一段
     paths = re.findall(r'<path d="([^"]+)"', first["body"])
     assert len(paths) == 2

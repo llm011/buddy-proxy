@@ -995,7 +995,9 @@ class MetricsCollector:
             t0 = points[0]["ts"]
             t1 = points[-1]["ts"]
             span = (t1 - t0) or 1.0
-            keep: set[int] = set()
+            # 首尾点固定保留：桶内极值可能恰好落在中间，丢掉端点会让 x 轴
+            # 两端的时间悄悄收缩，看起来像那段时间没有请求。
+            keep: set[int] = {0, len(points) - 1}
             bucket_rows: list[list[int]] = [[] for _ in range(buckets)]
             for i, p in enumerate(points):
                 bi = min(buckets - 1, int((p["ts"] - t0) / span * buckets))

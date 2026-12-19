@@ -497,10 +497,14 @@ function traceChartSvg(metric, points, color) {
   const maxVal = Math.max(...vals);
   const yMax = maxVal > 0 ? maxVal : 1;
   const xOf = ts => t1 > t0 ? padL + (ts - t0) / (t1 - t0) * innerW : padL + innerW / 2;
-  const yOf = v => padT + innerH * (1 - v / yMax);
+  // 对数轴：耗时分布长尾严重（真实数据中位数 1.7s、最大 55s），线性轴会把
+  // 绝大多数点压在底部几像素里，只剩几根尖刺；log1p 让 1s 档和 50s 档都能看清。
+  const logMax = Math.log1p(yMax / 1000);
+  const yOf = v => padT + innerH * (1 - Math.log1p(v / 1000) / logMax);
   const grid = [0, 1, 2, 3, 4].map(i => {
-    const v = yMax * i / 4;
-    const y = yOf(v);
+    const ratio = i / 4;
+    const v = 1000 * Math.expm1(logMax * ratio);
+    const y = padT + innerH * (1 - ratio);
     return `<line x1="${padL}" y1="${y.toFixed(2)}" x2="${W - padR}" y2="${y.toFixed(2)}"
       stroke="var(--line-soft)" stroke-width="1"></line>
       <text x="${padL - 6}" y="${(y + 3).toFixed(2)}" text-anchor="end"
@@ -582,6 +586,7 @@ async function traceLoadCurves() {
   const el = st.body.querySelector('[data-trace-body]');
   if (!el) return;
   const seq = ++st.seq;
+  traceCurveLeave();
   el.innerHTML = '<div class="empty">加载中…</div>';
   let resp;
   try {
@@ -760,11 +765,16 @@ function openUsageTrace(trigger) {
   traceLoadCurves();
   const closeBtn = overlay.querySelector('.modal-x');
   if (closeBtn && typeof closeBtn.focus === 'function') closeBtn.focus();
-  if (typeof MutationObserver === 'function' && trigger && typeof trigger.focus === 'function') {
+  // 即使调用方给的 trigger 没有 focus（测试桩/合成行），关闭时也必须清掉
+  // 悬停浮层，不能把 chart-tip 留在页面上盖住别的弹窗。
+  if (typeof MutationObserver === 'function') {
     const observer = new MutationObserver(() => {
       if (!overlay.classList.contains('show')) {
         observer.disconnect();
-        if (trigger.isConnected) trigger.focus();
+        traceCurveLeave();
+        if (trigger && typeof trigger.focus === 'function' && trigger.isConnected) {
+          trigger.focus();
+        }
       }
     });
     observer.observe(overlay, {attributes: true, attributeFilter: ['class']});
