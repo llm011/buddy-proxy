@@ -49,6 +49,7 @@ from buddy_proxy.core.send_trace import note_send
 from ..core import net as core_net
 from ..core.errors import describe_exception
 from ..protocols.anthropic_adapter import AnthropicStreamConverter
+from ..protocols.dsml_parser import ToolCallStreamBuffer
 from ..protocols.responses_adapter import ResponsesStreamConverter
 from . import minimax_checkin
 from . import minimax_code_oauth as oauth
@@ -91,6 +92,20 @@ _DEEPSEEK_FLASH_SPEC: dict[str, Any] = {
 #: 8192 覆盖绝大多数单次回复，真被截断客户端会看到 ``stop_reason=max_tokens``
 #: 并带着更高的 ``max_tokens`` 重试——两条路都比「一个请求吃掉半窗」好。
 _DEFAULT_MAX_TOKENS = 8192
+
+#: DeepSeek 是 thinking 模型，思考 token 和正文共用同一个 ``max_tokens`` 预算。
+#: 实测 dsh 没传 ``max_tokens`` 时走 8192 兜底，52s 的思考正好把预算吃满，
+#: 上游直接回 ``stop_reason=max_tokens``（TUI 显示 ``turn max-tokens``），
+#: 还没轮到正文就被截断。给它单独留足预算——仍远低于 393216 上限，也不像
+#: 按上限补那样一上来就把 Token Plan 窗口占掉大半。
+_DEEPSEEK_DEFAULT_MAX_TOKENS = 32768
+
+
+def _default_max_tokens(upstream_model: str) -> int:
+    """客户端未指定 ``max_tokens`` 时的兜底值（见上方两段注释）。"""
+    if "deepseek" in str(upstream_model or "").lower():
+        return _DEEPSEEK_DEFAULT_MAX_TOKENS
+    return _DEFAULT_MAX_TOKENS
 
 
 # ---------------------------------------------------------------------------
@@ -286,18 +301,47 @@ async def iter_chat_chunks_anthropic(resp: httpx.Response) -> AsyncIterator[dict
     拼坏。tool_use 块用**按出现顺序分配**的 chat index：anthropic 的 block
     index 与 chat 的 tool index 是两套编号，直接复用会把并发工具调用串到一个槽。
 
+    DeepSeek 偶尔不按原生 ``tool_use`` 输出，而是把 DSML 文本写进正文
+    （``<｜DSML｜ calls>...``）。这里用 :class:`ToolCallStreamBuffer` 清洗正文、
+    把解析出的调用补成 ``delta.tool_calls``，避免文本泄漏且客户端仍能正常调工具；
+    原生 ``tool_use`` 优先，看到原生工具块后不再注入 DSML 调用。``max_tokens``
+    截断语义不覆盖：``length`` 仍保持 ``length``。
+
     放在这里而不是别的模块：它只服务于本通道（本通道把 openai / responses
     都换成 anthropic 再发），没有别家 provider 需要，所以不往 ``protocols/``
     里加公共件。
     """
     tool_slots: dict[int, int] = {}
+    next_tool_index = 0
+    native_tool_seen = False
+    dsml_emitted = False
+    dsml = ToolCallStreamBuffer()
+
+    def _dsml_deltas(calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        nonlocal next_tool_index
+        deltas: list[dict[str, Any]] = []
+        for call in calls:
+            fn = call.get("function") or {}
+            args = fn.get("arguments")
+            if not isinstance(args, str):
+                args = json.dumps(args or {}, ensure_ascii=False)
+            deltas.append({
+                "index": next_tool_index,
+                "id": str(call.get("id") or f"call_{next_tool_index}"),
+                "type": "function",
+                "function": {"name": str(fn.get("name") or ""), "arguments": args},
+            })
+            next_tool_index += 1
+        return deltas
+
+    finished = False
     async for line in resp.aiter_lines():
         raw = line.strip()
         if not raw or not raw.startswith("data:"):
             continue
         data = raw[len("data:"):].strip()
         if data == "[DONE]":
-            return
+            break
         try:
             payload = json.loads(data)
         except json.JSONDecodeError:
@@ -320,7 +364,9 @@ async def iter_chat_chunks_anthropic(resp: httpx.Response) -> AsyncIterator[dict
         elif kind == "content_block_start":
             block = payload.get("content_block") or {}
             if block.get("type") == "tool_use":
-                slot = len(tool_slots)
+                native_tool_seen = True
+                slot = next_tool_index
+                next_tool_index += 1
                 tool_slots[int(payload.get("index", 0))] = slot
                 yield {"choices": [{"index": 0, "delta": {"tool_calls": [{
                     "index": slot,
@@ -333,7 +379,13 @@ async def iter_chat_chunks_anthropic(resp: httpx.Response) -> AsyncIterator[dict
             index = int(payload.get("index", 0))
             dtype = delta.get("type")
             if dtype == "text_delta" and delta.get("text"):
-                yield {"choices": [{"index": 0, "delta": {"content": delta["text"]}}]}
+                cleaned, calls = dsml.add_chunk(str(delta["text"]))
+                if cleaned:
+                    yield {"choices": [{"index": 0, "delta": {"content": cleaned}}]}
+                if calls and not native_tool_seen:
+                    dsml_emitted = True
+                    yield {"choices": [{"index": 0,
+                                        "delta": {"tool_calls": _dsml_deltas(calls)}}]}
             elif dtype == "thinking_delta" and delta.get("thinking"):
                 # 仓里各通道统一用 reasoning_content 表达思考，转换器都认它。
                 yield {"choices": [{"index": 0,
@@ -344,15 +396,26 @@ async def iter_chat_chunks_anthropic(resp: httpx.Response) -> AsyncIterator[dict
                     "function": {"arguments": str(delta.get("partial_json") or "")},
                 }]}}]}
         elif kind == "message_delta":
+            leftover = dsml.flush()
+            if leftover:
+                yield {"choices": [{"index": 0, "delta": {"content": leftover}}]}
             delta = payload.get("delta") or {}
             stop = {"end_turn": "stop", "stop_sequence": "stop",
                     "max_tokens": "length", "tool_use": "tool_calls"}.get(
                         str(delta.get("stop_reason") or ""), "stop")
+            if dsml_emitted and stop == "stop":
+                stop = "tool_calls"
             chunk = {"choices": [{"index": 0, "finish_reason": stop}]}
             usage = _anthropic_usage_to_chat(payload.get("usage"))
             if usage:
                 chunk["usage"] = usage
+            finished = True
             yield chunk
+
+    if not finished:
+        leftover = dsml.flush()
+        if leftover:
+            yield {"choices": [{"index": 0, "delta": {"content": leftover}}]}
 
 
 def _chat_chunk_sse(chunk: dict[str, Any]) -> str:
@@ -636,7 +699,8 @@ class MiniMaxCodeProvider(BaseProvider):
         # 上游永远要 SSE：非流式也从流里聚合，两条路共用一套映射。
         messages_body["stream"] = True
         if not messages_body.get("max_tokens"):
-            messages_body["max_tokens"] = _DEFAULT_MAX_TOKENS
+            messages_body["max_tokens"] = _default_max_tokens(
+                str(upstream_model or messages_body.get("model") or ""))
 
         url = f"{oauth.api_base()}{_CHAT_PATH}"
         client = await self._get_client()
@@ -664,8 +728,9 @@ class MiniMaxCodeProvider(BaseProvider):
 
         if protocol == "anthropic":
             if client_stream:
-                # 原生 anthropic SSE 直通：上游事件序列就是客户端要的形状。
-                return StreamingResponse(_pass_through(resp),
+                # anthropic SSE 直通，但过一层 DSML 清洗：无 DSML 时字节原样
+                # 转发；DeepSeek 把工具调用写成 DSML 文本时改写成 tool_use 块。
+                return StreamingResponse(_stream_anthropic_dsml(resp),
                                          media_type="text/event-stream",
                                          headers=_SSE_HEADERS)
             # 转换器已经给出 Messages 形状（``type: message`` / ``role`` / 配对好的
@@ -784,14 +849,224 @@ def _quota_exhausted_response(resp: httpx.Response) -> JSONResponse | None:
     })
 
 
-async def _pass_through(resp: httpx.Response) -> AsyncIterator[bytes]:
-    """anthropic 客户端直接收上游 SSE（``finally`` 关上游）。"""
+async def _iter_sse_frames(resp: httpx.Response) -> AsyncIterator[bytes]:
+    """按 SSE 事件切帧，保留原始字节与换行，便于无改写时原样转发。
+
+    标准 SSE 以空行分帧，但兼容「``event:``/``data:`` 逐行紧挨、事件间没有空行」
+    的上游输出（既有 ``_ANTHROPIC_SSE`` 夹具就是这个形状）：遇到新的 ``event:``
+    行且上一帧已有 ``data:`` 时先吐出上一帧。
+    """
+    buf = b""
+    frame_lines: list[bytes] = []
+    has_data = False
+
+    def _emit() -> bytes:
+        return b"".join(frame_lines)
+
+    async for chunk in resp.aiter_bytes():
+        if not chunk:
+            continue
+        buf += chunk
+        while True:
+            idx = buf.find(b"\n")
+            if idx == -1:
+                break
+            raw_line = buf[:idx + 1]
+            buf = buf[idx + 1:]
+            stripped = raw_line.strip(b"\r\n")
+            if stripped.startswith(b"event:") and has_data:
+                yield _emit()
+                frame_lines = []
+                has_data = False
+            if stripped == b"":
+                if frame_lines:
+                    frame_lines.append(raw_line)
+                    yield _emit()
+                    frame_lines = []
+                    has_data = False
+                continue
+            frame_lines.append(raw_line)
+            if stripped.startswith(b"data:"):
+                has_data = True
+    if buf:
+        frame_lines.append(buf)
+    if frame_lines:
+        yield _emit()
+
+
+def _sse_frame_payload(frame: bytes) -> tuple[str | None, dict[str, Any] | None]:
+    """解析一帧 SSE 的 event 名与 data JSON；不是 JSON 对象时返回 ``(name, None)``。"""
+    text = frame.decode("utf-8", "replace")
+    event_name: str | None = None
+    data_lines: list[str] = []
+    for line in text.replace("\r\n", "\n").split("\n"):
+        if line.startswith("event:"):
+            event_name = line[len("event:"):].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[len("data:"):].lstrip())
+    if not data_lines:
+        return event_name, None
+    raw = "\n".join(data_lines).strip()
+    if not raw or raw == "[DONE]":
+        return event_name, None
     try:
-        async for chunk in resp.aiter_bytes():
-            if chunk:
-                yield chunk
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        return event_name, None
+    return event_name, payload if isinstance(payload, dict) else None
+
+
+def _sse_frame_bytes(event: str, payload: dict[str, Any]) -> bytes:
+    return (f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
+            ).encode("utf-8")
+
+
+async def _stream_anthropic_dsml(resp: httpx.Response) -> AsyncIterator[bytes]:
+    """anthropic SSE 直通 + DSML 兜底。
+
+    正文没有 DSML 时每个事件帧**原样字节转发**（见
+    ``test_streaming_anthropic_passes_upstream_bytes_through``）；一旦在
+    text_delta 里检测到 DSML 文本：清洗正文、扣留未闭合片段，等上游内容块收尾后
+    在 ``message_delta`` 之前补出 ``tool_use`` 块（start / input_json_delta /
+    stop），并把正常收尾的 ``stop_reason`` 改成 ``tool_use``（``max_tokens``
+    截断语义不覆盖）。原生 tool_use 块优先，同一条消息里已有原生工具时不注入。
+    """
+    dsml = ToolCallStreamBuffer()
+    native_tool_seen = False
+    pending_calls: list[dict[str, Any]] = []
+    max_block_index = -1
+    open_text_index: int | None = None
+    tools_injected = False
+
+    def _note_index(payload: dict[str, Any]) -> None:
+        nonlocal max_block_index
+        idx = payload.get("index")
+        if isinstance(idx, int) and idx > max_block_index:
+            max_block_index = idx
+
+    def _flush_text_frame() -> bytes | None:
+        leftover = dsml.flush()
+        if not leftover:
+            return None
+        index = open_text_index if open_text_index is not None else max_block_index
+        return _sse_frame_bytes("content_block_delta", {
+            "type": "content_block_delta", "index": index,
+            "delta": {"type": "text_delta", "text": leftover},
+        })
+
+    def _inject_tool_frames() -> list[bytes]:
+        nonlocal max_block_index, tools_injected
+        frames: list[bytes] = []
+        if tools_injected:
+            return frames
+        if native_tool_seen or not pending_calls:
+            pending_calls.clear()
+            return frames
+        tools_injected = True
+        for call in pending_calls:
+            fn = call.get("function") or {}
+            args = fn.get("arguments")
+            if not isinstance(args, str):
+                args = json.dumps(args or {}, ensure_ascii=False)
+            max_block_index += 1
+            index = max_block_index
+            call_id = str(call.get("id") or f"toolu_{index}")
+            frames.append(_sse_frame_bytes("content_block_start", {
+                "type": "content_block_start", "index": index,
+                "content_block": {"type": "tool_use", "id": call_id,
+                                  "name": str(fn.get("name") or ""), "input": {}},
+            }))
+            frames.append(_sse_frame_bytes("content_block_delta", {
+                "type": "content_block_delta", "index": index,
+                "delta": {"type": "input_json_delta", "partial_json": args},
+            }))
+            frames.append(_sse_frame_bytes("content_block_stop", {
+                "type": "content_block_stop", "index": index,
+            }))
+        pending_calls.clear()
+        return frames
+
+    try:
+        async for frame in _iter_sse_frames(resp):
+            event_name, payload = _sse_frame_payload(frame)
+            if payload is None:
+                yield frame
+                continue
+            kind = str(payload.get("type") or event_name or "")
+            if kind == "content_block_start":
+                _note_index(payload)
+                block = payload.get("content_block") or {}
+                if isinstance(block, dict):
+                    if block.get("type") == "tool_use":
+                        native_tool_seen = True
+                    elif block.get("type") == "text":
+                        open_text_index = int(payload.get("index", 0))
+                yield frame
+            elif kind == "content_block_delta":
+                _note_index(payload)
+                delta = payload.get("delta") or {}
+                if isinstance(delta, dict) and delta.get("type") == "text_delta" \
+                        and delta.get("text"):
+                    original_text = str(delta["text"])
+                    cleaned, calls = dsml.add_chunk(original_text)
+                    if calls:
+                        pending_calls.extend(calls)
+                    if cleaned == original_text and not calls:
+                        yield frame
+                    elif cleaned:
+                        new_payload = dict(payload)
+                        new_delta = dict(delta)
+                        new_delta["text"] = cleaned
+                        new_payload["delta"] = new_delta
+                        yield _sse_frame_bytes(event_name or "content_block_delta",
+                                               new_payload)
+                else:
+                    yield frame
+            elif kind == "content_block_stop":
+                _note_index(payload)
+                flush_frame = _flush_text_frame()
+                if flush_frame is not None:
+                    yield flush_frame
+                if int(payload.get("index", -1)) == open_text_index:
+                    open_text_index = None
+                yield frame
+            elif kind == "message_delta":
+                flush_frame = _flush_text_frame()
+                if flush_frame is not None:
+                    yield flush_frame
+                for tool_frame in _inject_tool_frames():
+                    yield tool_frame
+                delta = payload.get("delta")
+                if isinstance(delta, dict) and pending_calls_emitted(
+                        tools_injected, native_tool_seen, payload):
+                    new_payload = dict(payload)
+                    new_delta = dict(delta)
+                    new_delta["stop_reason"] = "tool_use"
+                    new_payload["delta"] = new_delta
+                    yield _sse_frame_bytes(event_name or "message_delta", new_payload)
+                else:
+                    yield frame
+            elif kind == "message_stop":
+                for tool_frame in _inject_tool_frames():
+                    yield tool_frame
+                yield frame
+            else:
+                yield frame
     finally:
         await resp.aclose()
+
+
+def pending_calls_emitted(tools_injected: bool, native_tool_seen: bool,
+                          payload: dict[str, Any]) -> bool:
+    """消息收尾时是否应把 stop_reason 从正常结束改写成 ``tool_use``。
+
+    ``max_tokens`` 截断语义优先，不覆盖；有原生工具块时上游自己会给 ``tool_use``。
+    """
+    if not tools_injected or native_tool_seen:
+        return False
+    delta = payload.get("delta") or {}
+    stop = str(delta.get("stop_reason") or "")
+    return stop in ("end_turn", "stop_sequence", "stop")
 
 
 __all__ = [

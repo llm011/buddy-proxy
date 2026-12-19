@@ -148,3 +148,61 @@ def test_dsml_injection_index_increments_across_chunks():
     assert [d['index'] for d in d2] == [1]
     assert [d['function']['name'] for d in d2] == ['b']
     assert nxt2 == 2
+
+
+# --- DeepSeek V4.1 单全角竖线变体（2026-12-20 用户实测） --------------------
+
+P_SINGLE = "｜DSML｜"
+
+V41_SNIPPET = (
+    f'<{P_SINGLE} calls> '
+    f'<{P_SINGLE} invoke name="recall_memory"> '
+    f'<{P_SINGLE} parameter name="query" string="true">'
+    'MiniMax 语音模型 ASR 语音识别 文档 minimax speech-t2a-http'
+    f'</{P_SINGLE} parameter> '
+    f'<{P_SINGLE} parameter name="intent" string="true">查 MiniMax 语音模型相关记忆'
+    f'</{P_SINGLE} parameter> '
+    f'</{P_SINGLE} invoke> </{P_SINGLE} calls>'
+)
+
+
+def test_v41_single_bar_spaced_dsml_parses():
+    """V4.1 规范格式是单全角竖线 ``｜DSML｜`` + 空格，旧变体表不认它。"""
+    calls = parse_tool_calls(V41_SNIPPET)
+    assert len(calls) == 1, calls
+    fn = calls[0]["function"]
+    assert fn["name"] == "recall_memory"
+    args = json.loads(fn["arguments"])
+    assert args["query"].startswith("MiniMax 语音模型 ASR")
+    assert args["intent"] == "查 MiniMax 语音模型相关记忆"
+
+
+def test_v41_single_bar_streaming_no_leak():
+    buf = ToolCallStreamBuffer()
+    out_parts, detected = [], None
+    for i in range(0, len(V41_SNIPPET), 5):
+        cleaned, calls = buf.add_chunk(V41_SNIPPET[i:i + 5])
+        out_parts.append(cleaned)
+        if calls:
+            detected = calls
+    out_parts.append(buf.flush())
+    text = "".join(out_parts)
+    assert detected, "单全角竖线 DSML 流式未检出"
+    assert detected[0]["function"]["name"] == "recall_memory"
+    for marker in ("DSML", "invoke", "parameter", "calls"):
+        assert marker not in text, f"标记泄漏: {marker!r} in {text!r}"
+
+
+def test_string_false_parameter_is_json_decoded():
+    """``string="false"`` 的参数是 JSON 字面量，不能字符串化成 '"false"'。"""
+    s = (
+        f'<{P_SINGLE} calls><{P_SINGLE} invoke name="set_flag">'
+        f'<{P_SINGLE} parameter name="enabled" string="false">false</{P_SINGLE} parameter>'
+        f'<{P_SINGLE} parameter name="limit" string="false">10</{P_SINGLE} parameter>'
+        f'<{P_SINGLE} parameter name="name" string="true">42</{P_SINGLE} parameter>'
+        f'</{P_SINGLE} invoke></{P_SINGLE} calls>'
+    )
+    calls = parse_tool_calls(s)
+    assert len(calls) == 1, calls
+    args = json.loads(calls[0]["function"]["arguments"])
+    assert args == {"enabled": False, "limit": 10, "name": "42"}
