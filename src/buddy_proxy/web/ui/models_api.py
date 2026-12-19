@@ -492,7 +492,9 @@ async def ui_models(request: Request):
 
     # 一次性置顶：由模型页行内「置顶」（POST /ui/api/model-order/top）写入，
     # 这里读一次就清空（见 ``_take_top``），顺手剔掉已不在顺序卡片里的条目。
-    pinned_top = _take_top(state)
+    # ``targets`` 是建卡候选（内部字段），与 POST 的响应同口径，不下发。
+    pinned_top = [{k: v for k, v in it.items() if k != "targets"}
+                  for it in _take_top(state)]
     return {"groups": groups, "default_model": default_model,
             "hidden_models": hidden_items, "pinned_top": pinned_top}
 
@@ -1092,8 +1094,11 @@ def _read_top(state: Any) -> list[dict[str, Any]]:
 def _take_top(state: Any) -> list[dict[str, Any]]:
     """读一次列表就把置顶兑现完：返回后立刻清空，下一次刷新不再排前面。
 
-    用户要的是「这一次跑到第一位」，不是永久固定（2026-12-19）。先写后读：
-    两个并发的 GET 也不会各自拿到同一份而多显示一轮。
+    用户要的是「这一次跑到第一位」，不是永久固定（2026-12-19）。读与清空
+    不是一个原子操作：两个 GET /ui/api/models 恰好并发时可能各自拿到同一份、
+    各多显示一轮——置顶是一次性的展示偏好，多一轮没有副作用，不值得为它引入
+    跨函数的锁顺序。清空只在键本来就是 list 时写（文件读不出时 load_settings
+    返回 {}，不能顺手把还有效的置顶清掉）。
     """
     top = _read_top(state)
     if isinstance((settings_mod.load_settings() or {}).get(_MODEL_ORDER_TOP_KEY), list):
@@ -1106,7 +1111,8 @@ async def ui_model_order_top(request: Request):
     """模型页行内「置顶」：让这个模型排到模型列表第一位（**一次性**，不固定）。
 
     与 ``model_order/pin`` 的区别：那个是顺序页的持久置顶（可多个、重启不丢）；
-    这个是模型页的临时排序——下一次列表刷新（30 秒）就回到按 id 排序。
+    这个是模型页的临时排序——下一次 GET /ui/api/models（切页签、手动刷新等）
+    就回到原顺序。模型页本身没有自动轮询，所以不存在「N 秒后自己恢复」。
     """
     _ensure_local(request)
     try:

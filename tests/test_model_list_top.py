@@ -127,16 +127,16 @@ console.log(JSON.stringify({calls, toasts, refreshed, shown: shown.includes('mod
 """)
     assert out["calls"] == [{"path": "/ui/api/model-order/top",
                              "payload": {"provider": "alpha", "model": "z-model"}}]
-    assert out["toasts"] == [{"message": "已置顶 z-model（一次性：下次刷新自动恢复）",
+    assert out["toasts"] == [{"message": "已置顶 z-model（一次性：下次刷新恢复）",
                               "error": False}]
     assert ["models", True] in out["refreshed"]
-    assert out["shown"] is True, "点完立刻能看到置顶效果，不必等 30 秒刷新"
+    assert out["shown"] is True, "点完立刻能看到置顶效果，不必等下一次取列表"
 
 
 def test_row_menu_exposes_top_action():
     assert "modelMoveToTopFromRow(" in _CHART
     assert ">置顶</button>" in _CHART
-    assert "下次刷新自动恢复" in _CHART, "按钮提示要说清是一次性的"
+    assert "下次刷新恢复" in _CHART, "按钮提示要说清是一次性的"
     # 「加入顺序」仍是独立动作：置顶不改候选顺序，两者不能合并
     assert "orderAppendFromRow(" in _CHART
 

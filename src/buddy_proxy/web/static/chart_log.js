@@ -44,8 +44,9 @@ async function copyModelName(btn, full) {
 //
 // 模型页是**按通道切块**的（codebuddy 一段、zrae 一段…），所以「跑到第一位」=
 // 把该行所在通道块整体提到最前，再把这几行排在块内最前。置顶数据来自
-// /ui/api/models 的 pinned_top，后端读一次就清空——下一次 30 秒刷新自然回到
-// 原来的排序，不需要用户再点一次「取消」。
+// /ui/api/models 的 pinned_top，后端读一次就清空——下一次取列表（切页签、
+// 手动刷新，models 页本身没有自动轮询）自然回到原来的排序，不需要用户再点
+// 一次「取消」。
 // 放 window 上而不是顶层 `let`：离线浏览器测试用 CDP `Runtime.evaluate` 读全局，
 // `let` 的绑定它看不到（读到 undefined，测试里改的值也和页面里不是同一个）。
 window.MODELS_TOP = [];
@@ -94,7 +95,7 @@ async function modelMoveToTopFromRow(provider, model) {
     if (MODELS) MODELS.pinned_top = null;
     window.MODELS_TOP = [{provider, model: bare}];
     renderGroups();
-    toast(`已置顶 ${bare}（一次性：下次刷新自动恢复）`);
+    toast(`已置顶 ${bare}（一次性：下次刷新恢复）`);
     if (r && r.created_order) {
       // 新下的顺序卡片要进顺序页/页面数据：不强制重取的话，顺序页可能还停在没有
       // 这张卡的状态。这里只作废缓存，当前页仍是模型页，不会白跑一次渲染。
@@ -155,8 +156,8 @@ function renderGroups() {
       if (cb) cb.checked = window.TRAE_MAX_MODE !== false;  // 缺省 true
     }
   }
-  // 后端读一次就清空：这次的 pinned_top 只够画一轮，下一次刷新（30 秒）拿到的
-  // 是空数组，自然回到按 id 排序。
+  // 后端读一次就清空：这次的 pinned_top 只够画一轮，下一次 GET /ui/api/models
+  // （切页签、手动刷新等）拿到的是空数组，自然回到按 id 排序。
   //
   // 只在列表数据**带着** pinned_top 时才覆盖本地那份：行内「置顶」先写本地再
   // 用当前（旧的）MODELS 重画，若此时无条件覆盖，会把刚置顶的条目抹掉——表现
@@ -266,7 +267,7 @@ function renderGroups() {
               <div class="row-more-menu">
                 ${(m.is_default || dis) ? '' : `<button class="ghost" title="客户端请求未带 model 字段时，自动改用此模型（不影响已指定 model 的请求）" onclick='setDefault(${jsq(g.id)},${jsq(m.id)})'>设为默认</button>`}
                 <button class="ghost" title="设置限时可用时段：仅在窗口内可调用，窗口外直接失败（支持跨天）" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
-                <button class="ghost" title="把这个模型排到列表最前面（一次性，下次刷新自动恢复）" onclick='modelMoveToTopFromRow(${jsq(g.id)},${jsq(m.id)})'>置顶</button>
+                <button class="ghost" title="把这个模型排到列表最前面（一次性，下次刷新恢复原顺序）" onclick='modelMoveToTopFromRow(${jsq(g.id)},${jsq(m.id)})'>置顶</button>
                 <button class="ghost" title="追加到名字最匹配的那张「顺序」卡片末位；没有匹配的就新建一张" onclick='orderAppendFromRow(${jsq(g.id)},${jsq(m.id)})'>加入顺序</button>
                 <button class="ghost" title="只从模型列表和选择器隐藏；直接点名仍可调用" onclick='hideModel(${jsq(g.id)},${jsq(m.id)})'>隐藏</button>
               </div>

@@ -3059,7 +3059,10 @@ def test_models_top_is_consumed_by_next_list_and_not_persistent(env):
     first = env.client.get("/ui/api/models").json()
     assert [(x["provider"], x["model"]) for x in first["pinned_top"]] == [
         ("fakeprov", "fake-model")]
-    # 读一次就兑现：第二次不再置顶（30 秒后的自动刷新回到按 id 排序）。
+    # GET 与 POST 同口径：内部字段 targets 不下发（HTTP 响应是公开契约）。
+    assert "targets" not in first["pinned_top"][0]
+    assert "targets" not in body["pinned_top"][0]
+    # 读一次就兑现：第二次 GET 就不再置顶（模型页没有自动轮询，下次取列表才恢复）。
     assert env.client.get("/ui/api/models").json()["pinned_top"] == []
     assert settings_mod.load_settings()["model_order_top"] == []
 
