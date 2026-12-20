@@ -230,6 +230,8 @@ DuMate 支持与上游账单逐条对账（严格一对一，平局不裁决）�
 | `POST` | `/v1/messages` | Anthropic Messages（Claude Code） |
 | `POST` | `/v1/tools/search` | 网页搜索（固定走 DeepSeek 官方） |
 | `POST` | `/v1/tools/fetch` | 抓页面转 Markdown（固定走 DeepSeek 官方） |
+| `POST` | `/v1/audio/speech` | 语音合成 TTS（固定走 MiniMax 官方，OpenAI 兼容） |
+| `POST` | `/v1/audio/transcriptions` | 语音识别 ASR（固定走 MiniMax 官方，OpenAI 兼容） |
 
 端点用本地会话认证，不需要额外 token。
 
@@ -238,6 +240,18 @@ DuMate 支持与上游账单逐条对账（严格一对一，平局不裁决）�
 > 所以写死走官方。**按成功请求计费**（失败、空结果、超时免费；单价以上游为准，
 > 数字只在 `tools_api.py` 的注释里）——
 > 这也是**刻意不做缓存**的原因：缓存会让账单和实时行为脱钩。
+
+> `/v1/audio/*` 同理固定走 MiniMax 官方，与 `providers/minimax.py` 共用凭据：
+> `MINIMAX_API_KEY` 或 `~/.buddy-proxy/minimax_api_key`（不要求开 `--minimax` 通道）。
+> - `POST /v1/audio/speech`：OpenAI 风格 JSON `{"input", "voice", "model", "response_format",
+>   "speed", "emotion", "voice_setting", "audio_setting"}` → **直接返回二进制音频**
+>   （`Content-Type` 按格式，附 `X-Buddy-Audio-Format`）；`response_format=base64_json` 时回
+>   `{"audio", "format", "duration_ms"}`。
+> - `POST /v1/audio/transcriptions`：multipart `file` + `model` + `response_format`
+>   （json / verbose_json / srt / vtt）+ `language` + `stream`；`json` 回
+>   `{"text", "duration"}`，其余原样透传。
+>
+> 管理页「🎙️ 语音」页签里可以直接试听 TTS、上传音频转写，并附客户端 cURL / SDK 用法。
 
 ---
 

@@ -369,7 +369,7 @@ function refreshStickyVars() {
 window.addEventListener('resize', refreshStickyVars);
 
 // ---- 页签 ----
-const TABS = ['overview', 'log', 'models', 'order', 'checkin', 'benefits', 'runninghub'];
+const TABS = ['overview', 'log', 'models', 'order', 'checkin', 'benefits', 'speech', 'runninghub'];
 
 (function initTheme() {
   const saved = localStorage.getItem('bp_theme') || 'light';
@@ -597,6 +597,7 @@ function switchTab(name) {
   refreshStickyVars();
   if (typeof syncPatStatusAuto === 'function') syncPatStatusAuto();  // 进/离额度页 → 起停模型负载自动刷新
   if (typeof syncNextTimeAuto === 'function') syncNextTimeAuto();   // 同上：起停打卡倒计时（离开即停，不空转）
+  if (name === 'speech' && typeof speechInit === 'function') speechInit();  // 语音页懒初始化
 
   // 懒加载：进入页签时补齐该页所需数据，拉回后 render() 会渲染该页
   loadData(dataForTab(name)).catch(() => {});

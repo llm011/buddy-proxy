@@ -124,6 +124,11 @@ async def health():
         tools_health = _tool_status()
     except Exception as exc:  # noqa: BLE001 - 健康检查自身不能成为故障源
         tools_health = {"error": f"{type(exc).__name__}: {exc}"}
+    try:
+        from buddy_proxy.web.speech_api import _speech_status
+        speech_health = _speech_status()
+    except Exception as exc:  # noqa: BLE001
+        speech_health = {"error": f"{type(exc).__name__}: {exc}"}
     return {
         "status": "ok",
         "authenticated": cb_health["authenticated"],
@@ -133,6 +138,7 @@ async def health():
         "open_fds": open_fds,
         "providers": providers_health,
         "tools": tools_health,
+        "speech": speech_health,
     }
 
 
