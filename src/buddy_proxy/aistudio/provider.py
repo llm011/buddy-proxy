@@ -822,26 +822,50 @@ class GeminiApiProvider(BaseProvider):
         - 累计值来自本进程写下的 ``cost_usd`` 之和，重启归零、也不含其它客户端
           直接用同一个 key 的花费。
 
-        所以文案里写明「本机累计（估算）」，**不给 remaining/total**——没有分母，
-        也不假装知道余额。用户要真实账单去 AI Studio 控制台看。
+        **形状**（与 DeepSeek 钱包条目同口径，前端 ``benefits_quota.js`` 的
+        ``unit === 'currency'`` 分支）：
+        - ``remaining`` 必须是**数字**（美元金额），不能是 ``$0.0000`` 这种字符串——
+          前端 ``hasNums`` 只判非空、但 ``currencyOnly`` 还要求 ``Number.isFinite``，
+          字符串会被当说明条而不是数字，整条变灰/消失；
+        - **不给 total**：没有「总量分母」，填了会让界面显示编的「已用 N%」；
+        - **不给 total 意味着 ``_quota_low`` 不会报余额告急**——恰好合适。
+        - 没有记录时也返回可展示条目（``remaining: 0``），文案写「暂无记录」而不是
+          ``None``，卡片不消失。
         """
         total = _load_spend_total()
         if total is None:
-            return None
+            return {
+                "items": [{
+                    "label": "本机累计花费（估算）",
+                    "unit": "currency",
+                    "remaining": 0,
+                    "note": "暂无记录（AI Studio 无余额接口；按次计费，估算值以控制台账单为准）",
+                }],
+            }
         return {
             "items": [{
                 "label": "本机累计花费（估算）",
                 "unit": "currency",
-                "remaining": f"${total:.4f}",
+                "remaining": round(total, 4),
                 "note": "AI Studio 无余额接口；重启归零，不含其它客户端直连花费",
             }],
         }
 
     async def refresh_models(self, force: bool = False) -> list[dict[str, Any]]:
-        """从 ``GET /v1beta/models`` 刷新目录，只保留 ``gemini-4-*`` 且可生成文本的。
+        """从 ``GET /v1beta/models`` 刷新目录，保留 ``gemini-4-*`` 与 ``gemini-3-*``
+        且可生成文本的条目。
+
+        过滤口径：``generateContent`` 必须支持；模型名匹配 ``gemini-4-`` 或
+        ``gemini-3-`` 前缀（4 系与 3 系都在计费通道上，3 系里如 Gemini 3 Flash
+        Preview 有免费档但同样按官方价目计费，估算不区分）。排序：``DEFAULT_MODELS``
+        里用户指定的三个 Gemini 4 优先，其余保持上游顺序。
 
         刷新失败抛 ``RuntimeError`` 并保留旧表——管理页会把它转成可读错误，
         不会把目录清空成空表（deepseek 同款约定）。
+
+        **返回 ``list[dict]``（与 ``models()`` 同形状、已带 ``aistudio/`` 前缀）**，
+        不是模型 id 字符串列表：``/ui/api/models/refresh`` 的 ``after`` 集合按
+        ``m["id"]`` 读，返回 ``list[str]`` 会 AttributeError 500。
         """
         del force
         self.ensure_auth()
@@ -868,7 +892,7 @@ class GeminiApiProvider(BaseProvider):
                 continue
             name = str(entry.get("name") or "")
             mid = name.removeprefix("models/")
-            if not mid.startswith("gemini-4-"):
+            if not (mid.startswith("gemini-4-") or mid.startswith("gemini-3-")):
                 continue
             methods = entry.get("supportedGenerationMethods") or []
             if "generateContent" not in methods:
@@ -886,9 +910,9 @@ class GeminiApiProvider(BaseProvider):
                 "input_modalities": ["text"],
             })
         if not found:
-            raise RuntimeError("aistudio 模型目录里没有 gemini-4-* 可用条目")
+            raise RuntimeError("aistudio 模型目录里没有 gemini-4-*/gemini-3-* 可用条目")
         # 用户指定的三个排前面，其余按上游顺序追加。
         priority = {mid: i for i, mid in enumerate(DEFAULT_MODELS)}
         found.sort(key=lambda m: priority.get(m["id"], len(priority)))
         self._models = found
-        return [f"{self.id}/{m['id']}" for m in found]
+        return list(self.models())
