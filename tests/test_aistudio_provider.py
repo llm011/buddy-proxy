@@ -296,14 +296,17 @@ def test_cost_not_invented_without_price_table(monkeypatch):
          "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
         "openai"))
     assert "cost_usd" not in json.loads(resp.body)["usage"]
-    # 没有累计文件时 quota() 也要给可展示条目（数字 remaining=0），不能返回 None：
+    # 没有累计文件时 quota() 也要给可展示条目，不能返回 None：
     # None 在 /ui 会让整张卡片消失，按次计费的通道恰好最需要看到「花了多少」。
+    # 用说明条（字符串 remaining）而不是数字 0：前端 quotaSpent() 会把
+    # remaining <= 0 判成「已用完」收进折叠区，而「暂无记录」不是「用完」。
     q = p.quota()
     assert q is not None
     item = q["items"][0]
     assert item["unit"] == "currency"
-    assert item["remaining"] == 0
-    assert "暂无记录" in item["note"]
+    assert isinstance(item["remaining"], str)
+    assert "暂无记录" in item["remaining"]
+    assert "本机累计花费估算" in item["note"]
 
 
 def test_quota_returns_numeric_remaining_for_frontend(monkeypatch):

@@ -829,8 +829,10 @@ class GeminiApiProvider(BaseProvider):
           字符串会被当说明条而不是数字，整条变灰/消失；
         - **不给 total**：没有「总量分母」，填了会让界面显示编的「已用 N%」；
         - **不给 total 意味着 ``_quota_low`` 不会报余额告急**——恰好合适。
-        - 没有记录时也返回可展示条目（``remaining: 0``），文案写「暂无记录」而不是
-          ``None``，卡片不消失。
+        - 没有记录时返回**说明条**（``remaining`` 是字符串）而不是 ``0``：前端
+          ``quotaSpent`` 会把数字 ``remaining <= 0`` 判成「已用完」收进折叠区、
+          标题行挂「无剩余额度」徽标——「还没记录」不是「用完了」。字符串
+          ``remaining`` 走 ``noticeText`` 说明条分支，卡片正常展开、不消失。
         """
         total = _load_spend_total()
         if total is None:
@@ -838,8 +840,8 @@ class GeminiApiProvider(BaseProvider):
                 "items": [{
                     "label": "本机累计花费（估算）",
                     "unit": "currency",
-                    "remaining": 0,
-                    "note": "暂无记录（AI Studio 无余额接口；按次计费，估算值以控制台账单为准）",
+                    "remaining": "暂无记录（AI Studio 无余额接口，按次计费；花费以控制台账单为准）",
+                    "note": "AI Studio 无余额接口；本机累计花费估算从第一次请求后开始显示",
                 }],
             }
         return {
