@@ -42,7 +42,6 @@ tools_api 的语义一致（用户配了 key 就该能用语音，而不是先�
 from __future__ import annotations
 
 import base64
-import json
 import logging
 from typing import Any
 
@@ -315,8 +314,8 @@ async def audio_speech(request: Request):
     )
 
 
-def _asr_allowed_formats() -> set[str]:
-    return {"json", "verbose_json", "srt", "vtt"}
+#: ASR 允许的 ``response_format`` 集合。
+_ASR_FORMATS = frozenset({"json", "verbose_json", "srt", "vtt"})
 
 
 @app.post("/v1/audio/transcriptions")
@@ -364,7 +363,7 @@ async def audio_transcriptions(request: Request):
 
     model = str(form.get("model") or DEFAULT_ASR_MODEL)
     response_format = str(form.get("response_format") or "json").lower()
-    if response_format not in _asr_allowed_formats():
+    if response_format not in _ASR_FORMATS:
         raise _error(400, "response_format 只能是 json / verbose_json / srt / vtt")
     stream = str(form.get("stream") or "").strip().lower() in ("1", "true", "yes", "on")
     if stream and response_format != "json":
