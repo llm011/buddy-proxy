@@ -247,15 +247,77 @@ def record_quota_mark(account: str, quota_key: str,
 
 #: Google AI Studio 官方单价（USD / 1M token）：``模型 → (输入单价, 输出单价)``。
 #:
-#: **故意留空。** 我查了 2026-12 的公开价目页，没拿到 gemini-4-* 的确切数字，
-#: 而凭印象填一个单价会让面板显示一个「看起来精确、其实是编的」花费——比显示
-#: ``—`` 更糟。要开估算，把官方价目填进来即可，格式：
+#: 来源：https://ai.google.dev/gemini-api/docs/pricing（2026-12-21 抓取，**Paid
+#: Tier Standard 档**官方标价）。只收录 ``aistudio`` 通道会暴露的模型族
+#: （``gemini-4-*`` / ``gemini-3-*``）：官方价目页的表头就是「Paid Tier, per 1M
+#: tokens in USD」，这里填的就是那一列。
 #:
-#:     AISTUDIO_RATES = {"gemini-4-hydrogen": (1.50, 7.50), ...}
+#: - Gemini 4 Hydrogen / Carbon / Neon：Standard 输入/输出分别为
+#:   $1.50/$7.50、$4.00/$20.00、$3.00/$15.00；其中 Hydrogen 与 Helium 有免费档，
+#:   Carbon/Neon **不在 Free tier**，所有 token 都计费。
+#: - Gemini 3 Flash Preview：Standard $0.50 / $3.00（此前型号，免费档可用）。
+#: - Gemini 3.8 Flash / 3.6 Flash：$0.75 / $3.75（促销价至 2026-12-31，
+#:   2027-01-01 起 $1.50 / $7.50）。
+#: - Gemini 3.1 Pro Preview：$2.00 / $12.00（≤200k 提示区间；>200k 翻倍，
+#:   本表不区分上下文档，按 ≤200k 的低档估算）。
+#: - 其余 ``gemini-3-*``（flash-lite 等）走 :func:`_aistudio_rate` 的族级兜底。
 #:
-#: 留空时 ``_estimate_aistudio`` 返回 None，请求日志的 Credit 列记 ``—``，
-#: 与 deepseek（没有积分口径）的表现一致。
-AISTUDIO_RATES: dict[str, tuple[float, float]] = {}
+#: 注意：估算值**不是账单**。官方按 Paid Tier 计费，免费档额度在官方控制台看；
+#: flex 档半价与隐式缓存折扣由 :data:`AISTUDIO_FLEX_RATIO` /
+#: :data:`AISTUDIO_CACHE_READ_RATIO` 另算。
+AISTUDIO_RATES: dict[str, tuple[float, float]] = {
+    # Gemini 4 家族 —— Standard 档
+    "gemini-4-hydrogen": (1.50, 7.50),
+    "gemini-4-carbon": (4.00, 20.00),
+    "gemini-4-neon": (3.00, 15.00),
+    # Gemini 3 家族 —— Standard 档
+    "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-3.8-flash": (0.75, 3.75),
+    "gemini-3.6-flash": (0.75, 3.75),
+    "gemini-3.1-pro-preview": (2.00, 12.00),
+    "gemini-3.1-flash-lite": (0.25, 1.50),
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+}
+
+#: 模型名带日期/版本后缀（``gemini-4-hydrogen-001``）时按族前缀匹配的兜底价。
+#: 顺序：长的前缀优先，避免 ``gemini-3-1-pro`` 被更短的 ``gemini-3`` 抢先。
+#: 族级兜底取该族最典型的一档（同系列输入/输出均价），只用于「官方还没给
+#: 这个具体 id 标价时别让花费列失明」。
+AISTUDIO_RATE_FAMILIES: tuple[tuple[str, tuple[float, float]], ...] = (
+    ("gemini-4-carbon", (4.00, 20.00)),
+    ("gemini-4-neon", (3.00, 15.00)),
+    ("gemini-4-hydrogen", (1.50, 7.50)),
+    ("gemini-4-", (1.50, 7.50)),
+    ("gemini-3.8-flash", (0.75, 3.75)),
+    ("gemini-3.6-flash", (0.75, 3.75)),
+    ("gemini-3.5-flash", (0.30, 2.50)),
+    ("gemini-3.1-flash-lite", (0.25, 1.50)),
+    ("gemini-3.1-pro", (2.00, 12.00)),
+    ("gemini-3-flash", (0.50, 3.00)),
+    ("gemini-3-", (0.50, 3.00)),
+)
+
+
+def _aistudio_rate(model: str) -> tuple[float, float] | None:
+    """按模型名查单价：精确命中 → 去 ``-preview``/日期后缀再命中 → 族前缀兜底。"""
+    name = (model or "").strip()
+    if not name:
+        return None
+    rate = AISTUDIO_RATES.get(name)
+    if rate is not None:
+        return rate
+    # 去掉 `` -preview`` / ``-001`` / ``-latest`` 之类的尾巴再查一次精确表。
+    for sep in ("-preview", "-001", "-latest"):
+        if name.endswith(sep):
+            rate = AISTUDIO_RATES.get(name[: -len(sep)])
+            if rate is not None:
+                return rate
+    for prefix, family_rate in AISTUDIO_RATE_FAMILIES:
+        if name.startswith(prefix):
+            return family_rate
+    return None
+
+
 #: Flex（弹性半价档）对输入输出都打 5 折——这是官方文档写明的机制，与单价无关。
 AISTUDIO_FLEX_RATIO = 0.5
 #: 缓存命中输入按约 0.5 折计（官方隐式缓存口径）。
@@ -272,10 +334,10 @@ def _estimate_aistudio(
 ) -> float | None:
     """AI Studio 单次请求花费（USD）= 单价 × 缓存折扣 × flex 折扣。
 
-    没有单价（:data:`AISTUDIO_RATES` 为空）就返回 None——不猜。
-    折扣机制本身是确定的：隐式缓存命中按 0.5 折、flex 整单再 5 折，两者叠乘。
+    单价见 :data:`AISTUDIO_RATES`（精确表 + 族级兜底）；查不到就返回 None——
+    不猜。折扣机制本身是确定的：隐式缓存命中按 0.5 折、flex 整单再 5 折，两者叠乘。
     """
-    rates = AISTUDIO_RATES.get(model)
+    rates = _aistudio_rate(model)
     if rates is None:
         return None
     in_rate, out_rate = rates

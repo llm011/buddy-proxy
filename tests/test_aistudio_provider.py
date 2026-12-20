@@ -287,6 +287,7 @@ def test_service_tier_surfaces_in_usage():
 
 def test_cost_not_invented_without_price_table(monkeypatch):
     """没配单价时不能编一个 cost_usd 出来——显示假钱比不显示更糟。"""
+    monkeypatch.setattr(gp, "estimate_aistudio_cost", lambda *a, **kw: None)
     handler, _ = _capture(_RESP_JSON)
     p = _provider(handler)
     import asyncio
@@ -295,8 +296,31 @@ def test_cost_not_invented_without_price_table(monkeypatch):
          "messages": [{"role": "user", "content": "hi"}], "reasoning_effort": "none"},
         "openai"))
     assert "cost_usd" not in json.loads(resp.body)["usage"]
-    # 没有累计文件时 quota() 返回 None，而不是 $0.0000
-    assert p.quota() is None
+    # 没有累计文件时 quota() 也要给可展示条目，不能返回 None：
+    # None 在 /ui 会让整张卡片消失，按次计费的通道恰好最需要看到「花了多少」。
+    # 用说明条（字符串 remaining）而不是数字 0：前端 quotaSpent() 会把
+    # remaining <= 0 判成「已用完」收进折叠区，而「暂无记录」不是「用完」。
+    q = p.quota()
+    assert q is not None
+    item = q["items"][0]
+    assert item["unit"] == "currency"
+    assert isinstance(item["remaining"], str)
+    assert "暂无记录" in item["remaining"]
+    assert "本机累计花费估算" in item["note"]
+
+
+def test_quota_returns_numeric_remaining_for_frontend(monkeypatch):
+    """quota() 的 remaining 必须是数字：前端 currency 分支要求 Number.isFinite。"""
+    handler, _ = _capture(_RESP_JSON)
+    p = _provider(handler)
+    gp._record_spend(0.0005)
+    q = p.quota()
+    assert q is not None
+    item = q["items"][0]
+    assert item["unit"] == "currency"
+    assert isinstance(item["remaining"], (int, float))
+    assert not isinstance(item["remaining"], bool)
+    assert item["remaining"] == 0.0005
 
 
 def test_cost_recorded_and_accumulated_when_prices_configured(monkeypatch):
@@ -317,7 +341,7 @@ def test_cost_recorded_and_accumulated_when_prices_configured(monkeypatch):
         "openai"))
     q = p.quota()
     assert q is not None
-    assert "$0.0020" in q["items"][0]["remaining"]
+    assert q["items"][0]["remaining"] == 0.002
 
 
 def test_multi_turn_keeps_history_and_system():
@@ -460,7 +484,7 @@ def test_stream_usage_carries_service_tier_and_records_cost(monkeypatch):
     usage = usage_chunks[-1]["usage"]
     assert usage["service_tier"] == "flex"
     assert usage["cost_usd"] == 0.0005
-    assert "$0.0005" in p.quota()["items"][0]["remaining"]
+    assert p.quota()["items"][0]["remaining"] == 0.0005
 
 
 def test_stream_anthropic_emits_message_events():
@@ -714,3 +738,126 @@ def test_env_explicit_direct_variants(monkeypatch, raw):
     monkeypatch.setenv("AISTUDIO_PROXY", raw)
     p = GeminiApiProvider()
     assert p._resolve_proxy_target() == ""
+
+
+# ---------------------------------------------------------------------------
+# refresh_models：过滤 gemini-4-* / gemini-3-*、返回 dict 列表、排序
+# ---------------------------------------------------------------------------
+
+def _catalog_handler(entries):
+    calls: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append({"url": str(request.url)})
+        return httpx.Response(200, json={"models": entries})
+
+    return handler, calls
+
+
+_CATALOG = [
+    {"name": "models/gemini-3-flash-preview", "displayName": "Gemini 3 Flash Preview",
+     "description": "flash", "inputTokenLimit": 1048576, "outputTokenLimit": 65536,
+     "supportedGenerationMethods": ["generateContent", "countTokens"]},
+    {"name": "models/gemini-4-hydrogen", "displayName": "Gemini 4 Hydrogen",
+     "description": "hydrogen", "inputTokenLimit": 1048576, "outputTokenLimit": 65536,
+     "supportedGenerationMethods": ["generateContent"]},
+    {"name": "models/gemini-4-carbon", "displayName": "Gemini 4 Carbon",
+     "description": "carbon", "inputTokenLimit": 1048576, "outputTokenLimit": 32768,
+     "supportedGenerationMethods": ["generateContent"]},
+    {"name": "models/gemini-2.5-flash", "displayName": "Gemini 2.5 Flash",
+     "supportedGenerationMethods": ["generateContent"]},
+    {"name": "models/text-embedding-004", "displayName": "Embedding",
+     "supportedGenerationMethods": ["embedContent"]},
+    {"name": "models/gemini-3-pro-image", "displayName": "Gemini 3 Pro Image",
+     "supportedGenerationMethods": ["generateContent"]},
+    {"name": "models/gemini-3-flash-image", "displayName": "Gemini 3 Flash Image",
+     "supportedGenerationMethods": ["generateContent"]},
+]
+
+
+def test_refresh_models_includes_gemini_3_and_returns_dict_list():
+    """refresh_models 同时收 gemini-4-* 与 gemini-3-*（都要 generateContent）。"""
+    handler, calls = _catalog_handler(_CATALOG)
+    p = _provider(handler)
+    import asyncio
+    out = asyncio.run(p.refresh_models())
+    assert calls and "/v1beta/models" in calls[0]["url"]
+    ids = [m["id"] for m in out]
+    assert "aistudio/gemini-4-hydrogen" in ids
+    assert "aistudio/gemini-4-carbon" in ids
+    assert "aistudio/gemini-3-flash-preview" in ids
+    assert "aistudio/gemini-3-flash-image" in ids
+    assert "aistudio/gemini-3-pro-image" in ids
+    # 2.5 系与非 generateContent 条目被过滤掉
+    assert "aistudio/gemini-2.5-flash" not in ids
+    assert "aistudio/text-embedding-004" not in ids
+    # 返回值是 dict 列表（/ui/api/models/refresh 按 m["id"] 读，字符串会 500）
+    for item in out:
+        assert isinstance(item, dict)
+        assert item["id"].startswith("aistudio/")
+        assert item["aliases"] == []
+    # 用户指定的 DEFAULT_MODELS 优先排序
+    assert ids[:2] == ["aistudio/gemini-4-hydrogen", "aistudio/gemini-4-carbon"]
+    # 内部目录同步更新
+    assert [m["id"] for m in p.models()] == ids
+
+
+def test_refresh_models_partial_catalog_gemini3_only():
+    """上游只剩 gemini-3-* 时仍能刷新（不再报「没有 gemini-4-* 可用条目」）。"""
+    handler, _ = _catalog_handler([
+        {"name": "models/gemini-3-flash-preview",
+         "supportedGenerationMethods": ["generateContent"]},
+    ])
+    p = _provider(handler)
+    import asyncio
+    out = asyncio.run(p.refresh_models())
+    assert [m["id"] for m in out] == ["aistudio/gemini-3-flash-preview"]
+
+
+def test_refresh_models_keeps_old_catalog_on_error():
+    """刷新失败保留旧表（deepseek 同款约定）。"""
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(500, json={"error": {"message": "boom"}})
+
+    p = _provider(handler)
+    before = [m["id"] for m in p.models()]
+    import asyncio
+    with pytest.raises(RuntimeError):
+        asyncio.run(p.refresh_models())
+    assert [m["id"] for m in p.models()] == before
+
+
+def test_refresh_models_empty_catalog_raises():
+    handler, _ = _catalog_handler([])
+    p = _provider(handler)
+    import asyncio
+    with pytest.raises(RuntimeError):
+        asyncio.run(p.refresh_models())
+
+
+# ---------------------------------------------------------------------------
+# credit_estimate：AISTUDIO_RATES 填上后能算出非 None 的花费
+# ---------------------------------------------------------------------------
+
+def test_aistudio_rates_cover_gemini4_and_gemini3():
+    from buddy_proxy.core import credit_estimate as ce
+
+    assert ce.AISTUDIO_RATES.get("gemini-4-hydrogen") == (1.50, 7.50)
+    assert ce.AISTUDIO_RATES.get("gemini-4-carbon") == (4.00, 20.00)
+    assert ce.AISTUDIO_RATES.get("gemini-4-neon") == (3.00, 15.00)
+    assert ce.AISTUDIO_RATES.get("gemini-3-flash-preview") == (0.50, 3.00)
+    # 精确表 + 族级兜底都查得到
+    assert ce._aistudio_rate("gemini-4-hydrogen") is not None
+    assert ce._aistudio_rate("gemini-3-flash-preview") is not None
+    assert ce._aistudio_rate("gemini-3.1-pro-preview") is not None
+    assert ce._aistudio_rate("gemini-4-something-new") is not None
+    assert ce._aistudio_rate("gemini-99-unknown") is None
+    # 有单价后估算不再是 None；flex 半价、缓存 0.5 折
+    usd = ce.estimate_credit("aistudio", "gemini-4-carbon", 1_000_000, 0)
+    assert usd == pytest.approx(4.00)
+    usd_flex = ce.estimate_credit("aistudio", "gemini-4-carbon", 1_000_000, 0,
+                                 service_tier="flex")
+    assert usd_flex == pytest.approx(2.00)
+    usd_cached = ce.estimate_credit("aistudio", "gemini-4-carbon", 1_000_000, 0,
+                                    cached_tokens=1_000_000)
+    assert usd_cached == pytest.approx(4.00 * ce.AISTUDIO_CACHE_READ_RATIO)

@@ -105,16 +105,19 @@ flex 连续被拒后进入退避窗口，**窗口内直接按 standard 发**，�
 
 AI Studio **没有公开的余额查询接口**（试过 `countTokens` 之外没有可查项）。
 
-`quota()` 不返回 `None` —— `None` 在 /ui 是「这个通道没有额度概念」，卡片会整个消失，用户就完全看不到花了多少钱。而按次计费的通道，用户最关心的恰恰是「花了多少」。
+`quota()` 不返回 `None` —— `None` 在 /ui 是「这个通道没有额度概念」，卡片会整个消失，用户就完全看不到花了多少钱。而按次计费的通道，用户最关心的恰恰是「花了多少」。**没有累计记录时也返回一条可展示条目**（`remaining: 0`，文案「暂无记录」），卡片不消失。
 
-所以给一条**明确标注是估算**的条目：
+所以给一条**明确标注是估算**的条目（`unit: "currency"`，与 DeepSeek 钱包条目同口径）：
 
 ```
 本机累计花费（估算）  $x.xxxx
 AI Studio 无余额接口；重启归零，不含其它客户端直连花费
 ```
 
-**不给 remaining/total** —— 没有分母，也不假装知道余额。真实账单去 AI Studio 控制台看。
+- `remaining` 是**数字**（美元金额），不是 `$0.0000` 这种字符串 —— 前端 `benefits_quota.js` 的 currency 分支要求 `Number.isFinite(Number(rem))`，字符串会被当说明条而不是金额。
+- **不给 total** —— 没有分母，也不假装知道余额；也因此不会触发 `_quota_low` 的「余额告急」横幅。真实账单去 AI Studio 控制台看。
+
+单价表在 `core/credit_estimate.py` 的 `AISTUDIO_RATES`（取自官方 pricing 页 2026-12-21 的 Paid Tier Standard 价：`gemini-4-hydrogen` $1.50/$7.50、`gemini-4-carbon` $4.00/$20.00、`gemini-4-neon` $3.00/$15.00、`gemini-3-flash-preview` $0.50/$3.00 等），未收录的具体型号按族前缀兜底（`AISTUDIO_RATE_FAMILIES`）。有单价后 `usage.cost_usd` 才会被写上。
 
 ### 花费由 provider 算，不交给 observability 层
 
@@ -168,7 +171,7 @@ Gemini 上游没有 Responses 形状。折叠成 chat 再包回去需要额外�
 
 **key 指纹**：日志里只用 sha256 前 8 位区分账号，**绝不落原文**。
 
-**目录刷新**：`refresh_models()` 只收 `gemini-4-*` 且 `supportedGenerationMethods` 含 `generateContent` 的条目；失败抛 `RuntimeError` 并**保留旧表**，不会把目录清空（deepseek 同款约定）。
+**目录刷新**：`refresh_models()` 收 `gemini-4-*` 与 `gemini-3-*` 且 `supportedGenerationMethods` 含 `generateContent` 的条目（`DEFAULT_MODELS` 里用户指定的三个 Gemini 4 排最前，其余按上游顺序）；失败抛 `RuntimeError` 并**保留旧表**，不会把目录清空（deepseek 同款约定）。返回值是 `list[dict]`（`models()` 同形状、带 `aistudio/` 前缀），不是模型 id 字符串 —— `/ui/api/models/refresh` 的 `after` 集合按 `m["id"]` 读，返回字符串列表会 500。
 
 **超时**：`_TIMEOUT = Timeout(connect=20, read=600, write=60, pool=15)` —— 流式首 token 前 thinking 模型会有一段静默。
 
@@ -180,7 +183,7 @@ Gemini 上游没有 Responses 形状。折叠成 chat 再包回去需要额外�
 |---|---|---|
 | 基址 | `generativelanguage.googleapis.com` | `cloudcode-pa.googleapis.com` |
 | 认证 | `x-goog-api-key`（API key） | OAuth Bearer |
-| 目录 | `gemini-4-*` | `models.json` |
+| 目录 | `gemini-4-*` / `gemini-3-*` | `models.json` |
 
 协议转换一行没改。`convert` 里 `chat_to_gemini_request` 返回值外面那层 `{model, project, user_prompt_id, request}` 是 v1internal 专用的包装，AI Studio 只要里面的 `request`；`session_id` 是 v1internal 的会话标识，**必须剥掉** —— 不剥上游可能 400「Unknown name session_id」，也可能静默忽略（后者是隐蔽的无效字段）。
 
