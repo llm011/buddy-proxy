@@ -74,7 +74,8 @@ def _request(path: str) -> dict[str, Any]:
     except urllib.error.HTTPError as exc:
         raw = exc.read()[:500].decode(errors="replace")
         raise _PlanError(f"{path} HTTP {exc.code}: {raw}") from exc
-    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+    except (urllib.error.URLError, TimeoutError, ValueError,
+            OSError) as exc:
         raise _PlanError(f"{path} 请求失败: {exc}") from exc
     if not isinstance(payload, dict):
         raise _PlanError(f"{path} 响应不是 JSON 对象")
@@ -135,8 +136,11 @@ def _window_used_percent(row: dict[str, Any], prefix: str) -> tuple[float, bool]
         return 0.0, True
     remaining = _as_number(row.get(f"{prefix}_remaining_percent"))
     if remaining is not None:
-        remaining = max(0.0, min(100.0, remaining))
-        return round(100.0 - remaining, 1), unlimited
+        total = _as_number(row.get(f"{prefix}_total_percent"))
+        total = total if total is not None and total > 0 else 100.0
+        remaining = max(0.0, min(total, remaining))
+        # 旧形状同样按 total_percent 归一化：带倍率包时 total 不一定是 100。
+        return round((total - remaining) / total * 100.0, 1), unlimited
     used = _as_number(row.get(f"{prefix}_used_percent"))
     total = _as_number(row.get(f"{prefix}_total_percent"))
     if used is None and total is None:
@@ -200,7 +204,7 @@ def remains() -> dict[str, Any] | None:
         return None
     try:
         payload = _request(_PLAN_PATH)
-    except (oauth.MiniMaxCodeAuthError, _PlanError) as exc:
+        return parse_remains(payload)
+    except Exception as exc:  # noqa: BLE001 — 额度卡附加信息，任何失败都不能拖垮免费积分
         log.debug("minimax-code M-plan 用量查询失败：%s", exc)
         return None
-    return parse_remains(payload)

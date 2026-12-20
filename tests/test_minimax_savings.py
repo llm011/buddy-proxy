@@ -369,6 +369,19 @@ def test_plan_parse_falls_back_to_remaining_percent_shape(logged_in):
     assert [it["percent"] for it in items] == [0.0, 22.0]
 
 
+def test_plan_parse_legacy_shape_normalizes_by_total_percent(logged_in):
+    """旧形状带倍率包（total=200）时也按比例归一，不能直接 100-remaining。"""
+    payload = {"model_remains": [{
+        "model_name": "general",
+        "current_interval_remaining_percent": 150,
+        "current_interval_total_percent": 200,
+        "current_weekly_remaining_percent": 100,
+        "current_weekly_total_percent": 200,
+    }]}
+    items = plan.parse_remains(payload)["items"]
+    assert [it["percent"] for it in items] == [25.0, 50.0]
+
+
 def test_plan_parse_skips_video_rows(logged_in):
     payload = {"model_remains": [
         {"model_name": "video-01", "current_interval_total_count": 5,
@@ -390,6 +403,25 @@ def test_plan_query_failure_returns_none(logged_in, monkeypatch):
     def boom(path):
         raise plan._PlanError("HTTP 502")
     monkeypatch.setattr(plan, "_request", boom)
+    assert plan.remains() is None
+
+
+def test_plan_query_survives_unexpected_read_error(logged_in, monkeypatch):
+    """读响应体时的意外异常（如 IncompleteRead）也不能把 quota() 整块炸掉。"""
+    import http.client
+
+    class _BadResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(plan.urllib.request, "urlopen",
+                        lambda *a, **k: _BadResp())
     assert plan.remains() is None
 
 
