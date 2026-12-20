@@ -2029,3 +2029,24 @@ button.danger { color: var(--err) !important; }
   .trace-chart-head b { color: var(--text); font-size: 12px; font-weight: 600; }
   .trace-chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; }
   .trace-curve-note { margin-top: 6px; font-size: 11px; line-height: 1.45; }
+
+  /* ---- 语音页（TTS 试听 / ASR 转写 / 用法示例） ---- */
+  .sp-card { margin-bottom: 14px; }
+  .sp-head { display: flex; align-items: baseline; justify-content: space-between;
+             gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .sp-title { font-weight: 600; font-size: 13px; }
+  .sp-row { display: flex; align-items: flex-end; gap: 10px; flex-wrap: wrap; margin-top: 10px; }
+  .sp-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px;
+              color: var(--muted); min-width: 0; }
+  .sp-field select, .sp-field input:not([type="range"]):not([type="checkbox"]) {
+    min-width: 150px; max-width: 260px; }
+  .sp-field input[type="range"] { width: 110px; }
+  #sp-tts-text { width: 100%; box-sizing: border-box; resize: vertical; }
+  .sp-player { margin-top: 10px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .sp-player audio { height: 36px; max-width: 100%; }
+  .sp-out, .sp-code { background: var(--bg); border: 1px solid var(--line); border-radius: 8px;
+                      padding: 10px 12px; white-space: pre-wrap; word-break: break-word;
+                      max-height: 280px; overflow: auto; margin: 10px 0 0; font-size: 12.5px; }
+  .sp-err { margin-top: 8px; font-size: 12px; color: var(--err); min-height: 0; }
+  .sp-err:empty { display: none; }
+  .sp-err.show { display: block; }

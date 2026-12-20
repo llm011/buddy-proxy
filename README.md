@@ -242,6 +242,8 @@ to any id from `/v1/models`.
 | `POST` | `/v1/messages` | Anthropic Messages (Claude Code) |
 | `POST` | `/v1/tools/search` | Web search (always DeepSeek official) |
 | `POST` | `/v1/tools/fetch` | Fetch a page as Markdown (always DeepSeek official) |
+| `POST` | `/v1/audio/speech` | TTS speech synthesis (always MiniMax official, OpenAI-compatible) |
+| `POST` | `/v1/audio/transcriptions` | ASR speech recognition (always MiniMax official, OpenAI-compatible) |
 
 Endpoints authenticate with the local session; no extra token is needed.
 
@@ -253,6 +255,20 @@ Endpoints authenticate with the local session; no extra token is needed.
 > change, see `tools_api.py`) — which is
 > also why it is **deliberately uncached**: a cache would decouple the bill
 > from real behavior.
+
+> `/v1/audio/*` is likewise hardwired to MiniMax official and shares credentials
+> with `providers/minimax.py`: `MINIMAX_API_KEY` or `~/.buddy-proxy/minimax_api_key`
+> (no need to enable the `--minimax` channel).
+> - `POST /v1/audio/speech`: OpenAI-style JSON `{"input", "voice", "model",
+>   "response_format", "speed", "emotion", "voice_setting", "audio_setting"}` →
+>   **raw binary audio** (`Content-Type` by format, plus `X-Buddy-Audio-Format`);
+>   `response_format=base64_json` returns `{"audio", "format", "duration_ms"}`.
+> - `POST /v1/audio/transcriptions`: multipart `file` + `model` + `response_format`
+>   (json / verbose_json / srt / vtt) + `language` + `stream`; `json` returns
+>   `{"text", "duration"}`, other formats pass through.
+>
+> Try it from the admin UI's "🎙️ 语音" tab: listen to TTS, upload audio to
+> transcribe, and copy ready-made cURL / SDK snippets.
 
 ---
 
