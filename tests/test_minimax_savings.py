@@ -22,6 +22,7 @@ import pytest
 
 from buddy_proxy.providers import minimax_checkin as checkin
 from buddy_proxy.providers import minimax_code_oauth as oauth
+from buddy_proxy.providers import minimax_plan as plan
 
 
 @pytest.fixture(autouse=True)
@@ -288,6 +289,7 @@ def test_only_code_supports_api_checkin(logged_in, monkeypatch):
 
 
 def test_quota_item_comes_from_free_credits(logged_in, monkeypatch):
+    monkeypatch.setattr(plan, "remains", lambda: None)
     monkeypatch.setattr(checkin, "free_credits",
                         lambda: {"remaining": 799.61, "granted": 800.0, "grants": 2})
     from buddy_proxy.providers.minimax_code import MiniMaxCodeProvider
@@ -302,10 +304,183 @@ def test_quota_item_comes_from_free_credits(logged_in, monkeypatch):
 
 
 def test_quota_is_none_without_free_credits(logged_in, monkeypatch):
+    monkeypatch.setattr(plan, "remains", lambda: None)
     monkeypatch.setattr(checkin, "free_credits", lambda: None)
     from buddy_proxy.providers.minimax_code import MiniMaxCodeProvider
 
     assert MiniMaxCodeProvider().quota() is None
+
+
+# ---------------------------------------------------------------------------
+# M-plan（Token Plan）用量
+# ---------------------------------------------------------------------------
+
+def _plan_payload(**row) -> dict:
+    base = {
+        "model_name": "general",
+        "end_time": 1797780372000,
+        "weekly_end_time": 1798301179000,
+        "current_interval_used_percent": "21%",
+        "current_interval_total_percent": "100%",
+        "current_interval_status": 1,
+        "current_weekly_used_percent": "0%",
+        "current_weekly_total_percent": "100%",
+        "current_weekly_status": 3,
+    }
+    base.update(row)
+    return {"model_remains": [base], "base_resp": {"status_code": 0}}
+
+
+def test_plan_parse_two_percent_windows(logged_in):
+    out = plan.parse_remains(_plan_payload())
+    items = out["items"]
+    assert [it["label"] for it in items] == ["M-plan 5 小时窗口", "M-plan 周窗口（不限量）"]
+    five, week = items
+    # percent 是**已用**：上游给 "21%"，卡片上剩 79%、已用 21%。
+    assert five["unit"] == "percent" and five["percent"] == 21.0
+    assert five["used"] is None and five["total"] is None and five["remaining"] is None
+    assert five["reset_ts"] == 1797780372
+    assert five["expire_ts"] is None, "窗口周期重置不是权益到期"
+    assert week["percent"] == 0.0 and week["reset_ts"] == 1798301179
+
+
+def test_plan_parse_unlimited_window_without_percent_fields(logged_in):
+    """status=3（不限量）时上游可能整段不给百分比字段，不能因此把窗口丢掉。"""
+    payload = {"model_remains": [{
+        "model_name": "general",
+        "current_interval_status": 3,
+        "current_weekly_status": 3,
+    }]}
+    items = plan.parse_remains(payload)["items"]
+    assert [it["percent"] for it in items] == [0.0, 0.0]
+    assert all("不限量" in it["label"] for it in items)
+
+
+def test_plan_parse_falls_back_to_remaining_percent_shape(logged_in):
+    """旧形状只给 remaining_percent 数字：同样翻成已用，不能因为换字段就丢窗口。"""
+    payload = {"model_remains": [{
+        "model_name": "general",
+        "current_interval_remaining_percent": 100,
+        "current_weekly_remaining_percent": 78,
+        "end_time": 1797780372076,
+        "weekly_end_time": 1798301179043,
+    }], "base_resp": {"status_code": 0}}
+    items = plan.parse_remains(payload)["items"]
+    assert [it["percent"] for it in items] == [0.0, 22.0]
+
+
+def test_plan_parse_legacy_shape_normalizes_by_total_percent(logged_in):
+    """旧形状带倍率包（total=200）时也按比例归一，不能直接 100-remaining。"""
+    payload = {"model_remains": [{
+        "model_name": "general",
+        "current_interval_remaining_percent": 150,
+        "current_interval_total_percent": 200,
+        "current_weekly_remaining_percent": 100,
+        "current_weekly_total_percent": 200,
+    }]}
+    items = plan.parse_remains(payload)["items"]
+    assert [it["percent"] for it in items] == [25.0, 50.0]
+
+
+def test_plan_parse_skips_video_rows(logged_in):
+    payload = {"model_remains": [
+        {"model_name": "video-01", "current_interval_total_count": 5,
+         "current_interval_used_percent": "50%", "current_interval_total_percent": "100%"},
+        {"model_name": "general", "current_interval_used_percent": "10%",
+         "current_interval_total_percent": "100%",
+         "current_weekly_used_percent": "20%", "current_weekly_total_percent": "100%"},
+    ]}
+    items = plan.parse_remains(payload)["items"]
+    assert [it["percent"] for it in items] == [10.0, 20.0], "general 优先，不拿视频行"
+
+
+def test_plan_parse_returns_none_when_no_windows(logged_in):
+    assert plan.parse_remains({"model_remains": []}) is None
+    assert plan.parse_remains({"model_remains": [{"model_name": "general"}]}) is None
+
+
+def test_plan_query_failure_returns_none(logged_in, monkeypatch):
+    def boom(path):
+        raise plan._PlanError("HTTP 502")
+    monkeypatch.setattr(plan, "_request", boom)
+    assert plan.remains() is None
+
+
+def test_plan_query_survives_unexpected_read_error(logged_in, monkeypatch):
+    """读响应体时的意外异常（如 IncompleteRead）也不能把 quota() 整块炸掉。"""
+    import http.client
+
+    class _BadResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            raise http.client.IncompleteRead(b"")
+
+    monkeypatch.setattr(plan.urllib.request, "urlopen",
+                        lambda *a, **k: _BadResp())
+    assert plan.remains() is None
+
+
+def test_quota_merges_plan_before_free_credits(logged_in, monkeypatch):
+    monkeypatch.setattr(plan, "remains", lambda: plan.parse_remains(_plan_payload()))
+    monkeypatch.setattr(checkin, "free_credits",
+                        lambda: {"remaining": 799.61, "granted": 800.0, "grants": 2})
+    from buddy_proxy.providers.minimax_code import MiniMaxCodeProvider
+
+    items = MiniMaxCodeProvider().quota()["items"]
+    assert [it["label"] for it in items] == [
+        "M-plan 5 小时窗口", "M-plan 周窗口（不限量）", "免费积分（签到奖励）"]
+    assert items[0]["unit"] == "percent" and items[2]["unit"] == "credits"
+
+
+def test_quota_survives_one_source_failing(logged_in, monkeypatch):
+    """M-plan 挂了免费积分照常显示；M-plan 好了免费积分挂了也能单独出卡。"""
+    from buddy_proxy.providers.minimax_code import MiniMaxCodeProvider
+
+    monkeypatch.setattr(plan, "remains", lambda: None)
+    monkeypatch.setattr(checkin, "free_credits",
+                        lambda: {"remaining": 1.0, "granted": 2.0, "grants": 1})
+    assert len(MiniMaxCodeProvider().quota()["items"]) == 1
+
+    monkeypatch.setattr(plan, "remains", lambda: plan.parse_remains(_plan_payload()))
+    monkeypatch.setattr(checkin, "free_credits", lambda: None)
+    items = MiniMaxCodeProvider().quota()["items"]
+    assert [it["label"] for it in items] == ["M-plan 5 小时窗口", "M-plan 周窗口（不限量）"]
+
+
+def test_plan_request_sends_bearer_and_uses_cn_console(logged_in, monkeypatch):
+    seen: dict = {}
+
+    class _Resp:
+        def read(self):
+            import json
+            return json.dumps(_plan_payload()).encode()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=0):
+        seen["url"] = req.full_url
+        seen["headers"] = {k.lower(): v for k, v in req.header_items()}
+        return _Resp()
+
+    monkeypatch.setattr(plan.urllib.request, "urlopen", fake_urlopen)
+    out = plan.remains()
+    assert out and len(out["items"]) == 2
+    assert seen["url"] == "https://www.minimaxi.com/backend/account/token_plan/remains_percent"
+    assert seen["headers"]["authorization"] == "Bearer tok"
+
+
+def test_plan_console_base_follows_account_region():
+    assert plan.console_base({"account_base": "https://account.minimax.cn"}) == "https://www.minimaxi.com"
+    assert plan.console_base({"account_base": "https://account.minimax.io"}) == "https://platform.minimax.io"
 
 
 def test_checkin_does_not_shell_out():

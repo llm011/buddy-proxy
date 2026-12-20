@@ -23,8 +23,10 @@
 - 模型名用**裸名**（``MiniMax-M4``），不要 ``anthropic/`` 前缀（上游 400
   ``unknown model``）。
 
-**额度不查上游**：托管网关没有对外的额度端点（``/v1/llm/v1/usage`` 实测
-503 ``direct_route_not_configured``），用量只在官网 / 客户端里看。所以
+**额度**：托管网关没有对外的额度端点（``/v1/llm/v1/usage`` 实测 503
+``direct_route_not_configured``），但官网控制台的 ``remains_percent`` 端点能查
+M-plan（Token Plan）的 5 小时 / 周窗口用量，走的是同一个 OAuth token（见
+:mod:`minimax_plan`）；``credit/details`` 另给免费积分台账。两块都查不到时
 ``quota()`` 返回 ``None``，管理页不画额度条，而不是编一个数。
 
 **合规边界**（刻意守住）：不读 MiniMax Code 客户端的登录凭据文件、不冒充桌面端
@@ -53,6 +55,7 @@ from ..protocols.dsml_parser import ToolCallStreamBuffer
 from ..protocols.responses_adapter import ResponsesStreamConverter
 from . import minimax_checkin
 from . import minimax_code_oauth as oauth
+from . import minimax_plan
 from .base import BaseProvider
 from .minimax import (
     DEFAULT_MODELS,
@@ -779,36 +782,39 @@ class MiniMaxCodeProvider(BaseProvider):
         return minimax_checkin.claim()
 
     def quota(self) -> dict[str, Any] | None:
-        """托管网关**没有** Token Plan 额度端点；能给的只有免费积分台账。
+        """免费积分台账 + M-plan（Token Plan）用量，两块都查不到时返回 ``None``。
 
-        ``/mavis/api/v1/llm/v1/usage`` 实测 503 ``direct_route_not_configured``；
-        真实的 Token Plan 用量只在官网 / 客户端里看。早先 CLI 链路能查的
-        ``/v1/coding_plan/remains`` 是开放平台那本账（与 Token Plan 口径不同），
-        套到这里会显示一张不属于本通道的额度卡。
-
-        但 ``credit/details`` 能给**免费积分**（签到奖励，``credit_type=2``）
-        的剩余量——这是本通道账下真实存在的一笔余额，比整块留空有用。拿不到
-        就返回 ``None``（不编数）。
+        M-plan 用量走官网同款 ``remains_percent``（见 :mod:`minimax_plan`），
+        给 5 小时窗口与周窗口两条百分比条目；``credit/details`` 给免费积分
+        （签到奖励，``credit_type=2``）的剩余量。两块各自独立容错：M-plan
+        接口失败时免费积分照常展示，反之亦然；都拿不到才返回 ``None``，
+        不编数。
         """
+        items: list[dict[str, Any]] = []
+        plan = minimax_plan.remains()
+        if plan:
+            items.extend(plan["items"])
         credits = minimax_checkin.free_credits()
-        if not credits:
+        if credits:
+            granted = float(credits["granted"])
+            remaining = float(credits["remaining"])
+            used = max(0.0, granted - remaining)
+            items.append({
+                "label": "免费积分（签到奖励）",
+                "used": round(used, 2),
+                "total": round(granted, 2),
+                "remaining": round(remaining, 2),
+                "percent": round(used / granted * 100, 2) if granted > 0 else 0.0,
+                "reset_ts": None,
+                "expire_ts": None,
+                "unit": "credits",
+                "note": (f"{credits['grants']} 笔未过期免费积分合计；30 天有效，"
+                         "仅限 MiniMax Code 使用（图片/视频生成除外）；M4 只扣付费积分、"
+                         "不吃免费积分"),
+            })
+        if not items:
             return None
-        granted = float(credits["granted"])
-        remaining = float(credits["remaining"])
-        used = max(0.0, granted - remaining)
-        return {"items": [{
-            "label": "免费积分（签到奖励）",
-            "used": round(used, 2),
-            "total": round(granted, 2),
-            "remaining": round(remaining, 2),
-            "percent": round(used / granted * 100, 2) if granted > 0 else 0.0,
-            "reset_ts": None,
-            "expire_ts": None,
-            "unit": "credits",
-            "note": (f"{credits['grants']} 笔未过期免费积分合计；30 天有效，"
-                     "仅限 MiniMax Code 使用（图片/视频生成除外）；M4 只扣付费积分、"
-                     "不吃免费积分；Token Plan 用量只在官网查"),
-        }]}
+        return {"items": items}
 
 
 #: 上游「Token Plan 用量上限」的业务码（2026-12 实测：``429`` +

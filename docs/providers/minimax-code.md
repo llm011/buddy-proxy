@@ -77,9 +77,17 @@ buddy start --minimax-code
 ## 额度与计费
 
 - 托管网关**没有**对外的额度端点（`/mavis/api/v1/llm/v1/usage` 实测 503
-  `direct_route_not_configured`），Token Plan 真实用量只在官网 / 客户端里看。
-- 能查的只有**免费积分**（签到奖励，`credit_type=2`）：福利页额度卡显示
-  「免费积分（签到奖励）X 笔合计 / 剩余」。拿不到就不画（不编数）。
+  `direct_route_not_configured`），但官网控制台的同款接口能查 **M-plan（Token
+  Plan）用量**：`GET https://www.minimaxi.com/backend/account/token_plan/remains_percent`
+  （海外区 `https://platform.minimax.io`，按登录凭据的 `account_base` 区分），
+  带同一个 `Authorization: Bearer` token。返回 `model_remains` 里
+  `model_name=general` 那一行的 5 小时窗口与周窗口百分比（`*_used_percent` /
+  `*_total_percent`，`*_status=3` 表示不限量），`*_count` 恒为 -1、没有绝对分母，
+  所以额度卡只报 `unit=percent` 的百分比窗口，不拿比例反推假积分。福利页显示
+  「M-plan 5 小时窗口 / M-plan 周窗口」。
+- 另一块是**免费积分**（签到奖励，`credit_type=2`）：福利页额度卡显示
+  「免费积分（签到奖励）X 笔合计 / 剩余」。两块各自独立容错，都拿不到才不画
+  （不编数）。
 - **闲时 0.5×**：官方规则写明「北京时间 23:00–09:00，仅 MiniMax Code 内订阅语言模型
   用量按 0.5 倍扣除；积分及本网关 API 不计入优惠」。福利页顶部会提示当前是否闲时。
   本通道走的就是桌面端托管网关这条计费链路。
