@@ -18,8 +18,9 @@
    并发请求撞坏。
 5. **旧 CLI 凭据挪开**：``oat-`` 那套 token 已被上游拒绝，登录前把它归档成
    ``.legacy-cli.json``，不再当有效登录。
-6. **额度只报免费积分**：托管网关没有 Token Plan 额度端点，``quota()`` 只给
-   ``credit_type=2`` 的签到积分，拿不到就 ``None``。
+6. **额度**：托管网关没有额度端点，但官网控制台 ``remains_percent`` 可查
+   M-plan 的 5 小时 / 周窗口（百分比），``credit/details`` 给免费积分
+   （``credit_type=2``）；两块独立容错，都拿不到才 ``None``。
 """
 from __future__ import annotations
 
@@ -827,7 +828,7 @@ def test_poll_device_login_gives_up_after_deadline(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 额度（只有免费积分）
+# 额度（M-plan + 免费积分）
 # ---------------------------------------------------------------------------
 
 def test_quota_requires_login():
