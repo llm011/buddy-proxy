@@ -165,7 +165,8 @@ def _build_tts_upstream(body: dict[str, Any]) -> dict[str, Any]:
     """组装上游 T2A 请求体。
 
     - ``input`` / ``text`` → 上游 ``text``；``voice`` → ``voice_setting.voice_id``
-      （两个都兼容，``voice`` 优先，OpenAI 风格）。
+      （两个都兼容；显式传了 ``voice_setting.voice_id`` 就以它为准，否则用顶层
+      ``voice``，都没有则用默认音色）。
     - ``voice_setting`` / ``audio_setting`` 可整段直传官方扩展字段（speed/vol/
       pitch/emotion/sample_rate/bitrate/channel...），同时顶层 OpenAI 风格字段
       会被并入对应的 setting，但**显式 setting 优先**——这样既能让 OpenAI SDK
@@ -333,8 +334,6 @@ async def audio_transcriptions(request: Request):
     响应：``json`` → ``{"text": "...", "duration": 秒}``；``verbose_json`` 原样
     透传官方 JSON；``srt``/``vtt`` 原样文本；``stream=true`` 时 SSE 原样转发。
     """
-    key = _require_key()
-
     ctype = (request.headers.get("content-type") or "").lower()
     if "multipart/form-data" not in ctype:
         raise _error(400, "Content-Type 必须是 multipart/form-data（用 -F file=@音频 上传）")
@@ -343,6 +342,8 @@ async def audio_transcriptions(request: Request):
         form = await request.form()
     except Exception as exc:  # noqa: BLE001 - 坏 multipart 不应 500
         raise _error(400, f"无法解析 multipart 表单: {exc}") from exc
+
+    key = _require_key()
 
     upload = form.get("file")
     if upload is None:
