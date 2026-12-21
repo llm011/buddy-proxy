@@ -944,6 +944,17 @@ async function renderRecent() {
       ? `<span class="client-name">${esc(fmtClient(r.client))}</span>`
       : (r.usage_trace ? '' : '<span class="muted">—</span>');
     const traceBtn = usageTraceHtml(r);
+    const creditDisplay = creditTxt == null
+      ? ''
+      : (r.credit_estimated ? `≈${creditTxt}` : creditTxt);
+    // 列宽只能保证常见量级；极端值会被 CSS 省略，title 必须把被截掉的完整显示值补上。
+    const creditTitle = creditTxt == null
+      ? ''
+      : r.credit_estimated
+        ? `${estTitle}\n本次显示：${creditDisplay}`
+        : r.reconciled
+          ? `${reconTitle}${r.reconcile_guessed ? '（按积分猜）' : ''}\n本次显示：${creditTxt}`
+          : `上游实扣积分（原始值 ${r.credit}）`;
     return `<tr>
       <td class="mono muted log-time" data-label="时间">${fmtTime(r.ts)}</td>
       <td class="log-provider" data-label="通道"><span class="provider-cell"><span class="provider-line"><i class="provider-dot" style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="provider-name mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span></span>${acct}</span></td>
@@ -954,10 +965,10 @@ async function renderRecent() {
       <td class="num mono log-tokens" data-label="Tokens" data-tip="${esc(tokTip)}"><span class="token-line"><span class="token-values">${tok}</span>${reuseBadge}</span></td>
       <td class="num mono log-credit" data-label="积分">${creditTxt == null ? '<span class="muted" title="该上游未提供单次积分消耗">—</span>'
         : r.credit_estimated
-          ? `<b style="color:var(--ok)" title="${esc(estTitle)}">≈${creditTxt}</b>`
+          ? `<b style="color:var(--ok)" title="${esc(creditTitle)}">${creditDisplay}</b>`
           : r.reconciled
-          ? `<b style="color:var(--ok)" title="${esc(reconTitle)}${r.reconcile_guessed ? '（按积分猜）' : ''}">${creditTxt}${r.reconcile_guessed ? '<span style="font-size:11px;margin-left:2px" title="按积分猜的那笔">?</span>' : ''}</b>`
-          : `<b style="color:var(--ok)" title="上游实扣积分（原始值 ${esc(r.credit)}）">${creditTxt}</b>`}</td>
+          ? `<b style="color:var(--ok)" title="${esc(creditTitle)}">${creditTxt}${r.reconcile_guessed ? '<span style="font-size:11px;margin-left:2px" title="按积分猜的那笔">?</span>' : ''}</b>`
+          : `<b style="color:var(--ok)" title="${esc(creditTitle)}">${creditTxt}</b>`}</td>
       <td class="log-status" data-label="状态">${bad ? `<span class="tag bad" title="${esc(r.error || '')}">${esc(r.status || 'ERR')}</span>` : '<span class="tag ok">OK</span>'}</td>
     </tr>`;
   }).join('');

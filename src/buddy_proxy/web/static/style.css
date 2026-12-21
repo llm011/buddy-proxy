@@ -617,13 +617,14 @@
   .log-table-card thead th:nth-child(5) { width: 66px; }
   .log-table-card thead th:nth-child(6) { width: 62px; }
   .log-table-card thead th:nth-child(7) { width: 206px; }
-  .log-table-card thead th:nth-child(8) { width: 72px; }
+  .log-table-card thead th:nth-child(8) { width: 88px; }
   .log-table-card thead th:nth-child(9) { width: 66px; }
   .log-time, .log-ttft, .log-duration, .log-tokens, .log-credit, .log-status {
     white-space: nowrap;
   }
-  /* fmtCredit 固定两位小数且不加分隔符；极端大额（含 ≈ 前缀）仍可能超过列宽。
-     完整值已在 <b> 的 title 中，这里裁切并省略，避免文字画进状态列。 */
+  /* fmtCredit 固定两位小数且不加分隔符；88px 可完整显示常见的 ≈1234.56 / ≈12345.67。
+     极端大额仍可能超过列宽，估算/对账 title 会补完整显示值；这里裁切并省略，
+     避免文字画进状态列。 */
   .log-credit { overflow: hidden; text-overflow: ellipsis; }
   .log-model {
     overflow: hidden;

@@ -68,6 +68,21 @@ const rows = [
   {
     ts: Math.floor(new Date('2026-12-21T16:01:00').getTime() / 1000),
     provider: 'ark',
+    model: 'credit-medium-model',
+    client: 'credit-medium-client',
+    status: 200,
+    ttft_ms: 123,
+    duration_ms: 456,
+    prompt_tokens: 1000,
+    completion_tokens: 200,
+    cached_tokens: 0,
+    prefix_reuse: 0,
+    credit: 12345.67,
+    credit_estimated: true,
+  },
+  {
+    ts: Math.floor(new Date('2026-12-21T16:01:00').getTime() / 1000),
+    provider: 'ark',
     model: 'credit-boundary-model',
     client: 'credit-boundary-client',
     status: 200,
@@ -147,6 +162,16 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
         const statusTag = firstRow.querySelector('.log-status .tag');
         const thead = table.querySelector('thead');
         const th = thead.querySelector('th');
+        const creditChecks = [...table.querySelectorAll('.log-credit')].map(td => {
+          const value = td.querySelector('b');
+          return {
+            text: value ? value.textContent.replace(/\s+/g, ' ').trim() : '',
+            title: value ? value.getAttribute('title') || '' : '',
+            overflowX: td.scrollWidth - td.clientWidth,
+          };
+        });
+        const mediumCredit = creditChecks.find(item => item.text.includes('12345.67'));
+        const hugeCredit = creditChecks.find(item => item.text.includes('1234567.89'));
         const labelBefore = getComputedStyle(firstTd, '::before').content;
         const clientRect = clientName?.getBoundingClientRect();
         const traceRect = traceButton?.getBoundingClientRect();
@@ -182,6 +207,9 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
           modelOverflowX: modelCell.scrollWidth - modelCell.clientWidth,
           cardTextOverflow: textOverflow,
           creditNoPaintOverlap,
+          mediumCreditOverflowX: mediumCredit?.overflowX ?? null,
+          mediumCreditTitleComplete: mediumCredit?.title.includes('≈12345.67') ?? false,
+          hugeCreditTitleComplete: hugeCredit?.title.includes('≈1234567.89') ?? false,
           tracePresent: Boolean(traceButton),
           traceSameLine: Boolean(clientRect && traceRect)
             && Math.abs(clientRect.top - traceRect.top) < 3,
@@ -199,6 +227,12 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
       }
       if (!metrics.creditNoPaintOverlap) {
         throw new Error(`width ${width} credit text paints into status cell: ${JSON.stringify(metrics)}`);
+      }
+      if (!metrics.mediumCreditTitleComplete || !metrics.hugeCreditTitleComplete) {
+        throw new Error(`width ${width} credit title lacks full value: ${JSON.stringify(metrics)}`);
+      }
+      if (width > 1100 && (metrics.mediumCreditOverflowX ?? 0) > 1) {
+        throw new Error(`width ${width} common four-digit credit is clipped: ${JSON.stringify(metrics)}`);
       }
       if (width <= 1100) {
         if (metrics.theadDisplay !== 'none') {

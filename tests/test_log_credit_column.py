@@ -85,6 +85,12 @@ def test_render_leaves_credit_cell_empty_without_real_cost():
         "   credit: null, prompt_tokens: 1, completion_tokens: 1},\n"
         "  {ts: 2, provider: 'codebuddy', model: 'glm-5.3', status: 200,\n"
         "   credit: 0.42, prompt_tokens: 1, completion_tokens: 1},\n"
+        "  {ts: 3, provider: 'trae', model: 'glm-5.3', status: 200,\n"
+        "   credit: 12345.67, credit_estimated: true,\n"
+        "   prompt_tokens: 1, completion_tokens: 1},\n"
+        "  {ts: 4, provider: 'codebuddy', model: 'glm-5.3', status: 200,\n"
+        "   credit: 999.99, reconciled: true,\n"
+        "   prompt_tokens: 1, completion_tokens: 1},\n"
         "];\n"
         + body + "\n"
         "console.log(JSON.stringify({html: el.innerHTML}));\n"
@@ -99,7 +105,7 @@ def test_render_leaves_credit_cell_empty_without_real_cost():
     html = json.loads(out.stdout.strip().splitlines()[-1])["html"]
     # 每行 9 列；积分是第 8 列（索引 7）。按行切再取该列。
     rows_html = re.findall(r"<tr>(.*?)</tr>", html, re.S)
-    assert len(rows_html) == 2, (len(rows_html), html[:300])
+    assert len(rows_html) == 4, (len(rows_html), html[:300])
     def credit_cell(row):
         tds = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
         return tds[7]
@@ -108,6 +114,8 @@ def test_render_leaves_credit_cell_empty_without_real_cost():
     assert "credits" not in html, "倍率串也不该出现"
     assert "—" in cells[0], "无真实消耗应留 —"
     assert "0.42" in cells[1], "有真实消耗照常显示"
+    assert "本次显示：≈12345.67" in cells[2], "估算值被省略时 title 必须保留完整显示值"
+    assert "本次显示：999.99" in cells[3], "对账值被省略时 title 也必须保留完整显示值"
 
 
 def test_model_order_page_still_shows_multiplier():
