@@ -206,8 +206,38 @@ def _count_lines(path: pathlib.Path, limit: int = 5_000_000) -> Optional[int]:
     return n
 
 
+def _pat_env_report(state_dir: pathlib.Path,
+                    dotenv_path: Optional[pathlib.Path] = None) -> dict[str, Any]:
+    """采集 PAT profiles 的 env/.env 遮蔽诊断；诊断自身失败不能拖垮 doctor。"""
+    try:
+        from ..core.pat_env_conflict import inspect_profile_sources
+
+        if dotenv_path is None:
+            dotenv_path = pathlib.Path(__file__).resolve().parents[3] / ".env"
+        token_file = os.environ.get("TRAE_PAT_TOKEN_FILE", "").strip()
+        if token_file:
+            state_path = pathlib.Path(token_file)
+        else:
+            state_path = state_dir / "trae_pat_token.json"
+            legacy_state_path = pathlib.Path.home() / ".ethan" / "trae_pat_token.json"
+            if not state_path.exists() and legacy_state_path.exists():
+                state_path = legacy_state_path
+        return inspect_profile_sources(
+            dotenv_path=dotenv_path,
+            state_path=state_path,
+        )
+    except Exception as exc:  # noqa: BLE001 - doctor 必须在单项诊断异常时继续
+        return {
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+            "conflict": None,
+        }
+
+
 def collect(state_dir: Optional[pathlib.Path] = None,
-            port: Optional[int] = None) -> dict[str, Any]:
+            port: Optional[int] = None,
+            *,
+            pat_env_report: Optional[dict[str, Any]] = None) -> dict[str, Any]:
     from buddy_proxy.core.paths import state_dir as _state_dir
 
     state_dir = state_dir or _state_dir()
@@ -218,6 +248,7 @@ def collect(state_dir: Optional[pathlib.Path] = None,
     health = _http_json(f"{base}/health") if listening else None
     settings = _settings_report(state_dir)
 
+    pat_env = pat_env_report if pat_env_report is not None else _pat_env_report(state_dir)
     channels = []
     for pid, name, status in local_channels():
         accounts = status.get("accounts") or []
@@ -240,6 +271,8 @@ def collect(state_dir: Optional[pathlib.Path] = None,
         "health": health,
         "state_dir": str(state_dir),
         "settings": settings,
+        "pat_env": pat_env,
+        "env_override_conflict": pat_env.get("conflict") if isinstance(pat_env, dict) else None,
         "channels": channels,
         "metrics": _metrics_report(state_dir, logs_dir),
         "logs": log_rows,
@@ -288,6 +321,43 @@ def render(report: dict[str, Any], palette: Palette) -> list[str]:
                 problems.append(f"{name} {state}：整份设置会静默失效，修好再 buddy restart")
     else:
         lines.append(dim("  （state 目录里没有设置文件，全部走默认值）"))
+
+    pat_env = report.get("pat_env") or {}
+    conflict = pat_env.get("conflict") if isinstance(pat_env, dict) else None
+    if isinstance(conflict, dict):
+        env_src = conflict.get("env_source") or {}
+        dot_src = conflict.get("dotenv_source") or {}
+        state = conflict.get("state_corroboration") or {}
+        confidence = conflict.get("confidence") or "medium"
+        lines.append("  " + warn("●") + " " + bad(
+            "TRAE_PAT_BEARER_PROFILES 疑似遮蔽 .env 真实账号"
+            f"（置信度 {confidence}）"
+        ))
+        lines.append(
+            f"    外部 env：{env_src.get('count', 0)} 个 "
+            f"ids={','.join(env_src.get('ids', []) or []) or '-'}"
+        )
+        lines.append(
+            f"    仓库 .env：{dot_src.get('count', 0)} 个 "
+            f"ids={','.join(dot_src.get('ids', []) or []) or '-'}"
+        )
+        lines.append(
+            f"    state 佐证：env 有凭据 {state.get('env_credential_keys', 0)} 个，"
+            f".env 有凭据 {state.get('dotenv_credential_keys', 0)} 个"
+        )
+        lines.append("    " + dim("脱敏 cache_key：") + " " + dim(
+            ",".join(env_src.get("cache_keys", []) or []) or "-"
+        ))
+        lines.append("    " + dim("            .env：") + " " + dim(
+            ",".join(dot_src.get("cache_keys", []) or []) or "-"
+        ))
+        lines.append("    恢复命令：" + conflict.get("recovery_command", ""))
+        lines.append("    临时优先：" + conflict.get("dotenv_prefer_command", ""))
+        problems.append(
+            "TRAE_PAT_BEARER_PROFILES 与 .env 账号身份不一致；"
+            "先执行 env -u TRAE_PAT_BEARER_PROFILES ./buddy restart，"
+            "或 BUDDY_PAT_DOTENV_PREFER=1 ./buddy restart"
+        )
 
     # ---- 通道 ----
     lines.append("")

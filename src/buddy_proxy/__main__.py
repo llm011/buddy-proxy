@@ -47,6 +47,7 @@ from buddy_proxy.core.logging_setup import setup_logging, setup_json_logging
 from buddy_proxy.core.metrics import MetricsCollector
 from buddy_proxy.benefits import BenefitsManager
 from buddy_proxy.core import settings as settings_mod
+from buddy_proxy.core.dotenv import parse_dotenv_text
 from buddy_proxy.core.paths import ensure_state_dir
 from buddy_proxy.core.state import ProxyState, app
 from buddy_proxy.core.settings import normalize_default_model
@@ -106,73 +107,28 @@ def _load_dotenv(path: pathlib.Path | str | None = None) -> None:
     f = pathlib.Path(path) if path else _DEFAULT_ENV
     if not f.exists():
         return
-    pairs: list[tuple[str, str]] = []
-    pending_key: str | None = None
-    pending_value: list[str] = []
-    openers, closers = "[{", "]}"
-    depth = 0
-    in_string = False  # 是否处于 JSON 双引号字符串内（跨行保持）
-    escaped = False     # 上一个字符是否为字符串内的反斜杠转义
-
-    def scan_depth(text: str, depth: int) -> int:
-        """按 JSON 词法累计括号深度：只数字符串**外**的 []{}，忽略串内的括号。
-
-        token（如 bearer）值里含 } / { 时不再误判闭合；转义 \\" 不当作串结束。
-        """
-        nonlocal in_string, escaped
-        for ch in text:
-            if in_string:
-                if escaped:
-                    escaped = False
-                elif ch == "\\":
-                    escaped = True
-                elif ch == '"':
-                    in_string = False
-                continue
-            if ch == '"':
-                in_string = True
-            elif ch in openers:
-                depth += 1
-            elif ch in closers:
-                depth -= 1
-        return depth
-
-    def flush() -> None:
-        nonlocal pending_key, pending_value, depth, in_string, escaped
-        if pending_key is not None:
-            pairs.append((pending_key, "\n".join(pending_value)))
-        pending_key, pending_value, depth = None, [], 0
-        in_string, escaped = False, False
-
-    for line in f.read_text("utf-8").splitlines():
-        line = line.strip()
-        if pending_key is not None:
-            # 续行原样收集（串内可能含 #，不能按注释跳过）；深度按词法累计。
-            pending_value.append(line)
-            depth = scan_depth(line, depth)
-            if depth <= 0 and not in_string:
-                flush()
-            continue
-        if not line or line.startswith("#") or "=" not in line:
-            continue
-        key, _, value = line.partition("=")
-        key, value = key.strip(), value.strip()
-        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
-            value = value[1:-1]
-        if value and value[0] in openers:
-            pending_key, pending_value = key, [value]
-            depth = scan_depth(value, 0)
-            if depth <= 0 and not in_string:
-                flush()
-            continue
-        if key:
-            pairs.append((key, value))
-    flush()
+    pairs = parse_dotenv_text(f.read_text("utf-8"))
+    prefer_pat_dotenv = os.environ.get("BUDDY_PAT_DOTENV_PREFER", "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
     for key, value in pairs:
         if not key:
             continue
         if key not in os.environ:
             os.environ[key] = value
+            continue
+        if prefer_pat_dotenv and key == "TRAE_PAT_BEARER_PROFILES":
+            # 显式 opt-in：长寿命 shell/测试夹具可能合法但错误地 export 了同名
+            # profile，默认 env 优先会把 .env 的真实账号整体遮蔽。这个开关只反转
+            # PAT profiles 这一个键，不改变其它路径/开关的既有 override 语义。
+            existing = os.environ[key]
+            if existing != value:
+                _log.info(
+                    "BUDDY_PAT_DOTENV_PREFER=1 生效：TRAE_PAT_BEARER_PROFILES "
+                    "改用 .env（环境值长度 %d，.env 值长度 %d）",
+                    len(existing), len(value),
+                )
+                os.environ[key] = value
             continue
         # 已有值不覆盖是默认规则（shell 显式 export 应该赢过文件）。但有一类
         # 事故不能沉默：环境里那个值是**坏的**（比如被截断成 "["），而 .env 里
@@ -230,6 +186,48 @@ def _structured_ok(value: str) -> bool:
     except (TypeError, ValueError):
         return False
     return not (parsed is None or (isinstance(parsed, (list, dict)) and not parsed))
+
+
+def _log_pat_source_report(report: dict) -> None:
+    """把 PAT profile 来源诊断压成脱敏启动日志。
+
+    这里只能记录 id / cache_key / 长度 / 哈希前缀；诊断模块本身已经保证
+    report 不含 bearer 或 token。冲突文案保留「可能遮蔽」而非直接定罪，
+    因为合法 env 也可能是用户有意的临时 override。
+    """
+    from buddy_proxy.core.pat_env_conflict import format_source_summary
+
+    env_source = report.get("env_source") or {}
+    dotenv_source = report.get("dotenv_source") or {}
+    _log.info(
+        "PAT profile 来源诊断：active=%s；%s；%s",
+        report.get("active_source", "unknown"),
+        format_source_summary(env_source, "env"),
+        format_source_summary(dotenv_source, ".env"),
+    )
+    conflict = report.get("conflict")
+    if not conflict:
+        return
+    state = conflict.get("state_corroboration") or {}
+    conflict_env = conflict.get("env_source") or {}
+    conflict_dotenv = conflict.get("dotenv_source") or {}
+    _log.warning(
+        "检测到 TRAE_PAT_BEARER_PROFILES 可能被外部环境变量遮蔽：%s "
+        "env ids=%s cache_keys=%s；.env ids=%s cache_keys=%s；"
+        "state 佐证 env_credential_keys=%s dotenv_credential_keys=%s",
+        conflict.get("message", ""),
+        ",".join(conflict_env.get("ids", [])),
+        ",".join(conflict_env.get("cache_keys", [])),
+        ",".join(conflict_dotenv.get("ids", [])),
+        ",".join(conflict_dotenv.get("cache_keys", [])),
+        state.get("env_credential_keys"),
+        state.get("dotenv_credential_keys"),
+    )
+    _log.warning("恢复 PAT .env 真实账号：%s", conflict.get("recovery_command"))
+    _log.warning(
+        "或本次启动显式让 .env 优先（仅覆盖 TRAE_PAT_BEARER_PROFILES）：%s",
+        conflict.get("dotenv_prefer_command"),
+    )
 
 
 async def _qoder_model_refresh_loop(provider) -> None:
@@ -371,8 +369,13 @@ def _install_release_poll() -> None:
 
 def main():
     import buddy_proxy.core.state as _state
+    from buddy_proxy.core.pat_env_conflict import inspect_profile_sources
 
+    # 必须在 _load_dotenv() 改写 os.environ 前留证：加载后再比对会把
+    # 「外部 env 遮蔽 .env」和「.env 反超坏 env」混成同一个最终值。
+    pat_source_report = inspect_profile_sources(dotenv_path=_DEFAULT_ENV)
     _load_dotenv()
+    _log_pat_source_report(pat_source_report)
     # 首次运行先把状态目录建出来（~/.buddy-proxy/）：新用户装完没有任何
     # 状态落点，容易误以为没装好；后续 settings/凭证/客户端名都写这里。
     state_path = ensure_state_dir()
