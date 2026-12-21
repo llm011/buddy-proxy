@@ -103,6 +103,8 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
       document.documentElement.removeAttribute('data-theme');
       return {color: dark.color, whiteSpace: dark.whiteSpace, lightColor: light.color};
     }), {color: 'rgb(96, 165, 250)', whiteSpace: 'nowrap', lightColor: 'rgb(37, 99, 235)'});
+    // 375px 下日志表按设计切成卡片并隐藏 thead；贴边/吸顶几何要在桌面表格布局验证。
+    await page.setViewportSize({width: 1280, height: 900});
     const flushLayout = await page.evaluate(() => {
       const card = document.querySelector('.log-table-card').getBoundingClientRect();
       const table = document.querySelector('.log-table-card table').getBoundingClientRect();
