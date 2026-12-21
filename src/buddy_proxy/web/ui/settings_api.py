@@ -72,8 +72,23 @@ async def ui_settings_get(request: Request):
             "can_enable": pid in settings_mod.FLAG_PROVIDER_IDS,
             "hint": settings_mod.provider_enable_hint(pid),
         })
+    # 语音页签能不能开：MiniMax 通道必须**已注册且已启用**。
+    #
+    # speech_api 本身**只认 key**（不要求 --minimax），但用户 2026-12-21 明确
+    # 要求界面按通道状态门控：没开 MiniMax 通道就提示用户，别让他勾上一个
+    # 打开后处处报错的页签。
+    #
+    # 为什么还要 ``registered``：只写进 settings.json 的 enabled_providers、
+    # 尚未重启时，通道进程里根本没有 minimax，这时放开页签，用户点进去只会
+    # 拿到「通道未启用」的错误。pending 状态下让他看到「需重启」比给个死页
+    # 更诚实。已注册但被停用（enabled=False）同理不放行。
+    speech_available = any(
+        p["id"] == "minimax" and p["registered"] and p["enabled"]
+        for p in providers
+    )
     return {
         "providers": providers,
+        "speech_available": speech_available,
         "default_model": getattr(state, "default_model", None),
         "default_provider": getattr(state, "default_provider", "codebuddy"),
         "auto_checkin": cfg["auto_checkin"],

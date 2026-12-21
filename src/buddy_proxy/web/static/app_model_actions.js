@@ -39,6 +39,9 @@ async function toggleProvider(provider, enabled) {
     const keys = [...new Set(['overview', 'stats', ...dataForTab(currentTab()), 'models', 'benefits'])];
     const results = await Promise.allSettled(keys.map(k => ensureData(k, true)));
     render();
+    // 语音页签的显隐前置条件是 MiniMax 通道；勾/取消后要当场重算，否则用户在
+    // 同一个弹窗里勾上 MiniMax，语音那行还是灰的。
+    if (typeof refreshSpeechAvailability === 'function') refreshSpeechAvailability();
     if (results.some(r => r.status === 'rejected'))
       toast('通道状态已保存，部分数据刷新失败，请刷新页面重试', true);
   } catch (e) {
