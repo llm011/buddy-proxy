@@ -41,7 +41,10 @@ def test_no_credits_map_fallback_in_credit_column():
 def test_missing_credit_renders_dash():
     """没有真实消耗时渲染 —（带说明），不是倍率标签。"""
     js = CHART_LOG.read_text(encoding="utf-8")
-    m = re.search(r"<td class=\"num mono\">\$\{creditTxt == null \? '([^']*)'", js)
+    m = re.search(
+        r"<td[^>]*data-label=\"积分\"[^>]*>\$\{creditTxt == null \? '([^']*)'",
+        js,
+    )
     assert m, "积分列缺少 creditTxt == null 分支"
     assert "该上游未提供单次积分消耗" in m.group(1)
 

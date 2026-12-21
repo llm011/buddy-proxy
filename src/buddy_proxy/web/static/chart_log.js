@@ -894,7 +894,7 @@ async function renderRecent() {
       // 挂 data-tip 走全局即时 tooltip；span 上的原生 title 不在 app.js 的选靶范围，
       // 要悬停约 1 秒才弹，逐行扫日志时很慢。
       const cacheTitle = `缓存命中 ${fmtNum(cachedNum)} tokens${shareTxt} · 复用 ${pct}${prevTxt}`;
-      reuseBadge = ` <span class="tag ${tone}" data-tip="${esc(cacheTitle)}">↺ ${pct}</span>`;
+      reuseBadge = `<span class="tag ${tone}" data-tip="${esc(cacheTitle)}">↺ ${pct}</span>`;
       tokTip += ` · 缓存 ${fmtNum(cachedNum)} · 复用 ${pct}`;
     }
     // 积分列**只展示本次请求的真实消耗**（上游实扣或本地估算）。
@@ -938,23 +938,27 @@ async function renderRecent() {
     // 截 12 位，hover 看完整原始值。
     const shown = r.account_name || r.account;
     const acct = r.account
-      ? ` <span class="muted acct-name" title="${r.account_name ? '账号 id：' : '账号：'}${esc(r.account)}">(${esc(shown)})</span>`
+      ? `<span class="muted acct-name" title="${r.account_name ? '账号 id：' : '账号：'}${esc(r.account)}">(${esc(shown)})</span>`
       : '';
+    const clientCell = r.client
+      ? `<span class="client-name">${esc(fmtClient(r.client))}</span>`
+      : (r.usage_trace ? '' : '<span class="muted">—</span>');
+    const traceBtn = usageTraceHtml(r);
     return `<tr>
-      <td class="mono muted">${fmtTime(r.ts)}</td>
-      <td><i style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span>${acct}</td>
-      <td class="mono">${esc(r.model)}</td>
-      <td class="mono muted" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}">${r.client ? esc(fmtClient(r.client)) : r.usage_trace ? '' : '<span class="muted">—</span>'}${r.usage_trace ? `${r.client ? ' ' : ''}${usageTraceHtml(r)}` : ''}</td>
-      <td class="num mono">${r.ttft_ms != null ? ttft : '—'}</td>
-      <td class="num mono">${r.duration_ms ? fmtMs(r.duration_ms) : '—'}</td>
-      <td class="num mono" data-tip="${esc(tokTip)}">${tok}${reuseBadge}</td>
-      <td class="num mono">${creditTxt == null ? '<span class="muted" title="该上游未提供单次积分消耗">—</span>'
+      <td class="mono muted log-time" data-label="时间">${fmtTime(r.ts)}</td>
+      <td class="log-provider" data-label="通道"><span class="provider-cell"><span class="provider-line"><i class="provider-dot" style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="provider-name mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span></span>${acct}</span></td>
+      <td class="mono log-model" data-label="模型" title="${esc(r.model)}">${esc(r.model)}</td>
+      <td class="mono muted log-client" data-label="客户端" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}"><span class="client-cell">${clientCell}${traceBtn}</span></td>
+      <td class="num mono log-ttft" data-label="TTFT">${r.ttft_ms != null ? ttft : '—'}</td>
+      <td class="num mono log-duration" data-label="总耗时">${r.duration_ms ? fmtMs(r.duration_ms) : '—'}</td>
+      <td class="num mono log-tokens" data-label="Tokens" data-tip="${esc(tokTip)}"><span class="token-line"><span class="token-values">${tok}</span>${reuseBadge}</span></td>
+      <td class="num mono log-credit" data-label="积分">${creditTxt == null ? '<span class="muted" title="该上游未提供单次积分消耗">—</span>'
         : r.credit_estimated
           ? `<b style="color:var(--ok)" title="${esc(estTitle)}">≈${creditTxt}</b>`
           : r.reconciled
           ? `<b style="color:var(--ok)" title="${esc(reconTitle)}${r.reconcile_guessed ? '（按积分猜）' : ''}">${creditTxt}${r.reconcile_guessed ? '<span style="font-size:11px;margin-left:2px" title="按积分猜的那笔">?</span>' : ''}</b>`
           : `<b style="color:var(--ok)" title="上游实扣积分（原始值 ${esc(r.credit)}）">${creditTxt}</b>`}</td>
-      <td>${bad ? `<span class="tag bad" title="${esc(r.error || '')}">${esc(r.status || 'ERR')}</span>` : '<span class="tag ok">OK</span>'}</td>
+      <td class="log-status" data-label="状态">${bad ? `<span class="tag bad" title="${esc(r.error || '')}">${esc(r.status || 'ERR')}</span>` : '<span class="tag ok">OK</span>'}</td>
     </tr>`;
   }).join('');
   const nav = (label, page, disabled) =>

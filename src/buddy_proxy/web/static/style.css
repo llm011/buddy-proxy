@@ -607,6 +607,95 @@
   .log-table-card thead th:first-child, .log-table-card tbody td:first-child { padding-left: 18px; }
   .log-table-card thead th:last-child, .log-table-card tbody td:last-child { padding-right: 18px; }
   .log-table-card .pager { margin: 10px 12px 8px; }
+  /* 固定布局后，列宽由表头决定；模型列不设宽度，吃掉剩余空间。
+     实测自然宽度：时间 103、通道（含账号）217、客户端 218、Tokens 206；
+     这里给短列留足单行宽度，长内容统一在单元格内部省略，避免行高随内容变化。 */
+  .log-table-card > table { table-layout: fixed; }
+  .log-table-card thead th:nth-child(1) { width: 104px; }
+  .log-table-card thead th:nth-child(2) { width: 176px; }
+  .log-table-card thead th:nth-child(4) { width: 188px; }
+  .log-table-card thead th:nth-child(5) { width: 66px; }
+  .log-table-card thead th:nth-child(6) { width: 62px; }
+  .log-table-card thead th:nth-child(7) { width: 206px; }
+  .log-table-card thead th:nth-child(8) { width: 72px; }
+  .log-table-card thead th:nth-child(9) { width: 66px; }
+  .log-time, .log-ttft, .log-duration, .log-tokens, .log-credit, .log-status {
+    white-space: nowrap;
+  }
+  /* fmtCredit 固定两位小数且不加分隔符；极端大额（含 ≈ 前缀）仍可能超过列宽。
+     完整值已在 <b> 的 title 中，这里裁切并省略，避免文字画进状态列。 */
+  .log-credit { overflow: hidden; text-overflow: ellipsis; }
+  .log-model {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .provider-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .provider-line { display: flex; align-items: center; min-width: 0; }
+  .provider-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .client-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .client-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log-table-card .client-cell .usage-trace-trigger { flex: 0 0 auto; }
+  .token-line { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
+  .token-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .log-tokens .tag { flex: 0 0 auto; }
+   /* 窄屏不做横向滚动：9 列压成卡片，每个字段用 data-label 标出列名。
+     固定列宽合计约 940px，再给模型列留至少 ~100px，断点取 1100px；
+     1024px 才切卡片会让 1025px 附近的模型列只剩几十像素。
+     不能给 table 包 overflow-x:auto——祖先一旦成为滚动容器，桌面表头的
+     position:sticky 会改挂到这个 wrapper 上，吸顶行为就变了。 */
+  @media (max-width: 1100px) {
+    .log-table-card thead { display: none; }
+    .log-table-card > table,
+    .log-table-card tbody,
+    .log-table-card tr { display: block; }
+    .log-table-card tbody#recent tr {
+      margin: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: var(--card);
+      overflow: hidden;
+    }
+    .log-table-card tbody#recent td {
+      display: grid;
+      grid-template-columns: 70px minmax(0, 1fr);
+      align-items: center;
+      gap: 10px;
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+    }
+    .log-table-card tbody#recent td::before {
+      content: attr(data-label);
+      color: var(--muted);
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .log-table-card tbody#recent td:last-child { border-bottom: 0; }
+    .log-table-card tbody#recent td[colspan="9"] {
+      display: block;
+      padding: 24px 16px;
+      border-bottom: 0;
+      text-align: center;
+    }
+    .log-table-card tbody#recent td[colspan="9"]::before { content: none; }
+    .log-table-card .log-status .tag { justify-self: start; }
+    .log-table-card .token-line { justify-content: flex-start; }
+    /* 客户端名换行时，详情按钮贴第一行而不是在整块多行文本中垂直居中。 */
+    .log-table-card .client-cell { align-items: flex-start; }
+    /* 卡片有纵向空间，长模型/账号/客户端名直接换行比在手机上省略更可读；
+       桌面端的 nowrap+ellipsis 仍由前面的通用规则保留。 */
+    .log-table-card .log-model,
+    .log-table-card .provider-name,
+    .log-table-card .acct-name,
+    .log-table-card .client-name {
+      min-width: 0;
+      white-space: normal;
+      overflow: visible;
+      text-overflow: clip;
+      overflow-wrap: anywhere;
+    }
+  }
   /* 模型行双击高亮：只加浅金底色，不改变文字/标签颜色，也不持久化。 */
   #groups tbody tr.highlighted td { background: rgba(216,182,100,.13); }
   #groups tbody tr.highlighted:hover td { background: rgba(216,182,100,.17); }
@@ -618,11 +707,10 @@
   #groups tbody tr.model-top td:first-child { box-shadow: inset 3px 0 0 var(--accent); }
   /* 请求日志「通道」列的账号名：alias 是用户自由文本（rename 允许 64 字符），
      不限宽会把整行撑开，把后面的模型/客户端列挤出视口；完整原始值已在
-     hover title 里，所以这里舍得狠切。9em 是实测值：再宽（原 14em）在
-     「Trae PAT (服务账号直连)」这类长名上会把整行推到换行/溢出，9em 刚好
-     不折行。 */
-  .acct-name { display: inline-block; max-width: 9em; overflow: hidden;
-               text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
+     hover title 里，所以这里在固定列宽内省略。margin-left 对齐色点后的通道名
+     （色点 8px + 右间距 6px）。 */
+  .acct-name { display: block; max-width: none; margin-left: 14px;
+               overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
   .muted { color: var(--muted); }
   /* 模型分组：注意不能用 overflow:hidden（会禁掉内部 position:sticky 吸顶） */
