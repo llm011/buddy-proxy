@@ -400,6 +400,63 @@ function setRunningHubVisible(visible) {
   syncRunningHubVisibility();
 }
 
+// ---- 语音页签（默认隐藏，且要求 MiniMax 通道已启用）----
+//
+// 两道门都要过：用户勾了「显示语音页签」**且** MiniMax 通道启用。只勾不看
+// 通道，就会出现页签在、但每个请求都报「未配置 key / 通道没开」的死页；
+// 只看通道不勾，则通道一开页签自己冒出来，等于绕过用户的显隐选择。
+//
+// 通道状态以 /ui/api/settings 的 speech_available 为准（后端按 providers 里
+// minimax 的 enabled 算），与设置弹窗里通道网格的勾选状态同源，不会打架。
+let showSpeech = false;
+try { showSpeech = localStorage.getItem('bp-show-speech') === '1'; } catch (e) {}
+let speechAvailable = false;
+
+function syncSpeechVisibility() {
+  const tab = document.querySelector('.tab[data-tab="speech"]');
+  const visible = showSpeech && speechAvailable;
+  if (tab) tab.hidden = !visible;
+  if (!visible && currentTab() === 'speech') switchTab('overview');
+}
+
+function setSpeechVisible(visible) {
+  showSpeech = visible;
+  try { localStorage.setItem('bp-show-speech', visible ? '1' : '0'); } catch (e) {}
+  syncSpeechVisibility();
+}
+
+// 启动时拉一次通道状态：只想决定页签显不显示，拉失败就按「不可用」处理，
+// 不能让一个 502 把整个控制台的页签逻辑带崩。
+async function loadSpeechAvailability() {
+  try {
+    const cfg = await api('/ui/api/settings');
+    speechAvailable = !!cfg.speech_available;
+  } catch (e) {
+    speechAvailable = false;
+  }
+  syncSpeechVisibility();
+}
+
+// 通道开关变化后重算语音前置条件：用户在弹窗里把 MiniMax 勾上（或关掉），
+// 那个复选框应立刻能勾、或立刻变灰，而不是等下次打开弹窗才更新。
+async function refreshSpeechAvailability() {
+  await loadSpeechAvailability();
+  const row = document.getElementById('show-speech-row');
+  const box = document.getElementById('show-speech');
+  const pending = document.getElementById('show-speech-pending');
+  const hint = document.getElementById('show-speech-hint');
+  if (box) {
+    box.disabled = !speechAvailable;
+    box.checked = showSpeech && speechAvailable;
+  }
+  if (pending) pending.hidden = speechAvailable;
+  if (hint) hint.hidden = speechAvailable;
+  if (row) {
+    row.style.cursor = speechAvailable ? 'pointer' : 'not-allowed';
+    row.title = speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道';
+  }
+}
+
 async function openUiSettings() {
   document.getElementById('modal-title').textContent = '界面设置';
   document.getElementById('modal-body').innerHTML = '<div class="muted">加载中…</div>';
@@ -414,6 +471,10 @@ async function openUiSettings() {
   }
   const theme = document.documentElement.getAttribute('data-theme') || 'light';
   const providers = cfg.providers || [];
+  // 打开弹窗时顺手刷新语音页签的通道前置条件：用户可能刚在别的标签页开了
+  // MiniMax，或者刚保存完重启过，这里以服务端最新状态为准。
+  speechAvailable = !!cfg.speech_available;
+  syncSpeechVisibility();
   document.getElementById('modal-body').innerHTML = `
     ${/* 外观只有两个值，下拉框要点两下才知道有哪些选项，用开关一步到位。
         标签和开关挨着放（gap 10px），不要把它俩撑到弹窗两端。 */ ''}
@@ -430,7 +491,27 @@ async function openUiSettings() {
              onchange="setRunningHubVisible(this.checked)">
       显示 RunningHub 页签
     </label>
-    <div class="muted" style="margin-top:8px;font-size:12px">页签设置仅控制控制台展示，不影响 RunningHub 接口和账号数据。</div>
+    ${/* 语音页签要靠 MiniMax 通道：没启用时不让勾（disabled），并在旁边给一句
+        可操作的说明。用 disabled 而不是「勾了再弹错」，是因为这里只是控制台
+        显隐，没必要先接受一次无效操作。恢复勾选状态也守住这道门：残留的
+        localStorage=1 在通道未启用时不会把页签放出来。 */ ''}
+    <label id="show-speech-row"
+           style="display:flex;align-items:center;gap:8px;margin-top:14px;cursor:${speechAvailable ? 'pointer' : 'not-allowed'}"
+           title="${speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道'}">
+      <input type="checkbox" id="show-speech"
+             ${showSpeech && speechAvailable ? 'checked' : ''}
+             ${speechAvailable ? '' : 'disabled'}
+             onchange="setSpeechVisible(this.checked)">
+      显示语音页签
+      <span class="muted prov-pending" id="show-speech-pending"
+            ${speechAvailable ? 'hidden' : ''}>（需先启用 MiniMax 通道）</span>
+    </label>
+    <div class="muted" id="show-speech-hint"
+         style="margin-top:6px;font-size:12px" ${speechAvailable ? 'hidden' : ''}>
+      语音页签依赖 MiniMax 语音接口（/v1/audio/speech · /v1/audio/transcriptions）。
+      先在上面的通道里勾选 <b>MiniMax 官方 API</b> 并配置 key，再回来打开这个页签。
+    </div>
+    <div class="muted" style="margin-top:8px;font-size:12px">页签设置仅控制控制台展示，不影响 RunningHub / 语音接口和账号数据。</div>
     <div style="margin-top:24px;font-weight:600">通道</div>
     <div class="muted" style="margin:6px 0 12px;font-size:12px">关闭后禁止该通道调用，并隐藏其额度与签到；账号和模型配置都会保留。</div>
     ${/* 两列固定（用户 2026-11-30：「通道要不就分两列放就好，要不大多折行很丑」）。
@@ -480,6 +561,10 @@ async function openUiSettings() {
 }
 
 syncRunningHubVisibility();
+// 语音页签默认按「隐藏」渲染，拿到通道状态后再决定是否显示；这样通道没开时
+// 不会先闪一下再消失。
+syncSpeechVisibility();
+loadSpeechAvailability();
 
 (function initGlobalTooltip() {
   const tip = document.createElement('div');
@@ -579,7 +664,11 @@ syncRunningHubVisibility();
 // 范围选择器仅在总览/请求日志页有意义
 const RANGE_TABS = new Set(['overview', 'log']);
 function switchTab(name) {
-  if (!TABS.includes(name) || (name === 'runninghub' && !showRunningHub)) name = 'overview';
+  // 与页签显隐一致：隐掉的页签不能被 hash / 记忆值直接切进去，否则用户看到
+  // 一个「没有对应页签的页面」。语音要两道门都过才算可用。
+  if (!TABS.includes(name)
+      || (name === 'runninghub' && !showRunningHub)
+      || (name === 'speech' && !(showSpeech && speechAvailable))) name = 'overview';
   for (const b of document.querySelectorAll('.tab'))
     b.classList.toggle('active', b.dataset.tab === name);
   for (const s of document.querySelectorAll('.page'))
