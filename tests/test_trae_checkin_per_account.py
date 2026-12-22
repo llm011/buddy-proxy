@@ -10,9 +10,25 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 from buddy_proxy.trae import failover, provider
 from buddy_proxy.trae.credentials import save_account_cred
 from buddy_proxy.trae.provider import TraeProvider
+
+
+@pytest.fixture(autouse=True)
+def _reset_trae_failover_state():
+    """每个用例清掉冷却/凭据失效的内存状态 + 落盘快照。
+
+    各用例里的 ``monkeypatch.setattr(failover, "_cooldowns", {})`` 换掉的是
+    模块属性（tracker 内部 dict 的**旧引用**），tracker 自己的状态并不会被
+    清——上一条用例标的 ``cred`` 冷却会串到下一条。这里直接走
+    ``tracker.clear_all()``（内存 + 落盘一起清），保证用例互相独立。
+    """
+    failover._tracker.clear_all()
+    yield
+    failover._tracker.clear_all()
 
 
 def _cred(uid: str, nickname: str = "T") -> dict:
@@ -345,3 +361,64 @@ def test_claim_device_rejected_translates_message(monkeypatch):
         "要翻译成真实原因，不能照搬上游烟幕文案"
     assert "参与用户太多" not in st["message"], "聚合 message 同样不带烟幕文案"
     assert st["accounts"][0]["ok"] is True
+
+
+# -- quota：失败账号逐条展示 + 凭据永久失效顺手标记 ----------------------------
+
+_USAGE_OK = {
+    "is_credits_billing": True,
+    "usage_summary": {"total_amount": 100, "consumed_amount": 10, "consumption_ratio": 0.1},
+    "user_entitlement_pack_list": [],
+}
+
+
+def test_quota_failed_accounts_are_listed_individually(monkeypatch):
+    """8 个失效号只汇总成一条 notice 时用户看不出哪些号坏了。现在每个失败
+    账号一条 query_failed 说明条（label 带 Trae #N · 前缀、带 cred_invalid），
+    前端据此画账号卡、给删除/重登入口。"""
+    from buddy_proxy.trae import provider_accounts as pa
+    _seed("u1", "u2")
+    monkeypatch.setattr(failover, "_cooldowns", {})
+
+    def _ensure(aid):
+        if aid == "u2":
+            from buddy_proxy.trae.credentials import AuthError
+            raise AuthError("刷新失败: HTTP Error 400: Bad Request", permanent=True)
+        return "tok-u1", _cred("u1")
+
+    monkeypatch.setattr(provider, "ensure_account_token", _ensure)
+    monkeypatch.setattr(provider, "fetch_ent_usage",
+                        lambda token="", account_id="", region="": _USAGE_OK)
+    out = TraeProvider().quota()
+    items = out["items"]
+    summary = [it for it in items if it.get("query_failed") and "个账号取不到额度" in str(it.get("remaining"))]
+    detail = [it for it in items if it.get("query_failed") and "个账号取不到额度" not in str(it.get("remaining"))]
+    assert len(summary) == 1
+    assert len(detail) == 1
+    assert detail[0]["label"] == "Trae #2 · 额度查询失败"
+    assert detail[0]["cred_invalid"] is True
+    assert "凭据" in detail[0]["remaining"]
+    # 额度查询失败也触发凭据失效标记（不等下一次转发先撞）
+    assert failover.cred_invalid_left("u2") > 0
+    assert [a.id for a in failover.available_accounts()] == ["u1"]
+
+
+def test_quota_transient_failure_not_marked_cred_invalid(monkeypatch):
+    """瞬态失败（429 频控、网络抖）不是凭据的锅：不能标 cred 失效误伤好号。"""
+    from buddy_proxy.trae.credentials import AuthError
+    _seed("u1", "u2")
+    monkeypatch.setattr(failover, "_cooldowns", {})
+
+    def _ensure(aid):
+        if aid == "u2":
+            raise AuthError("刷新失败: HTTP Error 429: Too Many Requests", permanent=False)
+        return "tok-u1", _cred("u1")
+
+    monkeypatch.setattr(provider, "ensure_account_token", _ensure)
+    monkeypatch.setattr(provider, "fetch_ent_usage",
+                        lambda token="", account_id="", region="": _USAGE_OK)
+    out = TraeProvider().quota()
+    detail = [it for it in out["items"] if it.get("query_failed")
+              and "个账号取不到额度" not in str(it.get("remaining"))]
+    assert len(detail) == 1 and detail[0]["cred_invalid"] is False
+    assert failover.cred_invalid_left("u2") == 0.0

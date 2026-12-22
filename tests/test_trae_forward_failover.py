@@ -540,3 +540,114 @@ def test_anthropic_string_detail_still_renders():
     body = json.loads(bytes(resp.body).decode("utf-8"))
     assert body["error"]["message"] == "plain failure"
     assert "channel_error_type" not in body
+
+
+# -- 凭据不可用：_load_work_cred 抛 AuthError，failover 换号并长期摘掉坏号（2026-12 实报）
+
+
+def test_forward_fails_over_when_current_cred_invalid(monkeypatch):
+    """当前账号凭据永久失效（缺 rt / refresh 400）：不穿透、不掉 legacy，
+    标记 6h cred 失效并换下一个账号成功。"""
+    from buddy_proxy.trae.credentials import AuthError, _load_work_cred
+
+    accounts = _seed_accounts("u1", "u2")
+    p = TraeProvider()
+    calls: list[str] = []
+
+    def fake_forward_once(body, protocol, original, requested_model,
+                          prompt, messages, tools, native, stream, agent_mode, max_inject=False):
+        acct = _CURRENT_WORK_ACCOUNT.get()
+        calls.append(acct)
+        if acct == accounts[0].id:
+            # 模拟 _load_work_cred 在 forward 线程里抛永久失效
+            try:
+                raise AuthError("刷新失败: HTTP Error 400: Bad Request", permanent=True)
+            except AuthError:
+                raise
+        assert _load_work_cred()["uid"] == "u2"
+        return _ok_response()
+
+    async def run():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            return await _forward(p)
+    resp = asyncio.run(run())
+
+    assert resp.status_code == 200
+    assert calls == [accounts[0].id, accounts[1].id]
+    left, kind = failover.cooldown_left(accounts[0].id)
+    assert kind == "cred" and left > 0
+    assert failover.cred_invalid_left(accounts[0].id) > 0
+    # 下一轮请求不再选它
+    assert [a.id for a in failover.available_accounts()] == [accounts[1].id]
+
+
+def test_auth_error_transient_short_cooldown_and_failover():
+    """非 permanent 的 AuthError（refresh 429 频控）：短冷却 60s，仍换号。"""
+    from buddy_proxy.trae.credentials import AuthError
+
+    accounts = _seed_accounts("u1", "u2")
+    p = TraeProvider()
+
+    def fake_forward_once(body, protocol, original, requested_model,
+                          prompt, messages, tools, native, stream, agent_mode, max_inject=False):
+        if _CURRENT_WORK_ACCOUNT.get() == accounts[0].id:
+            raise AuthError("刷新失败: HTTP Error 429: Too Many Requests", permanent=False)
+        return _ok_response()
+
+    async def run():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            return await _forward(p)
+    resp = asyncio.run(run())
+
+    assert resp.status_code == 200
+    left, kind = failover.cooldown_left(accounts[0].id)
+    assert kind == "account" and 0 < left <= failover._ACCOUNT_COOLDOWN_S
+    assert failover.cred_invalid_left(accounts[0].id) == 0.0
+
+
+def test_last_account_auth_error_becomes_401():
+    from buddy_proxy.trae.credentials import AuthError
+
+    _seed_accounts("u1")
+    p = TraeProvider()
+
+    def fake_forward_once(*_a, **_k):
+        raise AuthError("缺少 refresh_token，无法刷新", permanent=True)
+
+    async def run():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            with pytest.raises(HTTPException) as ei:
+                await _forward(p)
+            return ei.value
+    exc = asyncio.run(run())
+    assert exc.status_code == 401
+    assert "凭据不可用" in str(exc.detail)
+
+
+def test_auth_error_dead_loop_breaks_after_first_round():
+    """整轮所有账号都 AuthError：第一个被标 cred 失效后，下一轮请求直接
+    429/候选为空，不再每轮先撞同一个坏号（2026-12 实报的「每轮请求都先
+    打到失效号再失败」）。"""
+    from buddy_proxy.trae.credentials import AuthError
+
+    accounts = _seed_accounts("u1", "u2")
+    p = TraeProvider()
+    calls = 0
+
+    def fake_forward_once(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        raise AuthError("缺少 refresh_token", permanent=True)
+
+    async def run_back():
+        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
+            with pytest.raises(HTTPException):
+                await _forward(p)
+
+    asyncio.run(run_back())
+    n1 = calls
+    assert n1 == 2  # 第一轮两个号各试一次
+    assert failover.available_accounts() == []
+    # 第二轮：无可用账号 → 429，一次都不撞上游
+    asyncio.run(run_back())
+    assert calls == n1

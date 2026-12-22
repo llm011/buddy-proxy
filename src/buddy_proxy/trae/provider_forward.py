@@ -153,6 +153,28 @@ class ForwardMixin:
                         if i < len(accounts) - 1:
                             continue
                     raise
+                except hooks.AuthError as e:
+                    # 当前账号凭据不可用（缺 refresh_token / refresh 被上游
+                    # 400/403 拒，见 credentials._load_work_cred）：此前这里
+                    # 不接 AuthError，异常穿透 failover 直接冒给客户端且坏号
+                    # 不被标记——每轮请求都先撞它一次。按 permanent 分两档：
+                    # 永久失效标 6h（落盘）不再被选中，瞬态（429 限流）记 60s
+                    # 冷却重探；两种都换下一个账号。最后一个账号也失败就转成
+                    # HTTPException(401)——与 HTTP 401 同一出口（anthropic 协议
+                    # 错误形状 / 外层换档识别）。
+                    if e.permanent:
+                        hooks.failover.mark_cred_invalid(
+                            acct.id, reason=str(e)[:120])
+                    else:
+                        hooks.failover.mark_cooldown(
+                            acct.id, reason=f"AuthError: {str(e)[:120]}")
+                    if i < len(accounts) - 1:
+                        continue
+                    raise hooks.HTTPException(
+                        status_code=401,
+                        detail={"error": {
+                            "message": f"trae 账号凭据不可用：{str(e)[:200]}",
+                            "type": "authentication_error"}}) from e
                 finally:
                     hooks.set_current_work_account(None)
         except hooks.HTTPException as e:

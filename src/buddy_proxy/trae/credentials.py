@@ -89,15 +89,30 @@ class AuthError(RuntimeError):
 #: 10101 = "refresh token is not matched to the client"（2026-12-08 实测，
 #: 这个 token 当初不是用现在这套 ClientID 换来的，或那个客户端已被上游作废）。
 #: 这类错误换时间、换网络、重试多少次都是同一句，只能重新登录。
+#:
+#: HTTP 400 / 403 也算永久（主要靠 ``HTTPError.code`` 判，见下）：OAuth 换
+#: token 的 400 Bad Request（refresh_token 自己坏了/不合法）与 403
+#: （access_rejected，凭据被拒）都不是瞬态——等多久都一样。429 除外（上游
+#: 只是限流，稍后能好，不是凭据的锅），故 400/403 单独列，不把 4xx 整个包。
 _PERMANENT_REFRESH_MARKERS = (
     "refresh token is not matched to the client",
     "invalid_grant",
     "invalid refresh token",
+    "access_rejected",
 )
+
+#: HTTP 状态码判据（``urllib.error.HTTPError.code``——权威，上游文案可能不同；
+#: 文本 marker 只是没有 code 属性（被包成 RuntimeError）时的兜底，不靠它判
+#: 400/403 这种宽泛短语，免得把「参数错 400」误当凭据永久失效）。429 与 5xx
+#: 不算永久。
+_PERMANENT_REFRESH_HTTP_CODES = (400, 403)
 
 
 def _is_permanent_refresh_failure(exc: BaseException) -> bool:
     """这次刷新失败是不是「这个 token 永远换不出新的」."""
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and code in _PERMANENT_REFRESH_HTTP_CODES:
+        return True
     text = str(exc).lower()
     return any(marker in text for marker in _PERMANENT_REFRESH_MARKERS)
 
@@ -371,7 +386,19 @@ def save_account_cred(cred: dict[str, Any]) -> AccountRef:
     不变——重新登录不改变 failover 顺位），全不命中追加为新账号。
     """
     with _STORE.guard():
-        return _account_ref(_save_account_cred_unlocked(cred))
+        ref = _account_ref(_save_account_cred_unlocked(cred))
+    # 重登成功 = 这个号有了新凭据：解除「凭据失效」（cred）长期标记，让它立刻
+    # 回到候选（否则要等 6h TTL 过期）。只清 cred 这一类：quota 冷却（429 额度
+    # 耗尽）是另一回事，重登不会让上游额度回来，别顺手把 429 冷却也放了。
+    # 延迟 import 防 credentials <-> failover 循环。
+    try:
+        from . import failover as _fo
+        _left, kind = _fo.cooldown_left(ref.id)
+        if kind == "cred":
+            _fo.clear_cooldown(ref.id)
+    except Exception:  # noqa: BLE001 - 清标记是旁路，不能影响落盘
+        pass
+    return ref
 
 
 def _save_account_cred_unlocked(cred: dict[str, Any]) -> dict[str, Any]:
@@ -634,6 +661,12 @@ def _load_work_cred() -> dict[str, Any] | None:
     优先读 :data:`_CURRENT_WORK_ACCOUNT`（failover 循环已选定账号）；未设置时
     退回顺位 #1 账号（单账号语义，兼容旧调用方与测试 monkeypatch 点）。
     transport/native_tools 走这里构造请求头——它们不需感知 failover，只读「当前账号」。
+
+    **凭据不可用要抛 AuthError，不能 return None**（2026-12 实报）：调用方
+    ``send_trae_chat`` / ``_send_native_chat`` 见 ``work is None`` 会掉进 legacy
+    ``_auth()``（环境变量 / 解密本机 Trae 登录态），绕过 failover 的「冷却当前
+    账号、换下一个」。返回 None 只表示**没有 work 账号配置**（legacy 单账号场景）。
+    抛 ``AuthError(permanent=True)`` 让上层从异常判「这个号该长期摘掉」。
     """
     current = _CURRENT_WORK_ACCOUNT.get()
     if current:
@@ -642,11 +675,17 @@ def _load_work_cred() -> dict[str, Any] | None:
             return cred
         except AuthError as exc:
             log.warning("trae 当前账号 %s 凭据不可用: %s", current, exc)
-            return None
+            raise
     accounts = list_accounts()
     if not accounts:
         return None
-    return load_account_cred(accounts[0].id)
+    # 无 failover 上下文时（旧调用方）：顺位 #1。凭据不可用也抛，别落 legacy。
+    try:
+        _, cred = ensure_account_token(accounts[0].id)
+        return cred
+    except AuthError as exc:
+        log.warning("trae 顺位 #1 账号 %s 凭据不可用: %s", accounts[0].id, exc)
+        raise
 
 
 def _auth() -> tuple[str, str]:
@@ -663,7 +702,12 @@ def _auth() -> tuple[str, str]:
                      cred.get("uid"))
             return token, str(cred.get("uid") or "")
         except AuthError as exc:
-            log.warning("trae 首个账号凭据不可用，尝试下一个/其它来源: %s", exc)
+            # 有 work 账号配置但凭据不可用（缺 refresh_token / 上游拒刷）：
+            # 不能悄悄退回本机 Trae IDE 登录态（那是另一个人的账号，2026-12
+            # 实报：8 个失效号删剩 4 个好后，request 落到 legacy 单账号路径）。
+            # 上抛让 failover 循环换号/报错，用户能看到真实原因。
+            log.warning("trae work 账号 %s 凭据不可用: %s", accounts[0].id, exc)
+            raise
 
     # 1) 环境变量（TRAE_TOKEN / TRAE_USER_ID）
     token = os.environ.get("TRAE_TOKEN", "")

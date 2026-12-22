@@ -252,3 +252,79 @@ def test_legacy_migration_creates_account_one(tmp_path, monkeypatch):
     # 幂等：再列一次不重复
     accts2 = list_accounts()
     assert [a.id for a in accts2].count("legacy-u") == 1
+
+
+# -- 凭据不可用不再静默落 legacy（2026-12 实报）-----------------------------------
+
+
+def test_load_work_cred_raises_on_invalid_current(monkeypatch):
+    """当前账号凭据失效（缺 rt 且过期→刷新被拒）：_load_work_cred 必须抛
+    AuthError，不能 return None 让调用方掉进 legacy _auth()。"""
+    r = save_account_cred(_cred("u1", "Alice", refresh_token="",
+                                expires_at=int(time.time()) - 10))
+    set_current_work_account(r.id)
+    with pytest.raises(AuthError) as ei:
+        _load_work_cred()
+    assert "refresh_token" in str(ei.value)
+    set_current_work_account(None)
+
+
+def test_load_work_cred_permanent_flag_for_http_400(monkeypatch):
+    """refresh 被上游 400 拒 → permanent=True（上层据此长期摘掉该号）。"""
+    r = save_account_cred(_cred("u1", "Alice",
+                                expires_at=int(time.time()) - 10))
+    set_current_work_account(r.id)
+
+    def fake_refresh(cred):
+        raise AuthError("刷新失败: HTTP Error 400: Bad Request", permanent=True)
+
+    monkeypatch.setattr(creds, "refresh_account_cred", fake_refresh)
+    with pytest.raises(AuthError) as ei:
+        _load_work_cred()
+    assert ei.value.permanent is True
+    set_current_work_account(None)
+
+
+def test_load_work_cred_no_accounts_returns_none():
+    set_current_work_account(None)
+    assert _load_work_cred() is None
+
+
+def test_auth_raises_instead_of_legacy_when_account_invalid():
+    """有 work 账号但凭据不可用：_auth() 不能再悄悄退回 TRAE_TOKEN/本机 IDE。"""
+    save_account_cred(_cred("u1", "Alice", refresh_token="",
+                            expires_at=int(time.time()) - 10))
+    monkeypatch_env = __import__("os").environ
+    monkeypatch_env["TRAE_TOKEN"] = "env-token-should-not-be-used"
+    try:
+        with pytest.raises(AuthError):
+            creds._auth()
+    finally:
+        monkeypatch_env.pop("TRAE_TOKEN", None)
+
+
+def test_ensure_auth_converts_cred_invalid_to_http_exception():
+    """ensure_auth 的契约是抛 HTTPException；_auth() 的 AuthError 要转一下。"""
+    from fastapi import HTTPException
+    from buddy_proxy.trae.provider import TraeProvider
+
+    save_account_cred(_cred("u1", "Alice", refresh_token="",
+                            expires_at=int(time.time()) - 10))
+    with pytest.raises(HTTPException) as ei:
+        TraeProvider().ensure_auth()
+    assert ei.value.status_code == 401
+
+
+def test_is_permanent_refresh_failure_http_codes():
+    import urllib.error
+    from buddy_proxy.trae.credentials import _is_permanent_refresh_failure
+
+    def http_err(code):
+        return urllib.error.HTTPError("u", code, "x", {}, None)  # type: ignore[arg-type]
+
+    assert _is_permanent_refresh_failure(http_err(400)) is True
+    assert _is_permanent_refresh_failure(http_err(403)) is True
+    assert _is_permanent_refresh_failure(http_err(429)) is False
+    assert _is_permanent_refresh_failure(http_err(500)) is False
+    assert _is_permanent_refresh_failure(RuntimeError("ExchangeToken 失败: 10101 refresh token is not matched to the client")) is True
+    assert _is_permanent_refresh_failure(RuntimeError("HTTP Error 400: Bad Request")) is False
