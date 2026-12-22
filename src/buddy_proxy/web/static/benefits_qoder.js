@@ -93,7 +93,7 @@ async function qoderMoveAccount(idx, delta, id, pin) {
       body: JSON.stringify({ids: plan.ids})});
     QODER_ACCTS = r.accounts || [];
     // 重排响应带回重查过的额度快照：先并入 BENEFITS 再重绘，卡片顺序才真的变。
-    // refreshAll 若因「数据未变」早退，也不会再画回旧「#N」。
+    // （helper 只重绘本面板，不整页 refreshAll。）
     acctApplySnapshotAndRender(r.quota, () => renderQoderPanel());
     const movedAcct = accts.find(a => a.id === plan.moved) || {};
     const movedName = movedAcct.alias || movedAcct.nickname || movedAcct.name || plan.moved;

@@ -344,15 +344,19 @@ globalThis.api = async (path, opts) => {
   }
   return {enabled: true, accounts: []};
 };
-let TOASTS = [], REFRESHED = 0;
+let TOASTS = [], REFRESHED = 0, MERGED = null;
 // 赋值不是 globalThis.toast = ...：经典脚本里这些函数活在脚本自身作用域，
-// globalThis 上的同名属性盖不住（见过）。refreshAll 由公共 helper 经
-// globalThis 调，一并断言它确实被调用。
+// globalThis 上的同名属性盖不住（见过）。重排后不再整页 refreshAll：额度走
+// 响应带回的 quota 就地合并（acctMergeProviderSnapshot），别的通道不跟着重刷。
 toast = (m) => TOASTS.push(m);
 globalThis.refreshAll = () => REFRESHED++;
+// 写 globalThis（helper 里的 acctMergeProviderSnapshot 读的就是这个全局）：
+// 裸 ``BENEFITS = ...`` 会建一个脚本作用域的 let，helper 看不到。
+globalThis.BENEFITS = {providers: [{id: 'antigravity', quota: {supported: true, items: []}}]};
 await agMoveAccount(1, 1);   // #1 下移 → 期望 b,a,c
 console.log(JSON.stringify({
   calls: CALLS, toasts: TOASTS, refreshed: REFRESHED,
+  merged: globalThis.BENEFITS.providers[0].id,
   snapshot: AG_ACCTS.map(a => a.id)}));
 """)
     data = json.loads(out.strip().splitlines()[-1])
@@ -360,7 +364,8 @@ console.log(JSON.stringify({
     assert len(order_call) == 1
     assert order_call[0]["body"]["ids"] == ["b@x.com", "a@x.com", "c@x.com"], \
         "提交的是完整顺序（后端校验完整性）"
-    assert data["refreshed"] == 1, "重排后要刷新额度（quota_epoch 变了，重查换新顺位）"
+    assert data["refreshed"] == 0, "重排不整页 refreshAll（其余通道不该跟着重刷）"
+    assert data["merged"] == "antigravity", "响应带回的额度快照要并进 BENEFITS"
     assert data["snapshot"] == ["b@x.com", "a@x.com", "c@x.com"], "本地快照同步成响应"
     assert any("a@x.com" in t and "#2" in t for t in data["toasts"]), \
         f"toast 报被移动的账号与其新顺位: {data['toasts']}"

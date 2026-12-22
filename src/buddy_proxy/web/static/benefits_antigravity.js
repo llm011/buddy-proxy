@@ -74,7 +74,7 @@ async function agMoveAccount(idx, delta, id, pin) {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({ids: plan.ids})});
     AG_ACCTS = r.accounts || [];
-    // 重绘后 helper 自己会跟一次 refreshAll（五家通道统一这个顺序）。
+    // 响应带回的重查额度快照先并入 BENEFITS 再重绘本面板（不整页 refreshAll）。
     acctApplySnapshotAndRender(r.quota, () => renderAntigravityPanel());
     const movedEmail = (accts.find(a => a.id === plan.moved) || {}).email || plan.moved;
     toast(`${movedEmail} 已移到顺位 #${plan.to}`);

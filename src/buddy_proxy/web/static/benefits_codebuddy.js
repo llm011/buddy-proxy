@@ -131,10 +131,12 @@ async function _codebuddy_flush_order() {
         try {
           const r0 = await api('/ui/api/codebuddy/accounts');
           CODEBUDDY_ACCTS = r0.accounts || [];
+          // 乐观重排改过额度条目的 #N/顺序：失败回滚时用账号快照把额度条目的
+          // 编号/顺序还原（按服务端 index 对齐），别让卡片编号和服务端对不上
+          // 到下一轮轮询。**不** refreshAll——整页重刷会连别的通道一起闪。
+          _codebuddy_apply_order((r0.accounts || []).map(x => x.id), r0.accounts || []);
           if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
-          // 乐观重排改过额度条目的 #N/顺序：失败回滚时连额度一起重拉，别让
-          // 卡片编号和服务端账号对不上到下一轮轮询。
-          if (typeof globalThis.refreshAll === 'function') await globalThis.refreshAll(true);
+          if (typeof syncQuotaFold === 'function') syncQuotaFold();
         } catch (_) { /* 快照也拉不回来就等下一轮 30s 轮询 */ }
         return;
       }
@@ -173,11 +175,51 @@ async function codebuddyMoveAccount(idx, delta, id, pin) {
   } catch (e) { toast('调整失败: ' + e.message, true); }
 }
 
+/** 删除成功后最大的一笔账：被删账号的额度条目还在 BENEFITS 里（label 带
+ *  ``CodeBuddy #N``），旧快照会把这张卡画回来；后端 delete 响应带回重查后的
+ *  ``quota`` 就整份替换本通道（条目顺序、编号一起换），**不** refreshAll()
+ * ——那会把整页 benefits 重新拉一遍、所有通道的卡都重新 loading/重绘。
+ *
+ *  响应没带 quota（旧服务 / 重查失败）：按当前 ``accounts`` 快照把被删账号的
+ *  条目从额度里摘掉、剩余条目的 ``#N`` 按新顺位重编号（被删号的 index 只会
+ *  在它之后，原本的 #N 减一），其余不动——这样不用等 15 分钟轮询，被删账号
+ *  的卡立刻消失，留下的号仍与账号卡对得上（同 ``_codebuddy_apply_order`` 语义，
+ *  都只是把 BENEFITS 里那一条配额就地改掉，别的通道不碰）。
+ */
+function _codebuddy_drop_account_from_quota(delIdx) {
+  const benefits = (typeof BENEFITS !== 'undefined') ? BENEFITS : null;
+  const entry = benefits && Array.isArray(benefits.providers)
+    ? benefits.providers.find(p => p.id === 'codebuddy') : null;
+  const q = entry && entry.quota;
+  if (!q || !Array.isArray(q.items)) return false;
+  let changed = false;
+  const out = [];
+  for (const it of q.items) {
+    const m = (it && typeof it.label === 'string')
+      ? it.label.match(/^(CodeBuddy #)(\d+)( · .*)$/) : null;
+    if (!m) { out.push(it); continue; }  // 查询失败说明条等无编号条目原样留着
+    const oldIdx = Number(m[2]);
+    if (delIdx != null && oldIdx === delIdx) { changed = true; continue; }  // 被删账号的块摘掉
+    // 删号只会让排它后面的号前移一位（index 按区连续 1..n）
+    const ni = (delIdx != null && oldIdx > delIdx) ? oldIdx - 1 : oldIdx;
+    if (ni !== oldIdx) {
+      out.push(Object.assign({}, it, {label: `${m[1]}${ni}${m[3]}`}));
+      changed = true;
+    } else {
+      out.push(it);
+    }
+  }
+  if (!changed) return false;
+  q.items = out;
+  return true;
+}
+
 async function codebuddyDeleteAccount(id) {
   if (CODEBUDDY_MOVING || CODEBUDDY_PENDING_IDS || CODEBUDDY_DELETING) return;
   if (!(await codebuddyConfirmDelete(id))) return;
   const a = (CODEBUDDY_ACCTS || []).find(x => x.id === id);
   const name = (a && (a.alias || a.nickname || a.id)) || id;
+  const delIdx = a ? a.index : null;
   CODEBUDDY_DELETING = true;
   try {
     const r = await api('/ui/api/codebuddy/accounts/delete', {
@@ -185,7 +227,12 @@ async function codebuddyDeleteAccount(id) {
       body: JSON.stringify({id})});
     CODEBUDDY_ACCTS = r.accounts || [];
     toast(`${name} 已删除`);
-    refreshAll();
+    // 就地换掉该通道的额度快照（后端 delete 现在和 order 一样带回 quota），
+    // 只重绘本面板；不调 refreshAll()——那会把整页 benefits 重新拉一遍。
+    if (r.quota) acctMergeProviderSnapshot(r.quota);
+    else _codebuddy_drop_account_from_quota(delIdx);
+    if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
+    if (typeof syncQuotaFold === 'function') syncQuotaFold();
   } catch (e) { toast('删除失败: ' + e.message, true); }
   finally {
     CODEBUDDY_DELETING = false;
@@ -490,8 +537,18 @@ async function codebuddyImportSubmit() {
     } else if (failed.length) {
       toast(`导入失败：${failed[0].reason || '未知原因'}`, true);
     }
-    // 成功导入的账号要马上出现在额度卡里：整页重绘会自己带上新快照。
-    if (imported.length) await loadData(['benefits'], true);
+    // 成功导入的账号要马上出现在额度卡里：用响应带回的 quota 就地换掉本通道
+    // 快照 + 重绘本面板（后端 import 现在和 delete/order 一样带回重查后的
+    // quota），不整页 loadData(['benefits']) —— 那会让所有通道的卡重新 loading。
+    // 响应没带 quota（旧服务/重查失败）：把 accounts 快照落好，等 30s 轮询。
+    if (imported.length) {
+      if (r.accounts) CODEBUDDY_ACCTS = r.accounts.accounts || [];
+      if (r.quota) {
+        acctMergeProviderSnapshot(r.quota);
+        if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
+        if (typeof syncQuotaFold === 'function') syncQuotaFold();
+      }
+    }
   } catch (e) {
     // 失败要能换文件重试，所以底部保持「取消/导入」，只把原因写进结果区。
     if (box) box.innerHTML = `<div style="color:var(--err);font-size:12px">导入失败：${esc(e.message)}</div>`;

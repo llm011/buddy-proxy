@@ -223,8 +223,7 @@ let CALLS = [];
 globalThis.api = async (path, opts) => {
   CALLS.push({path, body: opts ? JSON.parse(opts.body) : null});
   // 与后端同构：重排响应带回重查过的 quota（面板靠它即时重绘，见
-  // test_account_move_repaint.py）。其它 GET（重绘尾部 refreshAll 触发的那次）
-  // 不带 quota——顺位变了账号快照本来就该回新顺序。
+  // test_account_move_repaint.py）。重排后不整页 refreshAll，额度走这份快照。
   return {enabled: true, accounts: [
     {id: 'u2', name: '二号', index: 1, cooling: []},
     {id: 'u1', name: '一号', index: 2, cooling: []}],
@@ -233,15 +232,20 @@ globalThis.api = async (path, opts) => {
 let TOASTS = [], REFRESHED = 0;
 toast = m => TOASTS.push(m);   // 裸赋值：globalThis.toast 盖不住经典脚本里的这层作用域
 globalThis.refreshAll = () => REFRESHED++;
+// 写 globalThis（helper 里的 acctMergeProviderSnapshot 读的就是这个全局）：
+// 裸 ``BENEFITS = ...`` 会建一个脚本作用域的 let，helper 看不到。
+globalThis.BENEFITS = {providers: [{id: 'kimi', quota: {supported: true, items: []}}]};
 await kimiMoveAccount(2, -1);   // #2 上移；快照已在，无需补拉
-console.log(JSON.stringify({calls: CALLS, toasts: TOASTS, refreshed: REFRESHED}));
+console.log(JSON.stringify({calls: CALLS, toasts: TOASTS, refreshed: REFRESHED,
+  merged: globalThis.BENEFITS.providers[0].id}));
 """)
     data = json.loads(out.strip().splitlines()[-1])
     orders = [c for c in data["calls"] if c["path"].endswith("/accounts/order")]
     assert len(orders) == 1
     assert orders[0]["body"] == {"ids": ["u2", "u1"]}
     assert any("二号" in t and "#1" in t for t in data["toasts"])
-    assert data["refreshed"] == 1, "重排改变 quota_epoch，要刷新额度面板"
+    assert data["refreshed"] == 0, "重排不整页 refreshAll（其余通道不该跟着重刷）"
+    assert data["merged"] == "kimi", "响应带回的额度快照要并进 BENEFITS"
 
 
 def test_kimi_delete_account_modal_flow():
