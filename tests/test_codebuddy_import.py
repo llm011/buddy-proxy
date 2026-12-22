@@ -50,6 +50,34 @@ def _dump(*sessions: dict) -> str:
     return json.dumps(sessions[0] if len(sessions) == 1 else list(sessions))
 
 
+def _workbuddy(uid: str, *, token: str = "", rt: str = "", realm: str = "cn",
+               expires_at_ms: int = 1800278914000, domain: str = "www.codebuddy.cn",
+               nickname: str = "566****3", email: str = "566****3",
+               with_auth_raw: bool = True) -> dict:
+    """WorkBuddy 导出（``56621433.json``）的扁平账号项：无 ``auth`` 层，数组元素。"""
+    item: dict = {
+        "id": "workbuddy_" + uid.replace("-", ""),
+        "email": email,
+        "uid": uid,
+        "nickname": nickname,
+        "access_token": token or f"wb-at-{uid}",
+        "refresh_token": rt or f"wb-rt-{uid}",
+        "token_type": "Bearer",
+        "expires_at": expires_at_ms,  # 顶层是毫秒（13 位）
+        "domain": domain,
+        "status": "normal",
+    }
+    if with_auth_raw:
+        item["auth_raw"] = {
+            "accessToken": token or f"wb-at-{uid}",
+            "refreshToken": rt or f"wb-rt-{uid}",
+            "expiresAt": expires_at_ms // 1000,  # auth_raw 是秒
+            "domain": domain,
+            "realm": realm,
+        }
+    return item
+
+
 # ---------------------------------------------------------------------------
 # parse_sessions：三种写法 + 错误可读
 # ---------------------------------------------------------------------------
@@ -421,3 +449,152 @@ def test_api_import_global_account_not_in_cn_snapshot(client):
     assert [a["uid"] for a in cn] == ["u1"]
     gl = client.get("/ui/api/codebuddyintl/accounts").json()["accounts"]
     assert [a["uid"] for a in gl] == ["g1"]
+
+
+# ---------------------------------------------------------------------------
+# WorkBuddy 扁平导出（无 auth 层；数组；顶层 expires_at 是毫秒）
+# ---------------------------------------------------------------------------
+
+def test_parse_accepts_workbuddy_flat_array():
+    """WorkBuddy 导出（``56621433.json``）：数组、每项扁平账号对象、没有 auth。"""
+    wb = _workbuddy("6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4")
+    got, rejects = importer.parse_sessions(json.dumps([wb]), collect_rejects=True)
+    assert rejects == []
+    assert len(got) == 1
+    # parse 原样保留 payload（归一化在 import 时做）
+    assert "auth" not in got[0] and got[0]["auth_raw"]["accessToken"]
+
+
+def test_parse_rejects_workbuddy_item_without_any_token():
+    """扁平项里 auth_raw 与 access_token 都空：给出可读原因，不静默丢。"""
+    wb = _workbuddy("u1")
+    wb["access_token"] = ""
+    wb["auth_raw"]["accessToken"] = ""
+    got, rejects = importer.parse_sessions(json.dumps([wb]), collect_rejects=True)
+    assert got == []
+    assert len(rejects) == 1
+    assert "access_token" in rejects[0]["reason"]
+    with pytest.raises(importer.ImportError_) as exc:
+        importer.parse_sessions(json.dumps([wb]))
+    assert "access_token" in str(exc.value)
+
+
+def test_normalize_workbuddy_prefers_auth_raw_over_top_level():
+    """``auth_raw`` 优先：顶层与 auth_raw 不一致时取 auth_raw。"""
+    wb = _workbuddy("u1", token="RAW-AT", rt="RAW-RT", realm="global",
+                    expires_at_ms=1800278914000, domain="www.codebuddy.ai")
+    wb["access_token"] = "TOP-AT"
+    wb["refresh_token"] = "TOP-RT"
+    wb["domain"] = "www.codebuddy.cn"
+    s = importer.normalize_session(wb)
+    assert s["auth"]["accessToken"] == "RAW-AT"
+    assert s["auth"]["refreshToken"] == "RAW-RT"
+    assert s["auth"]["domain"] == "www.codebuddy.ai"
+    assert s["auth"]["realm"] == "global"
+    # auth_raw.expiresAt 是秒；归一化仍给秒，import 时再 ×1000
+    assert s["auth"]["expiresAt"] == 1800278914
+    assert s["account"] == {"uid": "u1", "nickname": "566****3"}
+
+
+def test_normalize_workbuddy_falls_back_to_top_level_when_no_auth_raw():
+    """没有 auth_raw：顶层 access_token / refresh_token / expires_at(ms) / domain 兜底。"""
+    wb = _workbuddy("u1", with_auth_raw=False)
+    wb["access_token"] = "TOP-AT"
+    wb["refresh_token"] = "TOP-RT"
+    wb["expires_at"] = 1800278914000
+    s = importer.normalize_session(wb)
+    assert s["auth"]["accessToken"] == "TOP-AT"
+    assert s["auth"]["refreshToken"] == "TOP-RT"
+    # 顶层是毫秒，归一成秒（session_to_cred 吃的单位），后面 import 再 ×1000 回来
+    assert s["auth"]["expiresAt"] == 1800278914
+    assert s["auth"]["domain"] == "www.codebuddy.cn"
+
+
+def test_normalize_workbuddy_nickname_falls_back_to_masked_email():
+    """nickname 空时用脱敏 email 当显示名；都空留空串（交给文件名兜底）。"""
+    wb = _workbuddy("u1", nickname="", email="566****3")
+    assert importer.normalize_session(wb)["account"]["nickname"] == "566****3"
+    wb2 = _workbuddy("u2", nickname="", email="")
+    assert importer.normalize_session(wb2)["account"]["nickname"] == ""
+
+
+def test_normalize_session_leaves_codebuddy_shape_untouched():
+    """老形状（有 auth 对象）原样返回，不补不猜。"""
+    s = _session("u1", realm="global", domain="www.codebuddy.ai")
+    assert importer.normalize_session(s) == s
+
+
+def test_import_workbuddy_flat_item_maps_fields_and_ms_expiry():
+    """WorkBuddy 扁平项能导入：字段映射对、顶层 expires_at(ms) 原样是毫秒。"""
+    wb = _workbuddy("6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4", expires_at_ms=1800278914000)
+    result = importer.import_sessions([wb], labels=["56621433"])
+    assert len(result["imported"]) == 1
+    assert result["failed"] == []
+    ref = credentials.list_accounts()[0]
+    cred = credentials.load_account_cred(ref.id)
+    assert cred["token"] == "wb-at-6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4"
+    assert cred["refresh_token"] == "wb-rt-6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4"
+    assert cred["uid"] == "6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4"
+    assert cred["region"] == "cn"
+    assert cred["domain"] == "www.codebuddy.cn"
+    assert cred["expires_at_ms"] == 1800278914000
+    assert cred["source"] == "import"
+    assert ref.nickname == "566****3"
+
+
+def test_import_workbuddy_without_auth_raw_uses_top_level_token_and_ms():
+    """没有 auth_raw 的扁平项：顶层 access_token + 13 位 expires_at 也能导。"""
+    wb = _workbuddy("u1", with_auth_raw=False, expires_at_ms=1800278914000)
+    result = importer.import_sessions([wb])
+    assert len(result["imported"]) == 1
+    cred = credentials.load_account_cred(credentials.list_accounts()[0].id)
+    assert cred["token"] == "wb-at-u1"
+    assert cred["expires_at_ms"] == 1800278914000
+
+
+def test_import_workbuddy_region_from_auth_raw_realm_and_domain_fallback():
+    """realm 来自 auth_raw.realm；没 realm 按 domain 猜（codebuddy.ai → global）。"""
+    importer.import_sessions([_workbuddy("g1", realm="global", domain="www.codebuddy.ai")])
+    assert credentials.list_accounts()[0].region == "global"
+    wb = _workbuddy("g2", domain="www.codebuddy.ai")
+    wb["auth_raw"].pop("realm")
+    importer.import_sessions([wb])
+    by_uid = {a.uid: a for a in credentials.list_accounts()}
+    assert by_uid["g2"].region == "global"
+
+
+def test_import_workbuddy_dedupes_against_existing_and_within_batch():
+    """WorkBuddy uid/refresh_token 与老形状同一套查重：已有跳过、本批去重。"""
+    uid = "6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4"
+    importer.import_sessions([_session(uid, rt="SHARED-RT", token="OLD")])
+    ref = credentials.list_accounts()[0]
+
+    result = importer.import_sessions([_workbuddy(uid, rt="SHARED-RT", token="NEW")])
+    assert result["imported"] == []
+    assert result["skipped"][0]["account_id"] == ref.id
+    assert credentials.load_account_cred(ref.id)["token"] == "OLD"
+    assert len(credentials.list_accounts()) == 1
+
+    result2 = importer.import_sessions([_workbuddy("u3"), _workbuddy("u3", token="t2")])
+    assert len(result2["imported"]) == 1
+    assert len(result2["skipped"]) == 1
+
+
+def test_import_workbuddy_response_never_echoes_secrets():
+    result = importer.import_sessions(
+        [_workbuddy("u1", token="SECRET-WB-AT", rt="SECRET-WB-RT")])
+    blob = json.dumps(result, ensure_ascii=False)
+    assert "SECRET-WB-AT" not in blob
+    assert "SECRET-WB-RT" not in blob
+
+
+def test_api_import_workbuddy_flat_file(client):
+    """HTTP 端点走同一路径：WorkBuddy 导出文件（数组）能导入。"""
+    content = json.dumps([_workbuddy("6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4")])
+    r = client.post("/ui/api/codebuddy/accounts/import",
+                    json={"items": [{"name": "56621433.json", "content": content}]})
+    assert r.status_code == 200
+    body = r.json()
+    assert len(body["imported"]) == 1
+    assert body["imported"][0]["uid"] == "6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4"
+    assert body["failed"] == []
