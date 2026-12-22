@@ -301,3 +301,30 @@ def test_auth_raises_instead_of_legacy_when_account_invalid():
             creds._auth()
     finally:
         monkeypatch_env.pop("TRAE_TOKEN", None)
+
+
+def test_ensure_auth_converts_cred_invalid_to_http_exception():
+    """ensure_auth 的契约是抛 HTTPException；_auth() 的 AuthError 要转一下。"""
+    from fastapi import HTTPException
+    from buddy_proxy.trae.provider import TraeProvider
+
+    save_account_cred(_cred("u1", "Alice", refresh_token="",
+                            expires_at=int(time.time()) - 10))
+    with pytest.raises(HTTPException) as ei:
+        TraeProvider().ensure_auth()
+    assert ei.value.status_code == 401
+
+
+def test_is_permanent_refresh_failure_http_codes():
+    import urllib.error
+    from buddy_proxy.trae.credentials import _is_permanent_refresh_failure
+
+    def http_err(code):
+        return urllib.error.HTTPError("u", code, "x", {}, None)  # type: ignore[arg-type]
+
+    assert _is_permanent_refresh_failure(http_err(400)) is True
+    assert _is_permanent_refresh_failure(http_err(403)) is True
+    assert _is_permanent_refresh_failure(http_err(429)) is False
+    assert _is_permanent_refresh_failure(http_err(500)) is False
+    assert _is_permanent_refresh_failure(RuntimeError("ExchangeToken 失败: 10101 refresh token is not matched to the client")) is True
+    assert _is_permanent_refresh_failure(RuntimeError("HTTP Error 400: Bad Request")) is False

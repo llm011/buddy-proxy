@@ -180,3 +180,15 @@ def test_saving_cred_clears_cred_invalid_mark():
     save_account_cred(fresh)
     assert failover.cred_invalid_left(ref.id) == 0.0
     assert [a.id for a in failover.available_accounts()] == [ref.id]
+
+
+def test_saving_cred_does_not_clear_quota_cooldown():
+    """重登只清 cred 失效标记；quota（429 额度耗尽）冷却不受影响。"""
+    ref = save_account_cred(_cred("u1", "Alice"))
+    failover.mark_cred_invalid(ref.id)
+    failover.mark_cooldown(ref.id, quota=True)
+    assert failover.cooldown_left(ref.id)[1] == "quota"
+    fresh = _cred("u1", "Alice")
+    fresh["access_token"] = "at-new"
+    save_account_cred(fresh)
+    assert failover.cooldown_left(ref.id)[1] == "quota"

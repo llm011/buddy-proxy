@@ -65,16 +65,18 @@ function _trae_sub_html(a) {
 // 画成一张**该账号的卡片**——标题=账号名、带 ✕ 删除按钮，让用户能直接处理
 // 取不到额度的号（2026-12 实报：此前只有一条汇总 notice，8 个失效号删不掉也
 // 重登不了）。不画进度条，只显示 remaining 文案。
-function _trae_failed_card_html(it) {
-  const m = /^Trae #(\d+)$/.exec((String(it.label || '').match(/^(.*?)\s*·/) || [])[1] || '');
+function _trae_failed_card_html(it, pid) {
+  // pid: 'trae' | 'traeintl'（海外账号卡用 traeintl 的按钮路由；与正常账号卡一致）
+  const m = /^Trae(?: 海外版)? #(\d+)$/.exec((String(it.label || '').match(/^(.*?)\s*·/) || [])[1] || '');
   const idx = m ? Number(m[1]) : null;
   const acct = _trae_acct_for(idx);
+  const p = pid || 'trae';
   const inv = !!it.cred_invalid || (acct && acct.cred_invalid);
   const delBtn = acct
     ? `<button class="ghost danger" title="${inv ? '删除该失效账号' : '删除该账号'}" ` +
       `onclick="traeDeleteAccount('${acct.id}')">✕</button>` : '';
   const rowBtns = acct
-    ? acctToolbar('trae', {acct, buttons: `${acctRenameButton('trae', acct)}${acctDisableButton('trae', acct)}${delBtn}`}) : '';
+    ? acctToolbar(p, {acct, buttons: `${acctRenameButton(p, acct)}${acctDisableButton(p, acct)}${delBtn}`}) : '';
   const title = acct ? (acct.alias || acct.nickname || acct.id) : (it.label || '');
   return `<div class="pat-pkg" data-trae-failed="${idx || ''}">
       <span class="pat-pkg-name"${idx ? ` data-trae-idx="${idx}"` : ''}>${esc(title)}</span>
@@ -244,7 +246,7 @@ function renderTraePanel() {
   // 失败账号的卡片：query_failed 单账号条画成带 ✕ 删除/✎ 改名的账号卡，与
   // 正常账号的配额卡同屏（用户能直接处理失效号）。单独一张网格、排在正常
   // 账号卡后面。
-  const failedHtml = failedCards.map(_trae_failed_card_html).join('');
+  const failedHtml = failedCards.map(it => _trae_failed_card_html(it, 'trae')).join('');
   const multi = n > 1;
 
   // 有卡才有额度可看：一张卡都画不出来（没登录 / 查询失败）就收起整块明细，
@@ -324,8 +326,12 @@ function renderTraeIntlPanel() {
   // 不并回 CN 面板，避免两区额度与币种混在同一张卡里。
   const groups = new Map();
   const notices = [];
+  const failedCards = [];  // query_failed 的单账号说明条（label 带「Trae 海外版 #N · 」）：画账号卡
   for (const it of (provider.quota && provider.quota.supported ? provider.quota.items : []) || []) {
     const cut = it.label.indexOf(' · ');
+    if (it.query_failed && /^Trae 海外版 #\d+ · /.test(it.label || '')) {
+      failedCards.push(it); continue;
+    }
     if (it.query_failed || (it.percent == null && it.used == null && cut < 0)) {
       notices.push(it); continue;
     }
@@ -368,9 +374,10 @@ function renderTraeIntlPanel() {
       `${quotaItemsHtml(its, 'traeintl:' + grp)}</div>`;
   }).join('');
   const noticeHtml = notices.map(quotaItemHtml).join('');
+  const failedHtml = failedCards.map(it => _trae_failed_card_html(it, 'traeintl')).join('');
   // 同上：没有账号卡（未登录 / 查询为空）就收起明细，以免整块空白占屏。
   // 没登录 / 查询失败时没有任何账号卡，展开只剩一句空态：一并收起。
-  const fold = quotaProviderFold((groups.size || notices.length) ? provider.quota.items || [] : 'empty', 'traeintl');
+  const fold = quotaProviderFold((groups.size || failedCards.length || notices.length) ? provider.quota.items || [] : 'empty', 'traeintl');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
       <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)"><span class="name">Trae 海外版</span>
@@ -380,7 +387,7 @@ function renderTraeIntlPanel() {
         </span>
         <span class="pat-head-actions">${providerLoadBalanceToggle('traeintl', groups.size > 1)}${providerRefreshButton('traeintl')}${fold.toggle}</span>
       </div>
-      ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
+      ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${(groups.size || failedCards.length) ? `<div class="pat-quota-grid">${quotaHtml}${failedHtml}</div>`
         : '<div class="empty" style="padding:12px 0">暂无海外账号额度数据（<span class="mono">buddy login traeintl</span> 后重启 Buddy）</div>'}${fold.bodyEnd}
     </div>`;
 }

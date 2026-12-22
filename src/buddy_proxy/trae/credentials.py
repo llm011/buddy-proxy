@@ -90,22 +90,21 @@ class AuthError(RuntimeError):
 #: 这个 token 当初不是用现在这套 ClientID 换来的，或那个客户端已被上游作废）。
 #: 这类错误换时间、换网络、重试多少次都是同一句，只能重新登录。
 #:
-#: HTTP 400 / 403 也算永久：OAuth 换 token 的 400 Bad Request（refresh_token
-#: 自己坏了/不合法）与 403（access_rejected，凭据被拒）都不是瞬态——等多久
-#: 都一样。429 除外（上游只是限流，稍后能好，不是凭据的锅），故 400/403 单独
-#: 列在下面，不把 4xx 整个包进来。
+#: HTTP 400 / 403 也算永久（主要靠 ``HTTPError.code`` 判，见下）：OAuth 换
+#: token 的 400 Bad Request（refresh_token 自己坏了/不合法）与 403
+#: （access_rejected，凭据被拒）都不是瞬态——等多久都一样。429 除外（上游
+#: 只是限流，稍后能好，不是凭据的锅），故 400/403 单独列，不把 4xx 整个包。
 _PERMANENT_REFRESH_MARKERS = (
     "refresh token is not matched to the client",
     "invalid_grant",
     "invalid refresh token",
-    "400 bad request",
-    "403 forbidden",
     "access_rejected",
 )
 
-#: HTTPError 的 code 判据（``HTTPError.__str__`` 形如 ``HTTP Error 400: Bad
-#: Request``，marker 里已有 "400 bad request" 能命中，但 code 属性更可靠——
-#: 上游文案可能不同，code 才是权威）。400 以外 403 同样永久；429 与 5xx 不算。
+#: HTTP 状态码判据（``urllib.error.HTTPError.code``——权威，上游文案可能不同；
+#: 文本 marker 只是没有 code 属性（被包成 RuntimeError）时的兜底，不靠它判
+#: 400/403 这种宽泛短语，免得把「参数错 400」误当凭据永久失效）。429 与 5xx
+#: 不算永久。
 _PERMANENT_REFRESH_HTTP_CODES = (400, 403)
 
 
@@ -388,11 +387,15 @@ def save_account_cred(cred: dict[str, Any]) -> AccountRef:
     """
     with _STORE.guard():
         ref = _account_ref(_save_account_cred_unlocked(cred))
-    # 重登成功 = 这个号有了新凭据：解除「凭据失效」长期标记，让它立刻回到
-    # 候选（否则要等 6h TTL 过期）。延迟 import 防 credentials <-> failover 循环。
+    # 重登成功 = 这个号有了新凭据：解除「凭据失效」（cred）长期标记，让它立刻
+    # 回到候选（否则要等 6h TTL 过期）。只清 cred 这一类：quota 冷却（429 额度
+    # 耗尽）是另一回事，重登不会让上游额度回来，别顺手把 429 冷却也放了。
+    # 延迟 import 防 credentials <-> failover 循环。
     try:
         from . import failover as _fo
-        _fo.clear_cooldown(ref.id)
+        _left, kind = _fo.cooldown_left(ref.id)
+        if kind == "cred":
+            _fo.clear_cooldown(ref.id)
     except Exception:  # noqa: BLE001 - 清标记是旁路，不能影响落盘
         pass
     return ref

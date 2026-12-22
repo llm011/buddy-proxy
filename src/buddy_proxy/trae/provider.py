@@ -234,7 +234,14 @@ class TraeProvider(CatalogMixin, AccountsMixin, ForwardMixin, StreamMixin, BaseP
         self._discovered: dict[str, dict[str, Any]] = {}
 
     def ensure_auth(self) -> None:
-        _auth()
+        try:
+            _auth()
+        except AuthError as exc:
+            # _auth() 在「有 work 账号但凭据不可用」时抛 AuthError（不再悄悄
+            # 退回环境变量/IDE 登录态）。ensure_auth 的契约是抛 HTTPException
+            # 报「认证未就绪」（调用方只 catch HTTPException），这里转一下。
+            raise HTTPException(status_code=401,
+                                detail=f"trae 认证未就绪：{str(exc)[:200]}") from exc
 
     def _send_native_request(
         self,
