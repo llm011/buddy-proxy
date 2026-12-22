@@ -389,14 +389,30 @@ class AccountsMixin:
             deadline = hooks.time.monotonic() + hooks._QUOTA_ROUND_DEADLINE_S
             items: list[dict[str, Any]] = []
             failed: list[str] = []
+            # 逐个失败账号也出说明条（不只一条汇总）：用户要看得出**哪些号**
+            # 取不到额度、好逐个删除/重登（2026-12 实报：一行「8/11 个账号取不到
+            # 额度（#1、#2…）」看不出每个号的状态，也没法在面板上删）。label 带
+            # 「Trae #N · 」前缀让前端能按序号挂到对应账号；不画进度条（无数字）。
+            failed_items: list[dict[str, Any]] = []
             for acct, fut in zip(accounts, futures):  # 按 failover 顺位收集，UI 顺序稳定
-                name = f"#{didx.get(acct.id, 0) or '?'}"
+                idx = didx.get(acct.id, 0) or 0
+                name = f"#{idx or '?'}"
                 try:
                     its, ok = fut.result(timeout=max(deadline - hooks.time.monotonic(), 0.05))
                 except Exception:  # noqa: BLE001 - 超时/异常账号都算失败
                     its, ok = [], False
                 if not ok:
                     failed.append(name)
+                    inv_left = hooks.failover.cred_invalid_left(acct.id)
+                    failed_items.append({
+                        "label": f"{self._quota_tag} #{idx or '?'} · 额度查询失败",
+                        "used": None, "total": None,
+                        "remaining": ("凭据失效，需重登或删除" if inv_left > 0
+                                      else "取不到额度"),
+                        "percent": None, "reset_ts": None,
+                        "query_failed": True,
+                        "cred_invalid": inv_left > 0,
+                    })
                 else:
                     items.extend(its)
             if failed:
@@ -408,6 +424,7 @@ class AccountsMixin:
                     "percent": None, "reset_ts": None,
                     "query_failed": True,
                 })
+                items.extend(failed_items)
         else:
             its, ok = self._quota_one(accounts[0], didx.get(accounts[0].id, 1), multi=False)
             items = its if ok else []
@@ -445,6 +462,12 @@ class AccountsMixin:
                 region=self._region.key)
         except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞整页
             hooks.log.warning("trae 额度查询失败（%s）: %s", acct.id, e)
+            # 额度查询也是凭据探测面：缺 rt / 上游 400/403 拒刷的号在这里
+            # 失败就该标凭据失效，别等下一次转发先撞它（额度页 30s 一刷，
+            # 顺手把坏号从转发候选里摘掉）。只标 permanent 的——瞬态（429
+            # 频控/网络抖）不是凭据的锅，标了会误伤好号。
+            if isinstance(e, hooks.AuthError) and e.permanent:
+                hooks.failover.mark_cred_invalid(acct.id, reason=str(e)[:120])
             return [], False
         prefix = f"{self._quota_tag} #{index} · " if multi else ""
         return self._quota_items(data, label_prefix=prefix), True

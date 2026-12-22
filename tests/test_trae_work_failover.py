@@ -117,3 +117,66 @@ def test_cooldowns_is_live_reference():
     assert "a1" in failover._cooldowns
     failover._cooldowns.clear()
     assert failover.cooldown_left("a1") == (0.0, "")
+
+
+# -- 凭据失效的长期标记（2026-12 实报：8 个失效号每轮请求都先撞一遍）----------
+
+
+def test_mark_cred_invalid_excludes_account_until_ttl():
+    r1 = save_account_cred(_cred("u1", "Alice"))
+    r2 = save_account_cred(_cred("u2", "Bob"))
+    left = failover.mark_cred_invalid(r1.id, reason="缺少 refresh_token")
+    assert left == failover._CRED_INVALID_COOLDOWN_S
+    assert failover.cred_invalid_left(r1.id) > 0
+    assert [a.id for a in failover.available_accounts()] == [r2.id]
+    # 分类是 cred（不是普通 account/quota 冷却）
+    assert failover.cooldown_left(r1.id)[1] == "cred"
+
+
+def test_cred_invalid_expires_back_to_candidates():
+    """TTL 到期后要能重新探测，不是永久拉黑。"""
+    r1 = save_account_cred(_cred("u1", "Alice"))
+    failover.mark_cred_invalid(r1.id)
+    # 把到期时刻拨到过去（_cooldowns 是 tracker 内部 dict 的活引用）
+    until, kind = failover._cooldowns[r1.id]
+    failover._cooldowns[r1.id] = (until - failover._CRED_INVALID_COOLDOWN_S - 10, kind)
+    assert failover.cred_invalid_left(r1.id) == 0.0
+    assert [a.id for a in failover.available_accounts()] == [r1.id]
+
+
+def test_accounts_status_marks_cred_invalid():
+    save_account_cred(_cred("u1", "Alice"))
+    failover.mark_cred_invalid("u1")
+    a = failover.accounts_status()["accounts"][0]
+    assert a["cred_invalid"] is True
+    assert a["cooling"][0]["kind"] == "cred"
+
+
+def test_cred_invalid_persists_across_tracker_restart(tmp_path, monkeypatch):
+    """重启后不把失效号重新拉进候选：cred 失效（6h）要落盘并跨实例恢复。"""
+    import pathlib
+
+    from buddy_proxy.core.account_failover import CooldownTracker
+
+    monkeypatch.setenv("TRAE_WORK_STATE_DIR", str(tmp_path / "trae"))
+    state = pathlib.Path(tmp_path / "trae" / "failover_state.json")
+    t1 = CooldownTracker(extra_kinds={"cred": failover._CRED_INVALID_COOLDOWN_S},
+                         persist_path=lambda: state, persist=True)
+    t1.mark("u1", kind="cred")
+    assert state.exists()
+    t2 = CooldownTracker(extra_kinds={"cred": failover._CRED_INVALID_COOLDOWN_S},
+                         persist_path=lambda: state, persist=True)
+    left, kind = t2.left("u1")
+    assert kind == "cred" and 0 < left <= failover._CRED_INVALID_COOLDOWN_S + 1
+
+
+def test_saving_cred_clears_cred_invalid_mark():
+    """重登同一账号（save_account_cred upsert）要解除失效标记，立刻回到候选。"""
+    ref = save_account_cred(_cred("u1", "Alice"))
+    failover.mark_cred_invalid(ref.id)
+    assert failover.available_accounts() == []
+    fresh = _cred("u1", "Alice")
+    fresh["access_token"] = "at-new"
+    save_account_cred(fresh)
+    assert failover.cred_invalid_left(ref.id) == 0.0
+    assert [a.id for a in failover.available_accounts()] == [ref.id]

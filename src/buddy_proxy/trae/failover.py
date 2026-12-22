@@ -22,21 +22,47 @@ import logging
 import time
 from typing import Any
 
+from pathlib import Path
+
 from ..core.account_failover import CooldownTracker, diagnose_available
-from .credentials import AccountRef, list_accounts, load_account_cred
+from .credentials import AccountRef, list_accounts, load_account_cred, trae_state_dir
 
 log = logging.getLogger(__name__)
 
-#: 模块级冷却状态机。
-_tracker = CooldownTracker()
+#: 兼容导出（原模块常量，外部可能引用）。
+_ACCOUNT_COOLDOWN_S = 60.0
+_QUOTA_COOLDOWN_S = 300.0
+
+#: 凭据**永久失效**（缺 refresh_token / 上游 400/403 拒掉 refresh）时的长冷却。
+#: 这不是「稍后就好」的瞬态错误：每次请求都先撞它一次 401/400 再换号，白白
+#: 多付一轮上游往返（2026-12 实报：8 个失效号排在前面，每轮请求都要先打它们
+#: 再失败）。设成 6h + 落盘，重启后也不会把同一批坏号重新拉进来撞；到期后
+#: 重探一次，上游若还拒就再次标上，不会永久锁死（用户重登或删号可立即解除）。
+_CRED_INVALID_COOLDOWN_S = 6 * 3600.0
+
+#: 模块级冷却状态机。开 ``persist``：凭据失效（``cred`` 类别 6h，见
+#: :func:`mark_cred_invalid`）超过 ``persist_min_seconds`` 会落盘，重启后仍在
+#: 冷却——否则重启会把 8 个坏号重新拉进候选，每轮请求照旧先撞一遍。路径用
+#: ``Callable`` 延迟解析（测试夹具改 ``TRAE_WORK_STATE_DIR`` 才跟得上）。
+_tracker = CooldownTracker(
+    extra_kinds={"cred": _CRED_INVALID_COOLDOWN_S},
+    persist_path=lambda: Path(trae_state_dir()) / "failover_state.json",
+    persist=True,
+)
 
 #: 活引用 tracker 内部 dict（同 ``_tracker._cooldowns``）：测试直接
 #: ``failover._cooldowns.clear()`` / 赋值造过期条目，保留入口。
 _cooldowns = _tracker._cooldowns
 
-#: 兼容导出（原模块常量，外部可能引用）。
-_ACCOUNT_COOLDOWN_S = 60.0
-_QUOTA_COOLDOWN_S = 300.0
+
+def mark_cred_invalid(account_id: str, *, reason: str = "") -> float:
+    """标「凭据失效」（缺 refresh_token / refresh 被上游 400/403 拒）。
+
+    走同一个 :class:`CooldownTracker`，只是类别是 ``cred``、时长 6h 且落盘
+    （> ``persist_min_seconds``，见 tracker 的 ``persist=True``）。冷却到期即
+    恢复候选——重探一次再看上游是否真报废，不永久锁死。
+    """
+    return _tracker.mark(account_id, kind="cred", reason=reason, log=log)
 
 
 def mark_cooldown(account_id: str, *, retry_after: str | None = None,
@@ -55,6 +81,12 @@ def clear_cooldown(account_id: str) -> None:
 def cooldown_left(account_id: str) -> tuple[float, str]:
     """剩余冷却秒数与类别（0, "" 表示没在冷却）。"""
     return _tracker.left(account_id)
+
+
+def cred_invalid_left(account_id: str) -> float:
+    """凭据失效标记的剩余秒数（0 表示没被标失效）——额度页标「需重登」用。"""
+    left, kind = _tracker.left(account_id)
+    return left if kind == "cred" else 0.0
 
 
 def available_accounts(region: str | None = None) -> list[AccountRef]:
@@ -114,5 +146,8 @@ def accounts_status() -> dict[str, Any]:
             "token": "ok" if cred.get("refresh_token") else "missing",
             "hours_left": max(hours_left, 0.0) if hours_left is not None else None,
             "cooling": ([{"kind": kind, "minutes_left": round(left / 60, 1)}] if left > 0 else []),
+            # 凭据永久失效标记（缺 rt / 上游 400/403 拒刷）：面板标「需重登」，
+            # 用户一眼看出哪些号转发会 401、该删或该重登。
+            "cred_invalid": kind == "cred" and left > 0,
         })
     return {"enabled": bool(items), "accounts": items}

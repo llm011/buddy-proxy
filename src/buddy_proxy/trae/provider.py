@@ -43,6 +43,7 @@ from .config import (
 )
 from . import failover
 from .credentials import (
+    AuthError,
     _auth,
     _load_work_cred,
     _retryable_after_retry_exhausted,

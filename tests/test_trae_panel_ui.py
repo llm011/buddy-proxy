@@ -236,3 +236,46 @@ console.log(JSON.stringify(calls));
     data = json.loads(out.strip().splitlines()[-1])
     assert ["move", 2, -1, "u2"] in data
     assert ["del", "u2"] in data
+
+
+def test_trae_query_failed_accounts_render_as_cards():
+    """query_failed 的单账号失败条（label 带 Trae #N · 前缀）画成账号卡，
+    带 ✕ 删除与「凭据失效」标记，而不是只塞进一条 notice——2026-12 实报：
+    8 个失效号被汇总成一句「8/11 个账号取不到额度」，用户在面板上删不掉。"""
+    out = _run_js("""
+BENEFITS.providers = [{
+  id: 'trae', name: 'Trae', quota: {supported: true, items: [
+    {label: 'Trae 额度查询失败', remaining: '2/3 个账号取不到额度（#2、#3）',
+     percent: null, used: null, query_failed: true},
+    {label: 'Trae #1 · 总额度', remaining: 87.17, total: 5300, percent: 98,
+     used: 5212.83, head_only: true},
+    {label: 'Trae #1 · 会员包', remaining: 1000, total: 4000, percent: 75,
+     used: 3000, expire_ts: 1790000000},
+    {label: 'Trae #2 · 额度查询失败', remaining: '凭据失效，需重登或删除',
+     percent: null, used: null, query_failed: true, cred_invalid: true},
+    {label: 'Trae #3 · 额度查询失败', remaining: '取不到额度',
+     percent: null, used: null, query_failed: true, cred_invalid: false},
+  ]},
+}];
+TRAE_ACCTS = [
+  {index: 1, id: 'u1', nickname: 'ok1', alias: '', region: 'cn', cooling: []},
+  {index: 2, id: 'u2', nickname: 'dead2', alias: '', region: 'cn', cooling: [],
+   cred_invalid: true},
+  {index: 3, id: 'u3', nickname: 'dead3', alias: '', region: 'cn', cooling: []},
+];
+globalThis.__ACCTS = TRAE_ACCTS;
+renderTraePanel();
+console.log(JSON.stringify({html: PANEL.innerHTML}));
+""")
+    html = json.loads(out.strip().splitlines()[-1])["html"]
+
+    # 汇总 notice 仍在（测试桩的 quotaItemHtml 只渲染 label）
+    assert "Trae 额度查询失败" in html
+    # 失败账号各自一张卡：标题=账号名，带自己的 ✕ 删除按钮
+    assert 'data-trae-failed="2"' in html and 'data-trae-failed="3"' in html
+    assert "dead2" in html and "dead3" in html
+    assert "traeDeleteAccount('u2')" in html
+    assert "traeDeleteAccount('u3')" in html
+    # 凭据失效的号带「凭据失效·需重登」标记；非失效的号文案只是「取不到额度」
+    assert "凭据失效·需重登" in html
+    assert "取不到额度" in html

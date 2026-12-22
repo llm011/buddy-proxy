@@ -107,6 +107,28 @@ PAT 的所有出站调用默认绕过本地 `HTTP(S)_PROXY`（`BUDDY_PAT_USE_PRO
 
 ---
 
+## 特色八：凭据失效的长期摘除（不再每轮先撞坏号）
+
+多账号 failover 的冷却状态机是 `core.account_failover.CooldownTracker`，401/429 只记 60s / 5min 短冷却。**凭据永久失效**（缺 `refresh_token`、
+refresh 被上游 400/403 拒）不是「稍后就好」的瞬态错误：每次请求都会先撞它一次
+再失败（2026-12 实报：8 个失效号排在前面，每轮请求都要先打一遍）。
+所以按 `AuthError.permanent` 分档：
+
+- **永久**（缺 rt / 400 / 403）：`failover.mark_cred_invalid()` 标 6h `cred`
+  冷却并落盘 `failover_state.json`——重启后也不重新拉进候选，到期后重探一次
+  （重登同号 `save_account_cred` 会立即解除标记，删号 `clear_cooldown` 同理）。
+- **瞬态**（429 频控、网络抖）：照旧 60s `account` 冷却。
+
+`_load_work_cred()` 在该账号凭据不可用时**抛 `AuthError` 而不是返回
+`None`**——返回 `None` 会让 `send_trae_chat` / `_send_native_chat` 掉进 legacy
+`_auth()`（环境变量 / 本机 Trae IDE 登录态），绕过 failover 的换号循环。
+`forward()` 捕获 `AuthError`：permanent 记 `cred` 失效、瞬态记短冷却，都换
+下一个账号；最后一个账号也失败才转成 `HTTPException(401)`。额度查询
+（`provider_accounts._quota_one`）失败同样触发标记，并给每个失败账号单独
+一条 `query_failed` 说明条（带 `cred_invalid`），前端画成带 ✕ 删除的账号卡。
+
+---
+
 ## 延伸
 
 - [Trae PAT 额度归属与费率实测](../investigations/traepat-quota-attribution.md)
