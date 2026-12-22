@@ -66,7 +66,10 @@ async def _provider_quota_after_write(provider_id: str, *, refresh: bool = False
     卡片顺序和「通道 #N」都来自额度快照（条目按顺位编号），所以重排接口的
     响应必须带上**重查后**的快照，前端重绘才真的换位——只返回账号状态的话，
     用户看到的是「toast 说调整了但位置没动」（2026-12-14 实报）。rename/
-    delete 只作废不重查：名字由账号快照回填，删号后的额度交给轮询。
+    delete 默认只作废不重查：名字由账号快照回填。不过 codebuddy 的 delete
+    也传 ``refresh=True``：删号后额度条目里还留着该账号的块，前端要就地换掉
+    面板就得靠响应带回的新快照，不能为这一下整页 refreshAll（其余通道的
+    delete 仍只返回账号状态，前端老路径 refreshAll）。
 
     重排路由在第一步调用 ``_invalidate_after_write``，拿到账号状态后再调用本
     函数（这里再作废一次是幂等空操作）——账号重排是本地磁盘操作，几百毫秒就

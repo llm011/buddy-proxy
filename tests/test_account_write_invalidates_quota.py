@@ -129,3 +129,55 @@ def test_every_account_write_endpoint_invalidates_quota():
         routes += len(re.findall(r'/accounts/(?:order|rename|delete)"\)', src))
     assert not missing, f"这些通道的写接口没作废额度缓存: {sorted(set(missing))}"
     assert routes >= 40, f"路由数异常（{routes}），正则可能没匹配上"
+
+
+def test_delete_returns_refreshed_quota_when_manager_available(client, seeded, monkeypatch):
+    """delete 和 order 一样顺带返回重查后的本通道额度快照。
+
+    前端删号后要就地换掉面板，不能整页 refreshAll；响应不带 quota 的话被删
+    账号的卡要等下一轮 30s 轮询才消失。这里断言 delete 响应真的带 ``quota``。
+    """
+
+    class _Manager:
+        def __init__(self) -> None:
+            self.invalidated: list[str] = []
+
+        def invalidate_quota(self, pid: str) -> int:
+            self.invalidated.append(pid)
+            return 1
+
+        async def snapshot(self, disabled, fast_only=False):
+            return {"providers": [
+                {"id": "codebuddy", "quota": {"supported": True, "items": [
+                    {"label": "CodeBuddy #1 · 剩量"}]}},
+                {"id": "trae", "quota": {"supported": True, "items": []}},
+            ]}
+
+    manager = _Manager()
+    monkeypatch.setattr(channels, "get_state",
+                        lambda: type("S", (), {"benefits": manager,
+                                               "disabled_providers": set()})())
+    r = client.post("/ui/api/codebuddy/accounts/delete", json={"id": "acct-a"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["quota"]["id"] == "codebuddy", "delete 响应要带本通道的 quota 快照"
+    assert body["quota"]["quota"]["items"][0]["label"] == "CodeBuddy #1 · 剩量"
+    assert "codebuddy" in manager.invalidated
+
+
+def test_delete_omits_quota_when_snapshot_fails(client, seeded, monkeypatch):
+    """重查失败不挡删除：响应没有 quota，前端走本地摘条目的回退。"""
+
+    class _Broken:
+        def invalidate_quota(self, _pid: str) -> int:
+            return 0
+
+        async def snapshot(self, disabled, fast_only=False):
+            raise RuntimeError("snapshot boom")
+
+    monkeypatch.setattr(channels, "get_state",
+                        lambda: type("S", (), {"benefits": _Broken(),
+                                               "disabled_providers": set()})())
+    r = client.post("/ui/api/codebuddy/accounts/delete", json={"id": "acct-a"})
+    assert r.status_code == 200, r.text
+    assert "quota" not in r.json(), "重查失败不带 quota，但不能把删除一起带崩"

@@ -637,3 +637,33 @@ def test_api_import_workbuddy_flat_file(client):
     assert len(body["imported"]) == 1
     assert body["imported"][0]["uid"] == "6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4"
     assert body["failed"] == []
+
+
+def test_api_import_returns_quota_only_when_something_was_added(client, monkeypatch):
+    """有新增时带回重查后的 quota（前端就地重绘）；全跳过时不带、也不再作废缓存。"""
+    calls = []
+
+    class _Manager:
+        def invalidate_quota(self, pid: str) -> int:
+            calls.append(("invalidate", pid))
+            return 0
+
+        async def snapshot(self, disabled, fast_only=False):
+            return {"providers": [{"id": "codebuddy", "quota": {"supported": True, "items": [
+                {"label": "CodeBuddy #1 · 新账号"}]}}]}
+
+    monkeypatch.setattr(channels, "get_state",
+                        lambda: type("S", (), {"benefits": _Manager(),
+                                               "disabled_providers": set()})())
+    payload = {"items": [{"name": "a.json", "content": _dump(_session("u1"))}]}
+    first = client.post("/ui/api/codebuddy/accounts/import", json=payload).json()
+    assert first["imported"], "第一次导入应有新增"
+    assert first["quota"]["id"] == "codebuddy", "有新增要带 quota 让前端就地重绘"
+    assert first["quota"]["quota"]["items"][0]["label"] == "CodeBuddy #1 · 新账号"
+    assert ("invalidate", "codebuddy") in calls
+
+    calls.clear()
+    again = client.post("/ui/api/codebuddy/accounts/import", json=payload).json()
+    assert again["imported"] == [] and again["skipped"]
+    assert "quota" not in again, "全跳过不该白打一轮上游，也不带 quota"
+    assert calls == [], "全跳过不动作废"

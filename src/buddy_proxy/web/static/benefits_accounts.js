@@ -800,7 +800,9 @@ function acctMovePlan(accts, idx, delta, id, pin, moving) {
  *  ``renderCodebuddyPanel``；海外版还带 intl 后缀）。不传就只合并快照，交给
  *  下一轮轮询重绘——别退回按名字 ``globalThis[...]`` 瞎猜。
  *  返回 false 表示响应没带 quota（旧服务 / 查询失败），调用方自己决定刷新。
- *  重绘后再跟一次 ``refreshAll()``：五家通道统一这个顺序，谁也别省。 */
+ *  重绘后**不再**跟 ``refreshAll()``：额度快照已合并、该通道面板已就地重绘，
+ *  再整页重取会把别的通道卡片全重新 loading/重绘一遍（用户要的就是不整块闪）。
+ *  需要补刷别的数据由各调用方自己决定。 */
 function acctApplySnapshotAndRender(quotaEntry, renderFn) {
   if (!quotaEntry) return false;
   acctMergeProviderSnapshot(quotaEntry);
@@ -808,10 +810,6 @@ function acctApplySnapshotAndRender(quotaEntry, renderFn) {
     renderFn();
     if (typeof syncQuotaFold === 'function') syncQuotaFold();
   }
-  // 走 globalThis：经典脚本里 refreshAll 来自 app.js，裸名在这里会被解析成
-  // 当前脚本作用域里提升后的那个（undefined 时不报错，但也不刷新）。
-  // 传 quiet=true：别让随后的「已刷新」把调用方刚弹的「已移到顺位 #N」盖掉。
-  if (typeof globalThis.refreshAll === 'function') globalThis.refreshAll(true);
   return true;
 }
 

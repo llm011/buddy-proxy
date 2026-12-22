@@ -260,7 +260,11 @@ async def ui_codebuddy_accounts_delete(request: Request):
     """删除一个 codebuddy 账号（索引条目 + cred 文件 + 冷却标记）。
 
     不再使用或凭据作废的账号从轮换里摘掉——留着每轮 failover 白打一次上游。
-    返回删除后的账号状态（与 GET 同构，前端直接重渲染）。
+    返回删除后的账号状态（与 GET 同构）。和 order 一样顺带返回**重查后的**
+    该通道额度快照 ``quota``：删号后额度条目里还留着被删账号的块（label 带
+    ``CodeBuddy #N``），前端不整页 refreshAll 的话就要靠这一份就地替换面板
+    （否则被删账号的卡要等下一轮 30s 轮询才消失）。重查失败不带 quota，前端
+    回退到只重绘账号快照 + 等轮询。
     """
     _invalidate_quota_cache("codebuddy")
     _ensure_local(request)
@@ -280,7 +284,11 @@ async def ui_codebuddy_accounts_delete(request: Request):
                             detail={"error": {"message": f"账号不存在: {aid}"}})
     from ....codebuddy_provider import failover
     await asyncio.to_thread(failover.clear_cooldown, aid)
-    return await asyncio.to_thread(failover.accounts_status, "cn")
+    status = await asyncio.to_thread(failover.accounts_status, "cn")
+    quota = await _provider_quota_after_write("codebuddy", refresh=True)
+    if quota:
+        status["quota"] = quota
+    return status
 
 
 @app.post("/ui/api/codebuddy/accounts/import")
@@ -299,7 +307,8 @@ async def ui_codebuddy_accounts_import(request: Request):
     回包 ``{"imported", "skipped", "failed", "accounts"}``：前三项只带
     非秘密字段（account_id / uid / nickname / region / 文件名），
     ``accounts`` 是导入后的 CN 区快照（与 GET 同构）。海外账号按 realm
-    归到 global 区，回包里不混入 CN 快照。
+    归到 global 区，回包里不混入 CN 快照。有新增时再带 ``quota``（作废
+    缓存后重查的本通道额度快照，同 order/delete），前端就地重绘面板。
     """
     _ensure_local(request)
     try:
@@ -361,6 +370,14 @@ async def ui_codebuddy_accounts_import(request: Request):
     result["failed"] = failed + list(result.get("failed") or [])
     from ....codebuddy_provider import failover
     result["accounts"] = await asyncio.to_thread(failover.accounts_status, "cn")
+    # 有新增才作废+重查本通道额度：新账号的额度卡要立刻出现（原来靠前端整页
+    # refreshAll 重拉 benefits，会把所有通道都重新 loading 一遍）。全跳过/全
+    # 失败就别白打一轮上游了。
+    if result.get("imported"):
+        _invalidate_after_write("codebuddy")
+        quota = await _provider_quota_after_write("codebuddy", refresh=True)
+        if quota:
+            result["quota"] = quota
     return result
 
 

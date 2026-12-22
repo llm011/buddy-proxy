@@ -52,8 +52,8 @@ function kimiConfirmDelete(id) {
 }
 
 // 调 POST /ui/api/kimi/accounts/order 提交完整顺序（agMoveAccount 同构）。
-// 后端重写 priority 后 quota 缓存键（quota_epoch 带 priority）随之失效，
-// 这里拿到响应后 refreshAll() 重取 benefits，进度条组顺序即更新。
+// 后端重写 priority 后 quota 缓存已作废、响应带回重查过的 quota，这里并入
+// BENEFITS 后只重绘本面板（不整页 refreshAll）。
 async function kimiMoveAccount(idx, delta, id, pin) {
   if (KIMI_MOVING) return;
   try {
@@ -73,7 +73,7 @@ async function kimiMoveAccount(idx, delta, id, pin) {
       body: JSON.stringify({ids: plan.ids})});
     KIMI_ACCTS = r.accounts || [];
     // 重排响应带回重查过的额度快照：先并入 BENEFITS 再重绘，卡片顺序才真的变。
-    // refreshAll 若因「数据未变」早退，也不会再画回旧「#N」。
+    // （helper 只重绘本面板，不整页 refreshAll。）
     acctApplySnapshotAndRender(r.quota, () => renderKimiPanel());
     const movedAcct = accts.find(a => a.id === plan.moved) || {};
     const movedName = movedAcct.alias || movedAcct.nickname || movedAcct.name || plan.moved;

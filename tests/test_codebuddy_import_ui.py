@@ -88,8 +88,12 @@ globalThis.document = {
 
 
 def _run_js(body: str) -> str:
+    # 公共件（acctMergeProviderSnapshot 等）在真实页面上先于面板加载，这里同样
+    # 拼进来——导入成功后就地合并 quota 走的是它。
+    helpers = (_STATIC / "benefits_accounts.js").read_text(encoding="utf-8")
     script = (
         _STUB
+        + helpers
         + PANEL_JS.read_text(encoding="utf-8")
         + "\n(async () => {\n" + body
         + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
@@ -154,14 +158,22 @@ console.log(JSON.stringify({
 
 
 def test_submit_reads_every_selected_file():
-    """多选 = 批量：每个文件都读成文本一起发。"""
+    """多选 = 批量：每个文件都读成文本一起发；新增后就地用响应带回的 quota 重绘。"""
     out = _run_js("""
 const CALLS = [];
+let RENDERED = 0, SYNCED = 0;
+// 裸赋值（不是 globalThis.*）：面板里调的是脚本作用域里的那个函数声明
+renderCodebuddyPanel = () => RENDERED++;
+globalThis.syncQuotaFold = () => SYNCED++;
+globalThis.BENEFITS = {providers: [{id: 'codebuddy', quota: {supported: true, items: []}}]};
 globalThis.api = async (path, opts) => {
   CALLS.push({path, body: JSON.parse(opts.body)});
   return {imported: [{account_id: 'a1', nickname: '一号', region: 'cn'},
                      {account_id: 'a2', nickname: '二号', region: 'cn'}],
-          skipped: [], failed: [], accounts: {enabled: true, accounts: []}};
+          skipped: [], failed: [],
+          accounts: {enabled: true, accounts: [{index: 1, id: 'a1', alias: '一号'}]},
+          quota: {id: 'codebuddy', quota: {supported: true, items: [
+            {label: 'CodeBuddy #1 · 订阅套餐'}]}}};
 };
 codebuddyOpenImport();
 globalThis.FILE_INPUT.files = [
@@ -170,6 +182,9 @@ globalThis.FILE_INPUT.files = [
 ];
 await codebuddyImportSubmit();
 console.log(JSON.stringify({calls: CALLS, loaded: globalThis.__LOADED,
+                            rendered: RENDERED, synced: SYNCED,
+                            accts: CODEBUDDY_ACCTS.map(a => a.id),
+                            labels: globalThis.BENEFITS.providers[0].quota.items.map(i => i.label),
                             toasts: globalThis.__TOASTS,
                             result: document.getElementById('codebuddy-import-result').innerHTML}));
 """)
@@ -180,7 +195,10 @@ console.log(JSON.stringify({calls: CALLS, loaded: globalThis.__LOADED,
     assert [i["name"] for i in items] == ["85244887261.json", "another.json"]
     assert items[0]["content"] == '{"account":{},"auth":{"accessToken":"t1"}}'
     assert items[1]["content"] == '{"account":{},"auth":{"accessToken":"t2"}}'
-    assert data["loaded"] == [[["benefits"], True]], "有新增要重拉额度"
+    assert data["loaded"] == [], "有新增也不再整页 loadData(['benefits'])（别的通道不该跟着重刷）"
+    assert data["rendered"] == 1 and data["synced"] == 1, "只重绘 codebuddy 面板"
+    assert data["accts"] == ["a1"], "账号快照用响应带回的那份"
+    assert data["labels"] == ["CodeBuddy #1 · 订阅套餐"], "额度条目用响应带回的 quota"
     assert "新增" in data["toasts"][0][0]
 
 
