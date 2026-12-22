@@ -185,13 +185,18 @@ async function codebuddyMoveAccount(idx, delta, id, pin) {
  *  在它之后，原本的 #N 减一），其余不动——这样不用等 15 分钟轮询，被删账号
  *  的卡立刻消失，留下的号仍与账号卡对得上（同 ``_codebuddy_apply_order`` 语义，
  *  都只是把 BENEFITS 里那一条配额就地改掉，别的通道不碰）。
+ *
+ *  ``delIdx`` 为 null（删除前账号快照没到，算不出被删的是哪个位次）：退而用
+ *  删除后的 ``accounts`` index 集合当白名单，没有对应账号的 ``#N`` 块都摘掉。
  */
-function _codebuddy_drop_account_from_quota(delIdx) {
+function _codebuddy_drop_account_from_quota(delIdx, liveIndexes) {
   const benefits = (typeof BENEFITS !== 'undefined') ? BENEFITS : null;
   const entry = benefits && Array.isArray(benefits.providers)
     ? benefits.providers.find(p => p.id === 'codebuddy') : null;
   const q = entry && entry.quota;
   if (!q || !Array.isArray(q.items)) return false;
+  const live = Array.isArray(liveIndexes) && liveIndexes.length
+    ? new Set(liveIndexes.map(Number)) : null;
   let changed = false;
   const out = [];
   for (const it of q.items) {
@@ -199,15 +204,20 @@ function _codebuddy_drop_account_from_quota(delIdx) {
       ? it.label.match(/^(CodeBuddy #)(\d+)( · .*)$/) : null;
     if (!m) { out.push(it); continue; }  // 查询失败说明条等无编号条目原样留着
     const oldIdx = Number(m[2]);
-    if (delIdx != null && oldIdx === delIdx) { changed = true; continue; }  // 被删账号的块摘掉
-    // 删号只会让排它后面的号前移一位（index 按区连续 1..n）
-    const ni = (delIdx != null && oldIdx > delIdx) ? oldIdx - 1 : oldIdx;
-    if (ni !== oldIdx) {
-      out.push(Object.assign({}, it, {label: `${m[1]}${ni}${m[3]}`}));
-      changed = true;
-    } else {
-      out.push(it);
+    if (delIdx != null) {
+      if (oldIdx === delIdx) { changed = true; continue; }  // 被删账号的块摘掉
+      // 删号只会让排它后面的号前移一位（index 按区连续 1..n）
+      const ni = oldIdx > delIdx ? oldIdx - 1 : oldIdx;
+      if (ni !== oldIdx) {
+        out.push(Object.assign({}, it, {label: `${m[1]}${ni}${m[3]}`}));
+        changed = true;
+      } else {
+        out.push(it);
+      }
+      continue;
     }
+    if (live && !live.has(oldIdx)) { changed = true; continue; }  // 位次未知：按白名单摘
+    out.push(it);
   }
   if (!changed) return false;
   q.items = out;
@@ -230,7 +240,8 @@ async function codebuddyDeleteAccount(id) {
     // 就地换掉该通道的额度快照（后端 delete 现在和 order 一样带回 quota），
     // 只重绘本面板；不调 refreshAll()——那会把整页 benefits 重新拉一遍。
     if (r.quota) acctMergeProviderSnapshot(r.quota);
-    else _codebuddy_drop_account_from_quota(delIdx);
+    else _codebuddy_drop_account_from_quota(delIdx,
+      (CODEBUDDY_ACCTS || []).map(x => x.index));
     if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
     if (typeof syncQuotaFold === 'function') syncQuotaFold();
   } catch (e) { toast('删除失败: ' + e.message, true); }
@@ -540,14 +551,13 @@ async function codebuddyImportSubmit() {
     // 成功导入的账号要马上出现在额度卡里：用响应带回的 quota 就地换掉本通道
     // 快照 + 重绘本面板（后端 import 现在和 delete/order 一样带回重查后的
     // quota），不整页 loadData(['benefits']) —— 那会让所有通道的卡重新 loading。
-    // 响应没带 quota（旧服务/重查失败）：把 accounts 快照落好，等 30s 轮询。
+    // 响应没带 quota（旧服务/重查失败）：账号快照已更新，照样重绘一下面板
+    // （新账号的名字/按钮能对上），额度条目等 30s 轮询补齐。
     if (imported.length) {
       if (r.accounts) CODEBUDDY_ACCTS = r.accounts.accounts || [];
-      if (r.quota) {
-        acctMergeProviderSnapshot(r.quota);
-        if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
-        if (typeof syncQuotaFold === 'function') syncQuotaFold();
-      }
+      if (r.quota) acctMergeProviderSnapshot(r.quota);
+      if (typeof renderCodebuddyPanel === 'function') renderCodebuddyPanel();
+      if (typeof syncQuotaFold === 'function') syncQuotaFold();
     }
   } catch (e) {
     // 失败要能换文件重试，所以底部保持「取消/导入」，只把原因写进结果区。

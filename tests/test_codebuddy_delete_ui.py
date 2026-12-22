@@ -197,3 +197,30 @@ console.log(JSON.stringify({
     data = json.loads(out.strip().splitlines()[-1])
     assert data["sameTrae"], "别的通道条目原对象不动"
     assert data["traeLabels"] == ["Trae #1 · 包"]
+
+
+def test_delete_without_account_snapshot_trims_quota_by_live_indexes():
+    """删除前账号快照为空（delIdx 算不出）：按删除后的 accounts index 白名单摘掉多余块。"""
+    out = _run_js(r"""
+globalThis.BENEFITS = {providers: [{id: 'codebuddy', quota: {supported: true, items: [
+  {label: 'CodeBuddy #1 · A包', remaining: 10},
+  {label: 'CodeBuddy #2 · B包', remaining: 20},
+  {label: 'CodeBuddy #3 · C包', remaining: 30},
+]}}]};
+CODEBUDDY_ACCTS = null;   // 快照还没回来
+codebuddyConfirmDelete = async () => true;
+globalThis.renderCodebuddyPanel = () => {};
+globalThis.api = async () => ({
+  enabled: true,
+  accounts: [{index: 1, id: 'a', alias: 'A'}, {index: 2, id: 'c', alias: 'C'}],
+});
+await codebuddyDeleteAccount('b');   // b 的实际位次不知道；删后没有 index 3 的账号
+console.log(JSON.stringify({
+  labels: globalThis.BENEFITS.providers[0].quota.items.map(i => i.label),
+  accts: CODEBUDDY_ACCTS.map(a => a.id),
+}));
+""")
+    data = json.loads(out.strip().splitlines()[-1])
+    assert data["accts"] == ["a", "c"]
+    assert data["labels"] == ["CodeBuddy #1 · A包", "CodeBuddy #2 · B包"], \
+        "没有账号对应的 #3 块被摘掉；#1/#2 与存活账号对得上"
