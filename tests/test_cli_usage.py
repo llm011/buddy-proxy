@@ -390,6 +390,13 @@ def test_metrics_report_uses_logs_dir(tmp_path):
 def test_doctor_run_exit_codes(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(cli_doctor, "local_channels", lambda: [])
     monkeypatch.setattr(cli_doctor, "_port_listening", lambda *a: False)
+    # 这个用例只验证端口/settings 退出码；PAT 诊断有独立的隔离测试，
+    # 不能让它读取开发者机器上的真实 .env 或 ~/.ethan state。
+    monkeypatch.setattr(
+        cli_doctor,
+        "_pat_env_report",
+        lambda state_dir, dotenv_path=None: {"conflict": None},
+    )
     from buddy_proxy.cli import logs as cli_logs
     monkeypatch.setattr(cli_logs, "metrics_dir", lambda: tmp_path)
     # 端口关闭 → 1（即使配置正常）
@@ -424,3 +431,227 @@ def test_doctor_renders_dict_providers(tmp_path):
     assert "已配置通道 1 个" in text
     assert "codebuddy" in text
     assert "号" not in text.split("已配置通道")[1].splitlines()[0]  # 不再编造账号数
+
+
+def _pat_conflict_report(tmp_path):
+    """构造与真实事故同形、但全部是假凭据的 PAT 遮蔽报告。"""
+    from buddy_proxy.core.pat_env_conflict import inspect_profile_sources
+
+    env_profiles = [
+        {"id": "backup", "bearer": "DOCTOR-ENV-BACKUP-SECRET"},
+        {"id": "primary", "bearer": "DOCTOR-ENV-PRIMARY-SECRET"},
+    ]
+    dotenv_profiles = [
+        {"id": "real-00", "cloud_ide_token": "DOCTOR-DOTENV-REAL-SECRET"},
+    ]
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text(
+        "TRAE_PAT_BEARER_PROFILES=" + json.dumps(dotenv_profiles),
+        encoding="utf-8",
+    )
+    state_path = tmp_path / "trae_pat_token.json"
+    state_path.write_text(json.dumps({"profiles": {}}), encoding="utf-8")
+    return inspect_profile_sources(
+        env={"TRAE_PAT_BEARER_PROFILES": json.dumps(env_profiles)},
+        dotenv_path=dotenv_path,
+        state_path=state_path,
+    )
+
+
+def test_collect_exposes_pat_conflict_in_json(tmp_path, monkeypatch):
+    from buddy_proxy.cli import logs as cli_logs
+
+    report = _pat_conflict_report(tmp_path)
+    monkeypatch.setattr(cli_doctor, "_port_listening", lambda *a: False)
+    monkeypatch.setattr(cli_doctor, "local_channels", lambda: [])
+    monkeypatch.setattr(cli_logs, "metrics_dir", lambda: tmp_path)
+
+    collected = cli_doctor.collect(
+        tmp_path, port=1, pat_env_report=report
+    )
+
+    assert collected["pat_env"] is report
+    assert collected["env_override_conflict"] == report["conflict"]
+    conflict = collected["env_override_conflict"]
+    assert conflict["code"] == "env_override_conflict"
+    assert conflict["identity_basis"] == "ids"
+    assert conflict["recovery_command"] == (
+        "env -u TRAE_PAT_BEARER_PROFILES ./buddy restart"
+    )
+    assert conflict["dotenv_prefer_command"] == (
+        "BUDDY_PAT_DOTENV_PREFER=1 ./buddy restart"
+    )
+    serialized = json.dumps(collected, ensure_ascii=False)
+    for secret in (
+        "DOCTOR-ENV-BACKUP-SECRET",
+        "DOCTOR-ENV-PRIMARY-SECRET",
+        "DOCTOR-DOTENV-REAL-SECRET",
+    ):
+        assert secret not in serialized
+
+
+def test_render_pat_conflict_shows_identity_and_commands_without_secrets(tmp_path):
+    report = _pat_conflict_report(tmp_path)
+    collected = {
+        "port": 8787,
+        "listening": False,
+        "health": None,
+        "state_dir": str(tmp_path),
+        "settings": [],
+        "pat_env": report,
+        "env_override_conflict": report["conflict"],
+        "channels": [],
+        "metrics": {"exists": False},
+        "logs": [],
+        "logs_total_bytes": 0,
+    }
+
+    text = "\n".join(cli_doctor.render(collected, NO_COLOR))
+    conflict = report["conflict"]
+
+    assert "TRAE_PAT_BEARER_PROFILES 疑似遮蔽 .env 真实账号" in text
+    assert "ids=backup,primary" in text
+    assert "ids=real-00" in text
+    assert conflict["env_source"]["cache_keys"][0] in text
+    assert conflict["dotenv_source"]["cache_keys"][0] in text
+    assert "env -u TRAE_PAT_BEARER_PROFILES ./buddy restart" in text
+    assert "BUDDY_PAT_DOTENV_PREFER=1 ./buddy restart" in text
+    for secret in (
+        "DOCTOR-ENV-BACKUP-SECRET",
+        "DOCTOR-ENV-PRIMARY-SECRET",
+        "DOCTOR-DOTENV-REAL-SECRET",
+    ):
+        assert secret not in text
+
+
+def test_render_tolerates_missing_pat_env_report(tmp_path):
+    report = {
+        "port": 8787,
+        "listening": False,
+        "health": None,
+        "state_dir": str(tmp_path),
+        "settings": [],
+        "channels": [],
+        "metrics": {"exists": False},
+        "logs": [],
+        "logs_total_bytes": 0,
+    }
+
+    text = "\n".join(cli_doctor.render(report, NO_COLOR))
+    assert "TRAE_PAT_BEARER_PROFILES 疑似遮蔽" not in text
+
+
+def test_render_pat_conflict_sanitizes_none_and_control_chars(tmp_path):
+    forged_id = "bad-id\n[ERROR] forged-DOCTOR-CANARY-7q"
+    conflict = {
+        "confidence": "medium",
+        "recovery_command": "env -u TRAE_PAT_BEARER_PROFILES ./buddy restart",
+        "dotenv_prefer_command": "BUDDY_PAT_DOTENV_PREFER=1 ./buddy restart",
+        "env_source": {
+            "count": 2,
+            "ids": [forged_id, None],
+            "cache_keys": [None, "profile-0123456789abcdef0123"],
+        },
+        "dotenv_source": {
+            "count": 2,
+            "ids": [None, "dot-id\rforged-DOCTOR-CR"],
+            "cache_keys": [None],
+        },
+        "state_corroboration": {
+            "env_credential_keys": 0,
+            "dotenv_credential_keys": 1,
+        },
+    }
+    report = {
+        "port": 8787,
+        "listening": False,
+        "health": None,
+        "state_dir": str(tmp_path),
+        "settings": [],
+        "pat_env": {"conflict": conflict},
+        "channels": [],
+        "metrics": {"exists": False},
+        "logs": [],
+        "logs_total_bytes": 0,
+    }
+
+    lines = cli_doctor.render(report, NO_COLOR)
+    text = "\n".join(lines)
+
+    assert all("\n" not in line and "\r" not in line for line in lines)
+    assert "forged-DOCTOR-CANARY-7q" in text
+    assert "\\n[ERROR] forged-DOCTOR-CANARY-7q" in text
+    assert "forged-DOCTOR-CR" in text
+    assert "profile-0123456789abcdef0123" in text
+    assert "[ERROR] forged-DOCTOR-CANARY-7q" not in lines
+
+
+def test_pat_conflict_does_not_change_doctor_exit_code(
+    tmp_path, monkeypatch, capsys
+):
+    from buddy_proxy.cli import logs as cli_logs
+    import buddy_proxy.core.paths as paths
+
+    state = tmp_path / "state"
+    state.mkdir()
+    conflict_report = _pat_conflict_report(tmp_path)
+    monkeypatch.setattr(paths, "state_dir", lambda: state)
+    monkeypatch.setattr(
+        cli_doctor,
+        "_pat_env_report",
+        lambda state_dir, dotenv_path=None: conflict_report,
+    )
+    monkeypatch.setattr(cli_doctor, "local_channels", lambda: [])
+    monkeypatch.setattr(cli_logs, "metrics_dir", lambda: tmp_path)
+    args = argparse.Namespace(port=1, json=True, no_color=True)
+
+    monkeypatch.setattr(cli_doctor, "_port_listening", lambda *a: True)
+    monkeypatch.setattr(
+        cli_doctor, "_http_json", lambda *a, **k: {"providers": {}}
+    )
+    assert cli_doctor.run(args) == 0
+    json.loads(capsys.readouterr().out)
+
+    monkeypatch.setattr(cli_doctor, "_port_listening", lambda *a: False)
+    assert cli_doctor.run(args) == 1
+    port_report = json.loads(capsys.readouterr().out)
+    assert port_report["env_override_conflict"]["code"] == "env_override_conflict"
+
+    monkeypatch.setattr(cli_doctor, "_port_listening", lambda *a: True)
+    (state / "settings.json").write_text("{oops", encoding="utf-8")
+    assert cli_doctor.run(args) == 1
+    settings_report = json.loads(capsys.readouterr().out)
+    assert settings_report["settings"][0][1] == "语法错误"
+    assert settings_report["env_override_conflict"]["code"] == "env_override_conflict"
+
+
+def test_pat_env_report_uses_explicit_state_and_does_not_read_real_token(
+    tmp_path, monkeypatch
+):
+    monkeypatch.delenv("TRAE_PAT_TOKEN_FILE", raising=False)
+    monkeypatch.delenv("BUDDY_PAT_DOTENV_PREFER", raising=False)
+    monkeypatch.setenv(
+        "TRAE_PAT_BEARER_PROFILES",
+        json.dumps([{"id": "backup", "bearer": "DIRECT-REPORT-SECRET"}]),
+    )
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text(
+        "TRAE_PAT_BEARER_PROFILES="
+        + json.dumps([{"id": "real-00", "cloud_ide_token": "DIRECT-DOTENV-SECRET"}]),
+        encoding="utf-8",
+    )
+    state_dir = tmp_path / "state"
+    state_dir.mkdir()
+    # 显式放置 state 文件，避免落到 ~/.ethan 的 legacy 真实凭据路径。
+    (state_dir / "trae_pat_token.json").write_text(
+        json.dumps({"version": 1, "profiles": {}}), encoding="utf-8"
+    )
+
+    report = cli_doctor._pat_env_report(state_dir, dotenv_path)
+
+    assert report["conflict"]["identity_basis"] == "ids"
+    assert report["env_source"]["ids"] == ["backup"]
+    assert report["dotenv_source"]["ids"] == ["real-00"]
+    serialized = json.dumps(report, ensure_ascii=False)
+    assert "DIRECT-REPORT-SECRET" not in serialized
+    assert "DIRECT-DOTENV-SECRET" not in serialized
