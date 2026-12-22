@@ -115,7 +115,11 @@ def _is_workbuddy_flat(payload: Any) -> bool:
         isinstance(payload, dict)
         and not isinstance(payload.get("auth"), dict)
         and any(
-            k in payload for k in ("auth_raw", "access_token", "refresh_token")
+            k in payload
+            for k in (
+                "auth_raw", "access_token", "refresh_token",
+                "accessToken", "refreshToken", "uid",
+            )
         )
     )
 
@@ -134,8 +138,9 @@ def _expires_at_seconds(raw: Any) -> int | None:
 
     IDE 落盘的 ``auth.expiresAt`` / WorkBuddy ``auth_raw.expiresAt`` 是秒（10 位），
     WorkBuddy 顶层的 ``expires_at`` 却是毫秒（13 位）。这里按值域归一：≥1e11 当
-    毫秒除以 1000，其余当秒。非法值（0/负数/非数字）返回 None，交给调用方换下一个
-    候选字段——这样 ``auth_raw.expiresAt`` 缺失时还能落到顶层毫秒值上。
+    毫秒整除 1000（非整千毫秒向下取整）转秒，其余当秒。非法值（0/负数/非数字）返回
+    None，交给调用方换下一个候选字段——这样 ``auth_raw.expiresAt`` 缺失时还能落到
+    顶层毫秒值上。
     """
     try:
         value = int(raw or 0)
@@ -146,18 +151,44 @@ def _expires_at_seconds(raw: Any) -> int | None:
     return value // 1000 if value >= 1e11 else value
 
 
+def _workbuddy_access_token(payload: dict[str, Any]) -> str:
+    """WorkBuddy 扁平项的 access token 取值顺序（``auth_raw`` 优先、顶层驼峰/下划线兜底）。
+
+    ``_workbuddy_auth`` 与 ``_reject_reason`` 共用这一份顺序——两边各写一套的话，
+    多认一个字段就会一边放行一边判缺 token。
+    """
+    raw = payload.get("auth_raw") if isinstance(payload.get("auth_raw"), dict) else {}
+    return _first_nonempty(
+        raw.get("accessToken"),
+        payload.get("access_token"),
+        payload.get("accessToken"),
+    )
+
+
+def _workbuddy_refresh_token(payload: dict[str, Any]) -> str:
+    """WorkBuddy 扁平项的 refresh token 取值顺序（与 access token 同款）。"""
+    raw = payload.get("auth_raw") if isinstance(payload.get("auth_raw"), dict) else {}
+    return _first_nonempty(
+        raw.get("refreshToken"),
+        payload.get("refresh_token"),
+        payload.get("refreshToken"),
+    )
+
+
 def _workbuddy_auth(payload: dict[str, Any]) -> dict[str, Any]:
     """WorkBuddy 扁平项 → session 形状的 ``auth`` dict（``auth_raw`` 优先，顶层兜底）。"""
     raw = payload.get("auth_raw") if isinstance(payload.get("auth_raw"), dict) else {}
     expires = None
-    for candidate in (raw.get("expiresAt"), payload.get("expires_at")):
+    for candidate in (
+        raw.get("expiresAt"), payload.get("expires_at"), payload.get("expiresAt"),
+    ):
         seconds = _expires_at_seconds(candidate)
         if seconds is not None:
             expires = seconds
             break
     auth: dict[str, Any] = {
-        "accessToken": _first_nonempty(raw.get("accessToken"), payload.get("access_token")),
-        "refreshToken": _first_nonempty(raw.get("refreshToken"), payload.get("refresh_token")),
+        "accessToken": _workbuddy_access_token(payload),
+        "refreshToken": _workbuddy_refresh_token(payload),
         "domain": _first_nonempty(raw.get("domain"), payload.get("domain")),
         "realm": _first_nonempty(raw.get("realm"), payload.get("realm")),
     }
@@ -207,11 +238,12 @@ def _reject_reason(payload: Any) -> str:
         if not str(auth.get("accessToken") or "").strip():
             return "缺 auth.accessToken"
         return ""
-    raw = payload.get("auth_raw") if isinstance(payload.get("auth_raw"), dict) else {}
-    token = _first_nonempty(raw.get("accessToken"), payload.get("access_token"))
+    token = _workbuddy_access_token(payload)
     if token:
         return ""
-    if payload.get("auth_raw") is not None or "access_token" in payload:
+    if payload.get("auth_raw") is not None or any(
+        k in payload for k in ("access_token", "accessToken")
+    ):
         return "缺 auth_raw.accessToken 或 access_token"
     return "缺 auth 字段（或 access_token）"
 

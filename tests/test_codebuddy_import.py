@@ -518,6 +518,32 @@ def test_normalize_workbuddy_nickname_falls_back_to_masked_email():
     assert importer.normalize_session(wb2)["account"]["nickname"] == ""
 
 
+def test_normalize_workbuddy_accepts_seconds_in_top_level_expires_at():
+    """顶层 expires_at 按值域判断单位：10 位秒也认，不再乘/除错。"""
+    wb = _workbuddy("u1", with_auth_raw=False)
+    wb["expires_at"] = 1800278914  # 秒，不是毫秒
+    assert importer.normalize_session(wb)["auth"]["expiresAt"] == 1800278914
+    importer.import_sessions([wb])
+    cred = credentials.load_account_cred(credentials.list_accounts()[0].id)
+    assert cred["expires_at_ms"] == 1800278914000
+
+
+def test_normalize_workbuddy_accepts_camel_case_top_level():
+    """顶层驼峰 accessToken / refreshToken / expiresAt（无 auth_raw）同样认，且和 _reject_reason 同口径。"""
+    wb = _workbuddy("u1", with_auth_raw=False)
+    wb.pop("access_token")
+    wb.pop("refresh_token")
+    wb.pop("expires_at")
+    wb["accessToken"] = "CAMEL-AT"
+    wb["refreshToken"] = "CAMEL-RT"
+    wb["expiresAt"] = 1800278914
+    assert importer._reject_reason(wb) == ""
+    s = importer.normalize_session(wb)
+    assert s["auth"]["accessToken"] == "CAMEL-AT"
+    assert s["auth"]["refreshToken"] == "CAMEL-RT"
+    assert s["auth"]["expiresAt"] == 1800278914
+
+
 def test_normalize_session_leaves_codebuddy_shape_untouched():
     """老形状（有 auth 对象）原样返回，不补不猜。"""
     s = _session("u1", realm="global", domain="www.codebuddy.ai")
@@ -578,6 +604,19 @@ def test_import_workbuddy_dedupes_against_existing_and_within_batch():
     result2 = importer.import_sessions([_workbuddy("u3"), _workbuddy("u3", token="t2")])
     assert len(result2["imported"]) == 1
     assert len(result2["skipped"]) == 1
+
+
+def test_import_session_skips_when_workbuddy_flat_already_imported():
+    """反方向也去重：先导 WorkBuddy 扁平项，再来同 uid 的老 session 形状照样跳过。"""
+    uid = "6cad4dd7-fe0f-4ebc-8920-e5f98b70e4e4"
+    importer.import_sessions([_workbuddy(uid, token="WB-AT", rt="WB-RT")])
+    ref = credentials.list_accounts()[0]
+
+    result = importer.import_sessions([_session(uid, token="OLD-AT", rt="OLD-RT")])
+    assert result["imported"] == []
+    assert result["skipped"][0]["account_id"] == ref.id
+    assert credentials.load_account_cred(ref.id)["token"] == "WB-AT"
+    assert len(credentials.list_accounts()) == 1
 
 
 def test_import_workbuddy_response_never_echoes_secrets():
