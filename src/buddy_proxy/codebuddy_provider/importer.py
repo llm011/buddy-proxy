@@ -1,9 +1,19 @@
 """从 IDE 导出的 session JSON 批量导入 codebuddy 账号（**只新增、不覆盖**）。
 
-导入的 JSON 就是 CodeBuddy 桌面端 / 插件落盘的那份 session
-（``{account: {...}, auth: {...}}``），形状与 ``CodeBuddyClient`` 的
-``session_file`` 完全一致，所以直接复用 ``credentials.session_to_cred``
-摊平，不需要第二套字段映射。
+导入同时认两种落盘外形（2026-12 接入 WorkBuddy 导出）：
+
+1. **CodeBuddy session**（`85244887261.json` 那种）
+   ``{account: {uid, nickname, ...}, auth: {accessToken, refreshToken,
+   expiresAt, domain, realm}, machineId}`` —— 与 ``CodeBuddyClient`` 的
+   ``session_file`` 完全一致，直接交给 ``credentials.session_to_cred`` 摊平；
+2. **WorkBuddy 扁平导出**（``56621433.json`` 那种）：**数组**，每项是扁平
+   账号对象 ``{id, email, uid, nickname, access_token, refresh_token,
+   token_type, expires_at(ms), domain, auth_raw: {accessToken, refreshToken,
+   expiresAt(秒), domain, realm}, ...}``，没有 ``auth``。
+
+两者的字段名、嵌套、**时间单位**都不同，所以这里先统一过一遍
+``normalize_session`` 转成第 1 种形状，后面的映射/查重/落盘只认一套。原始
+payload 在 parse 阶段原样保留（``import_sessions`` 对裸 session 也能用）。
 
 ## 为什么单独一个模块
 
@@ -99,20 +109,147 @@ def _existing_ids() -> dict[str, str]:
     return found
 
 
-def _reject_reason(payload: Any) -> str:
-    """这一项为什么不能导入（能导就返回空串）。"""
-    if not isinstance(payload, dict):
-        return "不是对象（数组项需为 session 对象）"
-    auth = payload.get("auth")
-    if not isinstance(auth, dict):
-        return "缺 auth 字段"
-    if not str(auth.get("accessToken") or "").strip():
-        return "缺 auth.accessToken"
+def _is_workbuddy_flat(payload: Any) -> bool:
+    """是不是 WorkBuddy 扁平导出（每项一个账号对象，没有 ``auth`` 层）。"""
+    return (
+        isinstance(payload, dict)
+        and not isinstance(payload.get("auth"), dict)
+        and any(
+            k in payload
+            for k in (
+                "auth_raw", "access_token", "refresh_token",
+                "accessToken", "refreshToken", "uid",
+            )
+        )
+    )
+
+
+def _first_nonempty(*values: Any) -> str:
+    """第一个非空串（WorkBuddy 的 ``auth_raw`` 优先、顶层兜底用）。"""
+    for v in values:
+        s = str(v or "").strip()
+        if s:
+            return s
     return ""
 
 
+def _expires_at_seconds(raw: Any) -> int | None:
+    """把任意来源的过期时间归一成**秒**（``session_to_cred`` 吃的单位）；拿不到返回 None。
+
+    IDE 落盘的 ``auth.expiresAt`` / WorkBuddy ``auth_raw.expiresAt`` 是秒（10 位），
+    WorkBuddy 顶层的 ``expires_at`` 却是毫秒（13 位）。这里按值域归一：≥1e11 当
+    毫秒整除 1000（非整千毫秒向下取整）转秒，其余当秒。非法值（0/负数/非数字）返回
+    None，交给调用方换下一个候选字段——这样 ``auth_raw.expiresAt`` 缺失时还能落到
+    顶层毫秒值上。
+    """
+    try:
+        value = int(raw or 0)
+    except (TypeError, ValueError):
+        return None
+    if value <= 0:
+        return None
+    return value // 1000 if value >= 1e11 else value
+
+
+def _workbuddy_access_token(payload: dict[str, Any]) -> str:
+    """WorkBuddy 扁平项的 access token 取值顺序（``auth_raw`` 优先、顶层驼峰/下划线兜底）。
+
+    ``_workbuddy_auth`` 与 ``_reject_reason`` 共用这一份顺序——两边各写一套的话，
+    多认一个字段就会一边放行一边判缺 token。
+    """
+    raw = payload.get("auth_raw") if isinstance(payload.get("auth_raw"), dict) else {}
+    return _first_nonempty(
+        raw.get("accessToken"),
+        payload.get("access_token"),
+        payload.get("accessToken"),
+    )
+
+
+def _workbuddy_refresh_token(payload: dict[str, Any]) -> str:
+    """WorkBuddy 扁平项的 refresh token 取值顺序（与 access token 同款）。"""
+    raw = payload.get("auth_raw") if isinstance(payload.get("auth_raw"), dict) else {}
+    return _first_nonempty(
+        raw.get("refreshToken"),
+        payload.get("refresh_token"),
+        payload.get("refreshToken"),
+    )
+
+
+def _workbuddy_auth(payload: dict[str, Any]) -> dict[str, Any]:
+    """WorkBuddy 扁平项 → session 形状的 ``auth`` dict（``auth_raw`` 优先，顶层兜底）。"""
+    raw = payload.get("auth_raw") if isinstance(payload.get("auth_raw"), dict) else {}
+    expires = None
+    for candidate in (
+        raw.get("expiresAt"), payload.get("expires_at"), payload.get("expiresAt"),
+    ):
+        seconds = _expires_at_seconds(candidate)
+        if seconds is not None:
+            expires = seconds
+            break
+    auth: dict[str, Any] = {
+        "accessToken": _workbuddy_access_token(payload),
+        "refreshToken": _workbuddy_refresh_token(payload),
+        "domain": _first_nonempty(raw.get("domain"), payload.get("domain")),
+        "realm": _first_nonempty(raw.get("realm"), payload.get("realm")),
+    }
+    if expires is not None:
+        auth["expiresAt"] = expires
+    return auth
+
+
+def normalize_session(payload: Any) -> dict[str, Any]:
+    """任意一种导出形状 → ``session_to_cred`` 能吃的 session dict。
+
+    - CodeBuddy session（``auth`` 是 dict）：**原样返回**，不碰它的字段；
+    - WorkBuddy 扁平项：补出 ``auth``（``auth_raw`` 优先、顶层 ``access_token`` /
+      ``refresh_token`` 兜底；过期时间归一成秒）与 ``account``（``account.uid`` ←
+      顶层 ``uid``，``account.nickname`` ← 顶层 ``nickname`` 或脱敏 ``email``；两
+      者都为空返回空串，让 ``import_sessions`` 用文件名兜底）；
+    - 其它（非 dict / 缺 token 的空壳）：原样返回，由 ``_reject_reason`` 判拒。
+    """
+    if not isinstance(payload, dict) or isinstance(payload.get("auth"), dict):
+        return payload
+    if not _is_workbuddy_flat(payload):
+        return payload
+    account = {
+        "uid": _first_nonempty(payload.get("uid")),
+        "nickname": _first_nonempty(payload.get("nickname"), payload.get("email")),
+    }
+    return {
+        "auth": _workbuddy_auth(payload),
+        "account": account,
+        # machineId 留空：auth_headers_from_cred 会按本机生成稳定值，别编一个。
+        "machineId": _first_nonempty(payload.get("machineId"), payload.get("machine_id")),
+    }
+
+
+def _reject_reason(payload: Any) -> str:
+    """这一项为什么不能导入（能导就返回空串）；两种导出形状都认。
+
+    - 有 ``auth`` 对象：按 CodeBuddy session 判——``auth.accessToken`` 非空才行
+      （保持原有报错文案「缺 auth.accessToken」）；
+    - 没有 ``auth``、像 WorkBuddy 扁平项：``auth_raw.accessToken`` 与顶层
+      ``access_token`` 任一非空即可。
+    """
+    if not isinstance(payload, dict):
+        return "不是对象（数组项需为 session 对象）"
+    auth = payload.get("auth")
+    if isinstance(auth, dict):
+        if not str(auth.get("accessToken") or "").strip():
+            return "缺 auth.accessToken"
+        return ""
+    token = _workbuddy_access_token(payload)
+    if token:
+        return ""
+    if payload.get("auth_raw") is not None or any(
+        k in payload for k in ("access_token", "accessToken")
+    ):
+        return "缺 auth_raw.accessToken 或 access_token"
+    return "缺 auth 字段（或 access_token）"
+
+
 def _looks_like_session(payload: Any) -> bool:
-    """一份 JSON 是不是 codebuddy session（宽松判：``auth.accessToken`` 在就行）。"""
+    """一份 JSON 是不是 codebuddy session / WorkBuddy 导出项（宽松判：有 token 就行）。"""
     return not _reject_reason(payload)
 
 
@@ -153,12 +290,14 @@ def parse_sessions(text: str, *, collect_rejects: bool = False):
                 else:
                     items.append(p)
             if not items and not collect_rejects:
-                raise ImportError_("数组里没有可导入的账号（每项需含 auth.accessToken）")
+                raise ImportError_(
+                    "数组里没有可导入的账号（每项需含 auth.accessToken 或 access_token）")
             return (items, rejects) if collect_rejects else items
         reason = _reject_reason(payload)
         if reason:
             if not collect_rejects:
-                raise ImportError_("不是 codebuddy 导出的 JSON（缺 auth.accessToken）")
+                raise ImportError_(
+                    "不是 codebuddy / workbuddy 导出的 JSON（缺 auth.accessToken 或 access_token）")
             return [], [{"label": "第 1 份", "reason": reason}]
         return ([payload], []) if collect_rejects else [payload]
 
@@ -189,7 +328,7 @@ def parse_sessions(text: str, *, collect_rejects: bool = False):
         else:
             items.append(obj)
     if not items and not collect_rejects:
-        raise ImportError_("没解析出可导入的账号（每份需含 auth.accessToken）")
+        raise ImportError_("没解析出可导入的账号（每份需含 auth.accessToken 或 access_token）")
     return (items, rejects) if collect_rejects else items
 
 
@@ -216,8 +355,11 @@ def import_sessions(
 
     for i, session in enumerate(sessions):
         label = str(labels[i]) if labels and i < len(labels) else ""
+        # 两种导出形状统一成 session 形状再用；原始 payload 不动。快照返回的是
+        # 归一化副本，不污染调用方手里的原始 dict。
+        snapshot = normalize_session(session)
         try:
-            cred = creds.session_to_cred(session)
+            cred = creds.session_to_cred(snapshot)
         except Exception as exc:  # noqa: BLE001 - 单份失败不挡整批
             failed.append({"label": label, "reason": f"解析失败: {exc}"[:200]})
             continue
@@ -226,7 +368,7 @@ def import_sessions(
             failed.append({"label": label, "reason": "缺 auth.accessToken"})
             continue
 
-        auth = session.get("auth") if isinstance(session.get("auth"), dict) else {}
+        auth = snapshot.get("auth") if isinstance(snapshot.get("auth"), dict) else {}
         region = _region_of(auth)
         cred["region"] = region
         cred["expires_at_ms"] = _expires_at_ms(auth.get("expiresAt"))
