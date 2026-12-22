@@ -7,15 +7,22 @@
 from __future__ import annotations
 
 import json
+import os
+import pathlib
+import subprocess
+import sys
 
 import pytest
 
 from buddy_proxy.core.pat_env_conflict import (
     DOTENV_PREFER_ENV,
     PROFILES_ENV,
+    format_source_summary,
     inspect_profile_sources,
     profile_cache_key,
     read_dotenv_key,
+    redact_profile_source,
+    sanitize_display_value,
 )
 
 
@@ -282,3 +289,90 @@ def test_duplicate_dotenv_key_recovers_when_first_is_bad(tmp_path):
 
     # 与 _load_dotenv 的坏值反超一致：第一份坏、第二份好时，有效 .env 值是好值。
     assert read_dotenv_key(dotenv_path) == good
+
+
+def test_redact_keeps_none_contract_while_summary_uses_dash():
+    source = redact_profile_source(json.dumps([{"id": "no-cred"}]))
+
+    # JSON/doctor 结构化契约仍需区分“没有指纹”和空字符串。
+    assert source["ids"] == ["no-cred"]
+    assert source["cache_keys"] == [None]
+
+    text = format_source_summary(source, "env")
+    assert "ids=no-cred" in text
+    assert "cache_keys=-" in text
+    assert "None" not in text
+
+
+@pytest.mark.parametrize("raw", ["[1]", "[null]", '["s"]', "[[]]"])
+def test_format_source_summary_tolerates_unusable_entries(raw):
+    source = redact_profile_source(raw)
+
+    text = format_source_summary(source, "env")
+
+    assert "None" not in text
+    assert "ids=-" in text
+    assert "cache_keys=-" in text
+    assert "\n" not in text
+    assert "\r" not in text
+
+
+def test_format_source_summary_fills_generated_id_for_empty_object():
+    source = redact_profile_source("[{}]")
+
+    assert source["ids"] == ["profile-0"]
+    assert source["cache_keys"] == [None]
+
+    text = format_source_summary(source, "env")
+    assert "ids=profile-0" in text
+    assert "cache_keys=-" in text
+    assert "None" not in text
+
+
+def test_format_source_summary_escapes_log_forging_control_chars():
+    forged_id = "good-id\n2026-01-01 00:00:00 [ERROR] forged-ZZH3CANARY-7q"
+    source = redact_profile_source(
+        json.dumps([{"id": forged_id, "bearer": "fake-bearer-secret"}])
+    )
+
+    text = format_source_summary(source, "env")
+
+    assert "\n" not in text
+    assert "\r" not in text
+    assert "\t" not in text
+    assert "\\n2026-01-01 00:00:00 [ERROR] forged-ZZH3CANARY-7q" in text
+
+
+def test_sanitize_display_value_escapes_controls_and_limits_length():
+    assert sanitize_display_value("a\tb\x1bc") == "a\\tb\\x1bc"
+    assert sanitize_display_value(None) == "-"
+
+    limited = sanitize_display_value("a" * 200)
+    assert limited == "a" * 120 + "..."
+
+
+def test_help_survives_unusable_env_profile(tmp_path):
+    repo_root = pathlib.Path(__file__).resolve().parents[1]
+    env = {key: value for key, value in os.environ.items() if key != PROFILES_ENV}
+    env[PROFILES_ENV] = json.dumps([{"id": "x"}])
+    env.pop("TRAE_PAT_TOKEN_FILE", None)
+    env.pop(DOTENV_PREFER_ENV, None)
+    env["HOME"] = str(tmp_path)
+    env["BUDDY_PROXY_STATE_DIR"] = str(tmp_path / "state")
+    python_path = str(repo_root / "src")
+    if env.get("PYTHONPATH"):
+        python_path += os.pathsep + env["PYTHONPATH"]
+    env["PYTHONPATH"] = python_path
+
+    result = subprocess.run(
+        [sys.executable, "-m", "buddy_proxy", "--help"],
+        cwd=repo_root,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert "Traceback" not in result.stderr

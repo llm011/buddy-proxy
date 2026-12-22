@@ -195,7 +195,10 @@ def _log_pat_source_report(report: dict) -> None:
     report 不含 bearer 或 token。冲突文案保留「可能遮蔽」而非直接定罪，
     因为合法 env 也可能是用户有意的临时 override。
     """
-    from buddy_proxy.core.pat_env_conflict import format_source_summary
+    from buddy_proxy.core.pat_env_conflict import (
+        format_source_summary,
+        join_display_values,
+    )
 
     env_source = report.get("env_source") or {}
     dotenv_source = report.get("dotenv_source") or {}
@@ -216,10 +219,10 @@ def _log_pat_source_report(report: dict) -> None:
         "env ids=%s cache_keys=%s；.env ids=%s cache_keys=%s；"
         "state 佐证 env_credential_keys=%s dotenv_credential_keys=%s",
         conflict.get("message", ""),
-        ",".join(conflict_env.get("ids", [])),
-        ",".join(conflict_env.get("cache_keys", [])),
-        ",".join(conflict_dotenv.get("ids", [])),
-        ",".join(conflict_dotenv.get("cache_keys", [])),
+        join_display_values(conflict_env.get("ids")),
+        join_display_values(conflict_env.get("cache_keys")),
+        join_display_values(conflict_dotenv.get("ids")),
+        join_display_values(conflict_dotenv.get("cache_keys")),
         state.get("env_credential_keys"),
         state.get("dotenv_credential_keys"),
     )

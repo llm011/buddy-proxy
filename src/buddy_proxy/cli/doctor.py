@@ -27,6 +27,7 @@ import urllib.error
 import urllib.request
 from typing import Any, Optional
 
+from ..core.pat_env_conflict import join_display_values
 from .render import (
     Palette, humanize_bytes, humanize_duration, humanize_ts, pad, table,
 )
@@ -335,21 +336,21 @@ def render(report: dict[str, Any], palette: Palette) -> list[str]:
         ))
         lines.append(
             f"    外部 env：{env_src.get('count', 0)} 个 "
-            f"ids={','.join(env_src.get('ids', []) or []) or '-'}"
+            f"ids={join_display_values(env_src.get('ids'))}"
         )
         lines.append(
             f"    仓库 .env：{dot_src.get('count', 0)} 个 "
-            f"ids={','.join(dot_src.get('ids', []) or []) or '-'}"
+            f"ids={join_display_values(dot_src.get('ids'))}"
         )
         lines.append(
             f"    state 佐证：env 有凭据 {state.get('env_credential_keys', 0)} 个，"
             f".env 有凭据 {state.get('dotenv_credential_keys', 0)} 个"
         )
         lines.append("    " + dim("脱敏 cache_key：") + " " + dim(
-            ",".join(env_src.get("cache_keys", []) or []) or "-"
+            join_display_values(env_src.get("cache_keys"))
         ))
         lines.append("    " + dim("            .env：") + " " + dim(
-            ",".join(dot_src.get("cache_keys", []) or []) or "-"
+            join_display_values(dot_src.get("cache_keys"))
         ))
         lines.append("    恢复命令：" + conflict.get("recovery_command", ""))
         lines.append("    临时优先：" + conflict.get("dotenv_prefer_command", ""))

@@ -2845,6 +2845,62 @@ def test_log_pat_source_report_contains_actionable_redacted_fields(tmp_path, cap
         assert secret not in text
 
 
+def test_log_pat_source_report_tolerates_bad_sources_and_escapes_ids(tmp_path, caplog):
+    from buddy_proxy.core.pat_env_conflict import inspect_profile_sources
+
+    forged_id = "bad-id\n2026-01-01 00:00:00 [ERROR] forged-UI-CANARY-7q"
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text("TRAE_PAT_BEARER_PROFILES=[1]\n", encoding="utf-8")
+    report = inspect_profile_sources(
+        env={"TRAE_PAT_BEARER_PROFILES": json.dumps(
+            [{"id": forged_id, "bearer": "UI-FAKE-BEARER"}]
+        )},
+        dotenv_path=dotenv_path,
+        state_path=tmp_path / "missing-state.json",
+    )
+
+    with caplog.at_level(logging.INFO):
+        m._log_pat_source_report(report)
+
+    messages = [record.getMessage() for record in caplog.records]
+    assert messages
+    assert all("\n" not in message and "\r" not in message for message in messages)
+    assert any("forged-UI-CANARY-7q" in message for message in messages)
+    assert any("\\n2026-01-01 00:00:00 [ERROR]" in message for message in messages)
+    assert "UI-FAKE-BEARER" not in "\n".join(messages)
+
+
+def test_log_pat_source_report_sanitizes_conflict_identity_joins(tmp_path, caplog):
+    from buddy_proxy.core.pat_env_conflict import inspect_profile_sources
+
+    forged_id = "env-id\n[ERROR] forged-CONFLICT-CANARY-7q"
+    dotenv_path = tmp_path / ".env"
+    dotenv_path.write_text(
+        "TRAE_PAT_BEARER_PROFILES="
+        + json.dumps([{"id": "dot-id", "cloud_ide_token": "UI-DOT-TOKEN"}]),
+        encoding="utf-8",
+    )
+    report = inspect_profile_sources(
+        env={"TRAE_PAT_BEARER_PROFILES": json.dumps(
+            [{"id": forged_id, "bearer": "UI-ENV-BEARER"}]
+        )},
+        dotenv_path=dotenv_path,
+        state_path=tmp_path / "missing-state.json",
+    )
+    assert report["conflict"] is not None
+
+    with caplog.at_level(logging.WARNING):
+        m._log_pat_source_report(report)
+
+    warning_messages = [
+        record.getMessage() for record in caplog.records if record.levelname == "WARNING"
+    ]
+    assert warning_messages
+    assert all("\n" not in message and "\r" not in message for message in warning_messages)
+    assert any("forged-CONFLICT-CANARY-7q" in message for message in warning_messages)
+    assert any("\\n[ERROR] forged-CONFLICT-CANARY-7q" in message for message in warning_messages)
+
+
 def test_pat_config_error_points_at_env_shadowing(monkeypatch):
     """坏 JSON 的报错要带上值长度和「可能是环境变量挡住 .env」的提示。
 

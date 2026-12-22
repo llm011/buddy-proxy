@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import pathlib
+import unicodedata
 from typing import Any
 
 from buddy_proxy.core.dotenv import read_dotenv_pairs
@@ -24,6 +25,8 @@ DEFAULT_STATE_FILENAME = "trae_pat_token.json"
 
 _TRUTHY = {"1", "true", "yes", "on"}
 _CREDENTIAL_FIELDS = ("cloud_ide_token", "token", "access_token")
+_DISPLAY_VALUE_LIMIT = 120
+_DISPLAY_ESCAPES = {"\n": "\\n", "\r": "\\r", "\t": "\\t"}
 
 
 def sha256_prefix(value: str, length: int = 20) -> str:
@@ -98,6 +101,8 @@ def _fingerprint_item(index: int, item: Any) -> dict[str, Any]:
         "id": explicit_id if has_explicit_id else f"profile-{index}",
         "explicit_id": has_explicit_id,
         "cache_key": cache_key,
+        # 这里的 valid 只表示能派生非空凭据指纹；严格 PatProfile 还会校验
+        # id 格式、未知字段、首尾空白、priority/alias 等，二者不是同一概念。
         "valid": has_secret,
         "error_type": None if has_secret else "missing_credential",
     }
@@ -286,7 +291,8 @@ def inspect_profile_sources(
                 "identity_basis": identity_basis,
                 "message": (
                     "外部 TRAE_PAT_BEARER_PROFILES 与 .env 的账号身份集合不同，"
-                    "当前合法环境值正在遮蔽 .env；这可能是临时调试残留，也可能是有意 override。"
+                    "当前环境值已能派生凭据指纹并正在遮蔽 .env；这不一定通过严格配置校验，"
+                    "也可能是临时调试残留或有意 override。"
                 ),
                 "env_source": env_source,
                 "dotenv_source": dotenv_source,
@@ -317,13 +323,45 @@ def detect_profile_override_conflict(
     return inspect_profile_sources(env, dotenv_path, state_path)["conflict"]
 
 
+def sanitize_display_value(value: Any) -> str:
+    """把日志/终端展示值压成单行、无控制字符的文本。
+
+    结构化报告仍保留原始 id/``None``；这里只处理展示边界，避免脏配置里的
+    换行或终端控制序列伪造日志行。
+    """
+    if not isinstance(value, str):
+        return "-"
+
+    chars: list[str] = []
+    for ch in value[:_DISPLAY_VALUE_LIMIT]:
+        if ch in _DISPLAY_ESCAPES:
+            chars.append(_DISPLAY_ESCAPES[ch])
+        elif unicodedata.category(ch) == "Cc" or ch in ("\u2028", "\u2029"):
+            chars.append(f"\\x{ord(ch):02x}")
+        else:
+            chars.append(ch)
+    text = "".join(chars)
+    if len(value) > _DISPLAY_VALUE_LIMIT:
+        text += "..."
+    return text or "-"
+
+
+def join_display_values(values: Any) -> str:
+    """安全 join 结构化列表；``None``/非字符串在展示层视为缺失。"""
+    parts: list[str] = []
+    for value in values or []:
+        if isinstance(value, str) and value:
+            parts.append(sanitize_display_value(value))
+    return ",".join(parts) or "-"
+
+
 def format_source_summary(source: dict[str, Any], label: str) -> str:
     """生成单行脱敏摘要，供启动日志使用。"""
     if not source.get("present"):
         return f"{label}=未设置"
     return (
         f"{label}=present valid={source.get('valid')} count={source.get('count')} "
-        f"ids={','.join(source.get('ids', [])) or '-'} "
-        f"cache_keys={','.join(source.get('cache_keys', [])) or '-'} "
+        f"ids={join_display_values(source.get('ids'))} "
+        f"cache_keys={join_display_values(source.get('cache_keys'))} "
         f"len={source.get('value_len')} sha256={source.get('sha256_prefix')}"
     )

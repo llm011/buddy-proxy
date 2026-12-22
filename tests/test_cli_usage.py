@@ -541,6 +541,51 @@ def test_render_tolerates_missing_pat_env_report(tmp_path):
     assert "TRAE_PAT_BEARER_PROFILES 疑似遮蔽" not in text
 
 
+def test_render_pat_conflict_sanitizes_none_and_control_chars(tmp_path):
+    forged_id = "bad-id\n[ERROR] forged-DOCTOR-CANARY-7q"
+    conflict = {
+        "confidence": "medium",
+        "recovery_command": "env -u TRAE_PAT_BEARER_PROFILES ./buddy restart",
+        "dotenv_prefer_command": "BUDDY_PAT_DOTENV_PREFER=1 ./buddy restart",
+        "env_source": {
+            "count": 2,
+            "ids": [forged_id, None],
+            "cache_keys": [None, "profile-0123456789abcdef0123"],
+        },
+        "dotenv_source": {
+            "count": 2,
+            "ids": [None, "dot-id\rforged-DOCTOR-CR"],
+            "cache_keys": [None],
+        },
+        "state_corroboration": {
+            "env_credential_keys": 0,
+            "dotenv_credential_keys": 1,
+        },
+    }
+    report = {
+        "port": 8787,
+        "listening": False,
+        "health": None,
+        "state_dir": str(tmp_path),
+        "settings": [],
+        "pat_env": {"conflict": conflict},
+        "channels": [],
+        "metrics": {"exists": False},
+        "logs": [],
+        "logs_total_bytes": 0,
+    }
+
+    lines = cli_doctor.render(report, NO_COLOR)
+    text = "\n".join(lines)
+
+    assert all("\n" not in line and "\r" not in line for line in lines)
+    assert "forged-DOCTOR-CANARY-7q" in text
+    assert "\\n[ERROR] forged-DOCTOR-CANARY-7q" in text
+    assert "forged-DOCTOR-CR" in text
+    assert "profile-0123456789abcdef0123" in text
+    assert "[ERROR] forged-DOCTOR-CANARY-7q" not in lines
+
+
 def test_pat_conflict_does_not_change_doctor_exit_code(
     tmp_path, monkeypatch, capsys
 ):
