@@ -193,6 +193,8 @@ function dataForTab(name) {
   // 分页只是展示层的拆分，不多打一次上游。
   if (name === 'checkin') return ['stats', 'benefits'];
   if (name === 'benefits') return ['stats', 'benefits'];
+  // 媒体页（图片/视频生成）要 MODELS 汇总全通道媒体模型，同时带 stats（render 惯例）
+  if (name === 'video' || name === 'image') return ['stats', 'models'];
   return name === 'overview' ? ['stats', 'order'] : ['stats'];
 }
 
@@ -350,6 +352,9 @@ function render() {
     if (BENEFITS) renderCheckin();
   } else if (tab === 'benefits') {
     if (BENEFITS) renderBenefits();
+  } else if (tab === 'video' || tab === 'image') {
+    // 媒体页：卡片 + 试用表单由 media.js 渲染；未加载完脚本/数据时静默跳过
+    if (typeof mediaRender === 'function') mediaRender(tab);
   } else if (tab === 'runninghub') {
     if (typeof renderRunningHubPanel === 'function') renderRunningHubPanel();
   } else if (tab === 'log') {
@@ -369,7 +374,7 @@ function refreshStickyVars() {
 window.addEventListener('resize', refreshStickyVars);
 
 // ---- 页签 ----
-const TABS = ['overview', 'log', 'models', 'order', 'checkin', 'benefits', 'speech', 'runninghub'];
+const TABS = ['overview', 'log', 'models', 'order', 'checkin', 'benefits', 'speech', 'video', 'image', 'runninghub'];
 
 (function initTheme() {
   const saved = localStorage.getItem('bp_theme') || 'light';
@@ -687,6 +692,10 @@ function switchTab(name) {
   if (typeof syncPatStatusAuto === 'function') syncPatStatusAuto();  // 进/离额度页 → 起停模型负载自动刷新
   if (typeof syncNextTimeAuto === 'function') syncNextTimeAuto();   // 同上：起停打卡倒计时（离开即停，不空转）
   if (name === 'speech' && typeof speechInit === 'function') speechInit();  // 语音页懒初始化
+  if ((name === 'video' || name === 'image') && typeof mediaInit === 'function')
+    mediaInit(name);  // 媒体页懒初始化（拉 /health 与模型目录）
+  if (typeof mediaLeave === 'function' && name !== 'video' && name !== 'image')
+    mediaLeave();  // 离开媒体页停掉视频轮询，回来可重试
 
   // 懒加载：进入页签时补齐该页所需数据，拉回后 render() 会渲染该页
   loadData(dataForTab(name)).catch(() => {});

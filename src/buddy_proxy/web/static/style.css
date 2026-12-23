@@ -2139,3 +2139,35 @@ button.danger { color: var(--err) !important; }
   .sp-err { margin-top: 8px; font-size: 12px; color: var(--err); min-height: 0; }
   .sp-err:empty { display: none; }
   .sp-err.show { display: block; }
+
+  /* ---- 媒体汇总页（图片生成 / 视频生成） ---- */
+  .mg-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+              gap: 10px; margin-bottom: 14px; }
+  .mg-card { background: var(--card); border: 1px solid var(--line); border-radius: 10px;
+             padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column;
+             gap: 6px; min-width: 0; }
+  .mg-card:hover { border-color: var(--accent); }
+  .mg-card.sel { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent) inset; }
+  .mg-card.off { opacity: .55; cursor: not-allowed; }
+  .mg-card.off:hover { border-color: var(--line); }
+  .mg-card-name { font-weight: 600; font-size: 13px; word-break: break-all; }
+  .mg-card-sub { font-size: 12px; color: var(--muted); line-height: 1.5; word-break: break-all; }
+  .mg-card-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  .mg-prompt { width: 100%; box-sizing: border-box; resize: vertical; min-height: 88px; }
+  .mg-check { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px;
+              font-size: 12px; color: var(--muted); cursor: pointer; }
+  .mg-result { margin-top: 10px; }
+  .mg-result img, .mg-task video { max-width: 100%; border-radius: 8px;
+              border: 1px solid var(--line); display: block; margin-top: 8px; }
+  .mg-task video { background: var(--bg); }
+  .mg-item { margin-top: 10px; }
+  .mg-item-err { color: var(--err); font-size: 12px; margin-top: 6px; }
+  .mg-revised { font-size: 12px; color: var(--muted); }
+  .mg-task { margin-top: 2px; }
+  .mg-task-line { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+  .mg-task-status { font-weight: 600; }
+  .mg-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+  .mg-dot.run { background: var(--warn); }
+  .mg-dot.ok { background: var(--ok); }
+  .mg-dot.bad { background: var(--err); }
+  .mg-result[hidden], .mg-task[hidden] { display: none; }

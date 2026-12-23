@@ -56,6 +56,7 @@ from buddy_proxy.core.settings import normalize_default_model
 from buddy_proxy.web import routes as _routes  # noqa: F401
 from buddy_proxy.web import tools_api as _tools_api  # noqa: F401
 from buddy_proxy.web import speech_api as _speech_api  # noqa: F401
+from buddy_proxy.web import media_api as _media_api  # noqa: F401
 from buddy_proxy.web import ui as _ui  # noqa: F401
 
 

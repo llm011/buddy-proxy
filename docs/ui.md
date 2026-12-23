@@ -395,6 +395,32 @@ pagination, so the table and `credit_total` always agree.
 
 ---
 
+
+## Media generation (images / videos)
+
+The "🎬 视频生成" and "🖼️ 图片生成" tabs aggregate **every media model in the gateway**;
+pick a card to try it directly.
+
+| Source | Protocol | Notes |
+|---|---|---|
+| MiniMax H3 image/video (pinned first) | `POST /v1/images/generations` (edit `/v1/images/edits`), `POST /v1/video_generations` + `GET`/`DELETE` | Shares `MINIMAX_API_KEY` / `~/.buddy-proxy/minimax_api_key`; cards are greyed out with a hint when unset |
+| codex `gpt-image-*`, antigravity `gemini-*-image`, loomy image, runninghub `text-to-image` | `POST /v1/chat/completions` | Image URLs live in `message.images[]` or the content markdown |
+| runninghub `text-to-video` / `seedance-2.5` | `POST /v1/chat/completions` (non-streaming, the gateway blocks while polling, up to ~10 min) | Video URLs are extracted from `[生成视频](url)` markdown |
+| loomy `seedance-*` | — | Upstream lists it with `type=video`, but the provider only forwards it as plain chat; video generation is **not available upstream**, so the card is disabled |
+
+- **Video polling**: after `POST /v1/video_generations` returns a `task_id`, the page polls
+  `GET /v1/video_generations/{task_id}` every 5 seconds and shows 排队中 / 生成中 / 已完成 /
+  失败 / 已取消; a finished video plays in a `<video>` element. Buttons: refresh status, stop
+  polling, cancel task; leaving the tab stops the timers and coming back resumes.
+- **Form fields** follow each model's spec: MiniMax video resolution and duration range vary
+  by model (H3 768P/2K, others 480P/768P; Max 5–15 s); with a first-frame image, `ratio` is
+  disabled (decided by the asset). MiniMax image accepts either aspect + area level or a custom
+  WxH, never both; other channels expose their own supported fields.
+- **Results**: images are shown one by one with open-original links, `revised_prompt` and
+  per-image errors; Loomy notes a flat 110 credits per image; finished videos play inline.
+- A **client / API usage** card at the bottom of each tab generates a copyable cURL snippet
+  for the currently selected model.
+
 ## Settings
 
 | Feature | Description |

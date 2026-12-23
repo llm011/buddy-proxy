@@ -232,6 +232,11 @@ DuMate 支持与上游账单逐条对账（严格一对一，平局不裁决）�
 | `POST` | `/v1/tools/fetch` | 抓页面转 Markdown（固定走 DeepSeek 官方） |
 | `POST` | `/v1/audio/speech` | 语音合成 TTS（固定走 MiniMax 官方，OpenAI 兼容） |
 | `POST` | `/v1/audio/transcriptions` | 语音识别 ASR（固定走 MiniMax 官方，OpenAI 兼容） |
+| `POST` | `/v1/images/generations` | 文生图（固定走 MiniMax 官方，H3-Image / Highspeed） |
+| `POST` | `/v1/images/edits` | 图片编辑（1~16 张参考图，固定走 MiniMax 官方） |
+| `POST` | `/v1/video_generations` | 创建视频任务（固定走 MiniMax 官方，异步，返回 task_id） |
+| `GET` | `/v1/video_generations/{task_id}` | 查询视频任务状态 |
+| `DELETE` | `/v1/video_generations/{task_id}` | 取消排队 / 删除终态任务 |
 
 端点用本地会话认证，不需要额外 token。
 
@@ -252,6 +257,25 @@ DuMate 支持与上游账单逐条对账（严格一对一，平局不裁决）�
 >   `{"text", "duration"}`，其余原样透传。
 >
 > 管理页「🎙️ 语音」页签里可以直接试听 TTS、上传音频转写，并附客户端 cURL / SDK 用法。
+
+> `/v1/images/*` 与 `/v1/video_generations*` 同样固定走 MiniMax 官方、共用同一份
+> `MINIMAX_API_KEY` / `minimax_api_key`（不要求开 `--minimax` 通道）。
+> - `POST /v1/images/generations`：`{"model", "prompt", "size" 或 "aspect_ratio"+"area",
+>   "n" 1~10, "response_format" "url"|"b64_json", "stream", "disable_prompt_enhanced"}`
+>   → `{"data":[{"url"|"error", "size", "revised_prompt"}]}`（单张失败在 `data[].error`，
+>   整体仍 200）。
+> - `POST /v1/images/edits`：同上另加 `images: [{"image_url"}...]`（1~16 张，公网 URL /
+>   `mm_file://` / data URI）。
+> - `POST /v1/video_generations`：`{"model", "content":[{"type":"text","text"}|{"type":"image_url",
+>   "image_url":{"url"},"role":"first_frame"}], "duration", "resolution", "ratio", "generate_audio"}`
+>   → `{"task_id"}`；成片用 `GET /v1/video_generations/{task_id}` 轮询
+>   （`status`: queued / running / succeeded / failed / cancelled，成片地址在
+>   `task.content.url`）。`DELETE` 取消排队中的任务或删除终态任务。
+> - 其它通道的图片/视频模型（codex / antigravity / loomy / runninghub）仍走
+>   `/v1/chat/completions`，图片/视频 URL 在 `message.images[]` 或 content 的 markdown 里。
+>
+> 管理页「🎬 视频生成」「🖼️ 图片生成」页签汇总全网关的媒体模型：卡片选择后直接试用，
+> 视频提交后自动轮询任务状态并用 `<video>` 播放，附客户端 cURL 用法。
 
 ---
 

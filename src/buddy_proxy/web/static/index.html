@@ -40,6 +40,8 @@
       <button class="tab" data-tab="checkin">✅ 签到<span class="cnt" id="cnt-checkin"></span></button>
       <button class="tab" data-tab="benefits">💳 额度<span class="cnt" id="cnt-benefits"></span></button>
       <button class="tab" data-tab="speech" hidden>🎙️ 语音</button>
+      <button class="tab" data-tab="video">🎬 视频生成</button>
+      <button class="tab" data-tab="image">🖼️ 图片生成</button>
       <button class="tab" data-tab="runninghub" hidden>🎨 RunningHub</button>
     </nav>
     <div class="topbar-actions">
@@ -437,6 +439,29 @@
     </div>
   </section>
 
+  <section class="page" id="page-video">
+    <!-- 视频生成：汇总全网关视频模型（MiniMax H3 系列走 /v1/video_generations
+         异步创建+轮询；runninghub / loomy 视频模型走 /v1/chat/completions）。
+         卡片与表单由 media.js 动态渲染。 -->
+    <div class="sec-head">
+      <h2>视频生成 <span class="sub">汇总全通道视频模型 · 提交后轮询任务进度</span></h2>
+      <span class="spacer"></span>
+      <span class="muted" style="font-size:12px" id="mg-video-status"></span>
+    </div>
+    <div id="mg-video-body"></div>
+  </section>
+
+  <section class="page" id="page-image">
+    <!-- 图片生成：汇总全网关图片模型（MiniMax H3-Image 走 /v1/images/generations；
+         codex / antigravity / loomy / runninghub 生图模型走 /v1/chat/completions）。 -->
+    <div class="sec-head">
+      <h2>图片生成 <span class="sub">汇总全通道图片模型 · 卡片选择后直接试用</span></h2>
+      <span class="spacer"></span>
+      <span class="muted" style="font-size:12px" id="mg-image-status"></span>
+    </div>
+    <div id="mg-image-body"></div>
+  </section>
+
   <section class="page" id="page-runninghub">
     <div id="runninghub-page-box"></div>
   </section>
@@ -522,6 +547,7 @@
 <script src="/ui/app.js"></script>
 <script src="/ui/app_run_test.js"></script>
 <script src="/ui/speech.js"></script>
+<script src="/ui/media.js"></script>
 <!-- 版本提示放最后：它只读 /ui/api/release，不参与首屏渲染，
      挂在 app.js 之后可确保 api()/DOM 都已就绪。 -->
 <script src="/ui/release_toast.js"></script>

@@ -17,6 +17,7 @@
 
 `GET /v1/models` returns an OpenAI-compatible model list, plus per-model metadata: the context
 window, the credit multiplier (`credits`), and the input modality / whether images are supported.
+Media models also carry `type` (`image` / `video`); plain chat models omit it.
 A model hidden from the admin page disappears **consistently** from `/v1/models`, from the admin
 page catalog, and from the model-order candidates — but an explicit `<channel>/<model>` request
 still reaches it.

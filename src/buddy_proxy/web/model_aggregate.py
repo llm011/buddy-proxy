@@ -178,6 +178,13 @@ def aggregate_models(
             merged["credits"] = preferred["credits"]
         if preferred.get("tags"):
             merged["tags"] = preferred["tags"]
+        # 媒体类型（image/video）与说明要跟着展示主源走：/v1/models 与
+        # /ui/api/models 的媒体汇总页都靠 type 区分对话/生图/生视频模型，
+        # 聚合时漏掉会让裸名模型（runninghub/antigravity）在聚合后失去能力标记。
+        if preferred.get("type") in ("image", "video"):
+            merged["type"] = preferred["type"]
+        if preferred.get("description"):
+            merged["description"] = preferred["description"]
 
         for key in _CAPABILITY_BOOLS:
             value = _merge_capability_bool(group, key, union=merged["failover"])
