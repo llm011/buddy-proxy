@@ -106,15 +106,20 @@ pattern_kill() {
 # 不要试图从 stdout / 命令替换里拿——后台任务和替换端共用同一个管道，
 # 子进程 fork 出来之后还握着它，父 bash `wait` 等到的是「服务自己退出」。
 start_detached() {
-    local py="${PYTHON_BIN%% *}"
+    # $PYTHON_BIN 可能是 "uv run python" 这种带空格的串（脚本顶部的 uv 分支）：
+    # 按词拆成数组再拼 -c，uv-only 环境也能走到真正的 python（"${arr[@]}" 见下）。
+    local -a py_cmd=()
     local venv_py="$SCRIPT_DIR/.venv/bin/python"
     if [[ -x "$venv_py" ]]; then
-        py="$venv_py"
+        py_cmd=("$venv_py")
+    else
+        # shellcheck disable=SC2206  # 这两个分支本来就是要按空格拆的命令串
+        py_cmd=($PYTHON_BIN)
     fi
     # 服务本身的 stdout/stderr 进日志；pid 走临时文件回传。
     local pid_file
     pid_file="$(mktemp "${TMPDIR:-/tmp}/buddy-proxy-pid.XXXXXX")" || return 1
-    PYTHONPATH="$SCRIPT_DIR/src" "$py" -c '
+    PYTHONPATH="$SCRIPT_DIR/src" "${py_cmd[@]}" -c '
 import os, sys
 pid_file = sys.argv[1]
 cmd = sys.argv[2:]
@@ -122,8 +127,12 @@ pid = os.fork()
 if pid == 0:
     try:
         os.setsid()
-    except OSError:
-        pass
+    except OSError as exc:
+        # 理论上不会失败（子进程不是进程组长），真失败了就喊出来——否则
+        # 服务留在调用方进程组里，修复悄悄失效谁都不知道。
+        sys.stderr.write(f"start_detached: setsid failed: {exc}\n")
+        sys.stderr.flush()
+        os._exit(126)
     try:
         os.execvp(cmd[0], cmd)
     finally:

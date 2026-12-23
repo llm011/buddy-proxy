@@ -82,6 +82,26 @@ def test_provider_models_preserves_type_and_description():
     assert rows["mediaprov/chat"]["description"] == "对话模型"
 
 
+def test_provider_models_tolerates_string_and_garbage_entries():
+    """_provider_models 与 /ui/api/models/refresh 同口径：str 当模型名，其它跳过。"""
+
+    class _DirtyProvider:
+        id = "dirtyprov"
+
+        def models(self):
+            return [
+                {"id": "dirtyprov/plain", "description": "正常条目"},
+                "dirtyprov/str-model",
+                42,
+                None,
+            ]
+
+    rows = _provider_models(_DirtyProvider())
+    ids = [r["id"] for r in rows]
+    assert "dirtyprov/str-model" in ids or "str-model" in ids, rows
+    assert len(rows) == 2, rows
+
+
 def test_ui_models_exposes_type_for_media_models(client):
     groups = {g["id"]: g for g in client.get("/ui/api/models").json()["groups"]}
     rh = {x["id"]: x for x in groups["runninghub"]["models"]}

@@ -54,9 +54,16 @@ def _provider_models(provider: Any) -> list[dict[str, Any]]:
     prefix = f"{provider.id}/"
     models = []
     for m in provider.models():
-        mid = str(m.get("id") or "")
+        # 与 /ui/api/models/refresh 的容错口径一致：dict 取 id，纯字符串当模型名，
+        # 其它形状跳过（provider.models() 契约是 dict，但脏条目不该打挂模型页）。
+        raw_id = _model_id_of(m)
+        if not raw_id:
+            continue
+        mid = raw_id
         if mid.startswith(prefix):
             mid = mid[len(prefix):]
+        if not isinstance(m, dict):
+            m = {"id": raw_id}  # 纯字符串条目：下面统一按 dict 取字段
         # ``credits`` 是模型页那个 tag 位：raccoon 用它显示积分倍率
         # （x0 = 限免）。其它通道的 credits 语义也是「计价倍率」，
         # 口径一致，不需要为它单开字段。
