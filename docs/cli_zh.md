@@ -131,9 +131,11 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 ```
 
 - 自动探测 `.venv/bin/python`（优先项目 venv）。
-- `nohup ... &` 启动，`start` 立即返回，**终端不会被占住**。
-- PID 写 `logs/proxy.pid`，启动输出写 `logs/proxy.sh.log`；应用日志按日轮转
-  （`logs/proxy.log` + `logs/buddy-proxy.jsonl`，保留 30 天）。
+- 用 `os.setsid()` + `os.execvp()` 在**独立会话/进程组**里启动（pgid == pid、sid == pid），
+  `start` 立即返回，**终端不会被占住**；调用方 shell 被整组收掉（SIGTERM/SIGHUP）时
+  服务不受影响。
+- PID 写 `logs/proxy.pid`（是真正的 buddy_proxy 进程 pid，不是包装进程），启动输出写
+  `logs/proxy.sh.log`；应用日志按日轮转（`logs/proxy.log` + `logs/buddy-proxy.jsonl`，保留 30 天）。
 - 整个 `start` / `stop` / `restart` 生命周期用 Python 内核文件锁串行化（含经由
   仓库路径别名的并发调用）—— 锁是仓库级的，因为 PID 文件跨端口共享；macOS 不需要 `flock`。
   后台子进程不继承锁，启动失败只删自己那个 PID。

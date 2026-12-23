@@ -438,8 +438,13 @@ weighted random permutation of the accounts instead.
   `BaseProvider.models()`.
 - A provider that implements optional async `refresh_models(force=True)` is
   capability-discovered by `web/ui/models_api.py`; only then does its group show
-  “↻ 重新拉取”. Every refreshable provider walks every account in its region and
-  publishes the successful union (Trae CN additionally copies the upstream
+  “↻ 重新拉取”. Its return contract is `list[dict]` (entries shaped like
+  `models()`); `/ui/api/models/refresh` nonetheless tolerates plain strings
+  (treated as bare model names after stripping `<provider>/`) and skips other
+  shapes, because an `aistudio`-style `list[str]` return used to
+  `AttributeError` the endpoint into a 500. Every refreshable provider walks
+  every account in its region and publishes the successful union (Trae CN
+  additionally copies the upstream
   `consumption_rate` back as the credit multiplier; it only probe-verifies
   previously unknown names, never the whole table). Trae CN also filters
   client-private models at fetch time (`display_config.is_custom_model` /

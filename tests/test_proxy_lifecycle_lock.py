@@ -21,7 +21,24 @@ def sandbox(tmp_path):
     shutil.copy2(REPO / "proxy.sh", work / "proxy.sh")
     venv = work / ".venv" / "bin"
     venv.mkdir(parents=True)
-    (venv / "python").symlink_to(sys.executable)
+    # fake「buddy_proxy」：不会真起一个服务，只是让 PID_FILE 里的 pid 保持存活
+    # （sleep 被下面的 hooks 覆盖，因此这里自己 /bin/sleep），同时记录 fd9
+    # 是否在后台拉起后仍然开着（关掉=没继承锁）。
+    shim = venv / "python"
+    shim.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"-m\" ] && [ \"$2\" = \"buddy_proxy\" ]; then\n"
+        "  if ( : <&9 ) 2>/dev/null; then\n"
+        "    printf leaked > \"$FAKE/fd-leaked\"\n"
+        "  else\n"
+        "    printf closed > \"$FAKE/fd-closed\"\n"
+        "  fi\n"
+        "  exec /bin/sleep 300\n"
+        "fi\n"
+        f"exec {sys.executable} \"$@\"\n",
+        encoding="utf-8",
+    )
+    shim.chmod(0o755)
     alias = tmp_path / "alias"
     alias.symlink_to(work, target_is_directory=True)
     hooks = tmp_path / "hooks.sh"
@@ -43,13 +60,8 @@ kill() {
     local p="${@: -1}"
     rm -f "$FAKE/alive-$p" "$FAKE/listener"
 }
-nohup() {
-    "$FAKE_PYTHON" -c 'import os,time; from pathlib import Path
-try: os.fstat(9)
-except OSError: Path(os.environ["FAKE"]+"/fd-closed").touch()
-else: Path(os.environ["FAKE"]+"/fd-leaked").touch()
-time.sleep(0.3)'
-}
+# 不能 stub start_detached：proxy.sh 里同名函数的定义会覆盖这里（BASH_ENV
+# 先于脚本函数定义执行）。改用沙箱 .venv/bin/python 这个 shim 观察 fd9。
 sleep() {
     if [[ -n "${new_pid:-}" ]]; then
         if [[ "$MODE" == fail ]]; then
