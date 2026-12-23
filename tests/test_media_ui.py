@@ -539,3 +539,18 @@ def test_media_ui_runtime_smoke():
         "aspectRatio": "16:9", "resolution": "2K", "duration": 5,
     }
     assert out["rhVideoSlotHasVideo"]
+
+
+def test_poll_failure_keeps_polling_and_cancel_only_when_queued():
+    """查询抖动不能永久停轮询；运行中的任务不给「取消任务」。"""
+    # 在 node 里直接读实现（纯文本契约 + 行为验证）
+    assert "会自动重试" in _MEDIA
+    # 之前 catch 里无条件 _mgStopPollingOnly 会让一次 502 永久停轮询
+    m = re.search(r"async function _mgPollVideo\(force\) \{.*?\n\}", _MEDIA, re.S)
+    assert m, "找不到 _mgPollVideo"
+    body = m.group(0)
+    catch = body[body.find("catch (e)"):]
+    assert "_mgStopPollingOnly()" not in catch, "查询异常分支不应停止轮询"
+    # 取消按钮只在 queued 时出现
+    assert "t.status === 'queued' || t.status === 'running'" not in _MEDIA
+    assert "if (t.status === 'queued') {" in _MEDIA

@@ -728,7 +728,9 @@ function _mgTaskHtml() {
   if (!term && t.polling) {
     actions.push(`<button type="button" class="ghost" onclick="mediaStopPolling()">⏹ 停止轮询</button>`);
   }
-  if (t.status === 'queued' || t.status === 'running') {
+  // 上游只有 queued 能取消（running 官方直接报错）；running 时不给这个
+  // 按钮，免得点下去只收到错误 toast。
+  if (t.status === 'queued') {
     actions.push(`<button type="button" class="ghost" onclick="mediaCancelTask()">✕ 取消任务</button>`);
   }
   return `<div class="mg-task">
@@ -927,6 +929,7 @@ async function mediaCancelTask() {
   if (!t || !t.taskId) return;
   try {
     await _mgFetchJson('/v1/video_generations/' + encodeURIComponent(t.taskId), { method: 'DELETE' });
+    t.error = '';
     toast('已取消任务');
     _mgPollVideo(true);
   } catch (e) {
@@ -964,8 +967,10 @@ async function _mgPollVideo(force) {
       }
     }
   } catch (e) {
-    t.error = '查询失败：' + e.message;
-    _mgStopPollingOnly();
+    // 网络抖动 / 5xx / 网关重启不该把自动轮询永久停掉：任务还在上游跑，
+    // 停掉只会让用户以为丢了。保留轮询，只标一个可恢复的错误提示；
+    // 用户点「刷新状态」会走 force 分支并重新记时。
+    t.error = '查询失败：' + e.message + '（会自动重试，也可点「刷新状态」）';
   } finally {
     t.inFlight = false;
     _mgUpdateTaskDom();
