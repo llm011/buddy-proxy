@@ -257,6 +257,55 @@ def test_anthropic_messages_uses_original_and_x_api_key():
     assert seen["body"]["max_tokens"] == 16
 
 
+def test_openai_chat_clamps_max_tokens_below_upstream_minimum():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={
+            "choices": [{"finish_reason": "stop", "message": {"content": "ok"}}],
+        })
+
+    provider = _provider(handler)
+    asyncio.run(provider.forward(
+        {"model": "test/model", "stream": False, "max_tokens": 1,
+         "messages": [{"role": "user", "content": "hi"}]},
+        "anthropic",
+        {"model": "relay-a/test/model", "max_tokens": 1},
+    ))
+    assert seen["body"]["max_tokens"] == gr._MIN_MAX_TOKENS == 16
+
+
+def test_openai_chat_keeps_max_tokens_above_minimum():
+    seen = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={})
+
+    provider = _provider(handler)
+    asyncio.run(provider.forward(
+        {"model": "m", "stream": False, "max_tokens": 17},
+        "openai",
+    ))
+    assert seen["body"]["max_tokens"] == 17
+
+
+def test_anthropic_messages_clamps_max_tokens_below_upstream_minimum():
+    seen = {}
+    cfg = _relay_config(api="anthropic-messages", auth="x-api-key")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"type": "message", "content": []})
+
+    provider = _provider(handler, cfg)
+    original = {"model": "relay-a/test/model", "max_tokens": 1,
+                "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(provider.forward({"model": "test/model", "stream": False}, "anthropic", original))
+    assert seen["body"]["max_tokens"] == gr._MIN_MAX_TOKENS == 16
+
+
 def test_anthropic_wire_rejects_non_anthropic_protocol():
     provider = _provider(lambda r: httpx.Response(200), _relay_config(api="anthropic-messages"))
     with pytest.raises(HTTPException) as exc:

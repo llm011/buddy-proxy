@@ -46,6 +46,10 @@ _AUTH_MODES = frozenset({_AUTH_BEARER, _AUTH_X_API_KEY})
 _TIMEOUT = httpx.Timeout(connect=20.0, read=300.0, write=60.0, pool=15.0)
 _SSE_HEADERS = {"Cache-Control": "no-cache", "Connection": "close"}
 _ANTHROPIC_VERSION = "2023-06-01"
+#: 上游（如 Ark / 新 Responses 后端）对输出上限有硬下界 16，低于它的请求直接 400。
+#: Claude Code 的 `/model` 切换探测会发 ``max_tokens: 1``，这里和 codex 通道一样
+#: 钳到 16：只抬高探测请求的上限，对真实请求（通常上千）无影响。
+_MIN_MAX_TOKENS = 16
 
 
 class GenericRelayConfigError(ValueError):
@@ -871,6 +875,12 @@ class GenericRelayProvider(BaseProvider):
         if upstream_model:
             upstream_body["model"] = upstream_model
         upstream_body["stream"] = stream
+        # 低于上游硬下界会被 400 拒掉（Claude Code 切模型探测 max_tokens=1），
+        # 且 400 是确定性错误、不会触发 model_order 换档，表现为「切不到该模型」。
+        for key in ("max_tokens", "max_completion_tokens", "max_output_tokens"):
+            value = upstream_body.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and 0 < value < _MIN_MAX_TOKENS:
+                upstream_body[key] = _MIN_MAX_TOKENS
 
         client = await self._get_client()
         try:
