@@ -96,7 +96,30 @@
       "onlyReasoning": true,
       "supportsReasoning": true,
       "credits": "x0.00 credits",
-      "desc": "Hy4-Flash 限时免费档（2026-12-01 客户端截图 0.00x、实测可用；原 hy4free 已被上游下线，请求仍发 hy4free 会 11102 model not found）。上游名 hy4flash（无横杠），回包 model 字段同为 hy4flash"
+      "desc": "Hy4-Flash 限时免费档（2026-12-01 客户端截图 0.00x、实测可用；原 hy4free 已被上游下线，请求仍发 hy4free 会 11102 model not found）。上游名 hy4flash（无横杠），回包 model 字段同为 hy4flash",
+      "tags": ["badge:限时免费:#FF0000"]
+    },
+    {
+      "id": "kimi-k3.2-flash",
+      "name": "Kimi-K3.2-Flash",
+      "vendor": "moonshot",
+      "max_input": 256000,
+      "max_output": 32000,
+      "tool_call": true,
+      "images": false,
+      "credits": "x0.10 credits",
+      "desc": "Kimi-K3.2-Flash（2026-12-24 CodeBuddy 客户端截图：0.10x）。窗口取自同家族 kimi-k3.1-pro（256000/32000），未实测"
+    },
+    {
+      "id": "qwen4-max",
+      "name": "Qwen4-Max",
+      "vendor": "qwen",
+      "max_input": 983616,
+      "max_output": 32000,
+      "tool_call": true,
+      "images": false,
+      "credits": "x0.53 credits",
+      "desc": "Qwen4-Max（2026-12-24 CodeBuddy 客户端截图：0.53x）。窗口取自 dumate 实测上限约 983616（qwenpc 声明 1M），未在 CodeBuddy 实测"
     },
     {
       "id": "minimax-m4",

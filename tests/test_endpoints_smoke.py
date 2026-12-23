@@ -154,7 +154,7 @@ def test_models_has_required_ids(client):
     required = {
         "glm-5.3", "glm-5.3-flash", "hy3", "hy4", "hy4flash",
         "minimax-m3", "kimi-k3", "kimi-k2.7",
-        "kimi-k3.1-pro",
+        "kimi-k3.1-pro", "kimi-k3.2-flash", "qwen4-max",
         "deepseek-v4-flash", "deepseek-v4-pro",
     }
     body = client.get("/v1/models").json()
@@ -193,6 +193,10 @@ def test_models_credits_and_name(client):
         # 上游名就是裸 mimo-v2.6-pro；xiaomi- 前缀 / MiMo-V2.6-Pro 原样名
         # 都是 11102，实测只有裸小写能通。
         ("mimo-v2.6-pro", "xiaomi"): ("x0.13 credits", "Xiaomi MiMo-V2.6-Pro"),
+        # 2026-12-24 CodeBuddy 客户端面板：Kimi-K3.2-Flash 0.10x、Qwen4-Max 0.53x。
+        # 两个 id 都由真实请求验证过（codebuddy/<id> 回 200）。
+        ("kimi-k3.2-flash", "moonshot"): ("x0.10 credits", "Kimi-K3.2-Flash"),
+        ("qwen4-max", "qwen"): ("x0.53 credits", "Qwen4-Max"),
     }
     for key, (credit, name) in checks.items():
         entry = by_id.get(key)
