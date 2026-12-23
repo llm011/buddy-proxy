@@ -244,6 +244,11 @@ to any id from `/v1/models`.
 | `POST` | `/v1/tools/fetch` | Fetch a page as Markdown (always DeepSeek official) |
 | `POST` | `/v1/audio/speech` | TTS speech synthesis (always MiniMax official, OpenAI-compatible) |
 | `POST` | `/v1/audio/transcriptions` | ASR speech recognition (always MiniMax official, OpenAI-compatible) |
+| `POST` | `/v1/images/generations` | Text-to-image (always MiniMax official, H3-Image / Highspeed) |
+| `POST` | `/v1/images/edits` | Image editing with 1~16 reference images (always MiniMax official) |
+| `POST` | `/v1/video_generations` | Create a video task (always MiniMax official, async, returns task_id) |
+| `GET` | `/v1/video_generations/{task_id}` | Query video task status |
+| `DELETE` | `/v1/video_generations/{task_id}` | Cancel a queued task / delete a finished task |
 
 Endpoints authenticate with the local session; no extra token is needed.
 
@@ -269,6 +274,24 @@ Endpoints authenticate with the local session; no extra token is needed.
 >
 > Try it from the admin UI's "🎙️ 语音" tab: listen to TTS, upload audio to
 > transcribe, and copy ready-made cURL / SDK snippets.
+
+> `/v1/images/*` and `/v1/video_generations*` are likewise hardwired to MiniMax official
+> and share the same `MINIMAX_API_KEY` / `minimax_api_key` (no need to enable the `--minimax`
+> channel). `POST /v1/images/generations` takes `{"model", "prompt", "size" or
+> "aspect_ratio"+"area", "n" 1~10, "response_format", "stream", "disable_prompt_enhanced"}`
+> and returns `{"data":[{"url" or "error", "size", "revised_prompt"}]}` (per-image failures
+> live in `data[].error`, overall HTTP 200); `/v1/images/edits` adds
+> `images: [{"image_url"}...]`. `POST /v1/video_generations` takes a multimodal
+> `content` array plus `duration` / `resolution` / `ratio` / `generate_audio` and returns
+> `{"task_id"}`; poll `GET /v1/video_generations/{task_id}` for
+> `status` queued / running / succeeded / failed / cancelled (`task.content.url` is the
+> finished video), and `DELETE` cancels a queued task or removes a finished one.
+> Other channels' image/video models (codex / antigravity / loomy / runninghub) still go
+> through `/v1/chat/completions`, with media URLs in `message.images[]` or markdown.
+>
+> The admin UI's "🎬 视频生成" and "🖼️ 图片生成" tabs aggregate every media model in the
+> gateway: pick a card to try it directly, video submissions are polled automatically and
+> played in a `<video>` player, with copyable cURL snippets.
 
 ---
 

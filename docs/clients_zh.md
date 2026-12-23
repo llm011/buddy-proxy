@@ -179,3 +179,48 @@ providers:
 > `~/.buddy-proxy/deepseek_api_key`，网关一启动就在（`/health` 的 `tools` 字段会报就绪状态）。
 
 调用方应把 408 / 429 / 5xx 当可重试，其它 4xx 当确定性错误；上游错误体原样透传。
+
+
+## 媒体生成（图片 / 视频）
+
+两个入口：
+
+1. **MiniMax 官方媒体端点**（固定走 MiniMax，复用 `MINIMAX_API_KEY`，不要求开 `--minimax`）：
+
+```bash
+# 文生图：response_format=url（默认）或 b64_json；单张失败在 data[].error
+curl -s http://127.0.0.1:8787/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MiniMax-H3-Image","prompt":"一只橘猫在窗台上晒太阳","aspect_ratio":"16:9","area":"2K","n":1}'
+
+# 图片编辑：1~16 张参考图（公网 URL / mm_file:// / data URI）
+curl -s http://127.0.0.1:8787/v1/images/edits \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MiniMax-H3-Image","prompt":"把背景换成海边","images":[{"image_url":"https://example.com/a.png"}],"size":"1024x1024"}'
+
+# 视频：先建任务拿 task_id（比值 + 面积二选一、duration/resolution 按模型规格）
+curl -s http://127.0.0.1:8787/v1/video_generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MiniMax-H3","content":[{"type":"text","text":"镜头缓缓推近"}],"duration":5,"resolution":"768P","ratio":"16:9","generate_audio":true}'
+
+# 轮询状态：queued / running / succeeded / failed / cancelled；成片在 task.content.url
+curl -s http://127.0.0.1:8787/v1/video_generations/TASK_ID
+
+# 取消排队中的任务 / 删除终态任务
+curl -s -X DELETE http://127.0.0.1:8787/v1/video_generations/TASK_ID
+```
+
+2. **其它通道的媒体模型走 chat 协议**（codex `gpt-image-*`、antigravity `gemini-*-image`、
+   loomy 生图、runninghub 生图/生视频）：图片/视频 URL 在响应的 `message.images[]` 或
+   content 的 markdown 里（`![generated](url)` / `[生成视频](url)`），按扩展名或模型类型识别。
+   runninghub 视频是非流式阻塞，网关会轮询到任务完成（最长约 10 分钟）。
+
+```bash
+curl -s http://127.0.0.1:8787/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"runninghub/text-to-video","messages":[{"role":"user","content":"一枚火箭从海面升空"}],"stream":false}'
+```
+
+> loomy 的 `seedance-*` 上游目录标了 `type=video`，但 provider 只做普通 chat 转发、
+> 没有视频生成实现，属于上游未开放，管理页卡片已禁用。
+> 管理页「🎬 视频生成 / 🖼️ 图片生成」页签可以直接试用并生成对应 cURL。

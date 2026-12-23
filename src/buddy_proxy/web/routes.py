@@ -129,6 +129,11 @@ async def health():
         speech_health = _speech_status()
     except Exception as exc:  # noqa: BLE001
         speech_health = {"error": f"{type(exc).__name__}: {exc}"}
+    try:
+        from buddy_proxy.web.media_api import _media_status
+        media_health = _media_status()
+    except Exception as exc:  # noqa: BLE001
+        media_health = {"error": f"{type(exc).__name__}: {exc}"}
     return {
         "status": "ok",
         "authenticated": cb_health["authenticated"],
@@ -139,6 +144,7 @@ async def health():
         "providers": providers_health,
         "tools": tools_health,
         "speech": speech_health,
+        "media": media_health,
     }
 
 
@@ -183,8 +189,9 @@ async def list_models():
                    if isinstance(m.get("context_window"), int) else {}),
                 **({"images": True} if "image" in (m.get("input_modalities") or ())
                    else {}),
-                # 生图模型（codex gpt-image-*）标记：调用方式与对话模型不同
-                **({"type": "image"} if m.get("type") == "image" else {}),
+                # 生图/生视频模型标记：调用方式与对话模型不同（codex gpt-image-*、
+                # antigravity gemini-*-image、loomy 生图、runninghub 生图/生视频）
+                **({"type": m["type"]} if m.get("type") in ("image", "video") else {}),
             })
 
     # 用户隐藏项只影响目录曝光，不改变 provider 路由：从两个公开数组生成前统一
@@ -255,6 +262,9 @@ async def list_models():
             "supports_reasoning": bool(m.get("reasoning")),
             **({"providers": m["providers"]} if m.get("providers") else {}),
             **({"failover": True} if m.get("failover") else {}),
+            # 生图/生视频模型标记（聚合后仍保留，客户端据此识别媒体模型）
+            **({"type": m["type"]} if m.get("type") in ("image", "video") else {}),
+            **({"description": m["description"]} if m.get("description") else {}),
             # 上游内部代号（Qoder 的 qfmodel 等）：对外 id 是人读的小写真实名，
             # 排障时要能对回上游目录。无此概念的通道不出现该字段。
             **({"upstream_key": m["upstream_key"]} if m.get("upstream_key") else {}),

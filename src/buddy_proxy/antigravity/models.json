@@ -64,6 +64,7 @@
       "upstream": "gemini-3.1-flash-image",
       "group": "gemini",
       "description": "Gemini 3.1 Flash Image（生图，走 chat/completions，图片在 message.images[]）",
+      "type": "image",
       "verified": true
     },
     {

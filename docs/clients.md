@@ -183,3 +183,51 @@ the actual numbers only appear in the comments of `tools_api.py`. This is also e
 > `~/.buddy-proxy/deepseek_api_key` is configured, they are live from gateway startup (the `tools` field of `/health` reports readiness).
 
 Callers should treat 408 / 429 / 5xx as retryable and other 4xx as deterministic errors; upstream error bodies are passed through unchanged.
+
+
+## Media generation (images / videos)
+
+Two paths:
+
+1. **MiniMax official media endpoints** (always MiniMax, shares `MINIMAX_API_KEY`, no need
+   to enable the `--minimax` channel):
+
+```bash
+# Text-to-image: response_format=url (default) or b64_json; per-image failures in data[].error
+curl -s http://127.0.0.1:8787/v1/images/generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MiniMax-H3-Image","prompt":"an orange cat sunbathing on a windowsill","aspect_ratio":"16:9","area":"2K","n":1}'
+
+# Image editing: 1~16 reference images (public URL / mm_file:// / data URI)
+curl -s http://127.0.0.1:8787/v1/images/edits \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MiniMax-H3-Image","prompt":"replace the background with a beach","images":[{"image_url":"https://example.com/a.png"}],"size":"1024x1024"}'
+
+# Video: create a task to get task_id (size vs aspect+area are mutually exclusive; duration/resolution follow model specs)
+curl -s http://127.0.0.1:8787/v1/video_generations \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"MiniMax-H3","content":[{"type":"text","text":"slow push-in shot"}],"duration":5,"resolution":"768P","ratio":"16:9","generate_audio":true}'
+
+# Poll status: queued / running / succeeded / failed / cancelled; finished video at task.content.url
+curl -s http://127.0.0.1:8787/v1/video_generations/TASK_ID
+
+# Cancel a queued task / delete a finished task
+curl -s -X DELETE http://127.0.0.1:8787/v1/video_generations/TASK_ID
+```
+
+2. **Other channels' media models use the chat protocol** (codex `gpt-image-*`, antigravity
+   `gemini-*-image`, loomy images, runninghub image/video): media URLs come back in
+   `message.images[]` or the content markdown (`![generated](url)` / `[生成视频](url)`), detected
+   by extension or model type. runninghub video is non-streaming and blocking — the gateway polls
+   until the task finishes (up to ~10 min).
+
+```bash
+curl -s http://127.0.0.1:8787/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"runninghub/text-to-video","messages":[{"role":"user","content":"a rocket lifting off from the sea"}],"stream":false}'
+```
+
+> loomy's `seedance-*` is listed upstream with `type=video`, but the provider only forwards it as
+> plain chat and has no video implementation — video generation is not available upstream, so
+> the admin UI disables the card. Use the "🎬 视频生成 / 🖼️ 图片生成" tabs to try models and
+> copy ready-made cURL.

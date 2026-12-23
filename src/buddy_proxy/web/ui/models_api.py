@@ -81,6 +81,12 @@ def _provider_models(provider: Any) -> list[dict[str, Any]]:
         models.append({
             "id": m.get("id"),
             "name": m.get("description") or m.get("name") or m.get("id"),
+            # 类型（image / video）与原始 description 必须透传：模型页靠它区分
+            # 生图/生视频模型，媒体页（media.js）汇总全通道媒体模型也靠它发现
+            # codex gpt-image-*、antigravity gemini-*-image、loomy、runninghub。
+            # 之前这里漏了 type，导致 /ui/api/models 里所有模型 type 恒为 null。
+            "type": m.get("type"),
+            "description": m.get("description") or m.get("name"),
             "vendor": provider.id,
             "credits": _credits,
             "tier": m.get("tier"),

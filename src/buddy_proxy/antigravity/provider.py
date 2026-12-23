@@ -211,6 +211,11 @@ class AntigravityProvider(BaseProvider):
                 "owned_by": self.id,
                 "description": str(m.get("description") or m["id"]),
             }
+            # 生图模型标记（models.json 里 gemini-3.1-flash-image 标 type=image）：
+            # 漏传会让 /v1/models 与媒体汇总页把它当普通对话模型——客户端不知
+            # 道它返回图片，管理页也发现不了。
+            if m.get("type"):
+                entry["type"] = m["type"]
             ctx = m.get("context")
             if isinstance(ctx, int) and ctx > 0:
                 entry["context_window"] = ctx

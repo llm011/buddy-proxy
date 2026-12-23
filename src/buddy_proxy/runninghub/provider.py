@@ -28,9 +28,9 @@ _MODEL_ALIASES = {
 }
 
 _BUILTIN_MODELS = [
-    {"id": "runninghub/text-to-image", "owned_by": "runninghub"},
-    {"id": "runninghub/text-to-video", "owned_by": "runninghub"},
-    {"id": "runninghub/seedance-2.5", "owned_by": "runninghub"},
+    {"id": "runninghub/text-to-image", "owned_by": "runninghub", "type": "image"},
+    {"id": "runninghub/text-to-video", "owned_by": "runninghub", "type": "video"},
+    {"id": "runninghub/seedance-2.5", "owned_by": "runninghub", "type": "video"},
 ]
 
 

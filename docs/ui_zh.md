@@ -296,6 +296,29 @@ Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请�
 
 ---
 
+
+## 媒体生成（图片 / 视频）
+
+「🎬 视频生成」「🖼️ 图片生成」两个页签汇总**全网关**的媒体模型，卡片选择后直接试用。
+
+| 来源 | 协议 | 说明 |
+|---|---|---|
+| MiniMax H3 图片/视频（固定在页签最前） | `POST /v1/images/generations`（编辑 `/v1/images/edits`）、`POST /v1/video_generations` + `GET`/`DELETE` | 复用 `MINIMAX_API_KEY` / `~/.buddy-proxy/minimax_api_key`；未配置时卡片置灰并提示 |
+| codex `gpt-image-*`、antigravity `gemini-*-image`、loomy 生图、runninghub `text-to-image` | `POST /v1/chat/completions` | 图片 URL 在 `message.images[]` 或 content 的 markdown 里 |
+| runninghub `text-to-video` / `seedance-2.5` | `POST /v1/chat/completions`（非流式，网关阻塞轮询最长约 10 分钟） | 视频 URL 从 markdown `[生成视频](url)` 提取 |
+| loomy `seedance-*` | —— | 上游目录标了 `type=video` 但 provider 只走普通 chat 转发，**上游未开放**视频生成，卡片禁用不可选 |
+
+- **视频提交后自动轮询**：`POST /v1/video_generations` 返回 `task_id` 后每 5 秒查一次
+  `GET /v1/video_generations/{task_id}`，状态显示 排队中 / 生成中 / 已完成 / 失败 / 已取消，
+  完成后用 `<video>` 播放 mp4；可「刷新状态」「停止轮询」「取消任务」，切走页签会停定时器、
+  回来继续。
+- **表单参数**按模型规格动态给：MiniMax 视频的分辨率与时长范围随模型变化（H3 768P/2K、
+  其余 480P/768P；Max 5~15 秒），填了首帧图时 `ratio` 禁用（由素材决定）；
+  MiniMax 图片可选「比例 + 面积档位」或「自定义 WxH」，二选一；其它通道按各自支持的字段。
+- **结果**：图片逐张展示并可打开原图、显示 `revised_prompt` 与单张错误；Loomy 提示固定
+  110 积分/张；视频完成后直接播放。
+- 每个页签底部有**客户端 / API 用法**卡片：按当前选中模型生成可复制的 cURL 片段。
+
 ## 设置
 
 | 功能 | 说明 |
