@@ -103,12 +103,13 @@
       "id": "kimi-k3.2-flash",
       "name": "Kimi-K3.2-Flash",
       "vendor": "moonshot",
-      "max_input": 256000,
+      "max_input": 600000,
       "max_output": 32000,
+      "window_tier": 600000,
       "tool_call": true,
       "images": false,
       "credits": "x0.10 credits",
-      "desc": "Kimi-K3.2-Flash（2026-12-24 CodeBuddy 客户端截图：0.10x）。窗口取自同家族 kimi-k3.1-pro（256000/32000），未实测"
+      "desc": "Kimi-K3.2-Flash（2026-12-24 CodeBuddy 客户端截图：0.10x）。2026-12-25 实测：按 WorkBuddy 产品目录的 600k 档对外声明（contextWindow supportedLengths 300000/600000/1000000，默认 300000）；上游 chat/completions 没有窗口档位请求参数，服务端按账号约 1M 放行（898,728 / 1,032,682 tokens 通过，部分账号 ~1.06M 被拒 code 11115 prompt is too long（报错把 1M 写成 100000 ×10 单位）），600k 档是客户端本地会话预算选择（context_window 配置项，只影响压缩），不需要注入参数"
     },
     {
       "id": "qwen4-max",
