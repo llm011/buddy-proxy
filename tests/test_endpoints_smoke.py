@@ -205,6 +205,23 @@ def test_models_credits_and_name(client):
         assert entry["credits"] == credit, f"{key} credits={entry.get('credits')!r}"
 
 
+def test_models_kimi_k32_flash_declares_600k_window(client):
+    """Kimi-K3.2-Flash 按 WorkBuddy 产品目录的 600k 档对外声明。
+
+    2026-12-25 实测：上游 chat/completions 没有窗口档位参数，服务端默认按约
+    1M 放行；「600k 档」是客户端会话预算（context_window）选择，只影响压缩。
+    静态表的 max_input 必须写 600k 并带 window_tier，避免被通道聚合拉回 256k。
+    """
+    body = client.get("/v1/models").json()
+    data = next((x for x in body["data"] if x["id"] == "kimi-k3.2-flash"), None)
+    assert data is not None
+    assert data["context_window"] == 600000
+    codex = next((x for x in body["models"] if x["id"] == "kimi-k3.2-flash"), None)
+    assert codex is not None
+    assert codex["context_window"] == 600000
+    assert codex["max_context_window"] == 600000
+
+
 def test_models_codex_metadata(client):
     """codex models 要带 context_window / max_context_window / credits。"""
     body = client.get("/v1/models").json()
