@@ -54,9 +54,16 @@ def _provider_models(provider: Any) -> list[dict[str, Any]]:
     prefix = f"{provider.id}/"
     models = []
     for m in provider.models():
-        mid = str(m.get("id") or "")
+        # 与 /ui/api/models/refresh 的容错口径一致：dict 取 id，纯字符串当模型名，
+        # 其它形状跳过（provider.models() 契约是 dict，但脏条目不该打挂模型页）。
+        raw_id = _model_id_of(m)
+        if not raw_id:
+            continue
+        mid = raw_id
         if mid.startswith(prefix):
             mid = mid[len(prefix):]
+        if not isinstance(m, dict):
+            m = {"id": raw_id}  # 纯字符串条目：下面统一按 dict 取字段
         # ``credits`` 是模型页那个 tag 位：raccoon 用它显示积分倍率
         # （x0 = 限免）。其它通道的 credits 语义也是「计价倍率」，
         # 口径一致，不需要为它单开字段。
@@ -505,6 +512,24 @@ async def ui_models(request: Request):
             "hidden_models": hidden_items, "pinned_top": pinned_top}
 
 
+def _model_id_of(m: Any) -> str:
+    """从模型条目里取 id，容错 dict 与纯字符串两种形状。
+
+    契约是 ``dict``（``{"id": ...}``），但历史上 ``refresh_models`` 返回过
+    ``list[str]``（aistudio 按模型名列表返回，2026-12-21 #609 才改成 dict；
+    线上日志里 ``/ui/api/models/refresh`` 因此 AttributeError 500 过三次）。
+    这里把纯字符串条目视作模型名（剥掉 ``<provider>/`` 前缀后计入 before/after），
+    其它形状返回空串，由调用方跳过——一条脏数据不该把整次刷新打成 500。
+    """
+    if isinstance(m, dict):
+        raw = m.get("id")
+    elif isinstance(m, str):
+        raw = m
+    else:
+        return ""
+    return str(raw or "").strip()
+
+
 @app.post("/ui/api/models/refresh")
 async def ui_models_refresh(request: Request):
     """从指定通道的官方/逆向目录强制重新拉取模型。
@@ -529,10 +554,15 @@ async def ui_models_refresh(request: Request):
             detail={"error": {"message": f"{provider_id} 使用静态模型表，不支持从上游刷新"}},
         )
 
-    before = {
-        _bare_model_id(str(m.get("id") or ""), provider_id)
-        for m in provider.models()
-    }
+    def _ids(items: Any) -> set[str]:
+        out: set[str] = set()
+        for m in items:
+            mid = _model_id_of(m)
+            if mid:
+                out.add(_bare_model_id(mid, provider_id))
+        return out
+
+    before = _ids(provider.models())
     try:
         refreshed = await refresh(force=True)
     except HTTPException:
@@ -542,10 +572,7 @@ async def ui_models_refresh(request: Request):
             status_code=502,
             detail={"error": {"message": f"{provider_id} 模型目录刷新失败: {str(exc)[:300]}"}},
         ) from exc
-    after = {
-        _bare_model_id(str(m.get("id") or ""), provider_id)
-        for m in (refreshed if isinstance(refreshed, (list, tuple)) else provider.models())
-    }
+    after = _ids(refreshed if isinstance(refreshed, (list, tuple)) else provider.models())
     # added/removed 按 provider 的公开目录口径计算；用户 hidden_models 在展示层
     # 继续过滤，不会因刷新被清掉或重新冒出来。
     return {

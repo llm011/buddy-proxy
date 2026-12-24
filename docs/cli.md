@@ -151,10 +151,13 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 ```
 
 - It auto-detects `.venv/bin/python`, preferring the project venv.
-- It starts with `nohup ... &`, so `start` returns immediately and **your terminal is not
-  held**.
-- The PID goes to `logs/proxy.pid` and startup output to `logs/proxy.sh.log`; application logs
-  rotate daily (`logs/proxy.log` + `logs/buddy-proxy.jsonl`, kept for 30 days).
+- It starts through `os.setsid()` + `os.execvp()` in its **own session / process group**
+  (pgid == pid, sid == pid), so `start` returns immediately and **your terminal is not
+  held**; the service also survives the caller's shell process group being torn down
+  (SIGTERM / SIGHUP).
+- The PID goes to `logs/proxy.pid` (it is the real `buddy_proxy` process, not a wrapper)
+  and startup output to `logs/proxy.sh.log`; application logs rotate daily
+  (`logs/proxy.log` + `logs/buddy-proxy.jsonl`, kept for 30 days).
 - The whole `start` / `stop` / `restart` lifecycle is serialized with a Python kernel file
   lock, including concurrent calls that go through different path aliases of the same repo —
   the lock is repo-wide because the PID file is shared across ports, and macOS does not need

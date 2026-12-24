@@ -88,6 +88,65 @@ pattern_kill() {
     pkill -9 -f "buddy_proxy --host $PROXY_HOST --port $PROXY_PORT" 2>/dev/null || true
 }
 
+# 以后台独立会话启动命令，并把「真正在跑的那个进程」的 pid 写到 stdout。
+#
+# 为什么不能直接 `nohup ... &`：那样起的进程仍在调用方 shell 的进程组/会话里。
+# 调用方 shell 被整体收掉（终端关闭、IDE/Orca 回收会话、进程组收到 SIGTERM）时，
+# 内核会把 SIGTERM 送给整个进程组——buddy_proxy 随即走 uvicorn 优雅关闭，
+# 等 30s 排空在飞请求后 `Cancel running task(s), timeout graceful shutdown
+# exceeded` 退出，用户看到的就是「服务莫名挂掉」。
+#
+# 做法：fork 出子进程 → setsid()（pgid==pid、sid==pid，脱离调用方进程组/会话）
+# → execvp 换成目标命令。fork 出来的那个进程最后 exec 成 buddy_proxy 本身，
+# 所以拿到的 pid 就是真正的服务进程，不是 wrapper。macOS 没有 util-linux 的
+# setsid 命令，os.setsid 两边都能用（util-linux 的 setsid 要么 fork 要么
+# setsid 后 exec，同效）。命令参数原样走 argv，不经过 shell 拼串。
+#
+# pid 的传递：父进程把 pid 写进一个临时文件再退出，调用方读文件拿 pid。
+# 不要试图从 stdout / 命令替换里拿——后台任务和替换端共用同一个管道，
+# 子进程 fork 出来之后还握着它，父 bash `wait` 等到的是「服务自己退出」。
+start_detached() {
+    # $PYTHON_BIN 可能是 "uv run python" 这种带空格的串（脚本顶部的 uv 分支）：
+    # 按词拆成数组再拼 -c，uv-only 环境也能走到真正的 python（"${arr[@]}" 见下）。
+    local -a py_cmd=()
+    local venv_py="$SCRIPT_DIR/.venv/bin/python"
+    if [[ -x "$venv_py" ]]; then
+        py_cmd=("$venv_py")
+    else
+        # shellcheck disable=SC2206  # 这两个分支本来就是要按空格拆的命令串
+        py_cmd=($PYTHON_BIN)
+    fi
+    # 服务本身的 stdout/stderr 进日志；pid 走临时文件回传。
+    local pid_file
+    pid_file="$(mktemp "${TMPDIR:-/tmp}/buddy-proxy-pid.XXXXXX")" || return 1
+    PYTHONPATH="$SCRIPT_DIR/src" "${py_cmd[@]}" -c '
+import os, sys
+pid_file = sys.argv[1]
+cmd = sys.argv[2:]
+pid = os.fork()
+if pid == 0:
+    try:
+        os.setsid()
+    except OSError as exc:
+        # 理论上不会失败（子进程不是进程组长），真失败了就喊出来——否则
+        # 服务留在调用方进程组里，修复悄悄失效谁都不知道。
+        sys.stderr.write(f"start_detached: setsid failed: {exc}\n")
+        sys.stderr.flush()
+        os._exit(126)
+    try:
+        os.execvp(cmd[0], cmd)
+    finally:
+        os._exit(127)  # exec 失败：别让失败的控制流退回到父进程里
+with open(pid_file, "w") as fh:
+    fh.write(str(pid))
+' "$pid_file" "$@" < /dev/null >>"$LOG_FILE" 2>&1 9>&- &
+    wait "$!" || true
+    local pid
+    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    rm -f "$pid_file"
+    [[ "$pid" =~ ^[0-9]+$ ]] && printf '%s\n' "$pid"
+}
+
 usage() {
     grep '^# ' "$0" | sed 's/^# //'
     exit 1
@@ -147,16 +206,18 @@ cmd_start() {
     rm -f "$PID_FILE"
 
     log "starting buddy-proxy on $PROXY_HOST:$PROXY_PORT ..."
-    # nohup + & : 立刻返回，不阻塞
     # 走源文件 src/ 运行，避开本机 setuptools env 的 EEXIST 环境 bug（uv sync 构建可编辑安装时触发）
-    PYTHONPATH="$SCRIPT_DIR/src" \
-    nohup $PYTHON_BIN -m buddy_proxy \
+    local new_pid
+    new_pid="$(start_detached $PYTHON_BIN -m buddy_proxy \
         --host "$PROXY_HOST" \
         --port "$PROXY_PORT" \
         --log-file "$LOG_DIR/buddy-proxy.jsonl" \
-        $EXTRA_ARGS \
-        >>"$LOG_FILE" 2>&1 9>&- &
-    local new_pid=$!
+        $EXTRA_ARGS || true)"
+    if [[ ! "$new_pid" =~ ^[0-9]+$ ]]; then
+        log "FAILED to launch detached process, see $LOG_FILE"
+        tail -n 20 "$LOG_FILE" || true
+        return 1
+    fi
 
     echo "$new_pid" > "$PID_FILE"
     # 等最多 5s 看是否存活

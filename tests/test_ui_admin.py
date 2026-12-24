@@ -442,6 +442,65 @@ def test_generic_model_refresh_rejects_static_provider(env):
     assert "静态" in json.dumps(r.json(), ensure_ascii=False)
 
 
+class FakeStrListRefreshProvider(FakeProvider):
+    """refresh_models 返回 list[str] 的坏形状（复刻 aistudio 改字典之前）。"""
+
+    id = "fakestrlist"
+    name = "String-list Refresh Provider"
+
+    def __init__(self):
+        super().__init__()
+        self._models = [{"id": "old-model"}]
+
+    def models(self):
+        return list(self._models)
+
+    async def refresh_models(self, force=False):
+        return ["fakestrlist/old-model", "new-model", "fakestrlist/new2"]
+
+
+def test_model_refresh_tolerates_string_list_return(env):
+    """refresh_models 返回 list[str] 时不再 500：字符串视作模型名并剥前缀。
+
+    线上真实事故：aistudio 的 refresh_models 曾直接返回
+    ``[f"{self.id}/{m['id']}" for m in found]``（str 列表），
+    ``/ui/api/models/refresh`` 里 ``m.get("id")`` 直接 AttributeError 500
+    （#609 只修了 aistudio 自己的返回值，端点本身仍没容错）。
+    """
+    bad = FakeStrListRefreshProvider()
+    env.state.providers[bad.id] = bad
+    r = env.client.post("/ui/api/models/refresh", json={"provider": "fakestrlist"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True
+    assert body["count"] == 3
+    # old-model 已在 before（provider.models 是 dict 形状），不算新增；
+    # 带 provider 前缀的字符串要剥掉前缀，不能变成 "fakestrlist/new2" 这种脏值。
+    assert body["added"] == ["new-model", "new2"], body
+    assert body["removed"] == [], body
+
+
+def test_model_refresh_ignores_garbage_entries(env):
+    """条目既不是 dict 也不是 str 时跳过，不能让整次刷新 500。"""
+
+    class GarbageRefreshProvider(FakeProvider):
+        id = "fakepusher"
+        name = "Garbage Refresh Provider"
+
+        def models(self):
+            return [{"id": "m1"}, "m2", 42, None]
+
+        async def refresh_models(self, force=False):
+            return [{"id": "m1"}, {"id": "m3"}, {"no_id": 1}, ["nested"]]
+
+    env.state.providers["fakepusher"] = GarbageRefreshProvider()
+    r = env.client.post("/ui/api/models/refresh", json={"provider": "fakepusher"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["count"] == 2, body
+    assert body["added"] == ["m3"], body
+
+
 def test_hide_model_filters_catalog_but_does_not_block_direct_call(env):
     r = env.client.post("/ui/api/model-hidden", json={
         "provider": "fakeprov", "model": "fake-model", "hidden": True,
