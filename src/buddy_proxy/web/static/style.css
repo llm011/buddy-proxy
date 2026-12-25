@@ -373,6 +373,19 @@
           font-size: 12.5px; color: var(--muted); }
   .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
   .dot.off { background: var(--err); }
+  /* 资源卡采样状态：过期=琥珀警告，首次采样中=中性灰，色点之外始终有文字 */
+  .dot.warn { background: var(--warn); }
+  .dot.pending { background: var(--muted); }
+  .proc-status { display: flex; align-items: center; gap: 7px; }
+  .proc-status .dot { flex: none; }
+  /* 资源卡比常规统计卡多一行采样细节：用独立 proc-v 类覆盖卡片值的
+     单行省略号。选择器必须带 .card 前缀——裸 .proc-v 特异性 (0,1,0) 低于
+     .card .v (0,2,0)，覆盖会被静默吃掉（headless 实测计算值仍是 nowrap）。
+     也别直接改通用卡片值规则——tests/test_overview_card_wrap.py 用正则抓
+     第一条卡片值规则钉模型名截断契约。 */
+  #process-cards .card .v.proc-v { white-space: normal; }
+  #process-cards .card .v.proc-v small { font-weight: 400; }
+  #process-cards .card > small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 3px; }
   .spacer { flex: 1; }
   button { cursor: pointer; border: 1px solid var(--line); background: var(--card2);
            color: var(--text); border-radius: 8px; padding: 5px 12px; font-size: 12.5px; }

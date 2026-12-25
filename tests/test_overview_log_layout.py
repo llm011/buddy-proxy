@@ -136,11 +136,15 @@ def test_overview_is_split_into_three_sections():
     n = ov.count('class="ov-sec"')
     # 先落变量再断言：f-string 里写 'class="ov-sec"' 需要反斜杠转义引号，
     # 而 3.10 的 f-string 不允许反斜杠（ruff 按 target-version 拦）。
-    assert n == 4, f"分区数不对：{n}"
+    # 5 个：2026-12-25 新增「本机服务资源」（置于最前），原 4 个分析分区顺序不变。
+    assert n == 5, f"分区数不对：{n}"
     titles = ("积分消耗", "耗时", "模型调用", "流量")
     assert [ov.index(f'<h2>{title}') for title in titles] == sorted(ov.index(f'<h2>{title}') for title in titles)
     for title in titles:
         assert f"<h2>{title}" in ov, f"缺少「{title}」分区标题"
+    # 资源区只报 Buddy Proxy 进程本身，且必须显式排除 WorkBuddy 桌面应用
+    assert "本机服务资源" in ov
+    assert "不含 WorkBuddy 桌面应用" in ov
 
 
 def test_each_overview_section_explains_what_question_it_answers():

@@ -334,6 +334,7 @@ function render() {
 
   // 只渲染当前页的区块：模型页/日志页的重活不再随总览页一起跑
   if (tab === 'overview') {
+    renderProcessStats();
     renderTrafficTrend(); renderOverviewTraffic(); renderRoutingUsage(); renderLatency();
     renderCreditsBars();
     // 各模型使用占比（从日志页搬来，见 chart_mix.js 顶部说明）。
@@ -691,6 +692,7 @@ function switchTab(name) {
   refreshStickyVars();
   if (typeof syncPatStatusAuto === 'function') syncPatStatusAuto();  // 进/离额度页 → 起停模型负载自动刷新
   if (typeof syncNextTimeAuto === 'function') syncNextTimeAuto();   // 同上：起停打卡倒计时（离开即停，不空转）
+  if (typeof syncProcessStatsAuto === 'function') syncProcessStatsAuto();  // 总览页资源卡轮询（离开即停）
   if (name === 'speech' && typeof speechInit === 'function') speechInit();  // 语音页懒初始化
   if ((name === 'video' || name === 'image') && typeof mediaInit === 'function')
     mediaInit(name);  // 媒体页懒初始化（拉 /health 与模型目录）

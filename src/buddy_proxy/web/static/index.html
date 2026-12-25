@@ -72,6 +72,15 @@
     <div class="range-slot"></div>
     <div class="cards" id="cards" hidden></div>
 
+    <!-- 本机服务进程资源：只统计 Buddy Proxy 的 Python 后端进程本身，
+         不含 WorkBuddy 桌面应用（Electron 多进程），口径写在副标题里。
+         数据随 /ui/api/overview 走现有刷新；采不到时由 JS 渲染「不可用」，
+         不显示假 0，也不影响其它分区。 -->
+    <div class="ov-sec" id="overview-process">
+      <h2>本机服务资源 <span class="sub">仅 Buddy Proxy 服务进程（Python 后端）· 不含 WorkBuddy 桌面应用</span></h2>
+      <div class="cards" id="process-cards"><div class="empty">加载中…</div></div>
+    </div>
+
     <div class="ov-sec" id="overview-credits">
       <div class="ov-section-head"><h2>积分消耗 <span class="sub" id="credits-sub">按渠道 · 点击展开模型明细 · 未上报单次积分的通道单列在底部</span></h2>
         <button class="ghost" onclick="openCreditsTrend()">查看趋势 ↗</button></div>

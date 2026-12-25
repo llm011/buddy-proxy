@@ -290,10 +290,18 @@ deliberately placed **last**.
 - Charts follow the shared date-range picker: 「今天」(Today) includes only today, while the
   other presets and custom ranges use their corresponding dates.
 - The overview defaults to today (keeping an explicit / saved choice), in priority order:
-  provider credit consumption (expandable to model detail) → latency grouped by provider →
-  actual model usage split by provider → traffic. Latency bars use a **shared logarithmic
-  scale** so outliers don't flatten the small ones; labels and tooltips keep the true averages
-  (failed attempts included).
+  local service resources → provider credit consumption (expandable to model detail) → latency
+  grouped by provider → actual model usage split by provider → traffic. Latency bars use a
+  **shared logarithmic scale** so outliers don't flatten the small ones; labels and tooltips keep
+  the true averages (failed attempts included).
+- **Local service resources** cover only the Buddy Proxy Python backend process itself (current
+  resident memory, single-core-basis CPU over a sampling window, sampling status), **not** the
+  WorkBuddy desktop app's Electron process tree. The backend samples every 2s; while the overview
+  is visible the page polls the lightweight `/ui/api/process` endpoint every 5s and stops when the
+  tab or page is hidden. A failed collection shows "unavailable" rather than a fake zero and never
+  breaks the other sections. The endpoint is local-only; `core/process_stats.py` reads the process
+  via `proc_pidinfo` (macOS) / `/proc/self/statm` (Linux) and never returns the command line, paths,
+  or PID.
 - The credit trend is only computed when its dialog is opened; the daily request trend is
   collapsed by default and computed on expand.
 - **Upstream actual charges (solid) and local estimates (45% opacity) are always kept apart**,

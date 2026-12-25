@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import HTTPException, Query, Request
 
 from buddy_proxy import account_labels
-from buddy_proxy.core import usage_watch
+from buddy_proxy.core import process_stats, usage_watch
 from buddy_proxy.core import account_names as core_account_names
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state, _get_state_or_none
@@ -85,7 +85,22 @@ async def ui_overview(request: Request):
         # 设置文件健康度：损坏时前端顶部弹红色条幅。load_settings 会静默吞掉
         # 语法错误（容错需要），若不显式告知，用户只会看到「设置项全没了」。
         "settings": settings_mod.settings_health(),
+        # 本机 Buddy Proxy 服务进程自身的 CPU/常驻内存；采集失败时结构里
+        # available=False，前端显示「不可用」而不是假零，也不影响本接口其余字段。
+        # 只有当前 Python 服务进程，不含 WorkBuddy 桌面应用（见 core/process_stats）。
+        "process": process_stats.snapshot(),
     }
+
+
+@app.get("/ui/api/process")
+async def ui_process_stats(request: Request):
+    """本机 Buddy Proxy 进程资源的轻量快照（总览页可见时低频轮询）。
+
+    单独端点而不是复用 /ui/api/overview：后者会同步跑全部通道 health()
+    （最坏各 3s 超时），资源卡 5s 轮询不该反复触发那串探测。
+    """
+    _ensure_local(request)
+    return process_stats.snapshot()
 
 
 @app.get("/ui/api/stats")
