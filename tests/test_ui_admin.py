@@ -282,6 +282,37 @@ def test_overview_shape(env):
     assert "settings" in body
 
 
+def test_overview_includes_process_stats(env, monkeypatch):
+    """总览接口必须带进程资源段，且原样透传采样器的安全结构。"""
+    fake = {"available": True, "target": "buddy_proxy", "cpu_percent": 12.5,
+            "rss_mb": 120.0, "status": "ok", "reason": None,
+            "sampled_at": 1, "age_seconds": 0.0, "interval_seconds": 2.0}
+    from buddy_proxy.web.ui import queries as queries_mod
+    monkeypatch.setattr(queries_mod.process_stats, "snapshot", lambda: fake)
+    body = env.client.get("/ui/api/overview").json()
+    assert body["process"] == fake
+
+
+def test_process_stats_endpoint_is_local_and_safe(env, monkeypatch):
+    """独立轻量端点：本机可访问；采样不可用时仍 200 且数值为 None（非假零）。"""
+    from buddy_proxy.web.ui import queries as queries_mod
+    fake = {"available": False, "target": "buddy_proxy", "cpu_percent": None,
+            "rss_mb": None, "status": "unavailable", "reason": "sampler_error",
+            "sampled_at": None, "age_seconds": None, "interval_seconds": 2.0}
+    monkeypatch.setattr(queries_mod.process_stats, "snapshot", lambda: fake)
+    r = env.client.get("/ui/api/process")
+    assert r.status_code == 200
+    assert r.json()["rss_mb"] is None
+    assert r.json()["cpu_percent"] is None
+
+
+def test_process_stats_endpoint_rejects_remote(env, monkeypatch):
+    """管理接口沿用本机限制：非本机 client 一律 403。"""
+    from fastapi.testclient import TestClient as _TC
+    remote = _TC(m.app, client=("203.0.113.9", 51000))
+    assert remote.get("/ui/api/process").status_code == 403
+
+
 def test_overview_settings_health_ok(env):
     """设置文件正常时 health 为 ok——条幅不弹。"""
     settings_mod.save_settings({"default_provider": "codebuddy"})
