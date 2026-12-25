@@ -88,10 +88,16 @@ console.log(JSON.stringify({html: els['process-cards'].innerHTML}));
     ("unavailable", False),
 ])
 def test_render_cases(status, available):
+    # 与 core/process_stats.py 的真实快照形状对齐：stale 保留最后一次成功采样的
+    # 数值（只有读取失败才清空），warming 有 RSS 但没有 CPU 窗口。
+    cpu = {
+        "ok": 37.2, "stale": 37.2, "warming": None, "unavailable": None,
+    }[status]
+    rss = 214.5 if status != "unavailable" else None
     case = {
         "available": available, "target": "buddy_proxy",
-        "cpu_percent": 37.2 if status == "ok" else None,
-        "rss_mb": 214.5 if status != "unavailable" else None,
+        "cpu_percent": cpu,
+        "rss_mb": rss,
         "status": status, "reason": None,
         "sampled_at": 1700000000.0 if status != "unavailable" else None,
         "age_seconds": 1.0, "interval_seconds": 2.0,
@@ -105,8 +111,9 @@ def test_render_cases(status, available):
         assert "采样中" in html
         assert "0.0%" not in html and "0.0 MB" not in html
     elif status == "stale":
+        # 过期提示 + 最后数值仍展示（后端不清空旧值）
         assert "过期" in html
-        assert "37.2" not in html  # 过期时后端不给新窗口值；这里只验状态文案
+        assert "37.2" in html and "214.5" in html
     else:
         assert "不可用" in html
         assert "0.0%" not in html and "0.0 MB" not in html
