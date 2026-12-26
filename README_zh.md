@@ -67,7 +67,8 @@
 | **[Comate](docs/providers/comate.md)** | 纯 Python 直连，不跑厂商 Node 插件 / wasm；上游是「会话 + 任务 + 执行」三段式 |
 | **[Kiro](docs/providers/kiro.md)** | 唯一上游回 **AWS EventStream 二进制帧**（不是 SSE）的通道 |
 | **[小浣熊](docs/providers/raccoon.md)** | **防封号工程最重**：并发闸门 / token 预算 / 设备台账，三个机制都是被真实封号逼出来的 上游确认改密后先加密保存新密码，再重新登录。 遇到 200109 停止本次请求，仅冷却受限账号；倒计时不是上游解封承诺。 |
-| **[豆包](docs/providers/doubao.md)** | 复用 App 内置 Chromium，**纯 stdlib CDP 零依赖**；不支持 tool use。每日签到改为**纯 HTTP**（`item/reward/claim`）优先、CDP 按钮兜底，并**遍历 `multi_sids` 里的全部账号** |
+| **[豆包工作CDP](docs/providers/doubao.md)** | 复用 App 内置 Chromium，**纯 stdlib CDP 零依赖**；不支持 tool use。每日签到改为**纯 HTTP**（`item/reward/claim`）优先、CDP 按钮兜底，并**遍历 `multi_sids` 里的全部账号** |
+| **[豆包工作](docs/providers/doubaowork.md)** | **纯 HTTP 多模型直连**（DeepSeek / Kimi / GLM / 豆包）+ Cookie 账号池，不依赖 CDP/浏览器；工具调用走文本约定 —— 展示名「豆包工作」 |
 | **[百度搭子](docs/providers/dumate.md)** | 直连桌面 App 的本地 OpenAI 兼容代理，**无需任何云端 token** |
 | **[JoyCode](docs/providers/joycode.md)** | 复用桌面端自己拉起的本地 sidecar（Responses API） |
 | **[千问办公](docs/providers/qwenpc.md)** | 原生双协议零转换；凭证架构经过三次试错 |

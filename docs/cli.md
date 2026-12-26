@@ -225,7 +225,8 @@ Each flag has a matching environment variable `<PROVIDER>_ENABLED=1` (equivalent
 | `--comate` | Baidu Comate |
 | `--kiro` | AWS CodeWhisperer / Kiro |
 | `--raccoon` | SenseTime Raccoon |
-| `--doubao` | Doubao (CDP driving the desktop app) |
+| `--doubao` | Doubao 工作 CDP (drives the desktop app's Chromium) |
+| `--doubaowork` | Doubao 工作 pure-HTTP multi-model (Cookie account pool; import via `python -m buddy_proxy.doubaowork.credentials --import-local-state`) |
 | `--dumate` | Baidu Dumate |
 | `--joycode` | JD JoyCode |
 | `--qwenpc` | Qwen Office |

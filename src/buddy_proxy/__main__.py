@@ -425,7 +425,11 @@ def main():
                              "客户端请求未带 model 字段时使用。"
                              "首次启动时写入设置文件，此后以 ~/.buddy-proxy/settings.json（管理页可改）为准")
     parser.add_argument("--doubao", action="store_true", default=os.getenv("DOUBAO_ENABLED", "") == "1",
-                        help="启用豆包 provider（自研内联，直连豆包工作 App CDP）")
+                        help="启用豆包工作CDP provider（自研内联，直连豆包工作 App CDP）")
+    parser.add_argument("--doubaowork", action="store_true",
+                        default=os.getenv("DOUBAOWORK_ENABLED", "") == "1",
+                        help="启用豆包工作纯 HTTP 多模型渠道（不依赖 CDP/浏览器；"
+                             "凭据 python -m buddy_proxy.doubaowork.credentials --import-local-state）")
     parser.add_argument("--trae", action="store_true", default=os.getenv("TRAE_ENABLED", "") == "1",
                         help="启用 Trae provider（解密 Trae IDE 登录态，直连底层模型）")
     parser.add_argument("--zcode", action="store_true", default=os.getenv("ZCODE_ENABLED", "") == "1",
@@ -804,6 +808,24 @@ def main():
         print("[Doubao] Enabled (CDP)")
     else:
         print("[Doubao] Disabled (pass --doubao or DOUBAO_ENABLED=1 to enable)")
+
+    if args.doubaowork:
+        from buddy_proxy.doubaowork.provider import DoubaoWorkProvider
+
+        doubaowork = DoubaoWorkProvider()
+        try:
+            if not provider_disabled(doubaowork.id):
+                doubaowork.ensure_auth()  # 启动时软校验账号池，首个请求再报 401
+        except HTTPException as exc:
+            logger.warning("doubaowork provider 认证未就绪: %s", exc.detail)
+        providers[doubaowork.id] = doubaowork
+        _dwh = doubaowork.health()
+        logger.info("DoubaoWork provider enabled (纯 HTTP 多模型 / 账号 %s / 模型 %s)",
+                    (_dwh.get("accounts") or {}).get("usable"), _dwh.get("models"))
+        print(f"[DoubaoWork] Enabled (账号 {(_dwh.get('accounts') or {}).get('usable') or 0} 个可用 / "
+              f"{_dwh.get('models') or 0} 个模型 / 纯 HTTP)")
+    else:
+        print("[DoubaoWork] Disabled (pass --doubaowork or DOUBAOWORK_ENABLED=1 to enable)")
 
     if args.dumate:
         from buddy_proxy.dumate.provider import DumateProvider

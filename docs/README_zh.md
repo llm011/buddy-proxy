@@ -60,7 +60,8 @@ docs/
 | Comate | 纯 Python 直连，不跑厂商 Node 插件 / wasm | [comate.md](providers/comate.md) |
 | Kiro | 唯一上游回 **AWS EventStream 二进制帧**（不是 SSE）的通道 | [kiro.md](providers/kiro.md) |
 | 小浣熊 Raccoon | **防封号工程最重**：并发闸门 / token 预算 / 设备台账三个机制 | [raccoon.md](providers/raccoon.md) |
-| 豆包 Doubao | 复用 App 内置 Chromium，**纯 stdlib CDP 零依赖**；不支持 tool use | [doubao.md](providers/doubao.md) |
+| 豆包工作CDP (Doubao) | 复用 App 内置 Chromium，**纯 stdlib CDP 零依赖**；不支持 tool use | [doubao.md](providers/doubao.md) |
+| 豆包工作 (DoubaoWork) | **纯 HTTP 多模型直连** + Cookie 账号池，不依赖 CDP/浏览器；工具调用走文本约定 | [doubaowork.md](providers/doubaowork.md) |
 | 百度搭子 DuMate | 直连桌面 App 的本地 OpenAI 兼容代理，**无需云端 token** | [dumate.md](providers/dumate.md) |
 | JoyCode | 复用桌面端自己拉起的本地 sidecar（Responses API） | [joycode.md](providers/joycode.md) |
 | 千问办公 QwenPC | 原生双协议零转换；凭证架构经过三次试错 | [qwenpc.md](providers/qwenpc.md) |

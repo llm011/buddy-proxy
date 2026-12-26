@@ -23,6 +23,8 @@ EXPECTED_ORDER = [
     "trae-panel",
     "traeintl-panel",
     "kimi-panel",
+    # 豆包工作（doubaowork，纯 HTTP 多模型）：2026-12-27 新增，紧跟 kimi
+    "doubaowork-panel",
     # raccoon（商汤小浣熊）紧跟 kimi：两者都是「按会话/订阅额度计费」的
     # 编程助手通道，且都是多账号 failover（2026-11-23 新增）。
     "raccoon-panel",
