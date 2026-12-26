@@ -273,7 +273,7 @@ All credential files are `0600`; the state directory is `0700`.
 | `TRAE_PAT_PACE_MAX_WAIT_S` | Longest wait when the PAT rate-limit window is full (default 30s) |
 | `WB_TRAE_HEARTBEAT_INTERVAL` | Heartbeat interval while waiting for a buffered response (default 45s, `0` disables) |
 | `WB_TRAE_NATIVE_TOOLS` | Default `1` uses native function calling; `0` falls back to the text protocol |
-| `WB_TRAE_IDE_VERSION_CODE` | Trae client version header (default `20260906`) — upstream keys model capabilities off it, so raise it if models suddenly return 4001 |
+| `WB_TRAE_IDE_VERSION_CODE` | Trae client version header (default `20260212`, matching the official Trae CN 3.4.44 `Trae/<appVersion>` / `x-ide-version-code` pair) — upstream keys model capabilities off it, so raise it if models suddenly return 4001 |
 | `WB_TRAE_NONSTREAM_MAX_S` / `WB_TRAE_SEMANTIC_TIMEOUT` / `WB_TRAE_TOKEN_KEEPALIVE_S` | Non-streaming aggregation cap / semantic timeout / background token refresh interval |
 
 ---

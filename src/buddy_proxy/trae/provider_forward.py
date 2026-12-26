@@ -86,6 +86,12 @@ class ForwardMixin:
                                 "请压缩上下文后重试"),
                     "type": "context_length_exceeded",
                 }}), hooks._CONTEXT_OVERFLOW_SSE_CODE)
+        # 上游路由被封（access_rejected [U002]）的短标记：TTL 内直接以「通道不可用」
+        # 失败，不再把 N 个账号挨个重打一遍。见 provider_policy._is_route_blocked。
+        if hooks._route_blocked_recently(self._region.key, entitlement_model):
+            raise hooks.HTTPException(status_code=403, detail={"error": {
+                "message": "trae 上游路由当前不可用（access_rejected U002），已停止重试",
+                "type": "model_not_available_in_channel"}})
         if len(accounts) > 1:
             eligible = [a for a in accounts
                         if not hooks._entitlement_skipped(a.id, entitlement_model)]
@@ -132,6 +138,19 @@ class ForwardMixin:
                     )
                 except hooks.HTTPException as e:
                     last_exc = e
+                    # 上游路由被封（403 access_rejected [U002]）是**通道级**的：
+                    # 换号毫无意义（3 个号实测全 U002，token 与权益接口都正常）。
+                    # 不冷却账号、不轮转，记一条 (region, model) 级短标记并直接以
+                    # 「通道不可用」失败，让外层 model_order 换到 codebuddy 等别的
+                    # 渠道——此前它落进下面的账号级分支：3 个号挨个打一遍、全标
+                    # 冷却，最后把裸 403 抛给客户端（用户 2026-12-27 00:08 实报）。
+                    if hooks._is_route_blocked(e):
+                        hooks._mark_route_blocked(self._region.key, entitlement_model)
+                        raise hooks.HTTPException(
+                            status_code=403,
+                            detail={"error": {
+                                "message": "trae 上游路由当前不可用（access_rejected U002）",
+                                "type": "model_not_available_in_channel"}}) from e
                     # 账号级错误（401 凭据失效 / 429 额度——含上游额度码映射
                     # 而来的 429，如 4008/4011/4021/4031）：**先冷却再决定换不
                     # 换**。此前只在前头还有账号时才冷却，最后一个账号失败不落

@@ -167,11 +167,15 @@ def _build_headers(
         "X-App-Version": "default",
         "X-Ide-Version": _TRAE_APP_VERSION,
         "X-Ide-Version-Code": _TRAE_IDE_VERSION_CODE,
+        "x-ide-version-code": _TRAE_IDE_VERSION_CODE,
         "X-App-Version-Code": _TRAE_APP_VERSION_CODE,
         "X-Ide-Version-Type": "stable",
-        "X-Device-Type": "windows",
-        "X-OS-Version": "Windows 11 Pro",
-        "X-Device-Brand": "83DG",
+        "x-plugin-channel": "icube-ai",
+        "x-user-region": "cn",
+        "X-Device-Type": "mac",
+        "X-Os-Version": "macOS 27.2.1",
+        "X-Device-Brand": "Mac16,10",
+        "X-Device-Cpu": "Apple",
         "Request-Traffic-Type": "prod",
         "X-Machine-Id": machine_id,
         "X-Device-Id": device_id,
@@ -179,10 +183,15 @@ def _build_headers(
 
 
 def _work_headers(work: dict[str, Any]) -> dict[str, str]:
-    """Work (SOLO) 通道完整请求头（traework2api headers.go 实测值）。
+    """Work (SOLO) 通道完整请求头（对齐 Trae CN 3.4.44 官方客户端）。
 
     关键：必须带 User-Agent: Trae/<ver> + X-Ide-Token 等 SOLO 专属头，
     缺 UA 会被服务端当异常客户端限流（4011）。
+
+    2026-12-27 对齐官方客户端（本机 Trae CN 3.4.44）请求头形状：
+    ``x-plugin-channel: icube-ai`` / ``x-ide-version-code: 20260212`` /
+    ``X-Os-Version`` / ``X-Device-Cpu`` 等（取自 ai-completion 的
+    ``getClientHeaders()`` 与本机日志 completion.log 的真实请求头）。
     """
     machine_id = work.get("machine_id") or uuid.uuid4().hex
     device_id = work.get("device_id") or hashlib.sha256(machine_id.encode()).hexdigest()[:32]
@@ -197,11 +206,15 @@ def _work_headers(work: dict[str, Any]) -> dict[str, str]:
         "X-App-Version": "default",
         "X-Ide-Version": _TRAE_APP_VERSION,
         "X-Ide-Version-Code": _TRAE_IDE_VERSION_CODE,
+        "x-ide-version-code": _TRAE_IDE_VERSION_CODE,
         "X-App-Version-Code": _TRAE_APP_VERSION_CODE,
         "X-Ide-Version-Type": "stable",
-        "X-Device-Type": "windows",
-        "X-OS-Version": "Windows 11 Pro",
-        "X-Device-Brand": "83DG",
+        "x-plugin-channel": "icube-ai",
+        "x-user-region": (work.get("region") or "cn").lower(),
+        "X-Device-Type": "mac",
+        "X-Os-Version": "macOS 27.2.1",
+        "X-Device-Brand": "Mac16,10",
+        "X-Device-Cpu": "Apple",
         "Request-Traffic-Type": "prod",
         "X-Machine-Id": machine_id,
         "X-Device-Id": device_id,

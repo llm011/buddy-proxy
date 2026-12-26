@@ -160,15 +160,22 @@ def resolve_trae_region_by_chat_base(base_url: str) -> TraeRegion:
 # Trae Work (SOLO) 客户端版本。
 # 注意：服务端按版本号 gating 新模型——旧版本（0.1.43/20260716）请求 glm-5.3
 # 等新模型会被拒为 4001 "param is invalid"；升级后才返回真实路由（实测）。
-_TRAE_APP_VERSION = "0.2.0"
-_TRAE_APP_VERSION_CODE = "20260901"
+#
+# 2026-12-27 对齐本机 Trae CN 3.4.44（官方 product.json：appVersion=3.4.44，
+# tronBuildVersion=2.3.124243，vscodeVersion=1.107.1，commit a2807e15…）：
+# 这些值过去是手编的（0.2.0 / 20260901），官方客户端实际发的是 UA
+# `Trae/<appVersion>` 与 `x-ide-version-code: <versionCode>`（见下）。
+_TRAE_APP_VERSION = "3.4.44"
+# 官方客户端 3.4.44 的 `traeVersionCode`（product.json）。旧值 20260901 是编的。
+_TRAE_APP_VERSION_CODE = "20250325"
 
-# X-Ide-Version-Code 单独可调（默认 20260906）：2026-09 实测上游按这个头逐模型
-# 门控能力——20260401 下新一代模型（glm-5.3 / kimi-k2.7-code / qwen3.8-max 等）
-# 在 chat_v3 上整表 4001；glm-5.3 的放行阈值实测落在 20260801~20260815 之间，
-# kimi-k2.7-code / Doubao-Seed-2.1-Pro 20260725 即放行。上游会持续按模型发布
-# 节奏抬阈值，此值要跟随真实 Trae 客户端版本更新（可用环境变量覆盖）。
-_TRAE_IDE_VERSION_CODE = os.environ.get("WB_TRAE_IDE_VERSION_CODE", "20260906")
+# X-Ide-Version-Code 单独可调：官方 3.4.44 客户端实际发的是
+# `x-ide-version-code: 20260212` —— 取自 ai-completion 的 domain config
+# `versionCode`（extension.js 内置的 prod 配置 × 7 个环境全是 20260212；本机
+# 客户端日志 completion.log 的请求头 `"x-ide-version-code":"20260212"` 实锤）。
+# 2026-09 实测上游按这个头逐模型门控能力（20260401 下新一代模型整表 4001），
+# 此值要跟随真实 Trae 客户端版本更新（可用环境变量覆盖）。
+_TRAE_IDE_VERSION_CODE = os.environ.get("WB_TRAE_IDE_VERSION_CODE", "20260212")
 
 # 原生 function calling 通道（2026-09 实测全模型可用，glm-5-turbo 除外——不在
 # chat_v3 通道，自动走文本协议兜底）。WB_TRAE_NATIVE_TOOLS=0 可整体关闭。

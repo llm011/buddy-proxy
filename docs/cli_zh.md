@@ -248,7 +248,7 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 | `TRAE_PAT_PACE_MAX_WAIT_S` | PAT 限流窗口满时的最长等待（默认 30s） |
 | `WB_TRAE_HEARTBEAT_INTERVAL` | 等缓冲响应时的心跳间隔（默认 45s，`0` 关） |
 | `WB_TRAE_NATIVE_TOOLS` | 默认 `1` 走原生 function calling；`0` 回落文本协议 |
-| `WB_TRAE_IDE_VERSION_CODE` | Trae 客户端版本头（默认 `20260906`）—— 上游按它分模型能力，模型突然 4001 就调高 |
+| `WB_TRAE_IDE_VERSION_CODE` | Trae 客户端版本头（默认 `20260212`，对齐官方 Trae CN 3.4.44 的 `Trae/<appVersion>` 与 `x-ide-version-code`）—— 上游按它分模型能力，模型突然 4001 就调高 |
 | `WB_TRAE_NONSTREAM_MAX_S` / `WB_TRAE_SEMANTIC_TIMEOUT` / `WB_TRAE_TOKEN_KEEPALIVE_S` | 非流式聚合上限 / 语义超时 / 后台 token 刷新间隔 |
 
 ---

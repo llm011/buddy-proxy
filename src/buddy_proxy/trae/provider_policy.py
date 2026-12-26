@@ -8,6 +8,58 @@ from fastapi import HTTPException
 # Bound once in the original function default, not dynamically read per call.
 _MODEL_OVERFLOW_TTL_S = 60.0
 
+# ── 上游路由被封（`403 {"code":4011,"message":"access_rejected [U002]"}`，2026-12-27） ──
+#
+# 这个码与「账号被限流 / token 失效」不同：**它是路由级**——2026-12-27 实测
+# 本机 3 个 CN 账号（token 未过期、`user_current_entitlement_list` 全部 200）对
+# `/api/agent/v3/llm_utils_chat` 任意 function / 任意模型 / 任意头部组合（官方
+# 3.4.44 客户端真实 header、换设备指纹、换 20260212→20260906→20261224 版本码）
+# 全部返回它。账号侧换号毫无意义，把 3 个号挨个打一遍只会白付 3 次 403 并把
+# 账号全标冷却（用户 00:08 看到的「3 个号全 403 直透客户端」就是这个形态）。
+#
+# 处置：**不轮转、不冷却账号**，直接记一条 (region, model) 级短标记（TTL 内后续
+# 请求直接以「通道不可用」失败，让 model_order 换到 codebuddy 等其它渠道），
+# 错误 type 用外层换档白名单认得的 ``model_not_available_in_channel``。
+_ROUTE_BLOCKED_MARKERS = ("access_rejected [u002]", "access_rejected [u001]")
+_ROUTE_BLOCKED_TTL_S = 120.0
+
+
+def _is_route_blocked(e: HTTPException) -> bool:
+    """该 403 是否上游路由被封（`access_rejected [U002]`）。"""
+    if e.status_code != 403:
+        return False
+    detail = e.detail
+    text = (detail if isinstance(detail, str)
+            else str(detail) if detail is not None else "").lower()
+    return any(m in text for m in _ROUTE_BLOCKED_MARKERS)
+
+
+def _route_blocked_key(region_key: str, model: str) -> str:
+    return f"{str(region_key or '').strip().lower()}:{str(model or '').strip().lower()}"
+
+
+def _mark_route_blocked(region_key: str, model: str, *, ttl: float = _ROUTE_BLOCKED_TTL_S) -> None:
+    from . import provider as hooks
+    key = _route_blocked_key(region_key, model)
+    if not key.endswith(":") and model:
+        with hooks._route_blocked_lock:
+            hooks._route_blocked_mark[key] = hooks.time.monotonic() + ttl
+
+
+def _route_blocked_recently(region_key: str, model: str) -> bool:
+    from . import provider as hooks
+    key = _route_blocked_key(region_key, model)
+    if not model:
+        return False
+    with hooks._route_blocked_lock:
+        until = hooks._route_blocked_mark.get(key)
+        if until is None:
+            return False
+        if hooks.time.monotonic() >= until:
+            hooks._route_blocked_mark.pop(key, None)
+            return False
+        return True
+
 def _note_reject(model: str) -> None:
     from . import provider as hooks
     hooks._last_reject_at[model] = hooks.time.monotonic()

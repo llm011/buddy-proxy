@@ -91,6 +91,9 @@ from .provider_policy import (
     _is_context_overflow,
     _mark_model_overflow,
     _model_overflow_recently,
+    _is_route_blocked,
+    _mark_route_blocked,
+    _route_blocked_recently,
     _internal_model_key,
     _mark_entitlement_skip,
     _entitlement_skipped,
@@ -344,3 +347,10 @@ _CONTEXT_OVERFLOW_SKIP_TTL_S = 120.0
 _MODEL_OVERFLOW_TTL_S = 60.0
 _model_overflow_mark: dict[str, float] = {}
 _model_overflow_lock = threading.Lock()
+
+#: 上游路由被封（`403 {"code":4011,"message":"access_rejected [U002]"}`）的
+#: (region, model) 级短标记——见 provider_policy._is_route_blocked 的注释。
+#: 用它让 TTL 内后续请求不再把 N 个账号挨个重打一遍，而是直接以「通道不可用」
+#: 失败交给 model_order 换档。
+_route_blocked_mark: dict[str, float] = {}
+_route_blocked_lock = threading.Lock()
