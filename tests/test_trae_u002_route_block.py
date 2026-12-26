@@ -93,6 +93,36 @@ def test_is_route_blocked_handles_dict_detail():
     assert prov._is_route_blocked(e) is True
 
 
+def test_is_route_blocked_marker_is_relaxed():
+    """措辞变化时仍能认（只要 403 体里有独立的 u002 词元）。"""
+    assert prov._is_route_blocked(HTTPException(
+        status_code=403, detail="U002")) is True
+    assert prov._is_route_blocked(HTTPException(
+        status_code=403, detail="access rejected due to u002 risk")) is True
+    # 不能误伤「u002 只是长串一部分」的文本
+    assert prov._is_route_blocked(HTTPException(
+        status_code=403, detail="job id u0021 failed")) is False
+
+
+def test_sse_frame_u002_becomes_channel_unavailable_not_quota():
+    """`event:error` 帧里的 4011 U002 不能落成额度 429（会轮转+冷却账号）。"""
+    frame = ('data:{"error":{"code":4011,'
+             '"message":"access_rejected [U002]","type":"api_error"}}')
+    exc = prov._account_error_from_frame(frame)
+    assert exc is not None
+    assert exc.status_code == 403
+    assert exc.detail["error"]["type"] == "model_not_available_in_channel"
+    assert prov._is_route_blocked(exc) is True
+
+
+def test_sse_error_exception_u002_becomes_channel_unavailable():
+    exc = prov._sse_error_exception(
+        {"code": 4011, "message": "access_rejected [U002]"})
+    assert exc.status_code == 403
+    assert exc.detail["error"]["type"] == "model_not_available_in_channel"
+    assert prov._is_route_blocked(exc) is True
+
+
 # -- failover 行为：不轮转、不冷却账号 -----------------------------------------
 
 
