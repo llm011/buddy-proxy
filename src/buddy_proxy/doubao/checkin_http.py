@@ -475,5 +475,3 @@ def claim(client: Any, timeout: float = 20.0, *, poll_seconds: float = 8.0) -> d
         for r in results)[:300] or "豆包签到未确认"
     status["error"] = True
     return status
-    status["error"] = True
-    return status
