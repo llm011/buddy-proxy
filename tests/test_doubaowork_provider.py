@@ -482,3 +482,65 @@ def test_anthropic_protocol_stream_wraps_events():
     joined = "".join(asyncio.run(run()))
     assert "event: message_start" in joined or "message_start" in joined
     assert "好" in joined
+
+
+def test_stream_first_segment_emits_per_delta_not_one_blob():
+    """首个事件带多个 delta 时也必须逐条发（不能攒成一个大块）。"""
+    _seed_account()
+    p = DoubaoWorkProvider()
+
+    raw = [
+        _sse_bytes("CHUNK_DELTA", {"text": "你"}),
+        _sse_bytes("CHUNK_DELTA", {"text": "好"}),
+        _sse_bytes("SSE_REPLY_END", {"end_type": 3}),
+    ]
+    lines = []
+    for chunk in raw:
+        lines.extend(chunk.encode("utf-8").splitlines(keepends=True))
+
+    class _Resp:
+        headers = {"content-type": "text/event-stream"}
+
+        def __init__(self):
+            self._it = list(lines)
+
+        def readline(self):
+            return self._it.pop(0) if self._it else b""
+
+        def close(self):
+            pass
+
+    class _Fake(client_mod.DoubaoWorkClient):
+        def build_request(self, **kw):
+            return {"built": True}
+
+        def open_completion(self, payload):
+            return _Resp()
+
+    p._pick_sync_account = lambda exclude=None: credentials.load_account("uid-1")
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = _Fake
+
+    body = {"model": "auto", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+
+    async def run():
+        resp = await p.forward(body, "openai")
+        chunks = []
+        async for line in resp.body_iterator:
+            chunks.append(line if isinstance(line, str) else line.decode())
+        return chunks
+
+    chunks = asyncio.run(run())
+    texts = []
+    for c in chunks:
+        for ln in c.splitlines():
+            if ln.startswith("data:") and "[DONE]" not in ln:
+                try:
+                    j = json.loads(ln[5:].strip())
+                    for ch in j.get("choices") or []:
+                        d = (ch.get("delta") or {}).get("content")
+                        if d:
+                            texts.append(d)
+                except Exception:
+                    pass
+    assert texts == ["你", "好"], texts

@@ -594,12 +594,12 @@ class DoubaoWorkProvider(BaseProvider):
                     # "<tool_call>" 前缀泄给客户端。一旦开始吐正文就逐 delta 直通。
                     streaming_started = False
                     in_tool_block = False
-                    sent_text = ""
                     for ev in client.iter_events(resp):
                         deltas.extend(getattr(ev, "deltas", []) or [])
                         if in_tool_block:
                             continue
                         if not streaming_started:
+                            # 还没向客户端吐过正文：先看累积文本是否进入工具块
                             acc_text = "".join(t for _, t in deltas)
                             if "<tool_call>" in acc_text:
                                 in_tool_block = True
@@ -607,13 +607,20 @@ class DoubaoWorkProvider(BaseProvider):
                             if not acc_text:
                                 continue
                             streaming_started = True
-                            sent_text = acc_text
-                            emitted_any = True
-                            _put("sse", f"data: {json.dumps(_chunk({'role': 'assistant', 'content': acc_text}), ensure_ascii=False)}\n\n")
+                            # 逐 delta 发出（首段也逐条，不让多个 delta 攒成一大块）
+                            for kind, delta in getattr(ev, "deltas", []) or []:
+                                if kind == "reasoning":
+                                    emitted_any = True
+                                    _put("sse", f"data: {json.dumps(_chunk({'reasoning_content': delta}), ensure_ascii=False)}\n\n")
+                                elif delta:
+                                    emitted_any = True
+                                    _put("sse", f"data: {json.dumps(_chunk({'role': 'assistant', 'content': delta}), ensure_ascii=False)}\n\n")
                             continue
-                        # 已开始吐正文：之后只发新增的纯文本 delta（跳过标签块）
+                        # 已开始吐正文：逐 delta 直通（跳过工具块标签）
                         for kind, delta in getattr(ev, "deltas", []) or []:
                             if kind == "reasoning":
+                                emitted_any = True
+                                _put("sse", f"data: {json.dumps(_chunk({'reasoning_content': delta}), ensure_ascii=False)}\n\n")
                                 continue
                             if "<tool_call>" in delta:
                                 in_tool_block = True
