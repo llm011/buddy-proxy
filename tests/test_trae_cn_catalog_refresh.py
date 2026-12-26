@@ -24,6 +24,12 @@ from buddy_proxy.trae import config as trae_config
 from buddy_proxy.trae import cn_catalog
 
 
+@pytest.fixture(autouse=True)
+def _no_local_model_map(monkeypatch):
+    """离线自洽：不读本机 Trae CN 客户端的 state.vscdb（否则会混入额外候选）。"""
+    monkeypatch.setattr(cn_catalog, "read_local_model_map", lambda uid=None: [])
+
+
 def _entry(name, rate=None, *, invisible=False, switch=True, multimodal=False,
            display=None, ctx=116000):
     contact = {"access": {"data": {"identity_list": [0, 1, 2, 3, 100]}}}

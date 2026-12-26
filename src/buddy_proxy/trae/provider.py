@@ -91,9 +91,6 @@ from .provider_policy import (
     _is_context_overflow,
     _mark_model_overflow,
     _model_overflow_recently,
-    _is_route_blocked,
-    _mark_route_blocked,
-    _route_blocked_recently,
     _internal_model_key,
     _mark_entitlement_skip,
     _entitlement_skipped,
@@ -136,7 +133,11 @@ _GENERATION_CODENAME_RE = re.compile(
 #:
 #: 为什么 5.3 值得保：`glm-5.3-flash` / `-flashx` 是本机实测能出流的廉价快档，
 #: 日常小请求用它比 5.4 划算。整族藏掉等于拿一个新模型换掉三个能用的。
-_GENERATION_FLOOR: dict[str, float] = {"glm": 5.3}
+#:
+#: 2026-12-27 加 ``kimi-k: 3.1``：v5 新上架 kimi-k3.2-flash 后，若按默认收敛
+#: 会把 kimi-k3.1-pro / kimi-k3.1-pro-highspeed 一起藏掉（同 glm-5.4/5.3 的先例，
+#: 用户要求两代并存）。kimi-k3（3.0）仍被 3.1 顶掉，不受影响。
+_GENERATION_FLOOR: dict[str, float] = {"glm": 5.3, "kimi-k": 3.1}
 
 #: 4001 后的安静节流窗口：上游对**刚失败**的账号有快速重试惩罚（2026-10-07
 #: 实测：流式探测 4001 会把该模型「毒」~30-60s，期间**连非流式也一并 4001**，
@@ -347,10 +348,3 @@ _CONTEXT_OVERFLOW_SKIP_TTL_S = 120.0
 _MODEL_OVERFLOW_TTL_S = 60.0
 _model_overflow_mark: dict[str, float] = {}
 _model_overflow_lock = threading.Lock()
-
-#: 上游路由被封（`403 {"code":4011,"message":"access_rejected [U002]"}`）的
-#: (region, model) 级短标记——见 provider_policy._is_route_blocked 的注释。
-#: 用它让 TTL 内后续请求不再把 N 个账号挨个重打一遍，而是直接以「通道不可用」
-#: 失败交给 model_order 换档。
-_route_blocked_mark: dict[str, float] = {}
-_route_blocked_lock = threading.Lock()

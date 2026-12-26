@@ -226,6 +226,11 @@ MODEL_MAP: dict[str, str] = {
     # deepseek-v4-flash 的裸名撞车（后者不在目录里，但客户端可能照写）。
     "deepseek-v4-flash-official": "DeepSeek-V4-Flash-Official",
     "deepseek-v4-pro-official": "DeepSeek-V4-Pro-Official",
+    # 2026-12-27 v5/generate 新模型（模型名大小写见上游 model_list_map 的 name）。
+    "deepseek-v4.1-flash-1214": "deepseek-v4.1-flash-1214",
+    "doubao-seed-2.2-turbo": "doubao-seed-2.2-turbo",
+    "kimi-k3.2-flash": "kimi-k3.2-flash",
+    "minimax-m4-highspeed": "minimax-m4-highspeed",
     # 2026-12-04 删掉 ``"step-5": "step-5-preview"``：上游已直接接受
     # ``step-5``（native chat_v3 与 solo_work_lite 两条链路实测都出流，
     # ``provider_model_name`` 同为 ep-20261130222440-s2fjg，自述阶跃星辰
@@ -302,6 +307,14 @@ MODEL_IDS: list[str] = [
     # minimax-m3.1-flash 从目录移除。M4 实测单轮/读图/工具调用全通（chat_v3
     # 默认档即可，不进 _WORK_FUNCTION_OVERRIDE）。
     "minimax-m4",
+    # 2026-12-27 v5/generate 通道实测收录（Ethan1 会员 Lite）：
+    # kimi-k3.2-flash（1.8s 出流）、minimax-m4-highspeed、deepseek-v4.1-flash-1214、
+    # doubao-seed-2.2-turbo 全部 200 出流。后两者 solo_agent_lite 会 500
+    # 「V5 request failed」，需 solo_agent_remote（v5_chat 自动翻转并记住）。
+    "kimi-k3.2-flash",
+    "minimax-m4-highspeed",
+    "deepseek-v4.1-flash-1214",
+    "doubao-seed-2.2-turbo",
 ]
 
 #: 上游目录里**已不再对外展示**的旧 config_name -> 当前对外 id。
@@ -438,9 +451,35 @@ MODEL_CREDITS: dict[str, str] = {
     # 2026-12-01 面板截图跟价：0.69→0.78——「订阅优先」徽章没再出现，
     # 面板与目录 consumption_rate 原值一致了，跟面板。
     "glm-5.4": "x0.78",
+    # 2026-12-27 v5/generate 实测收录（倍率来源：客户端 state.vscdb model_list_map
+    # features.consumption_rate.data.rate）：kimi-k3.2-flash 0.13、
+    # minimax-m4-highspeed 0.75、deepseek-v4.1-flash-1214 0.06（闲时半价）、
+    # doubao-seed-2.2-turbo 0.05（会员 2.5 折）。
+    "kimi-k3.2-flash": "x0.13",
+    "minimax-m4-highspeed": "x0.75",
+    "deepseek-v4.1-flash-1214": "x0.06",
+    "doubao-seed-2.2-turbo": "x0.05",
     # glm-5.3 面板 0.39（带「会员5折」徽章，原 0.40 小差）；deepseek-v4-flash
     # 0.10（「闲时折扣」）不进表——内部目录只有 deepseek-v4.1-flash
 }
+
+#: v5/generate 的 ``run_context.agent.model_name`` 要发**展示名**（不是小写 id）。
+#: 只有与 id 不同（大小写以外）的才列；缺省用 id 本身。
+V5_MODEL_DISPLAY_NAMES: dict[str, str] = {
+    "kimi-k3.2-flash": "Kimi-K3.2-Flash",
+    "minimax-m4-highspeed": "MiniMax-M4-Highspeed",
+    "deepseek-v4.1-flash-1214": "DeepSeek-V4.1-Flash-1214",
+    "doubao-seed-2.2-turbo": "Seed-2.2-Turbo",
+    "kimi-k3": "Kimi-K3",
+    "glm-5.4": "GLM-5.4",
+    "glm-5.3": "GLM-5.3",
+    "doubao-seed-code": "Doubao-Seed-Code",
+    "deepseek-v4.1-flash": "DeepSeek-V4.1-Flash",
+}
+
+#: 目录刷新抄回来的展示名（`_discovered[mid]["display_name"]` 的来源之一）。
+#: 与 ``V5_MODEL_DISPLAY_NAMES`` 分开：这是运行期数据，刷新覆盖。
+DISCOVERED_DISPLAY_NAMES: dict[str, str] = {}
 
 # 支持图片输入的模型（内部 config_name 口径）。
 # 这些模型上游 llm_utils_chat 接受 OpenAI 风格 image_url（data URL）block。
@@ -458,7 +497,11 @@ MODEL_CREDITS: dict[str, str] = {
 # 误剥图片，表现为「不支持读图」——即使模型本身支持。
 #
 # 未在此列表中的模型一律按不支持处理（保守）。
-MODEL_SUPPORTS_IMAGES: set[str] = {"deepseek-v4.1-flash", "glm-5.4", "minimax-m4"}
+MODEL_SUPPORTS_IMAGES: set[str] = {
+    "deepseek-v4.1-flash", "glm-5.4", "minimax-m4",
+    "kimi-k3.2-flash", "minimax-m4-highspeed",
+    "deepseek-v4.1-flash-1214", "doubao-seed-2.2-turbo",
+}
 
 # 实测计价（2026-09-30，官方「使用记录」对账法）：模型 -> (输入单价, 输出单价, 校准倍率)。
 # 单价单位：积分/token，是**校准时刻的绝对值**（已含当时倍率与折扣）。

@@ -59,6 +59,16 @@ Trae 的 `llm_utils_chat`（`solo_work_lite` 等预设包装）会注入「带 s
 
 2026-09 实测：`llm_utils_chat` 本身就是 raw-chat，原生支持 OpenAI 风格 `tools`（`parameters` 需 JSON 字符串），响应 `event:output` 直接带按 index 增量合并的 `tool_calls`，多轮历史可结构化回放。
 
+**2026-12-27 更新**：CN 域 `llm_utils_chat` 已被上游封死（403 U002，见特色九），
+CN 原生通道改走 **`POST /api/agent/v5/generate`（明文 JSON + SSE）**，实现见
+`src/buddy_proxy/trae/v5_chat.py`：
+
+- 工具走 `run_context.capabilities.mcp_tools`（`mcp_codex_<name>` 前缀），SSE 的
+  `tool_call_delta` 翻回 OpenAI `tool_calls` + `finish_reason="tool_calls"`；
+- **设备号必须派生**：`X-Device-Id` 15 位数字 / `X-Machine-Id` 64 hex（`cn_chat_device`），
+  直接用 OAuth 里的 32-hex 会收到伪装成 `4011 exceeded rate limit` 的拒绝；
+- 完整协议演进 / 字段 / 错误码 / 实测模型见 [src/buddy_proxy/trae/README.md](../../src/buddy_proxy/trae/README.md)。
+
 上游按**版本头**门控模型能力，4001 拒绝时自动回落文本协议（`text_protocol`）。
 
 文本协议路径要把 OpenAI messages 转成 Trae 的提示词形态，并做「工具教学指令」注入和 agent 请求识别 —— 这条路径的输出需要过 `leak_guard` 清洗。
@@ -129,21 +139,26 @@ refresh 被上游 400/403 拒）不是「稍后就好」的瞬态错误：每次
 
 ---
 
-## 特色九：上游路由被封 `403 access_rejected [U002]` 的处置（2026-12-27）
+## 特色九：CN 通道迁移到 v5/generate（2026-12-27）
 
-2026-12-27 起 CN 域 `/api/agent/v3/llm_utils_chat` 对**所有**账号返回
-`403 {"code":4011,"message":"access_rejected [U002]"}`（账号 token 未过期、权益
-接口 200；任意 function / 模型 / 官方 3.4.44 真实请求头 / 设备指纹 / 版本码
-都是同一句）——是**路由级封禁**，不是账号级错误。
+2026-12-27 起 CN 域 `/api/agent/v3/llm_utils_chat` 对所有账号返回
+`403 {"code":4011,"message":"access_rejected [U002]"}`——官方已全面转向新协议。
+CN 原生通道因此改走 **`POST /api/agent/v5/generate`（明文 JSON + SSE）**，实现见
+`src/buddy_proxy/trae/v5_chat.py`（`native_tools` 的 CN 分支转过去）。要点：
 
-`provider_policy._is_route_blocked()` 专门识别它。命中后 `forward()` 的 failover
-循环**不轮转、不冷却账号**，而是记一条 (region, model) 级短标记（120s TTL，TTL
-内后续请求直接短路），并以 `type="model_not_available_in_channel"`（外层
-`model_order` 换档白名单认得）失败——让请求平滑切换到 codebuddy 等其它渠道，
-而不是把裸 403 抛给客户端。
+- 头对齐 Trae CN 3.4.38 客户端（`Trae/3.4.38`、版本码 `20261216`、`X-Harness: "true"`）；
+- **设备号必须派生**：`X-Device-Id` 15 位纯数字 / `X-Machine-Id` 64 hex
+  （`v5_chat.cn_chat_device`）——用原始 device_id 会收到伪装成 4011 限流的风控拒绝；
+- `run_context.agent.agent_type` 默认 `solo_agent_lite`，部分模型需
+  `solo_agent_remote`（`solo_agent_lite` 下会 500 `V5 request failed`，v5_chat 自动翻转并记住）；
+- 工具走 `run_context.capabilities.mcp_tools`，`tool_call_delta` 翻回 OpenAI tool_calls；
+- 旧的「403 U002 整通道 120s 短标记」已删除；v5 的正常 4011 仍按 429 额度冷却 + 换号；
+- 模型目录刷新额外读本机 Trae CN 客户端 `state.vscdb` 的 `model_list_map`，补上
+  `kimi-k3.2-flash` / `minimax-m4-highspeed` / `deepseek-v4.1-flash-1214` /
+  `doubao-seed-2.2-turbo` 等新会员模型。
 
-此前它落进 `_is_account_error` 的账号级分支：3 个号挨个打一遍、全标冷却，最后
-抛出 `trae native chat failed: 403 ... U002` 直接给客户端。
+完整协议演进 / 字段 / 错误码 / 实测数据见
+[src/buddy_proxy/trae/README.md](../../src/buddy_proxy/trae/README.md)。
 
 ---
 
