@@ -152,8 +152,8 @@ function renderAccountManager() {
   box.innerHTML =
     `<div class="muted" style="font-size:12px;margin:0 0 8px">` +
     `共 ${total} 个本地账号（按通道分组，含登录失效 / 额度查不到的号）。` +
-    `状态 = 本地凭据 + 最近一次额度/签到查询结果；额度面板的「N/M 个账号取不到额度」` +
-    `会同步标在这里（点额度卡的 ↻ 刷新后这里也会更新）。` +
+    `状态 = 本地凭据 + 额度面板最近一次查询结果（读缓存，不重查上游）；` +
+    `额度面板的「N/M 个账号取不到额度」会同步标在这里。` +
     `删除会移除本机凭据，不可恢复。</div>` +
     channels.map(_acctMgrChannel).join('');
   if (!channels.length) {

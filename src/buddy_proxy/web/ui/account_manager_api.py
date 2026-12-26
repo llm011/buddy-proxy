@@ -216,8 +216,8 @@ def _quota_failures_by_index(items: object) -> dict[int, dict[str, Any]]:
 def _cached_quota_items(pid: str) -> list[dict[str, Any]] | None:
     """读 ``state.benefits`` 里**当前已经缓存好**的该通道 quota.items。
 
-    不触网、不 await 上游：只从 ``BenefitsManager._cache`` 拿现成快照（键是
-    ``quota:<pid>`` 或带 ``quota_epoch`` 后缀的 ``quota:<pid>:<epoch>``）。
+    不触网、不 await 上游：走 :meth:`BenefitsManager.cached_quota_items`
+    （缓存键的拼法收口在 benefits 那边，这里不直接翻私有 ``_cache``）。
     没有缓存/未初始化/只有 error 兜底时返回 ``None`` —— 调用方据此跳过
     「额度失败」标注，绝不把「没查过」写成失败。
     """
@@ -229,35 +229,14 @@ def _cached_quota_items(pid: str) -> list[dict[str, Any]] | None:
     manager = getattr(state, "benefits", None)
     if manager is None:
         return None
-    cache = getattr(manager, "_cache", None)
-    if not isinstance(cache, dict):
+    fn = getattr(manager, "cached_quota_items", None)
+    if not callable(fn):
         return None
-    key = None
     try:
-        providers = manager._providers() if callable(getattr(manager, "_providers", None)) else {}
-        p = providers.get(pid) if isinstance(providers, dict) else None
-        if p is not None:
-            key = manager._quota_key(pid, p)
-    except Exception:  # noqa: BLE001 - 拿不到键就退回前缀扫描
-        key = None
-    candidates: list[tuple[float, Any]] = []
-    prefix = f"quota:{pid}"
-    for k, entry in cache.items():
-        if not isinstance(k, str):
-            continue
-        if k == key or k == prefix or k.startswith(prefix + ":"):
-            if isinstance(entry, tuple) and len(entry) == 2:
-                candidates.append(entry)
-    if not candidates:
+        items = fn(pid)
+    except Exception:  # noqa: BLE001 - 缓存读取失败只影响标红，不拖垮整页
         return None
-    # 多个候选（epoch 变更/残留旧键）：取时间戳最新的那一份
-    candidates.sort(key=lambda e: float(e[0] or 0), reverse=True)
-    data = candidates[0][1]
-    if not isinstance(data, dict):
-        return None
-    if data.get("error") or not isinstance(data.get("items"), list):
-        return None
-    return data["items"]
+    return items if isinstance(items, list) else None
 
 
 def _apply_quota_failures(spec: dict[str, object],

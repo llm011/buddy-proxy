@@ -693,3 +693,15 @@ def test_is_permanent_cred_error_only_for_revoked_markers():
     assert not failover.is_permanent_cred_error("HTTP 401 unauthorized")
     assert not failover.is_permanent_cred_error("网络超时")
     assert not failover.is_permanent_cred_error(None)
+
+
+def test_mark_cooldown_does_not_clobber_cred_invalid():
+    """先标了 cred_invalid（6h 需重登），后续普通账号冷却不能把它顶成 60s
+    account 冷却（否则弹窗又变「正常」）。"""
+    failover.mark_cred_invalid("u8", reason="401 invalid_grant")
+    before = failover.cred_invalid_left("u8")
+    failover.mark_cooldown("u8", reason="429")
+    assert abs(failover.cred_invalid_left("u8") - before) < 1
+    assert failover.cred_invalid_left("u8") > 3600
+    left, kind = failover.cooldown_left("u8")
+    assert kind == "cred"

@@ -384,23 +384,21 @@ def test_cached_quota_items_ignores_error_only_cache(monkeypatch):
 
 
 def test_cached_quota_items_reads_benefits_cache_without_upstream(monkeypatch):
-    """``_cached_quota_items`` 只读 ``state.benefits._cache``（不触网）：能拿到
-    带 epoch 后缀的键（quota:codebuddy:<epoch>）里最新那份 quota.items。"""
+    """``_cached_quota_items`` 只读 ``state.benefits`` 的现成缓存（不触网）：
+    走 BenefitsManager.cached_quota_items（缓存键拼法收口在 benefits 那边），
+    能拿到带 epoch 后缀的键（quota:codebuddy:<epoch>）里最新那份 quota.items。"""
     import time
     from types import SimpleNamespace
 
+    from buddy_proxy.benefits import BenefitsManager
     from buddy_proxy.core import state as st
 
-    class FakeBenefitManager:
+    class FakeBenefitManager(BenefitsManager):
         def __init__(self, cache):
             self._cache = cache
 
         def _providers(self):
             return {"codebuddy": SimpleNamespace(quota_epoch=lambda: "ep1")}
-
-        @staticmethod
-        def _quota_key(pid, provider):
-            return f"quota:{pid}:{provider.quota_epoch()}" if hasattr(provider, "quota_epoch") else f"quota:{pid}"
 
     items = [{"label": "CodeBuddy #5 · 额度查询失败", "query_failed": True,
               "remaining": "凭据失效，需重登或删除", "cred_invalid": True}]

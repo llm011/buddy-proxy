@@ -271,7 +271,7 @@ globalThis.__RESP = {'/ui/api/accounts': () => ({channels: [
 await openAccountManager();
 const html = document.getElementById('account-manager-list').innerHTML;
 if (!html.includes('登录失效·需重登')) throw new Error('缺登录失效红标');
-if (!html.includes('额度/签到查询结果')) throw new Error('缺状态来源说明');
+if (!html.includes('额度面板最近一次查询结果')) throw new Error('缺状态来源说明');
 console.log('ok');
 """)
     assert out.strip() == "ok"

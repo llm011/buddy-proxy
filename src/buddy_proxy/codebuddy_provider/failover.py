@@ -67,7 +67,12 @@ def mark_cooldown(account_id: str, *, retry_after: str | None = None,
     单模型限流（code 6004）请用 :func:`mark_model_cooldown`，否则会把一个模型的
     限制放大成整个账号不可用——实测 6 个账号只因 kimi 限流被全部冷却 5 分钟，
     期间连 deepseek/glm 都调不了。
+
+    已有 ``cred``（凭据永久失效）标记时**不覆盖**：tracker 每账号只存一条，
+    后写的 60s 账号冷却会把 6h 的「需重登」顶掉，弹窗又变回「正常」。
     """
+    if cred_invalid_left(account_id) > 0:
+        return _tracker.left(account_id)[0]
     return _tracker.mark(account_id, retry_after=retry_after,
                          kind="quota" if quota else "account",
                          reason=reason, log=log)
