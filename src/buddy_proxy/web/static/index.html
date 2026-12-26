@@ -200,9 +200,10 @@
       <span class="sub" id="listen-hint"></span>
       <span class="spacer"></span>
       <span class="muted" style="font-size:12px" id="model-summary"></span>
-      <label id="trae-max-mode-wrap" class="muted" style="font-size:12px;display:none"
+      <label id="trae-max-mode-wrap" class="muted ui-ctl-row" style="font-size:12px;display:none"
              data-tip="开启后支持的 Trae 模型走 Max 大窗口（1M），并向上游注入 is_max_mode；关闭回退默认窗口。实时生效。">
-        <input type="checkbox" id="trae-max-mode" onchange="toggleTraeMaxMode(this.checked)"> Trae Max 模式
+        <span class="ui-ctl-host" id="trae-max-mode-host"></span>
+        <span class="ui-ctrl-label">Trae Max 模式</span>
       </label>
       <button class="ghost" id="hidden-models-btn" data-tip="隐藏只是不展示，停用才会拒绝调用" onclick="openHiddenModelsModal()">已隐藏</button>
       <button class="ghost" id="models-expand" onclick="setAllGroups(false)">全部展开</button>
@@ -264,7 +265,10 @@
           <span class="muted" style="font-size:12px">最近 35 天 · 点格子看当天明细</span>
         </div>
         <div class="cal-head" style="margin:0">
-          <label><input type="checkbox" id="auto-checkin"> 自动打卡</label>
+          <label class="ui-ctl-row" id="auto-checkin-row">
+            <span class="ui-ctl-host" id="auto-checkin-host"></span>
+            <span class="ui-ctrl-label">自动打卡</span>
+          </label>
           <input type="time" id="checkin-time" value="09:30">
           <button class="primary" onclick="saveCheckinSettings()">保存</button>
           <span class="muted" style="font-size:12px" id="checkin-hint"></span>
@@ -508,9 +512,10 @@
   <div class="rel-body"></div>
   <div class="rel-status"></div>
   <div class="rel-foot">
-    <label class="rel-force" style="display:none;align-items:center;gap:4px;font-size:12px;cursor:pointer;"
+    <label class="rel-force ui-ctl-row" style="display:none;align-items:center;gap:4px;font-size:12px;cursor:pointer;"
            title="工作树有未提交改动时也可更新：先 git stash -u 收起改动，更新后用 git stash pop 找回">
-      <input type="checkbox" id="rel-force-chk"> 强制更新
+      <span class="ui-ctl-host" id="rel-force-host"></span>
+      <span class="ui-ctrl-label">强制更新</span>
     </label>
     <button class="rel-mute" onclick="releaseMuteCurrent()">不再提示</button>
     <button class="rel-ok" onclick="releaseRunUpdate(this)">更新</button>
@@ -520,6 +525,7 @@
 <div id="chart-tip"></div>
 <script src="/ui/ui_format.js"></script>
 <script src="/ui/ui_api.js"></script>
+<script src="/ui/ui_controls.js"></script>
 <script src="/ui/benefits_accounts.js"></script>
 <script src="/ui/usage_log_pager.js"></script>
 <script src="/ui/benefits_usage_logs.js"></script>

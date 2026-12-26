@@ -152,8 +152,7 @@ function renderGroups() {
     const hasTrae = all.some(g => g && /^trae/.test(g.id || ''));
     maxWrap.style.display = hasTrae ? '' : 'none';
     if (hasTrae) {
-      const cb = document.getElementById('trae-max-mode');
-      if (cb) cb.checked = window.TRAE_MAX_MODE !== false;  // 缺省 true
+      if (typeof syncTraeMaxModeControl === 'function') syncTraeMaxModeControl(window.TRAE_MAX_MODE !== false);
     }
   }
   // 后端读一次就清空：这次的 pinned_top 只够画一轮，下一次 GET /ui/api/models
@@ -295,9 +294,11 @@ function renderGroups() {
         ${topHit ? '<span class="tag ok" title="刚置顶的模型在这个通道；下一次刷新自动恢复原顺序">📌 置顶</span>' : ''}
         ${gdis ? '<span class="tag bad">已停用</span>' : ''}
         <span class="provider-health ${okFlag ? 'ok' : 'bad'}">${healthTxt}</span>
-        <label class="provider-enable" title="${swTitle}" onclick="event.stopPropagation()">
-          <input type="checkbox" ${gdis ? '' : 'checked'} ${isDefaultProv ? 'disabled' : ''} onchange='toggleProvider(${jsq(g.id)}, this.checked)'> 启用
-        </label>
+        <span class="provider-enable ui-ctl-row" title="${swTitle}" onclick="event.stopPropagation()">
+          <span class="ui-ctl-host" data-prov-enable="${esc(g.id)}"
+                data-prov-enabled="${gdis ? '0' : '1'}"${isDefaultProv ? ' data-prov-locked="1"' : ''}></span>
+          <span class="ui-ctrl-label">启用</span>
+        </span>
         <span class="spacer"></span>
         ${(g.id === 'codebuddy' && h.accounts_total > 0)
           ? `<button class="ghost" title="查看账号额度与登录状态" onclick='event.stopPropagation();switchTab(&quot;benefits&quot;)'>账号</button>` : ''}
@@ -312,7 +313,31 @@ function renderGroups() {
         <tbody>${rows}</tbody>
       </table></div>`;
   }).join('');
+  mountGroupEnableControls();
   refreshStickyVars();
+}
+
+/** 把模型页每个通道组头的「启用」原生 checkbox 换成 Prism Checkbox。
+ *  renderGroups 每次重画 el.innerHTML 都会生成新的 host；旧挂载已被 DOM
+ *  替换带走，这里只给当前这批 host 挂。未注册/不存在的函数直接跳过（原生
+ *  外壳由 ui_controls.js 兜底，不依赖 bridge 已合入）。 */
+function mountGroupEnableControls() {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const render = (typeof window !== 'undefined' && window.uiControls)
+    ? window.uiControls.renderPrismCheckbox : null;
+  if (typeof render !== 'function') return;
+  document.querySelectorAll('.provider-enable [data-prov-enable]').forEach((host) => {
+    if (host._uiCtl) return; // 已经挂过（同一批 DOM 没换）
+    const id = host.getAttribute('data-prov-enable');
+    const enabled = host.getAttribute('data-prov-enabled') === '1';
+    const locked = host.getAttribute('data-prov-locked') === '1';
+    render(host, {
+      checked: enabled,
+      disabled: locked,
+      ariaLabel: (enabled ? '停用' : '启用') + ' ' + id + ' 通道',
+      onChange: (on) => toggleProvider(id, on),
+    });
+  });
 }
 
 let RECENT_PAGE = 1, RECENT_SIZE = 20;

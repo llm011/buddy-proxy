@@ -145,7 +145,9 @@ async function saveCheckinSettings() {
     await api('/ui/api/settings', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({
-        auto_checkin: document.getElementById('auto-checkin').checked,
+        auto_checkin: (typeof readAutoCheckinChecked === 'function')
+          ? readAutoCheckinChecked()
+          : document.getElementById('auto-checkin').checked,
         checkin_time: document.getElementById('checkin-time').value})});
     toast('自动打卡设置已保存');
     // 只影响签到页的自动打卡配置：重拉快照并重绘签到页，不动额度页

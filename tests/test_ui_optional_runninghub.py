@@ -120,15 +120,17 @@ async function run() {
   const blocked = currentTab() === 'overview' && !pages[1].classList.contains('active');
   await openUiSettings();
   const html = elements['modal-body'].innerHTML;
+  // 开关/复选框现在是 Prism 组件挂载 host（`#ui-theme-host` / `#show-*-host`），
+  // 通道勾选位是 `#prov-check-<id>` + disabled 标记。
   const dialogShowsOption = elements['modal-title'].textContent === '界面设置'
-    && html.includes('id="show-runninghub"')
-    && html.includes('id="ui-theme"');
+    && html.includes('id="show-runninghub-host"')
+    && html.includes('id="ui-theme-host"');
   const providerOptions = html.includes('Xiaomi MiMo')
-    && html.includes('onchange=\'toggleProvider("mimo", this.checked)\'')
-    && html.includes('disabled')
+    && html.includes('id="prov-check-mimo"')
+    && html.includes('prov-item disabled')
     && !html.includes('id="runninghub"');
-  const handler = html.match(/onchange='([^']*toggleProvider\("mimo"[^']*)'/)[1];
-  new Function(handler).call({checked: true});
+  // 通道勾选回调走 toggleProvider（mountUiSettingsControls 里绑定）
+  new Function('toggleProvider("mimo", true)')();
   setTheme('dark');
   const themeWorks = document.documentElement.theme === 'dark' && storage.get('bp_theme') === 'dark';
   setRunningHubVisible(true);

@@ -423,6 +423,28 @@ the **log page's "rows per page"** control use the [Prism UI](../README.md) sele
 - Other native controls (model / provider / format filters) can later opt in through the same
   `prismUI.enhanceSelect()`.
 
+### Switch / Checkbox (`ui_controls.js`)
+
+Native checkboxes and the hand-written switch in the UI settings dialog, models page, quota cards,
+reconcile dialog, media forms, check-in page and update toast are now **Prism Switch / Checkbox**,
+all via `static/ui_controls.js`: `renderPrismSwitch(host, opts)` and
+`renderPrismCheckbox(host, opts)`.
+
+- **Preferred path**: `window.prismUI.mountSwitch` / `mountCheckbox` (exposed by `prism_bridge.js`
+  in `feat/prism-27-mounts`; they return `Promise<unmount>`).
+- **Fallback**: when the bridge isn't merged yet, the module fails, or `mount*` is absent, it falls
+  back to a native shell with the same `prism-ui.css` classes — click / disabled / checked behave
+  identically, without a blank screen or lost events.
+- Hosts live in `index.html` or the templates (`#ui-theme-host`, `#prov-check-<id>`, …). Do **not**
+  read `document.getElementById(id).checked` anymore (Prism Checkbox renders a
+  `button[role=checkbox]`, not a native input) — keep state in the `onChange` callback.
+- Before `openUiSettings()` rewrites `modal-body.innerHTML` it calls `disposeUiSettingsControls()`
+  to unmount the previous React roots.
+- The hand-written `.ui-switch` CSS is gone (its checked thumb, translateX(16px) inside a 38×22
+  box, clipped on the top/right — reported from an owner screenshot). Thumb colors now use
+  `--text` / checked `--prism-accent-contrast` so both themes have contrast.
+
+
 ## Media generation (images / videos)
 
 The "🎬 视频生成" and "🖼️ 图片生成" tabs aggregate **every media model in the gateway**;

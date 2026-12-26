@@ -316,14 +316,48 @@ function providerLoadBalanceToggle(pid, multi, showLoadBalance = true) {
   const srHint = srOn
     ? '已开启：新会话按账号顺位轮转，同一会话粘在同一账号（含缓存隔离模型）；显式会话 ID 优先，未带时按客户端与首轮消息生成匿名指纹'
     : '开启后按会话轮转账号，同一会话固定走同一账号以保缓存；显式会话 ID 优先，Kimi Code / DSH 等未带 ID 的客户端会使用匿名会话指纹（与负载均衡互斥）';
-  const lbToggle = showLoadBalance ? `<label class="lb-toggle" title="${esc(lbHint)}">` +
-    `<input type="checkbox" ${lbOn ? 'checked' : ''} ` +
-    `onchange="setProviderLoadBalance('${pid}', this.checked, this)">` +
-    `<span>负载均衡</span></label>` + skippedNote : '';
-  return lbToggle + `<label class="lb-toggle" title="${esc(srHint)}">` +
-    `<input type="checkbox" ${srOn ? 'checked' : ''} ` +
-    `onchange="setProviderSessionRotation('${pid}', this.checked, this)">` +
-    `<span>会话轮转</span></label>`;
+  // 开关是 Prism Switch：host 空壳交给 insertAdjacentHTML 之后的挂载器
+  // （每个面板渲染完调用 mountProviderToggles）。innerHTML 字符串里只放
+  // data 属性，不放原生 checkbox；`<span>` 是 html 模板字符串最稳的容器。
+  const lbToggle = showLoadBalance ? `<span class="lb-toggle" title="${esc(lbHint)}">` +
+    `<span class="lb-switch-host" data-lb-switch="${esc(pid)}" data-lb-kind="balance"` +
+    ` data-lb-checked="${lbOn ? '1' : '0'}"></span>` +
+    `<span class="lb-toggle-label">负载均衡</span></span>` + skippedNote : '';
+  return lbToggle + `<span class="lb-toggle" title="${esc(srHint)}">` +
+    `<span class="lb-switch-host" data-lb-switch="${esc(pid)}" data-lb-kind="rotation"` +
+    ` data-lb-checked="${srOn ? '1' : '0'}"></span>` +
+    `<span class="lb-toggle-label">会话轮转</span></span>`;
+}
+
+/** 按根节点里的 `[data-lb-switch]` 空壳挂 Prism Switch。
+ *
+ *  每次额度面板重绘后调用；幂等（已挂过的 host 跳过）。node 桩测试没有
+ *  document，调用直接返回。 */
+function mountProviderToggles(root) {
+  if (typeof document === 'undefined') return [];
+  const scope = root || document;
+  if (!scope || typeof scope.querySelectorAll !== 'function') return [];
+  const render = (typeof window !== 'undefined' && window.uiControls)
+    ? window.uiControls.renderPrismSwitch : null;
+  const out = [];
+  scope.querySelectorAll('[data-lb-switch]').forEach((host) => {
+    if (!host || host._uiCtl) return;
+    const pid = host.getAttribute('data-lb-switch');
+    const kind = host.getAttribute('data-lb-kind');
+    const on = host.getAttribute('data-lb-checked') === '1';
+    if (typeof render === 'function') {
+      const ctl = render(host, {
+        checked: on,
+        ariaLabel: kind === 'balance' ? '负载均衡' : '会话轮转',
+        onChange: (next) => {
+          if (kind === 'balance') setProviderLoadBalance(pid, next, host._uiCtl);
+          else setProviderSessionRotation(pid, next, host._uiCtl);
+        },
+      });
+      out.push(ctl);
+    }
+  });
+  return out;
 }
 
 /** 没有额度权重读数的通道仅提供会话选号，不展示无效的负载均衡承诺。 */
@@ -339,9 +373,11 @@ function showLoadBalanceSkipped(pid) {
     + '（换号会让前缀全部未命中，所以保持原顺位）');
 }
 
-/** 切换某通道的负载均衡开关。后端是**增量**写入，只动这一个通道。 */
-async function setProviderLoadBalance(pid, on, el) {
-  if (el) el.disabled = true;
+/** 切换某通道的负载均衡开关。后端是**增量**写入，只动这一个通道。
+ *  `ctl` 可以是 ui_controls 的控件（有 setChecked/setDisabled），也可以是老调用
+ *  方传入的原生 input（有 checked/disabled）。 */
+async function setProviderLoadBalance(pid, on, ctl) {
+  setCtlDisabled(ctl, true);
   try {
     const r = await api('/ui/api/settings', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -358,16 +394,28 @@ async function setProviderLoadBalance(pid, on, el) {
     // 标题行提示文案随状态变，重绘一次让用户看到差别
     if (typeof refreshAll === 'function') refreshAll();
   } catch (e) {
-    if (el) el.checked = !on;  // 失败回滚勾选，别让 UI 撒谎
+    setCtlChecked(ctl, !on);  // 失败回滚勾选，别让 UI 撒谎
     toast('切换失败: ' + e.message, true);
   } finally {
-    if (el) el.disabled = false;
+    setCtlDisabled(ctl, false);
   }
 }
 
+/** 控件兼容壳：ui_controls 的 ctl（setChecked/setDisabled）或原生 input 都能用。 */
+function setCtlDisabled(ctl, v) {
+  if (!ctl) return;
+  if (typeof ctl.setDisabled === 'function') ctl.setDisabled(!!v);
+  else ctl.disabled = !!v;
+}
+function setCtlChecked(ctl, v) {
+  if (!ctl) return;
+  if (typeof ctl.setChecked === 'function') ctl.setChecked(!!v);
+  else ctl.checked = !!v;
+}
+
 /** 切换某通道的会话轮转开关（增量写入；开启时后端自动关闭同通道的负载均衡）。 */
-async function setProviderSessionRotation(pid, on, el) {
-  if (el) el.disabled = true;
+async function setProviderSessionRotation(pid, on, ctl) {
+  setCtlDisabled(ctl, true);
   try {
     const r = await api('/ui/api/settings', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -382,10 +430,10 @@ async function setProviderSessionRotation(pid, on, el) {
       : `${pid} 已关闭会话轮转：恢复按顺位固定主备`);
     if (typeof refreshAll === 'function') refreshAll();
   } catch (e) {
-    if (el) el.checked = !on;
+    setCtlChecked(ctl, !on);
     toast('切换失败: ' + e.message, true);
   } finally {
-    if (el) el.disabled = false;
+    setCtlDisabled(ctl, false);
   }
 }
 
@@ -399,8 +447,7 @@ async function loadLoadBalanceState() {
     LOAD_BALANCE_EXCLUDED = r.load_balance_excluded || {};
     // Trae Max 模式开关值（缺省 true）；显示与否由模型页渲染按通道决定。
     window.TRAE_MAX_MODE = r.trae_max_mode !== false;
-    const cb = document.getElementById('trae-max-mode');
-    if (cb) cb.checked = window.TRAE_MAX_MODE;
+    syncTraeMaxModeControl(window.TRAE_MAX_MODE);
   } catch (e) {
     LOAD_BALANCE_ON = [];
     SESSION_ROTATION_ON = [];
@@ -409,10 +456,32 @@ async function loadLoadBalanceState() {
   }
 }
 
+/** 模型页的 Trae Max 模式是 Prism Checkbox（`#trae-max-mode-host` 里挂载）。
+ *  首次调用时挂载，之后只更新 checked/disabled；bridge 未就绪时退回原生外壳。 */
+let TRAE_MAX_MODE_CTL = null;
+function syncTraeMaxModeControl(checked, disabled) {
+  const host = document.getElementById('trae-max-mode-host');
+  if (!host) return;
+  if (!TRAE_MAX_MODE_CTL || host._uiCtl !== TRAE_MAX_MODE_CTL) {
+    if (typeof renderPrismCheckbox !== 'function') return;
+    const ctl = window.renderPrismCheckbox(host, {
+      checked: !!checked,
+      disabled: !!disabled,
+      ariaLabel: 'Trae Max 模式',
+      onChange: (on) => toggleTraeMaxMode(on),
+    });
+    TRAE_MAX_MODE_CTL = ctl;
+    return;
+  }
+  TRAE_MAX_MODE_CTL.setDisabled(!!disabled);
+  if (TRAE_MAX_MODE_CTL.checked !== !!checked) TRAE_MAX_MODE_CTL.setChecked(!!checked);
+}
+
 /** 切换 Trae Max 模式全局开关（写 settings.json，热生效）。 */
 async function toggleTraeMaxMode(on) {
-  const cb = document.getElementById('trae-max-mode');
-  if (cb) cb.disabled = true;
+  const host = document.getElementById('trae-max-mode-host');
+  const ctl = host && host._uiCtl;
+  if (ctl) ctl.setDisabled(true);
   try {
     await api('/ui/api/settings', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -421,9 +490,9 @@ async function toggleTraeMaxMode(on) {
              : '已关闭 Trae Max 模式（回退默认窗口，不注入 is_max_mode）');
   } catch (e) {
     toast('保存失败: ' + e.message, true);
-    if (cb) cb.checked = !on;  // 回滚
+    if (ctl) ctl.setChecked(!on);  // 回滚
   } finally {
-    if (cb) cb.disabled = false;
+    if (ctl) ctl.setDisabled(false);
   }
 }
 

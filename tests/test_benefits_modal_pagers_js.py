@@ -241,18 +241,23 @@ def test_ui_settings_theme_is_a_switch_not_a_select():
     """外观只有浅色/深色两个值，下拉框要点开才知道有哪几项；开关一步到位。
 
     同时锁住「标签和开关挨着」——之前用 justify-content: space-between 把
-    下拉框推到弹窗最右边，标签孤零零在左边。
+    下拉框推到弹窗最右边，标签孤零零在左边。开关本体现在是 Prism Switch
+    （app.js 挂 `#ui-theme-host`；ui_controls.js 负责挂载，bridge 未就绪时退回
+    同款 class 原生外壳）。旧的 app.css 手写 .ui-switch 已删（选中态圆点被裁）。
     """
     js = (_STATIC / "app.js").read_text(encoding="utf-8")
     start = js.index("const theme = document.documentElement.getAttribute")
-    block = js[start:js.index("</label>", start) + len("</label>")]
-    assert 'type="checkbox"' in block
+    block = js[start:js.index("</div>", start)]
+    assert 'id="ui-theme-host"' in block
     assert '<select' not in block
-    assert 'class="ui-switch"' in block
     assert "space-between" not in block
     # 开关切换要落成 light/dark 两个值
-    assert "setTheme(this.checked ? 'dark' : 'light')" in block
+    assert "setTheme(on ? 'dark' : 'light')" in js
 
     css = (_STATIC / "style.css").read_text(encoding="utf-8")
-    assert ".ui-switch-row { display: inline-flex;" in css
-    assert ".ui-switch:checked::after" in css
+    assert ".ui-switch-row { display: flex;" in css
+    assert ".ui-switch:checked::after" not in css, "旧手写开关样式已删（选中态被裁）"
+
+    ctl = (_STATIC / "ui_controls.js").read_text(encoding="utf-8")
+    assert "renderPrismSwitch" in ctl
+    assert "mountSwitch" in ctl
