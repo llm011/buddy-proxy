@@ -11,8 +11,24 @@
 |---|---|---|
 | 随包静态表 | CodeBuddy、Trae PAT | `src/buddy_proxy/web/models_config.json`，改完重启生效 |
 | provider 自带 | Trae Work 等 | 由 provider 自己的配置提供 |
-| 上游实时拉取 | Qoder / Kimi / Antigravity / DeepSeek / yuntoken | 管理页「↻ 重新拉取」触发 |
+| 上游实时拉取 | Qoder / Kimi / Antigravity / DeepSeek / yuntoken | 管理页「↻ 重新拉取」触发；成功且非空的结果会落盘，重启后保留（见下） |
 | 本地私有文件 | 火山方舟 Ark | `~/.buddy-proxy/ark.json`（接入点 id **不进代码**） |
+
+### 「↻ 重新拉取」的结果会落盘（重启不丢）
+
+管理页模型页对支持刷新的通道点「↻ 重新拉取」，成功且非空的结果会写进
+`~/.buddy-proxy/refreshed_models.json`（与 `settings.json` 同级，按 provider id 分桶，
+记录 `updated_at` 与对外模型条目列表）。进程启动时按 provider 灌回，所以**重启后
+`/v1/models` 与管理页仍是上次刷新得到的列表**，不再回到静态底表。
+
+- 刷新失败或返回空 → **不写**，已有的好快照原样保留；
+- 每次写入前先把现有文件复制成 `refreshed_models.json.bak-<时间戳>` 备份，再原子
+  替换正式文件；**只保留最新 2 个备份**（更早的自动删；正式文件本身不算备份）；
+- 快照文件损坏/结构不对 → 当没有快照处理并 warning，回退静态底表，进程不崩。
+
+实现见 `src/buddy_proxy/core/model_snapshot.py`，管理页刷新接口在
+`src/buddy_proxy/web/ui/models_api.py`（`/ui/api/models/refresh`），启动回灌在
+`src/buddy_proxy/__main__.py`。
 
 `GET /v1/models` 返回 OpenAI 兼容的模型列表，外加每模型的元信息：上下文窗口、
 积分倍率（`credits`）、输入模态 / 是否支持图片。媒体模型还带 `type`（`image` / `video`），

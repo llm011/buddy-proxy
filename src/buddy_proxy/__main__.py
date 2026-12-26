@@ -1290,6 +1290,16 @@ def main():
         print(f"[Model Order] {len(model_order)} 个模型配置候选顺序: "
               f"{', '.join(sorted(model_order))}")
 
+    # 模型目录刷新结果回灌：上次「↻ 重新拉取」成功落盘的目录（状态目录的
+    # refreshed_models.json）在启动时就灌回各 provider，重启后 /v1/models
+    # 仍是刷新过的列表，不再回到静态底表（2026-12-27 owner 反馈）。没有快照/
+    # 文件损坏的通道原样保持静态底表，绝不因回灌失败拦启动。
+    from buddy_proxy.web.ui.models_api import restore_refreshed_models
+
+    restored_snapshots = restore_refreshed_models(providers)
+    if restored_snapshots:
+        print(f"[Model Snapshots] 已从本地快照恢复 {restored_snapshots} 个通道的刷新模型目录")
+
     metrics = MetricsCollector(args.log_file.parent / "metrics.jsonl")
     if "raccoon" in providers:
         # 风控窗口按 24h 滑动，不能只记本进程生命周期；重启时从同一份请求

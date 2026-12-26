@@ -90,8 +90,11 @@ FALLBACK_MODELS: tuple[dict[str, Any], ...] = (
     # 远端目录同样只有这些 key，新造的 key 永远解析不中。
     {"key": "kmodel_latest", "display_name": "Kimi-K3.1-Pro", "is_reasoning": True,
      "is_vl": True, "price_factor": 1.0, "is_free": False, "max_input_tokens": 180000},
-    {"key": "kmodel", "display_name": "Kimi-K2.8-Preview", "is_reasoning": True,
-     "is_vl": True, "price_factor": 0.8},
+    # 2026-12-27 实测（Qoder CN 0.6.12 实时目录）：``kmodel`` 原地改名为
+    # Kimi-K3.2-Flash（0.1×、180k、读图）。key 没变，只能改这里；同时把它从
+    # HIDDEN_KEYS 摘掉——现在「kimodel」就是这一代，不能再当旧模型藏起来。
+    {"key": "kmodel", "display_name": "Kimi-K3.2-Flash", "is_reasoning": True,
+     "is_vl": True, "price_factor": 0.1, "is_free": False, "max_input_tokens": 180000},
     # 2026-12-01 实测上游目录：``jmodel`` 原地改名为 **Step-5**（去掉 -Preview，
     # 倍率从 0.3× 降到 0.18×，1M 上下文）。**key 没变**，所以只能改这里，不能
     # 新造 key——新 key 永远解析不中（同 kmodel_latest 那批的道理）。
@@ -106,10 +109,14 @@ FALLBACK_MODELS: tuple[dict[str, Any], ...] = (
     {"key": "mmodel", "display_name": "MiniMax-M3.1-Flash", "is_reasoning": True,
      "is_vl": True, "price_factor": 0.1, "max_input_tokens": 180000},
     # 2026-12-04 实测（global 区目录）：M4 是**新 key**，与 mmodel 并存；
-    # 0.16×、180k 窗口、读图，与用户面板截图一致。CN 区账号当前回 112
-    # 权益错误拉不到目录，但 key 是同一套协议、同目录结构，故两区共用本兜底。
+    # 0.16×、180k 窗口、读图，与用户面板截图一致。2026-12-27 CN 0.6.12 实时
+    # 目录为 0.2×（与 global 略有差异，按 CN 0.6.12 客户端面板口径取 0.2）。
     {"key": "mmodel_latest", "display_name": "MiniMax-M4", "is_reasoning": True,
-     "is_vl": True, "price_factor": 0.16, "is_free": False, "max_input_tokens": 180000},
+     "is_vl": True, "price_factor": 0.2, "is_free": False, "max_input_tokens": 180000},
+    # 2026-12-27 实测（Qoder CN 0.6.12 实时目录，16 条）：新增的 xmodel 是 Mimo
+    # 模型（0.1×、1M 窗口、读图），补进兜底表并在 MODEL_IDS 登记对外 id。
+    {"key": "xmodel", "display_name": "MiMo-V2.6-Pro", "is_reasoning": True,
+     "is_vl": True, "price_factor": 0.1, "is_free": False, "max_input_tokens": 1000000},
 )
 
 #: 档位模型（由平台路由，不绑定具体底层模型）。
@@ -127,6 +134,12 @@ FALLBACK_MODELS: tuple[dict[str, Any], ...] = (
 TIER_MODELS: tuple[dict[str, Any], ...] = (
     {"key": "auto", "display_name": "Auto", "is_reasoning": True, "is_vl": True,
      "price_factor": 0.5, "max_input_tokens": 200000, "enable": False},
+    # 2026-12-27 实测（Qoder CN 0.6.12 实时目录）：chat/app/qwake 场景新增了
+    # 档位 ``fast``（Fast，0.6×、200k、读图），实测调用能正常出字。
+    # ``auto`` 仍是 CodeBuddy 的默认模型名（见 provider.CODEBUDDY_OWNED_IDS），
+    # qoder 这边只做别名让开；``fast`` 是 Qoder 独占的档位，正常展示。
+    {"key": "fast", "display_name": "Fast", "is_reasoning": True, "is_vl": True,
+     "price_factor": 0.6, "max_input_tokens": 200000},
 )
 
 #: 旧模型：仅用于兼容调用，**不在模型列表里展示**（列表太长反而找不到要用的）。
@@ -142,7 +155,8 @@ HIDDEN_KEYS: frozenset[str] = frozenset({
     "qmodel",                 # Qwen3.7-Plus
     "q37fmodel",              # Qwen3.7-Flash
     "gm51model",              # GLM-5.2
-    "kmodel",                 # Kimi-K2.8-Preview
+    # 2026-12-27：``kmodel`` 已摘出隐藏——上游原地改名为 Kimi-K3.2-Flash
+    # （0.1×、180k），它就是当前一代，不再是 Kimi-K2.8-Preview。
 })
 #: 注意：``kmodel_latest`` / ``mmodel`` / ``qmodel_latest`` **不能隐藏**——上游
 #: 都是原地换显示名（Kimi-K3.1-Pro / MiniMax-M3.1-Flash / 2026-11-17 的
@@ -205,7 +219,8 @@ MODEL_IDS: dict[str, str] = {
     "gfmodel": "glm-5.3-flash",
     "gm51model": "glm-5.2",
     "kmodel_latest": "kimi-k3.1-pro",
-    "kmodel": "kimi-k2.8-preview",
+    # 2026-12-27 实测：``kmodel`` 原地改名为 Kimi-K3.2-Flash（0.1×、180k）。
+    "kmodel": "kimi-k3.2-flash",
     # 2026-12-01 上游把 jmodel 的 display_name 从 Step-5-Preview 改成 Step-5
     # （倍率 0.3→0.18）。对外 id 跟着改成 step-5，与 CodeBuddy 静态表的
     # ``step-5`` 同名——裸名请求由路由层 failover，写 ``qoder/step-5`` 强制本通道。
@@ -217,6 +232,8 @@ MODEL_IDS: dict[str, str] = {
     # 把 mmodel 改指 M4（那会让点名 minimax-m3.1-flash 的老配置请求到另一个
     # 模型上）。
     "mmodel_latest": "minimax-m4",
+    # 2026-12-27 实测（Qoder CN 0.6.12 目录）：新增的 xmodel = MiMo-V2.6-Pro。
+    "xmodel": "mimo-v2.6-pro",
     "cmodel": "cantus",
     "smodel": "sonus",
 }
@@ -243,6 +260,9 @@ LOCAL_EXTRA_MODELS: tuple[dict[str, Any], ...] = ()
 LEGACY_MODEL_ALIASES: dict[str, str] = {
     "kimi-k3": "kmodel_latest",         # 现为 Kimi-K3.1-Pro
     "minimax-m2.7": "mmodel",           # 现为 MiniMax-M3.1-Flash
+    # 2026-12-27：``kmodel`` 的对外 id 从 kimi-k2.8-preview 改成 kimi-k3.2-flash
+    # （上游原地改名）；老配置里写旧名仍指到同一份 key。
+    "kimi-k2.8-preview": "kmodel",
     # 2026-12-01 上游把 hmodel（HungerG）从目录彻底撤掉，它的权重现在以
     # jmodel / Step-5 的名义提供（用户确认：「step-5 其实就是之前的 hungerg」）。
     # 老配置与 dsh-tui profile 里还写着 hungerg，这里指到 jmodel，免得住 400。

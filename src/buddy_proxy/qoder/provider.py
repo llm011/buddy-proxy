@@ -263,6 +263,75 @@ class QoderProvider(BaseProvider):
         return [to_openai_model(e, self.id)
                 for e in entries if not is_hidden(e) and is_enabled(e)]
 
+    def snapshot_models(self) -> list[dict[str, Any]]:
+        """可持久化的刷新快照：刷新后对外目录的裸条目（**去掉 ``<id>/`` 前缀**）。
+
+        存在 ``refreshed_models.json`` 的就是这份对外目录本身——重启后
+        :meth:`restore_snapshot` 直接把它当 ``_union`` 灌回来，所以 ``models()``
+        / ``/v1/models`` 与刷新前完全一致（含展示名/窗口/倍率/读图能力）。
+        ``to_openai_model`` 的键都把 provider 前缀拼死在 id 上，这里剥掉前缀
+        保持 provider 无关（qoder / qoderintl 共用同一套恢复逻辑）。
+        """
+        entries = self._entries()
+        out: list[dict[str, Any]] = []
+        for e in entries:
+            if is_hidden(e) or not is_enabled(e):
+                continue
+            out.append(to_openai_model(e, self.id))
+        prefix = f"{self.id}/"
+        for m in out:
+            mid = str(m.get("id") or "")
+            if mid.startswith(prefix):
+                m["id"] = mid[len(prefix):]
+        return out
+
+    def restore_snapshot(self, models: list[dict[str, Any]]) -> bool:
+        """把上次落盘的刷新目录灌回 ``_union``（启动时调用）。
+
+        ``_union`` 的条目是上游目录形状（``key`` / ``display_name`` /
+        ``price_factor`` …），而快照存的是对外 OpenAI 形状（``id`` /
+        ``name`` / ``credits`` / ``context_window`` / ``images`` …）。这里做
+        一次无损的反向映射：
+
+        - ``id`` 找 :data:`MODEL_IDS` 反查上游 key（找不到就原样当 key）；
+        - ``name`` → ``display_name``；``credits`` → ``price_factor``；
+          ``context_window`` → ``max_input_tokens``；``images`` → ``is_vl``；
+          ``reasoning`` → ``is_reasoning``。
+
+        返回是否真的灌了（空列表 / 全是废条目 → ``False``，调用方回退静态表）。
+        """
+        from .catalog import MODEL_IDS
+
+        by_public: dict[str, str] = {v.lower(): k for k, v in MODEL_IDS.items()}
+        prefix = f"{self.id}/"
+        union: dict[str, dict[str, Any]] = {}
+        for m in models or []:
+            if not isinstance(m, dict):
+                continue
+            mid = str(m.get("id") or "").strip()
+            if not mid:
+                continue
+            if mid.startswith(prefix):
+                mid = mid[len(prefix):]
+            key = by_public.get(mid.lower()) or str(m.get("upstream_key") or "").strip() or mid
+            entry: dict[str, Any] = {
+                "key": key,
+                "display_name": str(m.get("name") or m.get("description") or key),
+                "is_reasoning": bool(m.get("reasoning")),
+                "is_vl": bool(m.get("images")),
+            }
+            window = m.get("context_window") or m.get("max_input")
+            if isinstance(window, int) and not isinstance(window, bool):
+                entry["max_input_tokens"] = window
+            price = m.get("credits") if m.get("credits") is not None else m.get("price_factor")
+            if isinstance(price, (int, float)) and not isinstance(price, bool):
+                entry["price_factor"] = price
+            union.setdefault(key, entry)
+        if not union:
+            return False
+        self._union = union
+        return True
+
     def resolve_model(self, model: str) -> str:
         """把显示名/大小写变体归一成上游 key。"""
         return self._catalog_for(self._region.key).resolve_key(model)
