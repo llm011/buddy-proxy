@@ -231,6 +231,11 @@ def read_local_model_map(uid: str | None = None) -> list[dict[str, Any]]:
 
     返回与 :func:`fetch_cn_catalog` 同形的条目列表；无客户端 / 无库 / 解析失败
     返回 ``[]``（调用方把它当「无额外候选」，不影响主目录）。
+
+    ⚠ 前提：**只在装了 Trae CN 客户端的机器上有效**（读其
+    ``~/Library/Application Support/Trae CN/User/globalStorage/state.vscdb`` 等）。
+    部署到没有客户端的机器上这一步为空，新模型只剩 ``config.MODEL_IDS`` 静态底表
+    兜底；``provider_catalog.refresh_models`` 已按「失败返回 []、不影响主流程」处理。
     """
     db_path: Path | None = None
     for cand in _state_db_candidates():

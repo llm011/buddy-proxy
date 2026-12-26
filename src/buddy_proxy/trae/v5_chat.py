@@ -92,6 +92,10 @@ def cn_chat_device(uid: str, device_id: str = "", machine_id: str = "") -> tuple
     的 32-hex ``device_id`` / ``machine_id`` 直接发，v5 generate 会在 model 调用
     阶段回 4011 ``exceeded the rate limit``（实测）。已是目标形状时原样返回，
     否则用 SHA-256 确定性派生（同账号同设备永远同一套，重启不变）。
+
+    派生里拌了 ``uid``：uid 是账号的稳定标识（换设备/重启都不变），所以正常
+    场景设备号也是稳定的；只有账号本身的 uid 变了才会换一套（那本来也就是
+    另一个账号）。
     """
     raw_dev = str(device_id or "").strip()
     uid_s = str(uid or "").strip()
@@ -351,7 +355,12 @@ def restore_tool_name(name: str, full_to_orig: dict[str, str]) -> str:
 
 
 def v5_agent_type(model_key: str) -> str:
-    """该模型用哪个 agent_type（cache > 实测 remote 名单 > 默认 lite）。"""
+    """该模型用哪个 agent_type（cache > 实测 remote 名单 > 默认 lite）。
+
+    名单只是**先验**：未知模型先按 lite 试，lite 下 500 时 ``stream_v5_events``
+    会翻 ``solo_agent_remote`` 重试并记进 ``_V5_AGENT_TYPE_CACHE``——新模型不必
+    等名单更新也能自愈。
+    """
     key = str(model_key or "").strip()
     cached = _V5_AGENT_TYPE_CACHE.get(key)
     if cached:
