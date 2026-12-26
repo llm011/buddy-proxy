@@ -56,6 +56,25 @@ sig = md5(payload_b64 + cosy_key + ts + enc_body + sig_path)
 
 签名算法与 `payload` 结构对**全球版与 CN 版通用**，只有域名不同。
 
+### 两个版本号不是一回事（0.6.12 核实）
+
+2026-12-27 对照本机 `/Applications/Qoder CN.app`（`0.6.12`，`build-manifest.json` 的
+`productVersion=0.6.12`、`app/package.json` 的 `version=0.6.12`、`~/.qoder-cn/.qoder-app-status.json`
+的 `version=0.6.12`）：
+
+| 字段 / 头 | 值 | 说明 |
+|---|---|---|
+| payload `ideVersion` | `0.6.12` | 桌面端客户端版本。主进程签名时取 `app.getVersion()`；官方 0.6.12 即 `0.6.12`。对应代码常量 `config.IDE_VERSION`，可用 `QODER_IDE_VERSION` 覆盖 |
+| payload `cosyVersion` / `Cosy-Version` 头（聊天面 `/algo/**`） | 仍为 `1.1.57` | **CLI 协议版本**（`config.COSY_VERSION`），不是桌面版本号。实测 0.6.12 之后网关仍接受，不能盲目改成 `0.6.12`（会触发版本校验拒绝） |
+| 活动面 `/sash/**` 的 `Cosy-Version` 头 | `0.6.12` | 桌面主进程发活动面请求时它等于 `app.getVersion()`（`campaigns.CAMPAIGN_COSY_VERSION = IDE_VERSION`，原先是 `0.4.3`） |
+
+> 桌面端主进程（`electronMain.js`）发带签名的 COSY 请求时 `cosyVersion`、`ideVersion` 都取
+> `this.version` = `app.getVersion()`，而内嵌 agent worker（`qoder-worker-runtime.obf.mjs`，SDK
+> `1.2.2-hotfix.2`）的 `CLIENT_VERSION` 默认 `1.2.2-hotfix.2`，由主进程用
+> `<PREFIX>_CLIENT_VERSION=applicationVersion` 覆盖成 `0.6.12`。本代理走的是 CLI 聊天面
+> （`business.product="cli"`），所以聊天面的 `cosyVersion` 保留 CLI 协议版本 `1.1.57`，只把
+> `ideVersion` 与活动面 `Cosy-Version` 对齐到 `0.6.12`。
+
 ---
 
 ## 特色二：出站要带官方客户端的「用量归因信封」
@@ -137,6 +156,19 @@ stdout: {"machineToken": "...", "machineType": "...", "machineCode": "...", ...}
 2026-10-03 实测：上游把三方模型整批 `enable=false`，调用返回 `code 112 + pricingUrl` 的 403（权益门，官方客户端同样不可用）。列表里摆着调不通的模型只会让客户端白白选到它 —— 那是「`/v1/models` 虚报 7 个 403 模型」的教训。
 
 目录字段是唯一可信判据，**不要从 `minimal_version` 等哨兵字段推断** —— 那些在放行的模型上也会出现。上游恢复后字段翻回 true，列表自动带回，不需要改代码。
+
+### 刷新结果会落盘（重启不丢）
+
+管理页「↻ 重新拉取」成功的目录（逐账号并集）会写进状态目录的
+`refreshed_models.json`（与 `settings.json` 同级，按 provider id 分桶），进程启动时由
+`QoderProvider.restore_snapshot` 灌回 `_union`；所以重启后 ``/v1/models`` 仍是刷新过的
+列表，不再回退 `FALLBACK_MODELS`。写前自动备份、只保留最新 2 个备份，详见
+[`docs/models_zh.md`](../models_zh.md) 的「「↻ 重新拉取」的结果会落盘」。
+
+2026-12-27 对 Qoder CN 0.6.12 实时目录（16 条）的兜底表同步：新增 `xmodel`
+（MiMo-V2.6-Pro，1M/0.1×）、`fast` 档位（Fast，200k/0.6×）；`kmodel` 原地改名为
+Kimi-K3.2-Flash（0.1×，从 `HIDDEN_KEYS` 摘掉）、`mmodel_latest`（MiniMax-M4）倍率改为 0.2×。
+老配置里的 `kimi-k2.8-preview` 仍解析到 `kmodel`（`LEGACY_MODEL_ALIASES`）。
 
 ---
 

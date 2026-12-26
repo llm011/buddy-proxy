@@ -30,7 +30,35 @@ from pathlib import Path
 # ---------------------------------------------------------------------------
 
 #: COSY 面向的 CLI 版本（签名里的 cosyVersion，需与所调端点接受的版本一致）。
+#:
+#: 注意：**不是** 桌面端版本号。实测 Qoder CN 0.6.12（/Applications/Qoder CN.app，
+#: build-manifest productVersion=0.6.12、app/package.json version=0.6.12）：
+#: - 桌面端主进程（electronMain.js）发带签名的 COSY 请求时，
+#:   ``cosyVersion`` 与 ``ideVersion`` **都等于 ``app.getVersion()``**（即 0.6.12），
+#:   而 ``Cosy-Version`` 头同样是 ``this.version``（0.6.12）；
+#: - 内嵌的 agent worker（qoder-worker-runtime.obf.mjs，SDK 1.2.2-hotfix.2）则把
+#:   ``CLIENT_VERSION`` 默认取 ``1.2.2-hotfix.2``（无环境变量时），主进程启动
+#:   worker 时用 ``<PREFIX>_CLIENT_VERSION = applicationVersion`` 覆盖成 0.6.12。
+#:
+#: 但我们走的是 **CLI 聊天面**（``/algo/api/v2/service/pro/sse/agent_chat_generation``
+#: + ``business.product = "cli"``），不是桌面端聊天面。这个 1.1.57 是
+#: CLI 后端协议版本，实测 0.6.12 之后仍被网关接受（2026-12-27 实测 CN 全部
+#: 模型 200 正常出字），**不能**盲目改成 0.6.12（可能触发签名/版本校验拒绝）。
+#: 桌面端身份则通过 :data:`IDE_VERSION` 补进 ``ideVersion`` 字段（原来是空串）。
 COSY_VERSION = "1.1.57"
+
+#: Qoder 桌面端客户端版本（payload 里的 ``ideVersion`` 字段、以及
+#: 活动面 ``/sash`` 请求的 ``Cosy-Version`` 头都对齐它）。
+#:
+#: 2026-12-27 实测本机 ``/Applications/Qoder CN.app``：
+#: ``Info.plist CFBundleShortVersionString = 0.6.12``，
+#: ``Resources/build-manifest.json productVersion = 0.6.12``，
+#: ``app.asar/package.json version = 0.6.12``，``~/.qoder-cn/.qoder-app-status.json``
+#: ``version = 0.6.12``；桌面主进程签名的 ``cosyVersion`` / ``ideVersion`` 都取
+#: ``app.getVersion()`` 即 0.6.12。owner 本地客户端也是 0.6.12。
+#:
+#: 环境变量 ``QODER_IDE_VERSION`` 可覆盖（测试/兼容旧客户端）。
+IDE_VERSION = "0.6.12"
 
 #: device flow 的 client_id（全球版与 CN 版实测同值）。
 CLIENT_ID = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb"

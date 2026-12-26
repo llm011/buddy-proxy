@@ -124,12 +124,16 @@ def test_qoder_m4_resolves_from_public_id_and_display_name():
 
 
 def test_qoder_m4_in_fallback_catalog_with_panel_rate():
-    """兜底目录要带 M4（0.16×/180k/读图），否则拉不到目录时列表里没有它。"""
+    """兜底目录要带 M4（0.2×/180k/读图），否则拉不到目录时列表里没有它。
+
+    2026-12-27 实测 Qoder CN 0.6.12 实时目录：``mmodel_latest`` 倍率 0.2×
+    （12-04 面板截图时为 0.16×，按最新实测更新）。
+    """
     m4 = [e for e in FALLBACK_MODELS if e.get("key") == "mmodel_latest"]
     assert len(m4) == 1
     entry = m4[0]
     assert public_model_id(entry) == "minimax-m4"
-    assert entry["price_factor"] == 0.16
+    assert entry["price_factor"] == 0.2
     assert entry["max_input_tokens"] == 180000
     assert entry["is_vl"] is True
     assert entry["is_reasoning"] is True

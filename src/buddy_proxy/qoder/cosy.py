@@ -55,6 +55,7 @@ from .config import (
     COSY_RSA_PUBLIC_KEY_PEM,
     COSY_VERSION,
     CUSTOM_B64_ALPHABET,
+    IDE_VERSION,
     STD_B64_ALPHABET,
 )
 
@@ -170,15 +171,37 @@ def signature_path(url: str) -> str:
     return path[5:] if path.startswith("/algo") else path
 
 
-def build_payload(info_b64: str, cosy_version: str = COSY_VERSION) -> str:
-    """构造 ``Authorization`` 里的 payload JSON（键序与官方一致）。"""
+def _ide_version() -> str:
+    """桌面端版本号（payload 的 ``ideVersion`` 字段）。
+
+    默认取 :data:`IDE_VERSION`（对齐 Qoder 0.6.12，见 config.py）；环境变量
+    ``QODER_IDE_VERSION`` 可覆盖（测试/兼容旧客户端）——每次调用现读，方便
+    不重启就换值。
+    """
+    import os
+
+    value = (os.environ.get("QODER_IDE_VERSION") or "").strip()
+    return value or IDE_VERSION
+
+
+def build_payload(
+    info_b64: str,
+    cosy_version: str = COSY_VERSION,
+    ide_version: str | None = None,
+) -> str:
+    """构造 ``Authorization`` 里的 payload JSON（键序与官方一致）。
+
+    ``ideVersion`` 填桌面端版本（0.6.12，见 :data:`IDE_VERSION`）；桌面主进程
+    （electronMain.js）的 payload 也是 ``{cosyVersion: version, ideVersion: version}``，
+    原来这里是空串，与官方客户端的形态不一致。
+    """
     return json.dumps(
         {
             "version": "v1",
             "requestId": str(uuid.uuid4()),
             "info": info_b64,
             "cosyVersion": cosy_version,
-            "ideVersion": "",
+            "ideVersion": ide_version if ide_version is not None else _ide_version(),
         },
         separators=(",", ":"),
     )

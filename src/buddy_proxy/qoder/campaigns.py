@@ -45,7 +45,7 @@ from typing import Any
 
 import httpx
 
-from .config import Region, with_cached_endpoints
+from .config import IDE_VERSION, Region, with_cached_endpoints
 from .credentials import Credential
 from .umid import MachineIdentity, identity_headers
 
@@ -53,7 +53,11 @@ log = logging.getLogger(__name__)
 
 #: 活动面的客户端标识（与桌面端主进程一致）。
 CAMPAIGN_CLIENT_TYPE = "10"
-CAMPAIGN_COSY_VERSION = "0.4.3"
+#: 活动面 ``Cosy-Version`` 头：桌面端主进程（0.6.12）发请求时它等于
+#: ``clientIdentity.clientVersion`` = ``app.getVersion()`` = 0.6.12
+#: （见 electronMain.js 的 INn/createAuthorizedHeaders）。2026-12-27 实测
+#: 0.4.3 与 0.6.12 活动列表返回一致（都 200），对齐官方桌面端版本号。
+CAMPAIGN_COSY_VERSION = IDE_VERSION
 
 #: 单次请求超时。
 TIMEOUT_S = 20.0

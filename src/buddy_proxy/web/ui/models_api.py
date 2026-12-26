@@ -14,6 +14,7 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from buddy_proxy.core import cooldown as cooldown_mod
+from buddy_proxy.core import model_snapshot as snapshot_mod
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state
 from buddy_proxy.core.send_trace import request_scope
@@ -530,12 +531,60 @@ def _model_id_of(m: Any) -> str:
     return str(raw or "").strip()
 
 
+def _persist_refreshed_models(provider_id: str, provider: Any, refreshed: Any) -> None:
+    """把一次成功的「刷新模型」结果落盘（失败/空结果不覆盖好快照）。
+
+    落盘内容取 provider 刷新后的对外目录（``refreshed`` 是 list 就用它，
+    否则读回 ``provider.models()``）；provider 自己实现了快照能力
+    （``snapshot_models``）时由它给出可持久化的条目，否则直接用目录本身。
+    存储格式与备份规则见 :mod:`buddy_proxy.core.model_snapshot`。
+    """
+    try:
+        snapshot_fn = getattr(provider, "snapshot_models", None)
+        items = None
+        if callable(snapshot_fn):
+            items = snapshot_fn()
+        if not items:
+            items = refreshed if isinstance(refreshed, (list, tuple)) else provider.models()
+        snapshot_mod.save_provider_models(provider_id, list(items or []))
+    except Exception as exc:  # noqa: BLE001 - 落盘失败不影响本次刷新结果
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "模型目录快照落盘失败（%s）: %s", provider_id, exc)
+
+
+def restore_refreshed_models(providers: dict[str, Any]) -> int:
+    """启动时把上次落盘的刷新结果灌回各 provider（有 ``restore_snapshot`` 才做）。
+
+    返回实际恢复了快照的 provider 个数。某个 provider 恢复失败只 warning
+    （它照常回退静态底表），不影响其它通道启动。
+    """
+    restored = 0
+    for pid, provider in (providers or {}).items():
+        restore_fn = getattr(provider, "restore_snapshot", None)
+        if not callable(restore_fn):
+            continue
+        try:
+            models = snapshot_mod.load_provider_models(pid)
+            if models and restore_fn(models):
+                restored += 1
+        except Exception as exc:  # noqa: BLE001 - 单通道恢复失败不能拦启动
+            import logging
+
+            logging.getLogger(__name__).warning(
+                "模型目录快照恢复失败（%s）: %s", pid, exc)
+    return restored
+
+
 @app.post("/ui/api/models/refresh")
 async def ui_models_refresh(request: Request):
     """从指定通道的官方/逆向目录强制重新拉取模型。
 
     只有实现可选 ``refresh_models`` 能力的 provider 才会在模型页显示按钮；
     静态目录通道不提供伪刷新。失败由 provider 保留旧快照后抛出，此处转成可读 502。
+    刷新成功且结果非空时把新目录落盘（写前备份，只留最新 2 个备份）——
+    进程重启后由 :func:`restore_refreshed_models` 灌回，不再回到静态底表。
     """
     _ensure_local(request)
     state = get_state()
@@ -573,6 +622,7 @@ async def ui_models_refresh(request: Request):
             detail={"error": {"message": f"{provider_id} 模型目录刷新失败: {str(exc)[:300]}"}},
         ) from exc
     after = _ids(refreshed if isinstance(refreshed, (list, tuple)) else provider.models())
+    _persist_refreshed_models(provider_id, provider, refreshed)
     # added/removed 按 provider 的公开目录口径计算；用户 hidden_models 在展示层
     # 继续过滤，不会因刷新被清掉或重新冒出来。
     return {

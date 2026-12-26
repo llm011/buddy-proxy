@@ -12,8 +12,27 @@
 |---|---|---|
 | Static table shipped with the package | CodeBuddy, Trae PAT | `src/buddy_proxy/web/models_config.json`; takes effect after a restart |
 | Provided by the provider | Trae Work and others | Supplied by the provider's own configuration |
-| Pulled from upstream live | Qoder / Kimi / Antigravity / DeepSeek / yuntoken | Triggered by "↻ Re-fetch" on the admin page |
+| Pulled from upstream live | Qoder / Kimi / Antigravity / DeepSeek / yuntoken | Triggered by "↻ Re-fetch" on the admin page; a successful non-empty result is persisted and survives restarts (see below) |
 | Local private file | Volcengine Ark | `~/.buddy-proxy/ark.json` (endpoint ids **never enter the code**) |
+
+### "↻ Re-fetch" results are persisted (survive a restart)
+
+For a channel that supports refresh, a successful non-empty "↻ Re-fetch" on the admin Models
+page is written to `~/.buddy-proxy/refreshed_models.json` (next to `settings.json`, keyed by
+provider id, storing `updated_at` and the public model entries). At startup the snapshot is
+restored per provider, so after a restart `/v1/models` and the admin page still show the
+refreshed list instead of falling back to the static table.
+
+- Refresh failure or empty result → **nothing is written**, the last good snapshot stays;
+- Before every write the existing file is copied to `refreshed_models.json.bak-<timestamp>` and
+  the live file is replaced atomically; **only the 2 newest backups are kept** (older ones are
+  pruned; the live file itself is never treated as a backup);
+- A corrupt snapshot is treated as "no snapshot" with a warning and the static table is used —
+  the process does not crash.
+
+Implementation: `src/buddy_proxy/core/model_snapshot.py`, the admin refresh endpoint in
+`src/buddy_proxy/web/ui/models_api.py` (`/ui/api/models/refresh`), startup restore in
+`src/buddy_proxy/__main__.py`.
 
 `GET /v1/models` returns an OpenAI-compatible model list, plus per-model metadata: the context
 window, the credit multiplier (`credits`), and the input modality / whether images are supported.

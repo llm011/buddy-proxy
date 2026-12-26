@@ -156,3 +156,125 @@ def test_catalog_merges_app_and_cli_client_views(monkeypatch):
     assert by_key["fast"]["price_factor"] == 0.6
     assert by_key["cmodel"]["display_name"] == "Cantus"
     assert by_key["qfmodel"]["price_factor"] == 0.04, "同 key 以 ct=0 的当前倍率为准"
+
+
+# ---------------------------------------------------------------------------
+# 2026-12-27：Qoder CN 0.6.12 实时目录对齐 + ideVersion / Cosy-Version 版本核实
+# ---------------------------------------------------------------------------
+
+
+def test_ide_version_aligned_to_0612_and_cosy_version_kept():
+    """桌面端版本对齐 0.6.12；CLI 协议版本 COSY_VERSION 不能被改成 0.6.12。
+
+    2026-12-27 核实本机 /Applications/Qoder CN.app（0.6.12，build-manifest
+    productVersion=0.6.12、app/package.json version=0.6.12）：
+    - 桌面主进程 electronMain.js 签 COSY 请求时 ``cosyVersion`` 与 ``ideVersion``
+      都取 ``app.getVersion()`` = 0.6.12，``Cosy-Version`` 头也是 0.6.12；
+    - 内嵌 agent worker 的 CLIENT_VERSION 默认 ``1.2.2-hotfix.2``（SDK 版本），
+      主进程启动 worker 时用 ``<PREFIX>_CLIENT_VERSION=applicationVersion`` 覆盖成 0.6.12。
+
+    但我们走 CLI 聊天面（business.product=cli），``COSY_VERSION=1.1.57`` 是
+    CLI 协议版本，实测 0.6.12 后仍被网关接受——不能盲目改成 0.6.12。
+    """
+    import json
+    import base64
+
+    from buddy_proxy.qoder.config import COSY_VERSION, IDE_VERSION
+    from buddy_proxy.qoder.cosy import build_payload, sign
+
+    assert IDE_VERSION == "0.6.12"
+    assert COSY_VERSION == "1.1.57", "CLI 协议版本不能被改成桌面版本号"
+    payload = json.loads(build_payload("info"))
+    assert payload["ideVersion"] == "0.6.12"
+    assert payload["cosyVersion"] == "1.1.57"
+
+    # sign() 产出的 Authorization payload 里 ideVersion 也是 0.6.12（原来空串）
+    _, headers = sign("https://h/algo/a", "x", "u", "t", "m")
+    b64 = headers["Authorization"].split(".")[1]
+    b64 += "=" * (-len(b64) % 4)
+    p = json.loads(base64.b64decode(b64))
+    assert p["ideVersion"] == "0.6.12"
+    assert p["cosyVersion"] == "1.1.57"
+    # Cosy-Version 头仍是 CLI 协议版本（不能改成 0.6.12）
+    assert headers["Cosy-Version"] == "1.1.57"
+
+
+def test_ide_version_env_override(monkeypatch):
+    """QODER_IDE_VERSION 可覆盖 ideVersion（测试/兼容旧客户端）。"""
+    from buddy_proxy.qoder.cosy import build_payload
+
+    monkeypatch.setenv("QODER_IDE_VERSION", "0.5.0")
+    import json
+
+    assert json.loads(build_payload("i"))["ideVersion"] == "0.5.0"
+
+
+def test_campaign_cosy_version_aligned_to_desktop_version():
+    """活动面 /sash 的 Cosy-Version 对齐桌面端版本 0.6.12（原来是 0.4.3）。"""
+    from buddy_proxy.qoder.campaigns import CAMPAIGN_COSY_VERSION
+    from buddy_proxy.qoder.config import IDE_VERSION
+
+    assert CAMPAIGN_COSY_VERSION == IDE_VERSION == "0.6.12"
+
+
+def test_0612_live_catalog_models_registered():
+    """2026-12-27 Qoder CN 0.6.12 实时目录（16 条）的变动落到兜底表/MODEL_IDS。
+
+    - ``xmodel`` = MiMo-V2.6-Pro（新模型，1M 窗口，0.1×）
+    - ``kmodel`` 原地改名为 Kimi-K3.2-Flash（0.1×，180k），从 HIDDEN_KEYS 摘掉
+    - ``fast`` 档位（Fast，0.6×，200k）进 TIER_MODELS
+    - ``mmodel_latest`` 倍率 0.16 → 0.2
+    """
+    from buddy_proxy.qoder.catalog import (
+        FALLBACK_MODELS,
+        HIDDEN_KEYS,
+        MODEL_IDS,
+        TIER_MODELS,
+        is_hidden,
+        public_model_id,
+    )
+
+    by_key = {str(m.get("key")): m for m in FALLBACK_MODELS}
+    assert MODEL_IDS["xmodel"] == "mimo-v2.6-pro"
+    assert public_model_id(by_key["xmodel"]) == "mimo-v2.6-pro"
+    assert by_key["xmodel"]["max_input_tokens"] == 1000000
+    assert by_key["xmodel"]["price_factor"] == 0.1
+
+    assert MODEL_IDS["kmodel"] == "kimi-k3.2-flash"
+    assert by_key["kmodel"]["display_name"] == "Kimi-K3.2-Flash"
+    assert by_key["kmodel"]["price_factor"] == 0.1
+    assert "kmodel" not in HIDDEN_KEYS, "kmodel 现在是当前代的 Kimi-K3.2-Flash，不能再隐藏"
+    assert not is_hidden(by_key["kmodel"])
+
+    assert by_key["mmodel_latest"]["price_factor"] == 0.2
+
+    tiers = {str(m.get("key")): m for m in TIER_MODELS}
+    assert "fast" in tiers
+    assert tiers["fast"]["display_name"] == "Fast"
+    assert tiers["fast"]["price_factor"] == 0.6
+    assert tiers["fast"].get("enable") is not False
+
+
+def test_fast_tier_listed_but_auto_still_yielded():
+    """``fast`` 是 Qoder 独占档位，照常展示；``auto`` 仍让给 CodeBuddy 不展示。"""
+    from buddy_proxy.qoder.config import REGIONS
+    from buddy_proxy.qoder.provider import QoderProvider
+
+    p = QoderProvider(REGIONS["cn"])
+    ids = {m["id"] for m in p.models()}
+    assert "qoder/fast" in ids
+    assert "qoder/auto" not in ids, "auto 仍归 CodeBuddy（TIER_MODELS enable=False）"
+    # accept：fast 可被精确认领；auto 两轮都让开
+    assert p.accepts_model("fast", aliases=False) is True
+    assert p.accepts_model("auto", aliases=False) is False
+    assert p.accepts_model("auto", aliases=True) is False
+
+
+def test_legacy_kimi_k28_preview_alias_still_resolves():
+    """老配置写的 ``kimi-k2.8-preview`` 现在指到 kmodel（Kimi-K3.2-Flash）。"""
+    from buddy_proxy.qoder.catalog import Catalog
+    from buddy_proxy.qoder.config import REGIONS
+
+    cat = Catalog(REGIONS["cn"])
+    assert cat.resolve_key("kimi-k2.8-preview") == "kmodel"
+    assert cat.resolve_key("kimi-k3.2-flash") == "kmodel"
