@@ -146,6 +146,7 @@
     const mountPrism = (fn) => Promise.resolve()
       .then(() => fn(host, prismOptions(st.checked)))
       .then((unmount) => {
+        // host 被从 DOM 移除或已 destroy：到达的卸载函数立刻执行，不泄漏 root。
         if (st.destroyed || host.isConnected === false) {
           try { if (typeof unmount === 'function') unmount(); } catch (e) {}
           return false;
