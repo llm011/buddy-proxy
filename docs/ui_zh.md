@@ -318,6 +318,26 @@ Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请�
   都对齐），所以组件不会冒出一套蓝色；`static/prism-ui.css` 是组件库原样产物，不手工改。
 - 其余原生控件（模型 / 渠道 / 格式筛选等）后续会按同一套 `prismUI.enhanceSelect()` 接入。
 
+### Switch / Checkbox（`ui_controls.js`）
+
+界面设置弹窗、模型页、额度卡、对账弹窗、媒体表单、签到页和更新提示里的原生 checkbox
+与手写开关已换成 **Prism Switch / Checkbox**，统一走 `static/ui_controls.js` 的
+`renderPrismSwitch(host, opts)` / `renderPrismCheckbox(host, opts)`：
+
+- **优先**用 `window.prismUI.mountSwitch` / `mountCheckbox`（由 `prism_bridge.js` 在
+  `feat/prism-27-mounts` 里挂出，返回 Promise<卸载函数>）；
+- **兜底**：bridge 还没合入、模块加载失败或 `mount*` 不存在时，自动退回
+  `prism-ui.css` 同款 class 的原生外壳，点击/禁用/勾选行为一致，不白屏、不丢事件；
+- 挂载 host 写在 `index.html` 或模板里（`#ui-theme-host`、`#prov-check-<id>` 等），
+  **不能**再 `document.getElementById(id).checked` 读值（Prism Checkbox 渲染的是
+  `button[role=checkbox]`，不是原生 input），状态由 `onChange` 回调维护；
+- 弹窗重开（`openUiSettings()` 重写 `modal-body.innerHTML`）前会先调
+  `disposeUiSettingsControls()` 卸载上一轮 React root；
+- 旧的手写 `.ui-switch` 样式已删除（选中态圆点右移到 `translateX(16px)` 时右/上沿
+  被 38×22 的轨道盒裁掉一截，owner 截图实报）；圆点改用 `--text` / 选中态
+  `--prism-accent-contrast`，深浅主题都有对比。
+
+
 ## 媒体生成（图片 / 视频）
 
 「🎬 视频生成」「🖼️ 图片生成」两个页签汇总**全网关**的媒体模型，卡片选择后直接试用。

@@ -335,16 +335,20 @@ def test_provider_grid_renders_three_states():
     ])
 
     # 未注册但有独立开关：可勾、名字后带「需重启」；enabled 决定勾没勾上
-    assert 'onchange=\'toggleProvider("glm", this.checked)\'' in html
-    assert not re.search(r'<input type="checkbox" checked[^>]*toggleProvider\("glm"', html)
-    assert re.search(r'<input type="checkbox" checked[^>]*toggleProvider\("minimax-code"', html)
+    # 现在是 Prism Checkbox 挂载 host（`#prov-check-<id>`），enabled 状态由
+    # mountUiSettingsControls 在浏览器里通过 options.checked 传入。
+    assert 'id="prov-check-glm"' in html
+    assert 'id="prov-check-minimax-code"' in html
     assert '<span class="muted prov-pending">（需重启）</span>' in html
     assert "buddy restart" in html
 
     # 没独立开关的：不能勾，但真实开法要摆在眼前
     assert 'toggleProvider("traepat"' not in html
+    assert "id=\"prov-check-traepat\"" not in html
     assert 'class="prov-static"' in html
     assert "TRAE_PAT_BEARER" in html
 
     # 已注册的老行为不变
-    assert 'onchange=\'toggleProvider("trae", this.checked)\'' in html
+    assert 'id="prov-check-trae"' in html
+    # 挂载回调里通道勾选走 toggleProvider
+    assert "onChange: (on) => toggleProvider(p.id, on)" in _APP

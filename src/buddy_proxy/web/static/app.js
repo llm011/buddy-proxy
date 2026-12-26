@@ -443,27 +443,56 @@ async function loadSpeechAvailability() {
   syncSpeechVisibility();
 }
 
+// 界面设置弹窗里挂载的 Prism 控件（Switch / Checkbox）。弹窗每次重开都会
+// 整块重写 modal-body.innerHTML，prism_bridge.js 的 mount* 是 React root，
+// 不先 unmount 就换 DOM 会留下孤儿 root；这里集中记录、重开前统一销毁。
+let UI_SETTINGS_CONTROLS = [];
+
+function disposeUiSettingsControls() {
+  for (const ctl of UI_SETTINGS_CONTROLS) {
+    try { ctl.destroy(); } catch (e) {}
+  }
+  UI_SETTINGS_CONTROLS = [];
+}
+
+/** 在弹窗里挂一个 Prism 开关/复选框，并登记到清理表。`host` 是挂载容器。 */
+function mountUiSettingControl(kind, host, opts) {
+  if (!host) return null;
+  const fn = (typeof window !== 'undefined' && window.uiControls)
+    ? window.uiControls[kind === 'switch' ? 'renderPrismSwitch' : 'renderPrismCheckbox']
+    : null;
+  if (typeof fn !== 'function') return null;
+  const ctl = fn(host, opts);
+  UI_SETTINGS_CONTROLS.push(ctl);
+  return ctl;
+}
+
 // 通道开关变化后重算语音前置条件：用户在弹窗里把 MiniMax 勾上（或关掉），
 // 那个复选框应立刻能勾、或立刻变灰，而不是等下次打开弹窗才更新。
 async function refreshSpeechAvailability() {
   await loadSpeechAvailability();
   const row = document.getElementById('show-speech-row');
-  const box = document.getElementById('show-speech');
+  const host = document.getElementById('show-speech-host');
+  const ctl = row && row._speechCtl;
   const pending = document.getElementById('show-speech-pending');
   const hint = document.getElementById('show-speech-hint');
-  if (box) {
-    box.disabled = !speechAvailable;
-    box.checked = showSpeech && speechAvailable;
+  if (ctl) {
+    ctl.setDisabled(!speechAvailable);
+    if (!speechAvailable) ctl.setChecked(false);
+    else ctl.setChecked(showSpeech);
   }
   if (pending) pending.hidden = speechAvailable;
   if (hint) hint.hidden = speechAvailable;
   if (row) {
-    row.style.cursor = speechAvailable ? 'pointer' : 'not-allowed';
+    row.classList.toggle('disabled', !speechAvailable);
     row.title = speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道';
   }
+  if (host) host.title = speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道';
 }
 
 async function openUiSettings() {
+  // 重开前先销毁上一轮挂的 Prism 控件（React root），再整块重写 modal-body。
+  disposeUiSettingsControls();
   document.getElementById('modal-title').textContent = '界面设置';
   document.getElementById('modal-body').innerHTML = '<div class="muted">加载中…</div>';
   setModalFoot('');
@@ -483,35 +512,29 @@ async function openUiSettings() {
   syncSpeechVisibility();
   document.getElementById('modal-body').innerHTML = `
     ${/* 外观只有两个值，下拉框要点两下才知道有哪些选项，用开关一步到位。
-        标签和开关挨着放（gap 10px），不要把它俩撑到弹窗两端。 */ ''}
-    <label class="ui-switch-row" style="margin-top:0">
+        开关是 Prism Switch（`#ui-theme-host` 里挂载），标签和开关挨着放
+        （gap 10px），不要把它俩撑到弹窗两端。 */ ''}
+    <div class="ui-switch-row" style="margin-top:0">
       <span>外观</span>
-      <input type="checkbox" class="ui-switch" id="ui-theme"
-             ${theme === 'dark' ? 'checked' : ''}
-             onchange="setTheme(this.checked ? 'dark' : 'light')"
-             aria-label="深色模式">
+      <span class="ui-ctl-host" id="ui-theme-host"></span>
       <span class="muted" id="ui-theme-label">${theme === 'dark' ? '深色' : '浅色'}</span>
-    </label>
-    <label style="display:flex;align-items:center;gap:8px;margin-top:18px;cursor:pointer">
-      <input type="checkbox" id="show-runninghub" ${showRunningHub ? 'checked' : ''}
-             onchange="setRunningHubVisible(this.checked)">
-      显示 RunningHub 页签
-    </label>
+    </div>
+    <div class="ui-ctl-row" style="margin-top:18px">
+      <span class="ui-ctl-host" id="show-runninghub-host"></span>
+      <span class="ui-ctrl-label">显示 RunningHub 页签</span>
+    </div>
     ${/* 语音页签要靠 MiniMax 通道：没启用时不让勾（disabled），并在旁边给一句
         可操作的说明。用 disabled 而不是「勾了再弹错」，是因为这里只是控制台
         显隐，没必要先接受一次无效操作。恢复勾选状态也守住这道门：残留的
         localStorage=1 在通道未启用时不会把页签放出来。 */ ''}
-    <label id="show-speech-row"
-           style="display:flex;align-items:center;gap:8px;margin-top:14px;cursor:${speechAvailable ? 'pointer' : 'not-allowed'}"
-           title="${speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道'}">
-      <input type="checkbox" id="show-speech"
-             ${showSpeech && speechAvailable ? 'checked' : ''}
-             ${speechAvailable ? '' : 'disabled'}
-             onchange="setSpeechVisible(this.checked)">
-      显示语音页签
+    <div class="ui-ctl-row${speechAvailable ? '' : ' disabled'}" id="show-speech-row"
+         style="margin-top:14px"
+         title="${speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道'}">
+      <span class="ui-ctl-host" id="show-speech-host"></span>
+      <span class="ui-ctrl-label">显示语音页签</span>
       <span class="muted prov-pending" id="show-speech-pending"
             ${speechAvailable ? 'hidden' : ''}>（需先启用 MiniMax 通道）</span>
-    </label>
+    </div>
     <div class="muted" id="show-speech-hint"
          style="margin-top:6px;font-size:12px" ${speechAvailable ? 'hidden' : ''}>
       语音页签依赖 MiniMax 语音接口（/v1/audio/speech · /v1/audio/transcriptions）。
@@ -524,7 +547,12 @@ async function openUiSettings() {
         原来 auto-fill minmax(180px,1fr) 在 620px 弹窗里出 3 列、每列 180px，
         而通道名中位宽 200px+，27 个里 18 个折行（headless Chrome 实测）。
         两列每列 280px：全部单行，仅 Antigravity(292px) 超 12px 被截断——
-        截断配 title 全名（下见 label），2 个截断 vs 18 个折行。 */ ''}
+        截断配 title 全名（下见 label），2 个截断 vs 18 个折行。
+
+        每项是 Prism Checkbox（`#prov-check-<id>` 里挂载）；文字/问号/（需重启）
+        都在控件外面，点文字要能切换——把整行做成 <label> 指向 host 里的
+        input 会在 Prism 路径下失效（button[role=checkbox] 不是 labelable），
+        所以用 data 属性 + 事件委托。 */ ''}
     <div class="prov-grid">
       ${providers.map(p => {
         // 没注册、又没有独立开关的通道（traepat / *intl）：勾不了，只给真实开法
@@ -535,16 +563,17 @@ async function openUiSettings() {
         </div>`;
         }
         const pending = p.registered === false;
-        // 问号在 label 内：不阻止 click 默认行为，点说明图标会连带切换 checkbox。
+        const disabled = p.id === 'codebuddy';
         return `
-        <label style="display:flex;align-items:center;gap:8px;cursor:${p.id === 'codebuddy' ? 'not-allowed' : 'pointer'}"
-               title="${esc(p.name)}${p.id === 'codebuddy' ? '（默认通道，不可关闭）' : (pending ? '（未启用，需重启）' : '')}">
-          <input type="checkbox" ${p.enabled ? 'checked' : ''} ${p.id === 'codebuddy' ? 'disabled' : ''}
-                 onchange='toggleProvider(${jsq(p.id)}, this.checked)'>
+        <div class="prov-item${disabled ? ' disabled' : ''}" data-provider="${esc(p.id)}"
+             data-provider-label="${esc(p.name)}"
+             style="cursor:${disabled ? 'not-allowed' : 'pointer'}"
+             title="${esc(p.name)}${disabled ? '（默认通道，不可关闭）' : (pending ? '（未启用，需重启）' : '')}">
+          <span class="ui-ctl-host prov-check-host" id="prov-check-${esc(p.id)}"></span>
           <span class="prov-name">${esc(p.name)}</span>
-          ${p.hint ? `<span class="prov-help" tabindex="0" role="img" aria-label="配置说明" onclick="event.preventDefault()" data-tip="${esc(p.hint)}" data-tip-wrap="1">?</span>` : ''}
+          ${p.hint ? `<span class="prov-help" tabindex="0" role="img" aria-label="配置说明" data-tip="${esc(p.hint)}" data-tip-wrap="1" onclick="event.stopPropagation()">?</span>` : ''}
           ${pending ? '<span class="muted prov-pending">（需重启）</span>' : ''}
-        </label>`;
+        </div>`;
       }).join('')}
     </div>
     <div class="muted" style="margin-top:8px;font-size:12px">标「未启用」的通道勾选后要重启（buddy restart）才注册；灰掉的通道没有独立开关，按它下面那行提示开。</div>
@@ -558,6 +587,7 @@ async function openUiSettings() {
       <button type="button" class="primary" onclick="openGenericRelayForm()">添加渠道</button>
     </div>
     <div id="generic-relay-list" class="gr-list"><div class="muted">加载中…</div></div>`;
+  mountUiSettingsControls(providers);
   if (typeof loadGenericRelays === 'function') {
     loadGenericRelays().catch(e => {
       const box = document.getElementById('generic-relay-list');
@@ -566,11 +596,71 @@ async function openUiSettings() {
   }
 }
 
+/** 把设置弹窗里生成的空容器挂上 Prism 控件（Switch / Checkbox）。
+ *  只在 openUiSettings 写完 innerHTML 后调用一次；host 的 DOM 只能交给挂载器。 */
+function mountUiSettingsControls(providers) {
+  const theme = document.documentElement.getAttribute('data-theme') || 'light';
+  mountUiSettingControl('switch', document.getElementById('ui-theme-host'), {
+    checked: theme === 'dark',
+    ariaLabel: '深色模式',
+    onChange: (on) => setTheme(on ? 'dark' : 'light'),
+  });
+  mountUiSettingControl('checkbox', document.getElementById('show-runninghub-host'), {
+    checked: showRunningHub,
+    ariaLabel: '显示 RunningHub 页签',
+    onChange: (on) => setRunningHubVisible(on),
+  });
+  const speechCtl = mountUiSettingControl('checkbox', document.getElementById('show-speech-host'), {
+    checked: showSpeech && speechAvailable,
+    disabled: !speechAvailable,
+    ariaLabel: '显示语音页签',
+    onChange: (on) => setSpeechVisible(on),
+  });
+  const speechRow = document.getElementById('show-speech-row');
+  if (speechRow) speechRow._speechCtl = speechCtl;
+  for (const p of providers) {
+    if (p.registered === false && !p.can_enable) continue;
+    const host = document.getElementById(`prov-check-${p.id}`);
+    if (!host) continue;
+    mountUiSettingControl('checkbox', host, {
+      checked: !!p.enabled,
+      disabled: p.id === 'codebuddy',
+      ariaLabel: p.name,
+      onChange: (on) => toggleProvider(p.id, on),
+    });
+  }
+  // 通道行：点文字/行空白也能切换（问号除外，它自己的 onclick 会 stopPropagation）。
+  // host 里是 Prism 的 button[role=checkbox]，不是原生 input——不能靠 <label for>。
+}
+
+/** 设置弹窗（不是页面骨架）的点击委托：一次性绑在 document 上，关闭重开
+ *  都不需要重绑。只处理「点到了带 data-provider 的行、且没点在控件/问号上」。 */
+function setupUiSettingsDelegation() {
+  if (typeof document === 'undefined' || !document.addEventListener) return;
+  if (document.documentElement && document.documentElement._uiSettingsDelegation) return;
+  if (document.documentElement) document.documentElement._uiSettingsDelegation = true;
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (!t || !t.closest) return;
+    const item = t.closest('.prov-item[data-provider]');
+    if (!item || item.classList.contains('disabled')) return;
+    // 点在控件本身上：Prism/原生 input 自己会切换，别重复触发
+    if (t.closest('.ui-ctl-host') || t.closest('input,button,[role="checkbox"],[role="switch"]')) return;
+    if (t.closest('.prov-help')) return;
+    const host = item.querySelector('.prov-check-host');
+    const ctl = host && host._uiCtl;
+    if (ctl && typeof ctl.toggle === 'function') { ctl.toggle(); return; }
+    const input = host && (host.querySelector('input[type="checkbox"]') || host.querySelector('[role="checkbox"]'));
+    if (input) { try { input.click(); } catch (err) {} }
+  });
+}
+
 syncRunningHubVisibility();
 // 语音页签默认按「隐藏」渲染，拿到通道状态后再决定是否显示；这样通道没开时
 // 不会先闪一下再消失。
 syncSpeechVisibility();
 loadSpeechAvailability();
+setupUiSettingsDelegation();
 
 (function initGlobalTooltip() {
   const tip = document.createElement('div');

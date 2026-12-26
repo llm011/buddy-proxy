@@ -557,6 +557,40 @@ function checkinPendingAccounts(p) {
 // 靠「调用发生在文件执行完之后」也能跑（不会踩 TDZ），但读起来像引用了未声明变量。
 let CAL_SELECTED = null;
 
+// 签到页「自动打卡」是 Prism Checkbox（`#auto-checkin-host` 里挂载）。
+// 首次调用时挂载，之后只更新 checked；bridge 未就绪时退回原生外壳。
+let AUTO_CHECKIN_CTL = null;
+function syncAutoCheckinControl(checked) {
+  if (typeof document === 'undefined') return null;
+  const host = document.getElementById('auto-checkin-host');
+  if (!host) return AUTO_CHECKIN_CTL;
+  if (!AUTO_CHECKIN_CTL || host._uiCtl !== AUTO_CHECKIN_CTL) {
+    const render = (typeof window !== 'undefined' && window.uiControls)
+      ? window.uiControls.renderPrismCheckbox : null;
+    if (typeof render === 'function') {
+      AUTO_CHECKIN_CTL = render(host, {
+        checked: !!checked,
+        ariaLabel: '自动打卡',
+      });
+      return AUTO_CHECKIN_CTL;
+    }
+    return null;
+  }
+  if (AUTO_CHECKIN_CTL.checked !== !!checked) AUTO_CHECKIN_CTL.setChecked(!!checked);
+  return AUTO_CHECKIN_CTL;
+}
+
+/** 读「自动打卡」当前勾选值（saveCheckinSettings 用）。 */
+function readAutoCheckinChecked() {
+  const host = typeof document !== 'undefined' ? document.getElementById('auto-checkin-host') : null;
+  const ctl = host && host._uiCtl;
+  if (ctl) return !!ctl.checked;
+  const input = host && host.querySelector && host.querySelector('input[type="checkbox"]');
+  if (input) return !!input.checked;
+  const legacy = typeof document !== 'undefined' ? document.getElementById('auto-checkin') : null;
+  return !!(legacy && legacy.checked);
+}
+
 function renderCheckin(opts) {
   if (!BENEFITS) return;
   const quiet = !!(opts && opts.quiet);
@@ -564,8 +598,7 @@ function renderCheckin(opts) {
   if (!page) return;
 
   // 自动打卡设置（元素在签到页，渲染前先同步值）
-  const autoEl = document.getElementById('auto-checkin');
-  if (autoEl) autoEl.checked = !!BENEFITS.auto_checkin;
+  syncAutoCheckinControl(!!BENEFITS.auto_checkin);
   const timeEl = document.getElementById('checkin-time');
   if (timeEl) timeEl.value = BENEFITS.checkin_time || '09:30';
   const enabled = BENEFITS.checkin_enabled_providers || [];
@@ -976,6 +1009,7 @@ function renderBenefits(opts) {
   if (quiet) {
     // 上面已把签到区和通用额度卡换成新快照；各通道面板原样留着，只补角标和
     // 账号回填，然后收工
+    if (typeof mountProviderToggles === 'function') mountProviderToggles(document);
     syncQuotaFold();
     refreshBenefitsBadge();
     loadAllAccounts();
@@ -1000,6 +1034,7 @@ function renderBenefits(opts) {
   renderKiroPanel();
   renderCodeArtsPanel();
   renderInkstonePanel();
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(document);
   syncQuotaFold();  // 样式与布局就位后按实际高度校准（各面板都已重建完）
   renderBenefitsNav();
 }

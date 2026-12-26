@@ -69,14 +69,75 @@ function genericModelRow(model = {}) {
     <input class="gr-m-max gr-input" type="number" min="1" placeholder="最大输出"
            title="单次最大输出 token；不知道可留空，拉取模型时会自动填充"
            aria-label="最大输出" value="${esc(model.max_output || '')}">
-    <label class="gr-check" title="声明支持图片输入"><input type="checkbox" class="gr-m-image" ${model.images ? 'checked' : ''}>图片</label>
-    <label class="gr-check" title="声明支持 function/tool calling"><input type="checkbox" class="gr-m-tool" ${model.tool_call ? 'checked' : ''}>工具</label>
-    <label class="gr-check" title="只表示支持 reasoning/thinking；不是思考档位，档位在客户端推理设置里选"><input type="checkbox" class="gr-m-reason" ${model.reasoning ? 'checked' : ''}>推理</label>
+    <span class="gr-check ui-ctl-row" data-gr-cap="image" title="声明支持图片输入">
+      <span class="ui-ctl-host" data-gr-cap-host="image"></span>
+      <span class="ui-ctrl-label">图片</span>
+    </span>
+    <span class="gr-check ui-ctl-row" data-gr-cap="tool" title="声明支持 function/tool calling">
+      <span class="ui-ctl-host" data-gr-cap-host="tool"></span>
+      <span class="ui-ctrl-label">工具</span>
+    </span>
+    <span class="gr-check ui-ctl-row" data-gr-cap="reason" title="只表示支持 reasoning/thinking；不是思考档位，档位在客户端推理设置里选">
+      <span class="ui-ctl-host" data-gr-cap-host="reason"></span>
+      <span class="ui-ctrl-label">推理</span>
+    </span>
     <button type="button" class="gr-row-test-btn" title="测试当前这一行模型" onclick="testGenericRelayDraftRow(this)"><span class="gr-row-test-dot"></span>测试</button>
     <button type="button" class="ghost gr-mini gr-row-remove" title="移除这一行" onclick="this.closest('.gr-model-row').remove()">移除</button>
     <div class="gr-test-result gr-row-test" aria-live="polite"></div>`.trim();
   row.querySelector('.gr-m-upstream').addEventListener('change', () => applyGenericModelCandidate(row));
+  mountGenericCapControls(row, {
+    image: !!model.images,
+    tool: !!model.tool_call,
+    reason: !!model.reasoning,
+  });
   return row;
+}
+
+/** 一行模型的「图片 / 工具 / 推理」三个能力复选框：Prism Checkbox 挂到
+ *  `[data-gr-cap-host]`，状态记在 `row._grCap[cap]`（渲染读它，不再依赖
+ *  input.checked——Prism 的 Checkbox 不是原生 input）。 */
+/** 读一行模型的能力勾选：统一从 row._grCap 取（Prism 路径由回调维护，
+ *  原生兜底也在 change 里同步），再兜底看原生 input。 */
+function readCap(row) {
+  const cap = row._grCap || {};
+  const input = (name) => row.querySelector('.gr-m-' + name);
+  return {
+    image: cap.image !== undefined ? !!cap.image : !!(input('image') && input('image').checked),
+    tool: cap.tool !== undefined ? !!cap.tool : !!(input('tool') && input('tool').checked),
+    reason: cap.reason !== undefined ? !!cap.reason : !!(input('reason') && input('reason').checked),
+  };
+}
+
+function mountGenericCapControls(row, values) {
+  row._grCap = Object.assign({ image: false, tool: false, reason: false }, values || {});
+  const render = (typeof window !== 'undefined' && window.uiControls)
+    ? window.uiControls.renderPrismCheckbox : null;
+  row.querySelectorAll('[data-gr-cap-host]').forEach((host) => {
+    if (host._uiCtl) return; // 已经挂过（同一批 DOM 没换）
+    const cap = host.getAttribute('data-gr-cap-host');
+    const label = ({ image: '图片输入', tool: '工具调用', reason: '推理' })[cap] || cap;
+    if (typeof render === 'function') {
+      render(host, {
+        checked: !!row._grCap[cap],
+        ariaLabel: label,
+        onChange: (on) => { row._grCap[cap] = !!on; },
+      });
+    } else {
+      // ui_controls.js 缺失（老缓存/脚本加载失败）：退回原生 checkbox，
+      // 保证 readGenericRelayForm 依然能读到值。
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.className = 'gr-m-' + cap;
+      input.checked = !!row._grCap[cap];
+      input.setAttribute('aria-label', label);
+      input.addEventListener('change', () => { row._grCap[cap] = !!input.checked; });
+      const wrap = document.createElement('label');
+      wrap.className = 'prism-inline';
+      wrap.appendChild(input);
+      host.innerHTML = '';
+      host.appendChild(wrap);
+    }
+  });
 }
 
 function addGenericModelRow(model) {
@@ -106,9 +167,20 @@ function applyGenericModelCandidate(row) {
   if (value.name) row.querySelector('.gr-m-name').value = value.name;
   if (value.context_window) row.querySelector('.gr-m-ctx').value = value.context_window;
   if (value.max_output) row.querySelector('.gr-m-max').value = value.max_output;
-  row.querySelector('.gr-m-image').checked = value.images;
-  row.querySelector('.gr-m-tool').checked = value.tool_call;
-  row.querySelector('.gr-m-reason').checked = value.reasoning;
+  // 能力复选框是 Prism 组件：更新 row._grCap 后通过 ctl.setChecked 回写。
+  row._grCap = Object.assign({}, row._grCap, {
+    image: !!value.images, tool: !!value.tool_call, reason: !!value.reasoning,
+  });
+  const setCap = (cap, on) => {
+    const host = row.querySelector(`[data-gr-cap-host="${cap}"]`);
+    const ctl = host && host._uiCtl;
+    if (ctl) { ctl.setChecked(!!on); return; }
+    const input = host && host.querySelector('input[type="checkbox"]');
+    if (input) input.checked = !!on;
+  };
+  setCap('image', value.images);
+  setCap('tool', value.tool_call);
+  setCap('reason', value.reasoning);
 }
 
 function renderDiscoveryOptions() {
@@ -265,6 +337,7 @@ function readGenericRelayForm() {
     const modelName = row.querySelector('.gr-m-name').value.trim();
     const ctx = Number(row.querySelector('.gr-m-ctx').value || 0);
     const maxOut = Number(row.querySelector('.gr-m-max').value || 0);
+    const cap = readCap(row);
     return {
       id: publicId,
       ...(upstreamId ? { upstream_id: upstreamId } : {}),
@@ -272,11 +345,11 @@ function readGenericRelayForm() {
       ...(ctx > 0 ? { contextWindow: ctx } : {}),
       ...(maxOut > 0 ? { maxTokens: maxOut } : {}),
       input: [
-        ...(row.querySelector('.gr-m-image').checked ? ['text', 'image'] : ['text']),
+        ...(cap.image ? ['text', 'image'] : ['text']),
       ],
-      images: row.querySelector('.gr-m-image').checked,
-      tool_call: row.querySelector('.gr-m-tool').checked,
-      reasoning: row.querySelector('.gr-m-reason').checked,
+      images: !!cap.image,
+      tool_call: !!cap.tool,
+      reasoning: !!cap.reason,
     };
   }).filter(m => m.id || m.upstream_id);
   return {

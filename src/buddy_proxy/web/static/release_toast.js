@@ -24,6 +24,34 @@ let RELEASE_CURRENT_LATEST = '';
 // 用它判断「重启完了没有」比等一个固定秒数可靠。
 let RELEASE_CURRENT_VERSION = '';
 
+// 「强制更新」是 Prism Checkbox（`#rel-force-host` 里挂载）。首次使用时挂载，
+// 之后读 host 上控件的 checked；bridge 未就绪时退回原生外壳。
+let RELEASE_FORCE_CTL = null;
+function mountReleaseForceControl() {
+  if (typeof document === 'undefined') return null;
+  const host = document.getElementById('rel-force-host');
+  if (!host) return null;
+  if (RELEASE_FORCE_CTL && host._uiCtl === RELEASE_FORCE_CTL) return RELEASE_FORCE_CTL;
+  const render = (typeof window !== 'undefined' && window.uiControls)
+    ? window.uiControls.renderPrismCheckbox : null;
+  if (typeof render !== 'function') return null;
+  RELEASE_FORCE_CTL = render(host, {
+    checked: false,
+    ariaLabel: '强制更新',
+  });
+  return RELEASE_FORCE_CTL;
+}
+
+function readReleaseForceChecked() {
+  const host = typeof document !== 'undefined' ? document.getElementById('rel-force-host') : null;
+  const ctl = host && host._uiCtl;
+  if (ctl) return !!ctl.checked;
+  const input = host && host.querySelector && host.querySelector('input[type="checkbox"]');
+  if (input) return !!input.checked;
+  const legacy = typeof document !== 'undefined' ? document.getElementById('rel-force-chk') : null;
+  return !!(legacy && legacy.checked);
+}
+
 // 提交标题来自 git，含 `<`/`&` 时直接塞进 innerHTML 会被当成标签。
 // 仓库里没有全局 escapeHtml（benefits_runninghub.js 那份是函数内局部定义），
 // 所以这里自带一个。
@@ -49,6 +77,7 @@ function releaseHide() {
 function releaseShow(data) {
   const el = document.getElementById('release-toast');
   if (!el) return;
+  mountReleaseForceControl();
   const latest = data.latest || '';
   // 已经点过「不再提示」的版本就别再弹（刷新页面也不该回来）
   if (latest && releaseMuted() === latest) { releaseHide(); return; }
@@ -152,7 +181,7 @@ async function releaseRunUpdate(btn) {
   } catch (e) { /* 记不到就不刷新，靠超时提示 */ }
 
   let started = false;
-  const force = !!(document.getElementById('rel-force-chk') || {}).checked;
+  const force = readReleaseForceChecked();
   try {
     const r = await api('/ui/api/release/update' + (force ? '?force=1' : ''), { method: 'POST' });
     started = !!(r && r.started);
@@ -167,6 +196,7 @@ async function releaseRunUpdate(btn) {
       releaseEsc(e.message).replace(/\n/g, '<br>') + '</div>');
     const forceWrap = document.querySelector('#release-toast .rel-force');
     if (forceWrap) forceWrap.style.display = 'flex';
+    mountReleaseForceControl();
     if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = old; }
     RELEASE_UPDATING = false;
     return;

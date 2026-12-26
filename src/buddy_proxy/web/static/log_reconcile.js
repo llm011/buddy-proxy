@@ -25,8 +25,31 @@ function reconcileUsable(g) {
   return Boolean(g && g.eligible && remaining > 0);
 }
 
+/** 当前对账弹窗里的所有勾选 host（`[data-recon-idx]`）。
+ *  用 host 而不是原生 input：Prism Checkbox 渲染的是 button[role=checkbox]，
+ *  没有 input[type=checkbox] 可查。 */
 function reconcileBoxes() {
-  return [...document.querySelectorAll('.recon-item input[type="checkbox"]')];
+  return [...document.querySelectorAll('.recon-item [data-recon-idx]')];
+}
+
+function reconcileBoxChecked(host) {
+  const ctl = host && host._uiCtl;
+  if (ctl) return !!ctl.checked;
+  const input = host && host.querySelector('input[type="checkbox"]');
+  return !!(input && input.checked);
+}
+
+function reconcileSetChecked(host, on) {
+  const ctl = host && host._uiCtl;
+  if (ctl) { ctl.setChecked(!!on); return; }
+  const input = host && host.querySelector('input[type="checkbox"]');
+  if (input) input.checked = !!on;
+}
+
+function reconcileIdxOf(host, fallbackPos) {
+  const raw = host && host.getAttribute ? host.getAttribute('data-recon-idx') : null;
+  if (raw !== null && raw !== '') return Number(raw);
+  return fallbackPos;
 }
 
 function reconcileIndices(provider) {
@@ -39,24 +62,31 @@ function reconcileIndices(provider) {
 /** 点渠道按钮：该渠道下所有可选行一次勾上；已全勾则整体取消。 */
 function toggleReconcileProvider(btn) {
   const boxes = reconcileBoxes();
+  const byIdx = new Map();
+  boxes.forEach((host, pos) => byIdx.set(reconcileIdxOf(host, pos), host));
   const idxs = reconcileIndices(btn.dataset.provider);
   if (!idxs.length) return;
-  const allOn = idxs.every(i => boxes[i] && boxes[i].checked);
-  idxs.forEach(i => { if (boxes[i]) boxes[i].checked = !allOn; });
+  const allOn = idxs.every(i => byIdx.get(i) && reconcileBoxChecked(byIdx.get(i)));
+  idxs.forEach(i => {
+    const host = byIdx.get(i);
+    if (host) reconcileSetChecked(host, !allOn);
+  });
   syncReconcileSelection();
 }
 
 /** 勾选状态是唯一事实来源：渠道按钮高亮与「开始对账」可用性都从它推。 */
 function syncReconcileSelection() {
   const boxes = reconcileBoxes();
+  const byIdx = new Map();
+  boxes.forEach((host, pos) => byIdx.set(reconcileIdxOf(host, pos), host));
   document.querySelectorAll('.recon-prov').forEach(btn => {
     const idxs = reconcileIndices(btn.dataset.provider);
-    const on = idxs.length > 0 && idxs.every(i => boxes[i] && boxes[i].checked);
+    const on = idxs.length > 0 && idxs.every(i => byIdx.get(i) && reconcileBoxChecked(byIdx.get(i)));
     btn.classList.toggle('active', on);
     btn.setAttribute('aria-pressed', on ? 'true' : 'false');
   });
   const start = document.getElementById('recon-start');
-  if (start) start.disabled = !boxes.some(b => b.checked);
+  if (start) start.disabled = !boxes.some(h => reconcileBoxChecked(h));
 }
 
 async function openReconcile() {
@@ -129,11 +159,8 @@ async function openReconcile() {
         const done = g.eligible && remaining === 0;
         const usable = reconcileUsable(g);
         return `
-        <label class="recon-item${usable ? '' : ' disabled'}">
-          <input type="checkbox" data-idx="${i}"
-                 ${usable ? '' : 'disabled'}
-                 ${usable ? 'checked' : ''}
-                 onchange="syncReconcileSelection()">
+        <div class="recon-item${usable ? '' : ' disabled'}">
+          <span class="ui-ctl-host recon-check" data-recon-host="${i}"></span>
           <span class="recon-main">
             <b>${esc(g.provider)}</b>
             <span class="muted mono">${esc(g.account_name || g.account || '(未知账号)')}</span>
@@ -141,9 +168,10 @@ async function openReconcile() {
           </span>
           ${done ? '<span class="muted" style="font-size:12px">已全部对账</span>'
             : g.eligible ? '' : `<span class="muted" style="font-size:12px">${esc(g.reason)}</span>`}
-        </label>`;
+        </div>`;
       }).join('')}
     </div>`;
+  mountReconcileChecks(groups);
   setModalFoot(`
     <span class="muted" style="font-size:12px;margin-right:auto" id="recon-hint">${
       anyUsable ? '' : '所有可用账号的记录都已完成对账'
@@ -156,10 +184,47 @@ async function openReconcile() {
   syncReconcileSelection();
 }
 
+/** 把对账弹窗里每行的空勾选位挂上 Prism Checkbox。
+ *  host 是 `.recon-check[data-recon-host]`；idx 写在它自己的 `data-idx` 上，
+ *  reconcileBoxes() 按 `[data-recon-idx]` 查（selector 可以是任意，先给 host 打上）。 */
+function mountReconcileChecks(groups) {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const render = (typeof window !== 'undefined' && window.uiControls)
+    ? window.uiControls.renderPrismCheckbox : null;
+  document.querySelectorAll('.recon-check[data-recon-host]').forEach((host) => {
+    if (host._uiCtl) return;
+    const raw = host.getAttribute('data-recon-host');
+    const i = Number(raw);
+    const g = groups && groups[i];
+    if (!g) return;
+    const usable = reconcileUsable(g);
+    host.setAttribute('data-recon-idx', String(i));
+    if (typeof render === 'function') {
+      render(host, {
+        checked: usable,
+        disabled: !usable,
+        ariaLabel: `${g.provider} ${g.account_name || g.account || '(未知账号)'}`,
+        onChange: () => { syncReconcileSelection(); },
+      });
+    } else {
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.setAttribute('data-idx', String(i));
+      input.checked = usable;
+      input.disabled = !usable;
+      input.addEventListener('change', () => { syncReconcileSelection(); });
+      host.innerHTML = '';
+      host.appendChild(input);
+      host._reconFallback = input;
+    }
+  });
+}
+
 async function startReconcile() {
   const picked = reconcileBoxes()
-    .filter(box => box.checked)
-    .map(box => Number(box.dataset.idx));
+    .filter(host => reconcileBoxChecked(host))
+    .map(host => reconcileIdxOf(host, -1))
+    .filter(i => i >= 0);
   const host = document.getElementById('modal-body');
   const hint = document.getElementById('recon-hint');
   if (!picked.length) {

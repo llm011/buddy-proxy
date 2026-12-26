@@ -1118,15 +1118,23 @@
   .pat-head[tabindex]:focus-visible, .provider-quota-head:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
   /* 负载均衡开关（通道标题行）：带边框的小胶囊，与 .tag 同尺寸，勾选后高亮。
-     用 accent-color 而不是自绘开关——原生 checkbox 在暗色主题下也跟随系统
-     配色，不必再维护一套三态视觉。 */
-  .lb-toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+     开关本体是 Prism Switch（ui_controls.js 挂载；bridge 未就绪时退回同款
+     class 的原生外壳）。.lb-switch-host 是 Prism 挂载容器，文字在
+     .lb-toggle-label 里，二者同一行。 */
+  .lb-toggle { display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
                font-size: 11px; color: var(--muted); padding: 1px 8px;
                border-radius: 6px; border: 1px solid var(--line);
                background: var(--bg); white-space: nowrap; user-select: none; }
   .lb-toggle:hover { color: var(--text); }
-  .lb-toggle input { accent-color: var(--ok); margin: 0; cursor: pointer; }
-  .lb-toggle input:checked + span { color: var(--ok); }
+  .lb-switch-host { display: inline-flex; align-items: center; flex: none; }
+  .lb-toggle-label { line-height: 1; }
+  /* 轨道 34×20 放进 11px 小胶囊里偏大：缩成 28×16，圆点 12px。
+     兜底原生外壳与 Prism 路径同构（.prism-switch__input:checked + track）。 */
+  .lb-toggle .prism-switch__track { width: 28px; height: 16px; }
+  .lb-toggle .prism-switch__thumb { width: 12px; height: 12px; }
+  .lb-toggle .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb { transform: translateX(12px); }
+  /* 选中态文字变绿：Prism 的 input 被视觉隐藏但仍在，:checked 照样生效 */
+  .lb-toggle:has(.prism-switch__input:checked) .lb-toggle-label { color: var(--ok); }
   /* 「已跳过 N 个」：紧跟在开关后面的小字，可点开看清单。
      不用 .tag 的边框——它挂在 label 外面，跟开关是一句话的两个部分，
      画个独立胶囊反而像另一个按钮。 */
@@ -1241,19 +1249,54 @@
   .modal .modal-x:hover { color: var(--fg); background: var(--card2); border-color: var(--line); }
   .modal .modal-x:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   /* 界面设置里的两态开关（外观：浅色/深色）。标签和开关挨着放，不拉满整行——
-     两个选项用下拉框要点开才知道有哪些值，开关一眼就是开/关。 */
-  .ui-switch-row { display: inline-flex; align-items: center; gap: 10px; cursor: pointer; }
-  .ui-switch { appearance: none; -webkit-appearance: none; flex: none;
-               width: 38px; height: 22px; margin: 0; border-radius: 999px;
-               background: var(--card2); border: 1px solid var(--line);
-               position: relative; cursor: pointer; transition: background .15s ease; }
-  .ui-switch::after { content: ""; position: absolute; top: 2px; left: 2px;
-                      width: 16px; height: 16px; border-radius: 50%;
-                      background: var(--fg); opacity: .55;
-                      transition: transform .15s ease, opacity .15s ease; }
-  .ui-switch:checked { background: var(--accent); border-color: var(--accent); }
-  .ui-switch:checked::after { transform: translateX(16px); background: #fff; opacity: 1; }
-  .ui-switch:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+     两个选项用下拉框要点开才知道有哪些值，开关一眼就是开/关。
+     开关本体是 Prism Switch（ui_controls.js 挂载；bridge 未就绪时退回同款
+     class 的原生外壳，见 prism-ui.css .prism-switch）。旧手写 .ui-switch 已删：
+     它的圆点用 ::after + translateX(16px) 在 38×22 盒子里右移到 34px 处，
+     选中态圆点右侧超出轨道 2px、上沿被 overflow 裁掉一截（owner 截图实报）。 */
+  .ui-switch-row { display: flex; align-items: center; gap: 10px; cursor: pointer; }
+  .ui-switch-host { display: inline-flex; align-items: center; flex: none; }
+  /* 通用控件行：复选框/开关 + 外置文字。点击文字也能切换（label 自身没有
+     input 时不会触发展开，配合 host 里组件自己的 <label> 即可）。
+     整行必须是块级 flex（display:flex 而不是 inline-flex），否则连续三行
+     会并排挤在同一行里（弹窗里「外观」「显示 RunningHub」「显示语音」原本是
+     各自 <label> 块级堆叠的）。 */
+  .ui-ctl-row { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+  .ui-ctl-row.disabled { cursor: not-allowed; opacity: .62; }
+  .ui-ctl-host { display: inline-flex; align-items: center; flex: none; }
+  .ui-ctrl-label { font-size: 13px; color: var(--text); }
+  /* 原生外壳（bridge 未就绪/失败时的兜底）：与 Prism 组件同构。
+     Prism 的 Checkbox.Root 是 button[role=checkbox]；兜底用真 input，
+     但视觉和尺寸对齐 prism-ui.css 的 .prism-checkbox-root（1.25rem 圆角方框）。 */
+  .prism-checkbox-input { position: absolute; width: 1px; height: 1px; margin: 0;
+                         padding: 0; overflow: hidden; clip: rect(0 0 0 0);
+                         white-space: nowrap; border: 0; opacity: 0; }
+  .prism-checkbox-visual { display: inline-grid; place-items: center;
+                           width: 1.25rem; height: 1.25rem; flex: none;
+                           padding: 0; border: 1px solid var(--muted); border-radius: 4px;
+                           color: var(--bg); background: var(--card);
+                           font-size: 12px; font-weight: 700; line-height: 1;
+                           cursor: pointer; user-select: none;
+                           transition: background .15s ease, border-color .15s ease; }
+  .prism-checkbox-input:checked + .prism-checkbox-visual,
+  .prism-checkbox-input:indeterminate + .prism-checkbox-visual {
+                           background: var(--gold); border-color: var(--gold); color: var(--bg); }
+  .prism-checkbox-input:focus-visible + .prism-checkbox-visual {
+                           outline: 2px solid var(--gold); outline-offset: 2px; }
+  .prism-checkbox-input:disabled + .prism-checkbox-visual { opacity: .55; cursor: not-allowed; }
+  .prism-inline { display: inline-flex; align-items: center; gap: .5rem; cursor: pointer; }
+  .prism-inline .prism-checkbox-label { font-size: 13px; }
+  /* Prism Switch 在 buddy-proxy 的行里：轨道 34×20、圆点 16px（prism-ui.css）。
+     把 label 的空文案藏掉，文字由外面 .ui-ctl-row 提供，间距保持一致。
+     圆点颜色：Prism 默认用 --prism-surface-1（这里映射到 --card），在深色主题
+     下和弹窗底色几乎同色，选中态里看起来像「上边被切了一截」；改成 --text
+     反色（选中时用 --prism-accent-contrast），和轨道/强调色都有对比。 */
+  .prism-switch .prism-switch__label:empty { display: none; }
+  .prism-switch { line-height: 1; }
+  .prism-switch__thumb { background: var(--text); }
+  .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb {
+    background: var(--prism-accent-contrast);
+  }
   /* 界面设置弹窗的「通道」开关区：两列固定 + 单行截断（用户 2026-11-30：
      「要不就分两列放，要不大多折行很丑」）。
      - 两列 1fr 1fr（每列 ≈280px）而不是 auto-fill：实测通道名中位宽 200px+，
@@ -1263,7 +1306,10 @@
        label 上——label 是 flex 容器，overflow 会连 checkbox 一起裁；
        span 设 min-width:0 才能在 flex 里收缩（默认 flex-item 不收缩内容）。 */
   .prov-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 14px; }
-  .prov-grid label { display: flex; align-items: center; gap: 8px; }
+  .prov-grid .prov-item { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .prov-grid .prov-item.disabled { cursor: not-allowed; }
+  .prov-grid .prov-item.disabled .prov-name { opacity: .6; }
+  .prov-grid .prov-check-host { flex: none; display: inline-flex; align-items: center; }
   .prov-grid .prov-name { flex: 0 1 auto; min-width: 0;
                           white-space: nowrap; overflow: hidden;
                           text-overflow: ellipsis; }
@@ -1312,6 +1358,8 @@
                 border: 1px solid var(--line); border-radius: 9px;
                 background: var(--card2); cursor: pointer; }
   .recon-item.disabled { cursor: not-allowed; opacity: .6; }
+  /* 勾选位是 Prism Checkbox host（ui_controls.js 挂载；兜底同款 .prism-inline 外壳） */
+  .recon-item .recon-check { display: inline-flex; align-items: center; flex: none; }
   .recon-item .recon-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
                             min-width: 0; font-size: 12.5px; }
   .recon-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }

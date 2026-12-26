@@ -17,6 +17,8 @@ def test_group_head_drops_redundant_pills_not_controls():
     js = (STATIC / "chart_log.js").read_text()
     assert '<span class="provider-id muted">${g.id}</span>' in js
     assert '<span class="provider-health ${okFlag ? \'ok\' : \'bad\'}">${healthTxt}</span>' in js
-    assert '<label class="provider-enable"' in js
-    assert "toggleProvider(${jsq(g.id)}, this.checked)" in js
+    # 通道启用开关已换成 Prism Checkbox（挂载见 mountGroupEnableControls）
+    assert 'class="provider-enable ui-ctl-row"' in js
+    assert 'data-prov-enable=' in js
+    assert 'render(host, {' in js and 'onChange: (on) => toggleProvider(id, on)' in js
     assert '<span class="tag">${g.id}</span>' not in js

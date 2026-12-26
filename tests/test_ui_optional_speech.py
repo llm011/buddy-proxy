@@ -149,7 +149,8 @@ async function run() {
 
   await openUiSettings();
   const html = elements['modal-body'].innerHTML;
-  const checkboxDisabled = /id="show-speech"[^>]*disabled/.test(html);
+  // 语音勾选位是 Prism Checkbox 的挂载 host；不可用时行带 disabled 类。
+  const checkboxDisabled = /id="show-speech-row"[^>]*class="ui-ctl-row disabled"|class="ui-ctl-row disabled"[^>]*id="show-speech-row"/.test(html);
   const pendingHintShown = html.includes('需先启用 MiniMax 通道')
     && /id="show-speech-hint"(?![^>]*hidden)/.test(html);
 

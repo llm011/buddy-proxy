@@ -465,6 +465,8 @@ function _mgCaptureForm(tab) {
   const read = (name) => {
     const el = _mgEl('mg-' + tab + '-' + name);
     if (!el) return undefined;
+    if (el._uiCtl) return !!el._uiCtl.checked;   // Prism Checkbox（挂载在 host 上）
+    if (el._mgCtl) return !!el._mgCtl.checked;
     if (el.type === 'checkbox') return el.checked;
     return el.value;
   };
@@ -608,7 +610,10 @@ function _mgFormHtml(tab, card) {
         ${_mgField('首帧图 URL（可选，填了宽高比由素材决定）',
           `<input id="mg-video-first_frame" type="text" value="${esc(f.first_frame || '')}" placeholder="https://… 或 data:image/…" oninput="mediaFirstFrameChanged('video')">`)}
       </div>
-      <label class="mg-check"><input type="checkbox" id="mg-${tab}-generate_audio"${f.generate_audio ? ' checked' : ''}> 生成音频 generate_audio</label>`);
+      <span class="mg-check ui-ctl-row" id="mg-${tab}-generate_audio-wrap">
+        <span class="ui-ctl-host" id="mg-${tab}-generate_audio" data-mg-check="${tab}|generate_audio"></span>
+        <span class="ui-ctrl-label">生成音频 generate_audio</span>
+      </span>`);
     } else {
       parts.push(`<div class="sp-row">
         ${_mgField('首帧图 URL（可选）', _mgInput('first_frame', tab, f.first_frame, { placeholder: 'https://…' }))}
@@ -824,6 +829,7 @@ function mediaRender(tab) {
   body.dataset.mgSig = sigFull;
   body.dataset.mgCard = mediaState.sel[tab];
   body.innerHTML = _mgHtml(tab);
+  _mgMountCheckControls(tab);
   _mgUpdateStatus();
   _mgUpdateTaskDom();
   if (tab === 'video' && mediaState.videoTask && !mgIsTerminalStatus(mediaState.videoTask.status)
@@ -831,6 +837,52 @@ function mediaRender(tab) {
     _mgStartPolling();
   }
   _mgUpdateCurl(tab);
+}
+
+/** 媒体页「生成音频」之类的复选框挂成 Prism Checkbox。
+ *  host 是 `#mg-<tab>-generate_audio`，state 在 `_mgForm(tab, card)` 里；
+ *  onChange 回写 state，切模型/重绘不丢。host 已有 `_uiCtl` 时跳过（幂等）。
+ *  ui_controls.js 缺失时退回原生 checkbox，保证 _mgCaptureForm 仍能读到值。 */
+function _mgMountCheckControls(tab) {
+  if (typeof document === 'undefined' || !document.querySelectorAll) return;
+  const body = _mgEl('mg-' + tab + '-body');
+  if (!body) return;
+  const card = _mgSelected(tab);
+  const f = card ? _mgForm(tab, card) : null;
+  if (!f) return;
+  const hosts = body.querySelectorAll('[data-mg-check]');
+  if (!hosts || typeof hosts.forEach !== 'function') return;
+  const render = (typeof window !== 'undefined' && window.uiControls)
+    ? window.uiControls.renderPrismCheckbox : null;
+  hosts.forEach((host) => {
+    if (!host || host._uiCtl) return;
+    const raw = host.getAttribute('data-mg-check') || '';
+    const [mtab, key] = raw.split('|');
+    if (mtab !== tab || !key) return;
+    if (typeof render === 'function') {
+      render(host, {
+        checked: !!f[key],
+        ariaLabel: key === 'generate_audio' ? '生成音频 generate_audio' : key,
+        onChange: (on) => { f[key] = !!on; },
+      });
+      return;
+    }
+    // 兜底：ui_controls.js 没加载上（老缓存 / 脚本失败）→ 原生 checkbox
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.id = 'mg-' + tab + '-' + key;
+    input.checked = !!f[key];
+    input.addEventListener('change', () => { f[key] = !!input.checked; });
+    const wrap = document.createElement('label');
+    wrap.className = 'prism-inline';
+    wrap.appendChild(input);
+    host.innerHTML = '';
+    host.appendChild(wrap);
+    // 让 _mgCaptureForm 的 read() 找到值（read 先看 el._mgCtl，再看 el.type）
+    host._mgCtl = {
+      get checked() { return f[key]; },
+    };
+  });
 }
 
 function _mgUpdateTaskDom() {
