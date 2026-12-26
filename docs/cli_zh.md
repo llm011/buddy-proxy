@@ -136,6 +136,12 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
   服务不受影响。
 - PID 写 `logs/proxy.pid`（是真正的 buddy_proxy 进程 pid，不是包装进程），启动输出写
   `logs/proxy.sh.log`；应用日志按日轮转（`logs/proxy.log` + `logs/buddy-proxy.jsonl`，保留 30 天）。
+- **生命周期诊断**写 `~/.buddy-proxy/logs/lifecycle.jsonl`（状态目录在系统盘，外置 SSD 掉盘
+  也不影响落盘）。每行一条 JSON：`start`（pid / ppid + 父进程命令行 / pgid / sid / 版本 /
+  host:port）、`signal`（SIGTERM / SIGINT / SIGHUP，带 RSS 与 uptime）、`exit`（退出原因）、
+  `launcher_exit`（`start_detached` 留下的 watcher 记录子进程 `returncode`：`-9`=SIGKILL、
+  `-15`=SIGTERM —— 被 SIGKILL 的进程自己写不了日志）。`proxy.sh` 的日志行也带时间戳了，
+  一眼就能分清是人工 restart 还是异常退出。可用 `BUDDY_PROXY_LIFECYCLE_LOG` 覆盖路径。
 - 整个 `start` / `stop` / `restart` 生命周期用 Python 内核文件锁串行化（含经由
   仓库路径别名的并发调用）—— 锁是仓库级的，因为 PID 文件跨端口共享；macOS 不需要 `flock`。
   后台子进程不继承锁，启动失败只删自己那个 PID。

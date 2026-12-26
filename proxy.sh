@@ -58,7 +58,10 @@ fi
 PID_FILE="$LOG_DIR/proxy.pid"
 LOG_FILE="$LOG_DIR/proxy.sh.log"
 
-log() { printf '[proxy.sh] %s\n' "$*"; }
+# 带时间戳：2026-12-26 排查「莫名重启」时 proxy.sh.log 全是无时间戳的行，
+# 只能靠上下文的请求日志反推重启时刻——以后 `proxy.sh start/restart/stop`
+# 每一条都能直接对时间线。
+log() { printf '[proxy.sh] %s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$*"; }
 
 read_pid() {
     if [[ -f "$PID_FILE" ]]; then
@@ -119,7 +122,9 @@ start_detached() {
     # 服务本身的 stdout/stderr 进日志；pid 走临时文件回传。
     local pid_file
     pid_file="$(mktemp "${TMPDIR:-/tmp}/buddy-proxy-pid.XXXXXX")" || return 1
-    PYTHONPATH="$SCRIPT_DIR/src" "${py_cmd[@]}" -c '
+    # PYTHONPATH 保留调用方已有的值（测试/虚拟环境可能已把 src 挂进来），
+    # 只在前面补上本仓库的 src。
+    PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$SCRIPT_DIR/src" "${py_cmd[@]}" -c '
 import os, sys
 pid_file = sys.argv[1]
 cmd = sys.argv[2:]
@@ -137,12 +142,33 @@ if pid == 0:
         os.execvp(cmd[0], cmd)
     finally:
         os._exit(127)  # exec 失败：别让失败的控制流退回到父进程里
+# ---- 父进程：watcher ----
+# 调用方不能 wait 我们（我们要留守等子进程），所以由调用方轮询 pid 文件；
+# 我们写完 pid 文件就 setsid 脱离、然后 waitpid 子进程。
 with open(pid_file, "w") as fh:
     fh.write(str(pid))
+    fh.flush()
+os.setsid()
+# 等真正的服务进程退出：SIGKILL 时它自己来不及写任何日志（-9 只有当爹的看得见），
+# 于是下次「莫名挂掉」能直接从 lifecycle.jsonl 读出是被信号杀死的还是自己报错退的。
+_, status = os.waitpid(pid, 0)
+code = os.waitstatus_to_exitcode(status)
+try:
+    from buddy_proxy.core.lifecycle import record_launcher_exit
+    record_launcher_exit(child_pid=pid, returncode=code)
+except Exception:
+    pass
+os._exit(0)
 ' "$pid_file" "$@" < /dev/null >>"$LOG_FILE" 2>&1 9>&- &
-    wait "$!" || true
-    local pid
-    pid="$(cat "$pid_file" 2>/dev/null || true)"
+    # 不能 wait 这个后台进程：它是留守 watcher，会一直等子进程退出。
+    # 改为轮询 pid 文件（watcher 写完就 flush，最多等 5s 兜底）。
+    # 实际通常 1~2 次（0.02s 粒度）就拿到；轮询间隔小而次数多，避免无谓等待。
+    local _i pid=""
+    for _i in $(seq 1 250); do
+        pid="$(cat "$pid_file" 2>/dev/null || true)"
+        [[ -n "$pid" ]] && break
+        sleep 0.02
+    done
     rm -f "$pid_file"
     [[ "$pid" =~ ^[0-9]+$ ]] && printf '%s\n' "$pid"
 }

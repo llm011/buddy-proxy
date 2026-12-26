@@ -44,6 +44,7 @@ from buddy_proxy.codebuddy_provider.client import CodeBuddyClient
 from buddy_proxy.providers.base import BaseProvider
 from buddy_proxy.doubao.provider import DoubaoProvider
 from buddy_proxy.core.logging_setup import setup_logging, setup_json_logging
+from buddy_proxy.core import lifecycle as lifecycle_diag
 from buddy_proxy.core.metrics import MetricsCollector
 from buddy_proxy.benefits import BenefitsManager
 from buddy_proxy.core import settings as settings_mod
@@ -1364,7 +1365,16 @@ def main():
     logger.info(f"CodeBuddy proxy listening on http://{args.host}:{args.port}")
     logger.info("Endpoints: /ui /v1/models /v1/chat/completions /v1/responses /v1/messages /health")
 
+    # 生命周期诊断（2026-12-26「莫名重启」排查遗留）：启动/信号/退出各落一行
+    # 到 ~/.buddy-proxy/logs/lifecycle.jsonl，不受外置 SSD 挂载影响。
+    # 必须早于 uvicorn.Server.run()——run() 里会注册 SIGTERM/SIGINT 处理器。
+    lifecycle_diag.install_atexit_diagnostics()
+    lifecycle_diag.install_excepthook()
+    lifecycle_diag.install_server_hook()
+    lifecycle_diag.record_start(host=args.host, port=args.port)
+
     # 启动 uvicorn
+    exit_reason = "uvicorn_returned"
     try:
         config = uvicorn.Config(
             app, host=args.host, port=args.port, log_level="warning",
@@ -1373,9 +1383,22 @@ def main():
             # proxy.sh cmd_stop 的等待窗口与此对齐（45s），别再 10s 就 kill -9。
             timeout_graceful_shutdown=30,
         )
-        uvicorn.Server(config).run(
-            sockets=[server_sock] if server_sock is not None else None)
+        # 生命周期 diag：install_server_hook 在 import 期包了 uvicorn.Server.__init__，
+        # 每个实例构造出来就自带「收到信号先写 lifecycle 日志」的 handle_exit。
+        # 这样下面仍然是 `uvicorn.Server(config).run(...)` 的字面形式
+        # （tests/test_restart_gap.py 断言预 bind 的 socket 必须交给 Server.run）。
+        uvicorn.Server(config).run(sockets=[server_sock] if server_sock is not None else None)
+    except BaseException as exc:  # noqa: BLE001 - 先留证再原样抛出
+        exit_reason = f"exception:{type(exc).__name__}"
+        raise
     finally:
+        # uvicorn 优雅关闭完会把捕获到的信号 `signal.raise_signal` 重放（进程
+        # 以信号方式终止），atexit 在这种路径上不会跑——这里显式补一条 exit，
+        # 配合 proxy.sh watcher 的 launcher_exit 一起看，谁先谁后一目了然。
+        try:
+            lifecycle_diag.record_exit(exit_reason, None)
+        except Exception:  # noqa: BLE001 - 诊断不能反过来妨碍退出
+            pass
         # 会话内（非 persist）兜底拉起的 dumate-main-server 随本进程退出而清理，
         # 不留孤儿 Go 进程占着端口/凭据（BUDDY_DUMATE_STANDALONE=persist 时不清理）。
         try:

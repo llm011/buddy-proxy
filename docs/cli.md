@@ -158,6 +158,15 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 - The PID goes to `logs/proxy.pid` (it is the real `buddy_proxy` process, not a wrapper)
   and startup output to `logs/proxy.sh.log`; application logs rotate daily
   (`logs/proxy.log` + `logs/buddy-proxy.jsonl`, kept for 30 days).
+- **Lifecycle diagnostics** live in `~/.buddy-proxy/logs/lifecycle.jsonl` (state directory
+  on the system disk, so an unmounted external SSD cannot swallow them). One JSON line per
+  `start` (pid / ppid + parent command line / pgid / sid / version / host:port),
+  `signal` (SIGTERM / SIGINT / SIGHUP with RSS and uptime), `exit` (reason), and
+  `launcher_exit` — the watcher left behind by `start_detached` records the child's
+  `returncode` (`-9` = SIGKILL, `-15` = SIGTERM), which a SIGKILLed process could never
+  write itself. `proxy.sh` log lines are timestamped too; read them to tell an operator
+  restart from a crash.
+  `BUDDY_PROXY_LIFECYCLE_LOG` overrides the path (tests).
 - The whole `start` / `stop` / `restart` lifecycle is serialized with a Python kernel file
   lock, including concurrent calls that go through different path aliases of the same repo —
   the lock is repo-wide because the PID file is shared across ports, and macOS does not need
