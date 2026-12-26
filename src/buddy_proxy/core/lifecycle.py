@@ -127,6 +127,16 @@ def _rss_bytes() -> int | None:
 
 
 def _app_version() -> str | None:
+    # 源码树运行时优先读仓库 pyproject.toml：importlib.metadata 读的是 .venv 里
+    # 安装时写入的 egg-info（auto-bump 没重装包时是旧值，2026-12-27 实测 2.0.298）。
+    try:
+        from buddy_proxy.core.logging_setup import read_source_version
+
+        v = read_source_version()
+        if v:
+            return v
+    except Exception:  # noqa: BLE001
+        pass
     try:
         from buddy_proxy.core.state import proxy_state
 

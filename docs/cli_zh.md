@@ -146,6 +146,14 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
   仓库路径别名的并发调用）—— 锁是仓库级的，因为 PID 文件跨端口共享；macOS 不需要 `flock`。
   后台子进程不继承锁，启动失败只删自己那个 PID。
 - 优雅 `kill`，45 秒不退再 `kill -9`。
+- 兜底清理（`pattern_kill`）只杀命令行确实是 `python … -m buddy_proxy --host H --port P`
+  且 host/port 匹配本实例的进程——**不再** `pkill -f` 裸子串。`start_detached` 的 watcher 是
+  `python -c '<脚本>'` 进程，它的 argv 走 `BUDDY_DETACH_CMD_B64` base64 环境变量传递
+  （cmdline 里没有 `--host … --port …`）；服务被 SIGKILL 时只有它能补记 `launcher_exit`，
+  按子串 `pkill -f` 会把 watcher 一起杀掉。
+- 源码树运行时，`lifecycle.jsonl` 的 `version`（以及 `proxy.log` / `buddy-proxy.jsonl` 的
+  `app_version`）读仓库根 `pyproject.toml` 的 `project.version`（wheel 安装时回退
+  `importlib.metadata`），auto-bump 版本号不用重装包就能读到最新值。
 
 ---
 

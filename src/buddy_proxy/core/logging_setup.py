@@ -95,11 +95,56 @@ def now_s() -> int:
     return int(time.time())
 
 
-def get_runtime_info() -> dict[str, str]:
+def read_source_version() -> str | None:
+    """源码树运行时，从仓库根的 pyproject.toml 读 version（最准的当前版本）。
+
+    ``importlib.metadata.version("buddy-proxy")`` 读的是 .venv 里安装时写入的
+    egg-info/PKG-INFO——auto-bump 把 pyproject.toml 的 version 提到 v2.0.300 但
+    没重装包时，它还是旧值（2026-12-27 实测：代码已是 2.0.300，lifecycle 里仍
+    写 2.0.298）。源码树里直接读 pyproject.toml：3.11+ 走 tomllib，3.10 退回
+    行级解析 ``[project]`` 段的 ``version = "..."``。装进 site-packages 的
+    wheel 找不到仓库 pyproject 时返回 None，调用方回退 importlib.metadata。
+    """
+    root = pathlib.Path(__file__).resolve().parents[3]  # src/buddy_proxy/core -> 仓库根
+    # 还要确认这真是「buddy-proxy 的源码树」：wheel 装进 site-packages 后旁边
+    # 若凑巧有个 pyproject.toml（用户自己的项目/某层父目录），不校验会读到不相干
+    # 的版本号。源码树里必有 src/buddy_proxy/。
+    if not (root / "src" / "buddy_proxy").is_dir():
+        return None
+    pyproject = root / "pyproject.toml"
+    if not pyproject.is_file():
+        return None
     try:
-        app_version = importlib.metadata.version("buddy-proxy")
-    except importlib.metadata.PackageNotFoundError:
-        app_version = "unknown"
+        import tomllib  # py3.11+
+
+        data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+        v = (data.get("project") or {}).get("version")
+        return str(v) if v else None
+    except ImportError:
+        pass
+    except Exception:  # noqa: BLE001 - 坏 toml 也别让启动挂
+        pass
+    try:
+        import re
+
+        text = pyproject.read_text(encoding="utf-8")
+        sec = re.search(r"(?ms)^\[project\]\s*(.*?)(?=^\[|\Z)", text)
+        if sec:
+            m = re.search(r'(?m)^\s*version\s*=\s*"([^"]+)"', sec.group(1))
+            if m:
+                return m.group(1)
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def get_runtime_info() -> dict[str, str]:
+    app_version = read_source_version()
+    if not app_version:
+        try:
+            app_version = importlib.metadata.version("buddy-proxy")
+        except importlib.metadata.PackageNotFoundError:
+            app_version = "unknown"
     return {
         "app_version": app_version,
         "system_version": platform.platform(),
