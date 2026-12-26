@@ -1,0 +1,135 @@
+/* Prism UI × buddy-proxy 主题桥接。
+ *
+ * Prism 自带 light（冷靛蓝）和 dark（炭金）两套 token，buddy-proxy 也有自己的
+ * `data-theme="dark|light"`。两套体系各说各话，直接放一起会「浅色页面里冒出蓝色
+ * 下拉」。这里**只做变量级映射**：把 Prism 的语义 token 指到 buddy-proxy 的
+ * token（style.css 的 :root / [data-theme="light"]），不覆写任何组件布局与交互；
+ * 这样界面切浅色/深色时 Prism 组件跟着同步，而不是一块格格不入的浮岛。
+ *
+ * 规则挂在 `:root`（= <html>，buddy-proxy 的 data-theme 本来就写在这一层），
+ * 优先级高于 Prism 自带的 `[data-prism-theme=...]` token 块；portal 出去的弹层
+ * 也继承 <html> 上的变量，不会丢主题。`[data-prism-theme=...]` 仍写在 html 上
+ * 供 Prism 自己识别暗色语境（color-scheme、选中态等）。
+ */
+
+/* -------- 深色：buddy-proxy 默认（--bg #17191a / --card #111111 / --gold #d8b664） -------- */
+:root {
+  --prism-surface-app: var(--bg);
+  --prism-surface-1: var(--card);
+  --prism-surface-2: var(--card2);
+  --prism-surface-3: var(--gold-deep);
+  --prism-control-surface: var(--card2);
+  --prism-control-surface-hover: var(--gold-deep);
+  --prism-glass-surface: var(--card);
+  --prism-glass-surface-strong: var(--card);
+
+  --prism-text-1: var(--text);
+  --prism-text-2: var(--muted);
+  --prism-text-3: var(--muted);
+  --prism-text-inverse: var(--bg);
+
+  --prism-border-1: var(--line-soft);
+  --prism-border-2: var(--line);
+  --prism-glass-border: var(--line);
+
+  --prism-accent: var(--gold);
+  --prism-accent-hover: var(--gold-soft);
+  --prism-accent-active: var(--gold-deep);
+  --prism-accent-contrast: var(--bg);
+  --prism-accent-soft: rgba(216, 182, 100, 0.14);
+  --prism-accent-ring: var(--gold);
+  --prism-focus-ring: var(--gold);
+
+  --prism-success: var(--ok);
+  --prism-success-soft: rgba(52, 211, 153, 0.12);
+  --prism-warning: var(--warn);
+  --prism-warning-soft: rgba(216, 182, 100, 0.12);
+  --prism-danger: var(--err);
+  --prism-danger-soft: rgba(248, 113, 113, 0.12);
+
+  --prism-scrim: rgba(5, 8, 12, 0.62);
+  --prism-scrim-strong: rgba(5, 8, 12, 0.85);
+
+  /* 顶部棱镜细线：压成金色系，去掉默认的冷蓝端 */
+  --prism-edge-cool: rgba(216, 182, 100, 0.35);
+  --prism-edge-mid: var(--gold);
+  --prism-edge-warm: var(--gold-soft);
+}
+
+:root .prism-edge { --prism-edge-opacity: 0.35; }
+
+/* -------- 浅色：buddy-proxy 用 [data-theme="light"] 覆盖（--bg #f4f5f7 / 白卡 / 近黑强调） -------- */
+:root[data-theme="light"] {
+  --prism-surface-app: var(--bg);
+  --prism-surface-1: var(--card);
+  --prism-surface-2: var(--card2);
+  --prism-surface-3: #eef0f3;
+  --prism-control-surface: var(--card);
+  --prism-control-surface-hover: #f3f4f6;
+  --prism-glass-surface: var(--card);
+  --prism-glass-surface-strong: var(--card);
+
+  --prism-text-1: var(--text);
+  --prism-text-2: var(--muted);
+  --prism-text-3: var(--muted);
+  --prism-text-inverse: #ffffff;
+
+  --prism-border-1: var(--line);
+  --prism-border-2: #d1d5db;
+  --prism-glass-border: var(--line);
+
+  --prism-accent: #111827;
+  --prism-accent-hover: #1f2937;
+  --prism-accent-active: #374151;
+  --prism-accent-contrast: #ffffff;
+  --prism-accent-soft: rgba(17, 24, 39, 0.06);
+  --prism-accent-ring: #111827;
+  --prism-focus-ring: #111827;
+
+  --prism-success: #059669;
+  --prism-success-soft: rgba(5, 150, 105, 0.1);
+  --prism-warning: #d97706;
+  --prism-warning-soft: rgba(217, 119, 6, 0.1);
+  --prism-danger: #dc2626;
+  --prism-danger-soft: rgba(220, 38, 38, 0.08);
+
+  --prism-scrim: rgba(5, 8, 12, 0.45);
+
+  --prism-edge-cool: rgba(17, 24, 39, 0.25);
+  --prism-edge-mid: #111827;
+  --prism-edge-warm: #111827;
+}
+
+/* 升级过的原生 <select> 外壳：占满原控件的宽度，并让它和邻近 input 的字号一致 */
+.prism-select-host {
+  display: inline-block;
+  min-width: 0;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.prism-select-host .prism-select-trigger {
+  width: 100%;
+  min-height: 30px;
+  font-size: inherit;
+  line-height: 1.4;
+  padding: 0 10px;
+}
+
+/* 语音页 .sp-field 里的下拉：跟相邻 input 对齐（原 select 是 12px 小字） */
+.sp-field .prism-select-host { width: 100%; }
+.sp-field .prism-select-host .prism-select-trigger {
+  min-height: 30px;
+  font-size: 12px;
+}
+
+/* 日志页「每页条数」：夹在「共 N 条」和翻页按钮中间，宽度按内容走，别被
+   Prism 默认的 min(100%, 20rem) 撑开 */
+#recent-pager .prism-select-host,
+.pager .prism-select-host { width: auto; }
+#recent-pager .prism-select-host .prism-select-trigger,
+.pager .prism-select-host .prism-select-trigger {
+  width: auto;
+  min-height: 28px;
+  font-size: 12px;
+  padding: 0 8px;
+}

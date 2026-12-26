@@ -18,6 +18,8 @@
 脚本**加载顺序**仍由 ``index.html`` 的 ``<script>`` 顺序决定（无构建工具下的
 既定约定，见 aoci 里 index.html 的说明）；``tests/test_ui_admin.py`` 会校验
 「页面引用的每个脚本都存在」且「每个前端脚本都被页面引用」，两侧漏一个都会红。
+唯一例外是 ``static/`` 下以 ``prism-`` 开头的预打包 ESM 产物：它们由
+``prism_bridge.js`` 动态 ``import()``，按约定不写进 ``index.html``。
 """
 
 from __future__ import annotations

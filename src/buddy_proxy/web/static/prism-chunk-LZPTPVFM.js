@@ -1,0 +1,1 @@
+function r(t){if(t==null)return"";if(typeof t=="string")return t;try{return JSON.stringify(t)}catch{return String(t)}}function e(t){let{style:n}=t.currentTarget;n.width="1px",n.height="1px"}export{r as a,e as b};

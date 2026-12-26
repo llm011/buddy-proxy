@@ -212,6 +212,13 @@ let _speechInited = false;
 function speechInit() {
   if (_speechInited) return;
   _speechInited = true;
+  // 语音页的 6 个下拉交给 Prism UI 皮肤（index.html 里带 data-prism-select）；
+  // 模块没就绪或加载失败时它们仍是原生 select，读写路径完全一致。
+  if (window.prismUI && typeof window.prismUI.enhanceSelect === 'function') {
+    document.querySelectorAll('#page-speech select[data-prism-select]').forEach((el) => {
+      try { window.prismUI.enhanceSelect(el); } catch (e) {}
+    });
+  }
   speechBindSpeed();
   speechRenderCurl();
   speechRefreshStatus();

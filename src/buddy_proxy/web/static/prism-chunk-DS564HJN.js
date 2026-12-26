@@ -1,0 +1,1 @@
+import{a as s}from"./prism-chunk-5M67L3AO.js";import{ka as e,ma as o}from"./prism-chunk-VUAM2HCF.js";function E(t){let{render:l,className:d,style:R,state:r,props:m=e,refs:p=e,metadata:i,stateAttributesMapping:a,tag:n="div",...f}=t,{compositeProps:c,compositeRef:u}=s({metadata:i});return o(n,t,{state:r,ref:[u,...p],props:[c,...m,f],stateAttributesMapping:a})}export{E as a};

@@ -303,6 +303,21 @@ Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请�
 ---
 
 
+## 组件库（Prism UI）
+
+控制台里**语音页的下拉**（音色 / 模型 / 情绪 / 格式 / 语言 / 识别格式）和**日志页的「每页条数」**
+换成了 [Prism UI](../README.md) 的选择器皮肤。
+
+- 产物是预打包的 ESM（`static/prism-*.js`，React / Base UI 运行时都内联了，零构建、零 CDN），
+  由 `static/prism_bridge.js` 用动态 `import()` 加载；模块 404 / 加载失败时**原地保留原生 `<select>`**，
+  页面其它功能不受影响。
+- 升级是**渐进增强**：原生 `<select>` 被隐藏但仍留在 DOM 里，是唯一数据源。`el.value` 读写、
+  `el.options`、`querySelectorAll('select')`、内联 `onchange` 都照常工作；`el.innerHTML` 重填选项时
+  `MutationObserver` 会自动重挂 Prism 组件。
+- `static/prism-bridge.css` 把 Prism 的语义 token 映射到本页的金黑主题（`data-theme="dark|light"`
+  都对齐），所以组件不会冒出一套蓝色；`static/prism-ui.css` 是组件库原样产物，不手工改。
+- 其余原生控件（模型 / 渠道 / 格式筛选等）后续会按同一套 `prismUI.enhanceSelect()` 接入。
+
 ## 媒体生成（图片 / 视频）
 
 「🎬 视频生成」「🖼️ 图片生成」两个页签汇总**全网关**的媒体模型，卡片选择后直接试用。

@@ -987,7 +987,7 @@ async function renderRecent() {
   pager.innerHTML =
     `<span class="muted">共 ${total} 条</span>` +
     `<span id="recent-credit-total">${creditTotalHtml()}</span>` +
-    `<select title="每页条数" onchange="recentSize(this.value)">` +
+    `<select title="每页条数" id="recent-page-size" data-prism-select onchange="recentSize(this.value)">` +
       [20, 50, 100].map(n => `<option value="${n}" ${n === RECENT_SIZE ? 'selected' : ''}>${n} 条/页</option>`).join('') +
     `</select>` +
     `<span class="spacer"></span>` +
@@ -998,4 +998,9 @@ async function renderRecent() {
       : `<button class="${p === RECENT_PAGE ? 'primary' : 'ghost'}" onclick="recentGo(${p})">${p}</button>`).join('') +
     nav('›', RECENT_PAGE + 1, RECENT_PAGE === pages) +
     nav('»', pages, RECENT_PAGE === pages);
+  // Prism UI 下拉皮肤（可选依赖）：升级失败就保留原生 select，不影响分页。
+  const sizeSel = document.getElementById('recent-page-size');
+  if (sizeSel && window.prismUI && typeof window.prismUI.enhanceSelect === 'function') {
+    try { window.prismUI.enhanceSelect(sizeSel); } catch (e) {}
+  }
 }

@@ -405,6 +405,24 @@ pagination, so the table and `credit_total` always agree.
 ---
 
 
+## Component library (Prism UI)
+
+The **speech-page dropdowns** (voice / model / emotion / format / language / transcription format) and
+the **log page's "rows per page"** control use the [Prism UI](../README.md) select skin.
+
+- The bundles are prebuilt ESM (`static/prism-*.js`; React / Base UI are inlined, no build step, no
+  CDN) and are loaded by `static/prism_bridge.js` through dynamic `import()`. If the module 404s or
+  fails to load, the **native `<select>` stays in place** and the rest of the page is unaffected.
+- Enhancement is progressive: the native `<select>` is hidden but stays in the DOM as the single
+  source of truth. `el.value` reads/writes, `el.options`, `querySelectorAll('select')` and inline
+  `onchange` all keep working; when `el.innerHTML` is rewritten a `MutationObserver` remounts the
+  Prism component.
+- `static/prism-bridge.css` maps Prism's semantic tokens onto this page's gold/black theme (both
+  `data-theme="dark"` and `light`), so components never show up in a stray blue; `static/prism-ui.css`
+  is the library's untouched output.
+- Other native controls (model / provider / format filters) can later opt in through the same
+  `prismUI.enhanceSelect()`.
+
 ## Media generation (images / videos)
 
 The "🎬 视频生成" and "🖼️ 图片生成" tabs aggregate **every media model in the gateway**;
