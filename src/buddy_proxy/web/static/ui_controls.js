@@ -22,6 +22,10 @@
 // - 挂载是异步的：Prism 路径 await mountSwitch/mountCheckbox 拿到卸载函数；
 //   host 被移除或 destroy() 之后到达的卸载函数立刻执行，不泄漏 React root。
 // - 同一 host 只保留一个挂载：重复调用先销毁旧的。
+// - Prism 的 mountSwitch/mountCheckbox 把 checked/disabled 当**受控 prop**：
+//   只挂一次、之后改传参不会生效（React 会把 input.checked 强制回挂载时的
+//   值，第二次点击也不会再触发 onCheckedChange）。所以每次用户切换、外部
+//   setChecked/setDisabled 之后都要 remount 一次，把新值作为挂载参数传进去。
 
 (function initUiControls() {
   if (typeof window === 'undefined') return;
@@ -102,7 +106,22 @@
       const val = kind === 'checkbox' ? next === true : next === true;
       if (st.checked === val) return;
       st.checked = val;
+      // Prism 的 mountSwitch/mountCheckbox 里 checked 是受控 prop：React 会把
+      // input 的 checked 强制回挂载时的布尔值，UI 不会跟着点击动，第二次点击
+      // 也不会再触发 onChange。必须在状态变化后重挂一次，把新的 checked 传进去。
+      if (st.prism) remountPrism();
       if (onChange) onChange(val);
+    };
+
+    // 销毁当前 Prism root 再挂一次（新的 checked/disabled 作为受控 prop）。
+    const remountPrism = () => {
+      if (st.destroyed || !st.prism) return;
+      const fn = prismMountFn(kind);
+      if (!fn) return;
+      try { if (st.unmount) st.unmount(); } catch (e) {}
+      st.unmount = null;
+      st.prism = false;
+      mountPrism(fn).then((ok) => { if (!ok && !st.destroyed) renderNative(); });
     };
 
     const record = {
@@ -198,14 +217,9 @@
         st.checked = val;
         o.checked = val;
         if (st.prism) {
-          // Prism wrapper 的本地 state 在组件内部，外部改值只能重挂一次。
-          const fn = prismMountFn(kind);
-          if (fn) {
-            try { if (st.unmount) st.unmount(); } catch (e) {}
-            st.unmount = null;
-            mountPrism(fn).then((ok) => { if (!ok && !st.destroyed) renderNative(); });
-            return;
-          }
+          // Prism wrapper 的 checked 是受控 prop：改值只能重挂一次。
+          remountPrism();
+          return;
         }
         applyNativeChecked();
       },
@@ -219,12 +233,7 @@
           return;
         }
         // Prism 组件的 disabled 是挂载参数（非受控），改值只能重挂一次。
-        const fn = prismMountFn(kind);
-        if (fn) {
-          try { if (st.unmount) st.unmount(); } catch (e) {}
-          st.unmount = null;
-          mountPrism(fn).then((ok) => { if (!ok && !st.destroyed) renderNative(); });
-        }
+        remountPrism();
       },
       destroy() {
         if (st.destroyed) return;
