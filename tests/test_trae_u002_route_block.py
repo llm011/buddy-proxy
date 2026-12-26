@@ -1,14 +1,15 @@
-"""Trae 上游路由被封 `403 {"code":4011,"message":"access_rejected [U002]"}` 的处置。
+"""Trae 原生通道的 4011 处置（2026-12-27 改走 v5/generate 后）。
 
-2026-12-27 实测：本机 3 个 CN 账号（token 未过期、权益接口 200）对
-`/api/agent/v3/llm_utils_chat` **任意** function / 模型 / 头部组合都返回
-`403 access_rejected [U002]` —— 这是**路由级**封禁，不是账号级错误。
+历史：`llm_utils_chat`（v3）在 2026-12-18 起对第三方网关系统性返回
+`403 {"code":4011,"message":"access_rejected [U002]"}`（路由级封禁，换号无用），
+当时做过一个「(region, model) 级 120s 短标记」把整通道短路。
 
-此前它落进 `_is_account_error` 的账号级分支：3 个账号挨个打一遍、全标冷却，
-最后把裸 403 抛给客户端（用户 00:08 实报 `trae native chat failed: 403 ... U002`）。
-正确处置：**不轮转、不冷却账号**，记 (region, model) 级短标记，并以
-`type="model_not_available_in_channel"`（外层换档白名单认得）失败，让 model_order
-换到 codebuddy 等其它渠道。
+2026-12-27 起 CN 原生通道改走 **v5/generate（明文 SSE）**，U002 不再出现；
+v5 的普通错误（4011 `exceeded the rate limit` 等）照常按 ``_sse_error_status``
+映射成 429 → 账号额度冷却 + 换号。**不再保留整通道短路**——一个偶发错误不该
+把整个模型标死。
+
+本文件现在锁的是「普通 403 / 4011 仍走账号级 failover」以及版本头常量。
 """
 
 from __future__ import annotations
@@ -45,14 +46,6 @@ def _ok() -> JSONResponse:
     return JSONResponse(content={"choices": [], "object": "chat.completion"})
 
 
-def _u002_exc(stream: bool = False) -> HTTPException:
-    """模拟 native_tools 抛出的 403 U002 形状（detail 是字符串）。"""
-    prefix = "trae native stream failed" if stream else "trae native chat failed"
-    return HTTPException(
-        status_code=403,
-        detail=f'{prefix}: 403 {{"code":4011,"message":"access_rejected [U002]"}}')
-
-
 def _forward(p: TraeProvider, model: str = "kimi-k3.2-flash", protocol: str = "openai"):
     return p.forward(
         {"model": model, "messages": [{"role": "user", "content": "hi"}]}, protocol)
@@ -61,136 +54,20 @@ def _forward(p: TraeProvider, model: str = "kimi-k3.2-flash", protocol: str = "o
 @pytest.fixture(autouse=True)
 def _clear_state():
     failover._cooldowns.clear()
-    with prov._route_blocked_lock:
-        prov._route_blocked_mark.clear()
     yield
     failover._cooldowns.clear()
-    with prov._route_blocked_lock:
-        prov._route_blocked_mark.clear()
 
 
-# -- 分类 ---------------------------------------------------------------------
+# -- 旧 U002 短路已删除 -------------------------------------------------------
 
 
-def test_is_route_blocked_recognises_u002():
-    assert prov._is_route_blocked(_u002_exc()) is True
-    assert prov._is_route_blocked(_u002_exc(stream=True)) is True
-    # 大小写不敏感（上游文案可能变化）
-    assert prov._is_route_blocked(HTTPException(
-        status_code=403, detail="ACCESS_REJECTED [U002]")) is True
-    # 非 403 不算
-    assert prov._is_route_blocked(HTTPException(
-        status_code=401, detail="access_rejected [U002]")) is False
-    # 普通 403 不误判
-    assert prov._is_route_blocked(HTTPException(status_code=403, detail="forbidden")) is False
-    assert prov._is_route_blocked(HTTPException(status_code=403, detail={"error": {"type": "x"}})) is False
+def test_route_block_short_circuit_removed():
+    """整通道 120s 短标记已随 v5 迁移删除（属性不应再存在）。"""
+    for name in ("_is_route_blocked", "_mark_route_blocked", "_route_blocked_recently"):
+        assert not hasattr(prov, name), f"U002 旧短路 {name} 应已删除"
 
 
-def test_is_route_blocked_handles_dict_detail():
-    """detail 是 OpenAI 形状 dict（闸门路径）时也要认出来。"""
-    e = HTTPException(status_code=403, detail={
-        "error": {"message": 'access_rejected [U002]', "type": "permission_error"}})
-    assert prov._is_route_blocked(e) is True
-
-
-def test_is_route_blocked_marker_is_relaxed():
-    """措辞变化时仍能认（只要 403 体里有独立的 u002 词元）。"""
-    assert prov._is_route_blocked(HTTPException(
-        status_code=403, detail="U002")) is True
-    assert prov._is_route_blocked(HTTPException(
-        status_code=403, detail="access rejected due to u002 risk")) is True
-    # 不能误伤「u002 只是长串一部分」的文本
-    assert prov._is_route_blocked(HTTPException(
-        status_code=403, detail="job id u0021 failed")) is False
-
-
-def test_sse_frame_u002_becomes_channel_unavailable_not_quota():
-    """`event:error` 帧里的 4011 U002 不能落成额度 429（会轮转+冷却账号）。"""
-    frame = ('data:{"error":{"code":4011,'
-             '"message":"access_rejected [U002]","type":"api_error"}}')
-    exc = prov._account_error_from_frame(frame)
-    assert exc is not None
-    assert exc.status_code == 403
-    assert exc.detail["error"]["type"] == "model_not_available_in_channel"
-    assert prov._is_route_blocked(exc) is True
-
-
-def test_sse_error_exception_u002_becomes_channel_unavailable():
-    exc = prov._sse_error_exception(
-        {"code": 4011, "message": "access_rejected [U002]"})
-    assert exc.status_code == 403
-    assert exc.detail["error"]["type"] == "model_not_available_in_channel"
-    assert prov._is_route_blocked(exc) is True
-
-
-# -- failover 行为：不轮转、不冷却账号 -----------------------------------------
-
-
-def test_u002_stops_rotation_and_marks_channel_unavailable():
-    accounts = _seed("u1", "u2", "u3")
-    p = TraeProvider()
-    calls: list[str] = []
-
-    async def fake_forward_once(body, protocol, original, requested_model,
-                                prompt, messages, tools, native, stream, agent_mode, max_inject=False):
-        calls.append(_CURRENT_WORK_ACCOUNT.get())
-        raise _u002_exc()
-
-    async def run():
-        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
-            with pytest.raises(HTTPException) as ei:
-                await _forward(p)
-            return ei.value
-
-    exc = asyncio.run(run())
-
-    assert calls == [accounts[0].id], "U002 是路由级，不该再轮转其它账号（白付 403）"
-    assert exc.status_code == 403
-    assert exc.detail["error"]["type"] == "model_not_available_in_channel", \
-        "必须用外层换档白名单认得的 type，model_order 才能换到别的渠道"
-    for acct in accounts:
-        assert failover.cooldown_left(acct.id)[0] == 0, "路由级问题不该冷却账号"
-
-
-def test_u002_second_request_short_circuits_via_mark():
-    """TTL 内后续请求直接「通道不可用」，不再打上游。"""
-    _seed("u1", "u2")
-    p = TraeProvider()
-    calls = 0
-
-    async def fake_forward_once(*a, **k):
-        nonlocal calls
-        calls += 1
-        raise _u002_exc()
-
-    async def run():
-        with mock.patch.object(TraeProvider, "_forward_once", side_effect=fake_forward_once):
-            with pytest.raises(HTTPException):
-                await _forward(p)
-            with pytest.raises(HTTPException) as ei:
-                await _forward(p)
-            return ei.value
-
-    exc = asyncio.run(run())
-    assert calls == 1, "第二次请求应被短标记短路，不再打上游"
-    assert exc.detail["error"]["type"] == "model_not_available_in_channel"
-
-
-def test_route_blocked_mark_is_region_and_model_scoped():
-    prov._mark_route_blocked("cn", "kimi-k3.2-flash")
-    assert prov._route_blocked_recently("cn", "kimi-k3.2-flash") is True
-    assert prov._route_blocked_recently("cn", "glm-5.3") is False, "别的模型不受影响"
-    assert prov._route_blocked_recently("global", "kimi-k3.2-flash") is False, "别的区域不受影响"
-    assert prov._route_blocked_recently("cn", "") is False, "空模型名不命中（防误伤全部）"
-
-
-def test_route_blocked_mark_expires(monkeypatch):
-    prov._mark_route_blocked("cn", "glm-5.3", ttl=0.01)
-    time.sleep(0.03)
-    assert prov._route_blocked_recently("cn", "glm-5.3") is False
-
-
-# -- 正常 403 仍走账号级换号（不被 U002 改动误伤） ----------------------------
+# -- 普通 403 仍走账号级换号（不被改动误伤） -----------------------------------
 
 
 def test_plain_403_still_rotates_and_cools_accounts():
@@ -213,6 +90,16 @@ def test_plain_403_still_rotates_and_cools_accounts():
     assert resp.status_code == 200
     assert calls == [accounts[0].id, accounts[1].id]
     assert failover.cooldown_left(accounts[0].id)[0] > 0
+
+
+def test_4011_sse_frame_still_maps_to_quota_429_and_rotates():
+    """v5 的真实 4011（exceeded rate limit）→ 429 额度冷却 + 换号。"""
+    frame = ('data:{"error":{"code":4011,'
+             '"message":"exceeded the rate limit","type":"api_error"}}')
+    exc = prov._account_error_from_frame(frame)
+    assert exc is not None
+    assert exc.status_code == 429
+    assert exc.trae_sse_code == 4011
 
 
 # -- 版本头对齐官方 3.4.44 ----------------------------------------------------

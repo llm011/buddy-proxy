@@ -474,7 +474,8 @@ def test_native_transient_retry(monkeypatch):
         return _Resp()
 
     monkeypatch.setattr(nt, "_load_work_cred",
-                        lambda: {"access_token": "fake", "uid": "u"})
+                        lambda: {"access_token": "fake", "uid": "u",
+                                 "region": "global"})  # 非 CN 仍走 llm_utils_chat 路径
     monkeypatch.setattr("urllib.request.urlopen", flaky_urlopen)
     monkeypatch.setattr(nt.time, "sleep", lambda sec: None)
 

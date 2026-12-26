@@ -258,6 +258,11 @@ def _send_native_chat(
     # Claude/GPT/Gemini 系），拿错表会把模型名映射到另一区不存在的 config_name。
     work = _load_work_cred()
     region = resolve_trae_region(work.get("region") if work else None)
+    if region.key == "cn":
+        # 2026-12-27 起 llm_utils_chat 对 CN 网关系统性 403 U002（官方客户端已改走
+        # v5/generate），CN 原生通道改走 v5 明文 SSE（见 v5_chat.py）。
+        from . import v5_chat
+        return v5_chat.send_v5_chat(native_msgs, model, tools, max_mode=max_mode)
     trae_model = map_model_for(region.key, model)
     body = _build_native_body(native_msgs, trae_model, stream, tools, max_mode=max_mode)
     if work and work.get("access_token"):
@@ -361,6 +366,11 @@ def _stream_native_chat_events(
     """
     work = _load_work_cred()
     region = resolve_trae_region(work.get("region") if work else None)
+    if region.key == "cn":
+        from . import v5_chat
+        yield from v5_chat.stream_v5_events(native_msgs, model, tools, stop,
+                                            max_mode=max_mode)
+        return
     trae_model = map_model_for(region.key, model)
     body = _build_native_body(native_msgs, trae_model, True, tools, max_mode=max_mode)
     if work and work.get("access_token"):

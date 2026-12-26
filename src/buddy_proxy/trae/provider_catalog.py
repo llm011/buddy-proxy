@@ -106,7 +106,7 @@ class CatalogMixin:
         ``force`` 保留兼容通用刷新接口（本实现恒强拉）。"""
         from . import provider as hooks
         from .config import CATALOG_SUPERSEDED
-        from .config import DISCOVERED_CREDITS
+        from .config import DISCOVERED_CREDITS, DISCOVERED_DISPLAY_NAMES
         from .credentials import ensure_account_token
 
         accounts = [a for a in hooks.list_accounts() if (a.region or "cn") == self._region.key]
@@ -135,6 +135,20 @@ class CatalogMixin:
                 union.setdefault(e["name"], e)
         if not succeeded:
             raise RuntimeError(f"trae({self._region.key}) 目录刷新全部账号均未成功")
+
+        # 2026-12-27：get_detail_param 不含 v5/generate 新上架的会员模型
+        # （kimi-k3.2-flash / minimax-m4-highspeed / deepseek-v4.1-flash-1214 /
+        # doubao-seed-2.2-turbo 等）——那些只在客户端 state.vscdb 的
+        # model_list_map 里。本机装了 Trae CN 客户端就顺手并入候选（只读、
+        # 失败返回空列表不影响主流程；无客户端则不补）。
+        try:
+            v5_entries = await hooks.asyncio.to_thread(cn_catalog.read_local_model_map, None)
+        except Exception as exc:  # noqa: BLE001
+            hooks.log.debug("trae(%s) 读取本机 model_list_map 失败: %s",
+                            self._region.key, exc)
+            v5_entries = []
+        for e in v5_entries:
+            union.setdefault(e["name"], e)
 
         _, model_ids, static_credits, _ = hooks.model_tables(self._region.key)
         # 对外 id 一律小写（cn_catalog 已归一），与底表 / model_order 同口径
@@ -201,6 +215,11 @@ class CatalogMixin:
             if (e.get("rate") is not None and e.get("id") in kept_ids
                     and e.get("id") not in static_ids):
                 DISCOVERED_CREDITS[e["id"]] = f"x{float(e['rate']):.2f}"
+            # v5 的 model_name 要展示名（见 v5_chat._display_name_for）：刷新
+            # 抄回的 display_name 记下来（只对进了目录的 id）。
+            disp = str(e.get("display_name") or "").strip()
+            if disp and e.get("id") in kept_ids:
+                DISCOVERED_DISPLAY_NAMES[e["id"]] = disp
         hooks.log.info("trae(%s) 目录刷新：上游 %d 条，新收录 %d 个，发现条目 %d 个%s",
                  self._region.key, len(union), len(verified),
                  len(self._discovered),
@@ -235,7 +254,13 @@ class CatalogMixin:
         from . import provider as hooks
         work = hooks._load_work_cred()
         try:
-            if work and work.get("access_token"):
+            if self._region.key == "cn":
+                # 2026-12-27：CN 的 llm_utils_chat 已死（U002），探测改走 native
+                # 通道（CN 会路由到 v5/generate）。_native_rejected 判 4001。
+                raw = hooks._send_native_chat(
+                    hooks._native_messages([{"role": "user", "content": "ping"}]),
+                    model, False, None)
+            elif work and work.get("access_token"):
                 raw = hooks._send_trae_work_chat(
                     [{"role": "user", "content": [{"type": "text", "text": "ping"}]}],
                     model, False, work)

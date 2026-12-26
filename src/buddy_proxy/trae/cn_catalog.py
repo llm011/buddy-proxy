@@ -34,8 +34,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import sqlite3
 import urllib.error
 import urllib.request
+from pathlib import Path
 from typing import Any
 
 from .config import BASE_URL_CN
@@ -151,4 +154,151 @@ def fetch_cn_catalog(cred: dict[str, Any]) -> list[dict[str, Any]]:
     if not entries:
         # 正常至少 20+ 条；空表大概率是响应形状变了，按失败处理保住旧快照。
         raise RuntimeError("CN 模型目录为空（上游响应形状可能已变化）")
+    return entries
+
+
+# ───────────────────────── 客户端 state.vscdb 模型表（2026-12-27 新增） ─────────────────────────
+#
+# 背景：``get_detail_param``（上面这个端点）只下发旧一代/免费模型目录，**不含**
+# v5/generate 新上架的会员模型（kimi-k3.2-flash / minimax-m4-highspeed /
+# deepseek-v4.1-flash-1214 / doubao-seed-2.2-turbo 等）。官方客户端把这些模型
+# 画在本地 state.vscdb 的 ``<uid>_AI.agent.model.model_list_map`` 键里（每次
+# 客户端拉完目录会写回）。这里只读该 SQLite 文件（不打上游），把 chat_v3 /
+# solo_agent 分组转成与 ``fetch_cn_catalog`` 同形的条目。
+#
+# 找不到客户端/库文件（如部署在无 Trae 客户端的机器上）时返回空列表——调用方
+# 按「没有额外候选」处理，不报错。
+_STATE_DB_KEY_SUFFIX = "_AI.agent.model.model_list_map"
+#: v5 目录分组（按优先级；chat_v3 是普通对话面板，solo_agent 是 Agent 面板）。
+_V5_MODEL_GROUPS = ("chat_v3", "solo_agent")
+
+
+def _state_db_candidates() -> list[Path]:
+    """本机 Trae CN 客户端 state.vscdb 的候选路径（按 OS 惯例）。"""
+    import sys as _sys
+
+    home = Path.home()
+    cands: list[Path] = []
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA")
+        if appdata:
+            cands.append(Path(appdata) / "Trae CN" / "User" / "globalStorage" / "state.vscdb")
+    elif _sys.platform == "darwin":
+        cands.append(home / "Library" / "Application Support" / "Trae CN"
+                     / "User" / "globalStorage" / "state.vscdb")
+    else:
+        cands.append(home / ".config" / "Trae CN" / "User" / "globalStorage"
+                     / "state.vscdb")
+    return cands
+
+
+def _model_entry_from_map(item: dict[str, Any]) -> dict[str, Any] | None:
+    """把 model_list_map 的一条模型记录转成目录条目（同 fetch_cn_catalog 形状）。"""
+    name = str(item.get("name") or "").strip()
+    if not name:
+        return None
+    feats = item.get("features") if isinstance(item.get("features"), dict) else {}
+    rate_doc = feats.get("consumption_rate") if isinstance(feats.get("consumption_rate"), dict) else {}
+    rate_raw = (rate_doc.get("data") or {}).get("rate")
+    try:
+        rate = float(rate_raw) if rate_raw is not None else None
+    except (TypeError, ValueError):
+        rate = None
+    ctx = item.get("context_window_tokens") if isinstance(item.get("context_window_tokens"), dict) else {}
+    dev_ctx = ctx.get("dev")
+    max_ctx = ctx.get("max")
+    if not isinstance(dev_ctx, int):
+        cws = item.get("context_window_size")
+        if isinstance(cws, dict):
+            dev_ctx = cws.get("default")
+            max_arr = cws.get("max")
+            if isinstance(max_arr, list) and max_arr and isinstance(max_arr[0], int):
+                max_ctx = max_ctx if isinstance(max_ctx, int) else max_arr[0]
+    return {
+        "name": name,
+        "id": name.lower(),
+        "display_name": str(item.get("display_name") or name),
+        "rate": rate,
+        "context_window": dev_ctx if isinstance(dev_ctx, int) else None,
+        "max_window": max_ctx if isinstance(max_ctx, int) else None,
+        "max_mode": bool(item.get("max_mode")),
+        "multimodal": bool(item.get("multimodal")),
+    }
+
+
+def read_local_model_map(uid: str | None = None) -> list[dict[str, Any]]:
+    """从本机 Trae CN 客户端的 state.vscdb 读 v5 对话模型表（只读，尽力而为）。
+
+    返回与 :func:`fetch_cn_catalog` 同形的条目列表；无客户端 / 无库 / 解析失败
+    返回 ``[]``（调用方把它当「无额外候选」，不影响主目录）。
+
+    ⚠ 前提：**只在装了 Trae CN 客户端的机器上有效**（读其
+    ``~/Library/Application Support/Trae CN/User/globalStorage/state.vscdb`` 等）。
+    部署到没有客户端的机器上这一步为空，新模型只剩 ``config.MODEL_IDS`` 静态底表
+    兜底；``provider_catalog.refresh_models`` 已按「失败返回 []、不影响主流程」处理。
+    """
+    db_path: Path | None = None
+    for cand in _state_db_candidates():
+        if cand.is_file():
+            db_path = cand
+            break
+    if db_path is None:
+        return []
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return []
+    try:
+        rows = con.execute(
+            "select key, value from ItemTable where key like ?",
+            ("%" + _STATE_DB_KEY_SUFFIX,),
+        ).fetchall()
+    except sqlite3.Error:
+        rows = []
+    finally:
+        con.close()
+    if not rows:
+        return []
+    best: tuple[int, dict[str, Any]] | None = None
+    uid_s = str(uid or "").strip()
+    for key, value in rows:
+        text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+        if uid_s and not str(key).startswith(uid_s + "_"):
+            # 优先取和当前账号同 uid 的那行；找不到时退回任意一行
+            continue
+        try:
+            data = json.loads(text)
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        total = sum(len(v) for v in data.values() if isinstance(v, list))
+        if best is None or total > best[0]:
+            best = (total, data)
+    if best is None:
+        # uid 没匹配到 -> 退回任意一行
+        for key, value in rows:
+            text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+            try:
+                data = json.loads(text)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(data, dict):
+                total = sum(len(v) for v in data.values() if isinstance(v, list))
+                if best is None or total > best[0]:
+                    best = (total, data)
+    if best is None:
+        return []
+    groups = best[1]
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for g in _V5_MODEL_GROUPS:
+        for item in groups.get(g) or []:
+            if not isinstance(item, dict):
+                continue
+            e = _model_entry_from_map(item)
+            if e is None or e["id"] in seen:
+                continue
+            seen.add(e["id"])
+            entries.append(e)
     return entries
