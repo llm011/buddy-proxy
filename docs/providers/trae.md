@@ -129,6 +129,24 @@ refresh 被上游 400/403 拒）不是「稍后就好」的瞬态错误：每次
 
 ---
 
+## 特色九：上游路由被封 `403 access_rejected [U002]` 的处置（2026-12-27）
+
+2026-12-27 起 CN 域 `/api/agent/v3/llm_utils_chat` 对**所有**账号返回
+`403 {"code":4011,"message":"access_rejected [U002]"}`（账号 token 未过期、权益
+接口 200；任意 function / 模型 / 官方 3.4.44 真实请求头 / 设备指纹 / 版本码
+都是同一句）——是**路由级封禁**，不是账号级错误。
+
+`provider_policy._is_route_blocked()` 专门识别它。命中后 `forward()` 的 failover
+循环**不轮转、不冷却账号**，而是记一条 (region, model) 级短标记（120s TTL，TTL
+内后续请求直接短路），并以 `type="model_not_available_in_channel"`（外层
+`model_order` 换档白名单认得）失败——让请求平滑切换到 codebuddy 等其它渠道，
+而不是把裸 403 抛给客户端。
+
+此前它落进 `_is_account_error` 的账号级分支：3 个号挨个打一遍、全标冷却，最后
+抛出 `trae native chat failed: 403 ... U002` 直接给客户端。
+
+---
+
 ## 延伸
 
 - [Trae PAT 额度归属与费率实测](../investigations/traepat-quota-attribution.md)

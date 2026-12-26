@@ -2,11 +2,71 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any
 from fastapi import HTTPException
 
 # Bound once in the original function default, not dynamically read per call.
 _MODEL_OVERFLOW_TTL_S = 60.0
+
+# ── 上游路由被封（`403 {"code":4011,"message":"access_rejected [U002]"}`，2026-12-27） ──
+#
+# 这个码与「账号被限流 / token 失效」不同：**它是路由级**——2026-12-27 实测
+# 本机 3 个 CN 账号（token 未过期、`user_current_entitlement_list` 全部 200）对
+# `/api/agent/v3/llm_utils_chat` 任意 function / 任意模型 / 任意头部组合（官方
+# 3.4.44 客户端真实 header、换设备指纹、换 20260212→20260906→20261224 版本码）
+# 全部返回它。账号侧换号毫无意义，把 3 个号挨个打一遍只会白付 3 次 403 并把
+# 账号全标冷却（用户 00:08 看到的「3 个号全 403 直透客户端」就是这个形态）。
+#
+# 处置：**不轮转、不冷却账号**，直接记一条 (region, model) 级短标记（TTL 内后续
+# 请求直接以「通道不可用」失败，让 model_order 换到 codebuddy 等其它渠道），
+# 错误 type 用外层换档白名单认得的 ``model_not_available_in_channel``。
+#
+# 识别放宽到「任何 403 响应体里出现独立的 `u002` 词元」：上游文案措辞随时会变
+# （`access_rejected [U002]` / `U002` 后缀 / 带说明文字），只锚死一整个短语太脆。
+# 仍然只在 status==403 的前提下判（`_is_route_blocked`），不会误伤其它码。
+_ROUTE_BLOCKED_RE = re.compile(r"(?<![0-9a-z])u002(?![0-9a-z])")
+# TTL 选 120s：到期会放一次探测（首个请求会打一次上游再被 U002 拒 → 重新标记），
+# 每个窗口每个模型只多付一次 403 往返；换来的是上游一解封，最多 2 分钟内自动恢复。
+# 设太长（如 10 分钟）会把恢复拖久，设太短又会频繁白撞。
+_ROUTE_BLOCKED_TTL_S = 120.0
+
+
+def _is_route_blocked(e: HTTPException) -> bool:
+    """该 403 是否上游路由被封（`access_rejected [U002]`）。"""
+    if e.status_code != 403:
+        return False
+    detail = e.detail
+    text = (detail if isinstance(detail, str)
+            else str(detail) if detail is not None else "").lower()
+    return bool(_ROUTE_BLOCKED_RE.search(text))
+
+
+def _route_blocked_key(region_key: str, model: str) -> str:
+    return f"{str(region_key or '').strip().lower()}:{str(model or '').strip().lower()}"
+
+
+def _mark_route_blocked(region_key: str, model: str, *, ttl: float = _ROUTE_BLOCKED_TTL_S) -> None:
+    from . import provider as hooks
+    key = _route_blocked_key(region_key, model)
+    if not key.endswith(":") and model:
+        with hooks._route_blocked_lock:
+            hooks._route_blocked_mark[key] = hooks.time.monotonic() + ttl
+
+
+def _route_blocked_recently(region_key: str, model: str) -> bool:
+    from . import provider as hooks
+    key = _route_blocked_key(region_key, model)
+    if not model:
+        return False
+    with hooks._route_blocked_lock:
+        until = hooks._route_blocked_mark.get(key)
+        if until is None:
+            return False
+        if hooks.time.monotonic() >= until:
+            hooks._route_blocked_mark.pop(key, None)
+            return False
+        return True
 
 def _note_reject(model: str) -> None:
     from . import provider as hooks
@@ -61,11 +121,20 @@ def _sse_error_exception(data: dict[str, Any]) -> HTTPException:
     from . import provider as hooks
     code = (data or {}).get("code")
     status = hooks._sse_error_status(code)
+    message = hooks._trae_error_text(data)
+    # 路由封禁（`access_rejected [U002]`）走 SSE `event:error` 时同样转成
+    # 403 + `model_not_available_in_channel`（同 `_account_error_from_frame`）：
+    # 4011 默认归 429 会触发额度轮转 + 冷却，对路由级封禁是错的处置。
+    if _ROUTE_BLOCKED_RE.search(str(message).lower()):
+        return hooks.HTTPException(
+            status_code=403,
+            detail={"error": {"message": message,
+                              "type": "model_not_available_in_channel"}})
     return hooks._attach_sse_code(
         hooks.HTTPException(
             status_code=status,
             detail={"error": {
-                "message": hooks._trae_error_text(data),
+                "message": message,
                 # 4026 与 1005 都是 403，但语义完全不同：4026 是「这次请求的
                 # 上下文太长」，客户端该压缩上下文重试；1005 是「这个账号没这个
                 # 模型的权益」，压缩也没用。都报 permission_error 的话，客户端
@@ -182,6 +251,17 @@ def _account_error_from_frame(stripped_frame: str) -> "HTTPException | None":
     # 返回给客户端）。流式请求走的正是这条闸门路径，所以只修
     # ``_sse_error_exception``（非流式）是修不到的。
     message = str(err.get("message") or "trae upstream error")
+    # 上游也可能把路由封禁（`access_rejected [U002]`）放进 SSE `event:error`
+    # 帧（HTTP 200）而不是 403 JSON 体里。这里先认它：还原成 403 +
+    # `model_not_available_in_channel`，让 forward 的 `_is_route_blocked` 能接住
+    # （不轮转、不冷却、记短标记、换档）。否则 4011 会被当成额度 429 去轮转 +
+    # 冷却账号——正是 U002 要做掉的那个行为。
+    if _ROUTE_BLOCKED_RE.search(message.lower()):
+        return hooks.HTTPException(
+            status_code=403,
+            detail={"error": {
+                "message": message,
+                "type": "model_not_available_in_channel"}})
     # 两种 code 形态都认：HTTP 形态（``_stream`` 把自己的 HTTPException
     # yield 成 error chunk 时传的是 e.status_code）与上游 SSE 码形态
     # （``event:error`` 帧原样透传的 4008/4011 等）。后者此前不认——额度
