@@ -4,7 +4,7 @@ Prism 组件库以「预打包 ESM」形式平铺在 ``static/prism-*.js``（共
 chunk + 各组件入口）。页面通过 ``prism_bridge.js`` 动态 ``import()`` 加载，
 所以这里验证三件事：
 
-1. 页面引用的 Prism CSS / bridge 脚本都真实存在且能 200；
+1. 页面引用的 Prism CSS / bridge 脚本都真实存在（由 test_ui_admin 的 serve 测试兜 200）；
 2. bridge 引用的模块路径（``/ui/prism-<name>.js``）在 static 里都有对应文件，
    且入口文件里 ``import './prism-chunk-*.js'`` 的 chunk 也全在（离线就能在
    浏览器里跑通）；
@@ -16,10 +16,6 @@ from __future__ import annotations
 
 import pathlib
 import re
-
-# ``env`` fixture 定义在 tests/test_ui_admin.py（隔离 settings + 假 state 的 TestClient）；
-# 它不在 conftest 里，这里显式 import 过来复用同一套夹具。
-from tests.test_ui_admin import env  # noqa: F401
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 STATIC = ROOT / "src/buddy_proxy/web/static"
@@ -33,12 +29,13 @@ def _local_chunks(path: pathlib.Path) -> set[str]:
     return {m for m in _IMPORT_RE.findall(text) if m.startswith("./")}
 
 
-def test_prism_assets_referenced_by_index_are_served(env):
-    html = env.client.get("/ui").text
+def test_prism_assets_referenced_by_index_are_served():
+    """index.html 引用了 prism 资源，且 static 里真的有这些文件（不依赖 TestClient 夹具）。"""
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
     for url in ("/ui/prism-ui.css", "/ui/prism-bridge.css", "/ui/prism_bridge.js"):
         assert url in html, f"index.html 未引用 {url}"
-        r = env.client.get(url)
-        assert r.status_code == 200, f"{url} -> {r.status_code}"
+        name = url[len("/ui/"):]
+        assert (STATIC / name).is_file(), f"{url} 指向的 {name} 不存在"
 
 
 
