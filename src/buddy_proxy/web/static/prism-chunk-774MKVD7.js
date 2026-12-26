@@ -1,1 +1,0 @@
-import{j as i}from"./prism-chunk-TPVB4BDB.js";import{l as a,u as c}from"./prism-chunk-VUAM2HCF.js";function g(t){let f=c(t),o=parseFloat(f.width)||0,s=parseFloat(f.height)||0,e=a(t),h=e?t.offsetWidth:o,r=e?t.offsetHeight:s;return(i(o)!==h||i(s)!==r)&&(o=h,s=r),{width:o,height:s}}export{g as a};

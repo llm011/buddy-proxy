@@ -1,1 +1,0 @@
-import{c as a,d as u,na as i}from"./prism-chunk-VUAM2HCF.js";var t=a(u(),1);function f(n,d){let r=i(n.render);if(t.isValidElement(r)){let e=r.props;if(Object.hasOwn(e,"id"))return e.id??""}return n.id??d}function R(n,d,r){let e=f(n,d),o=e===d?void 0:e,c=t.useCallback(s=>r?.(s?o:void 0),[o,r]);return[e,c]}export{f as a,R as b};

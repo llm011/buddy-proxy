@@ -1,1 +1,0 @@
-import{F as e,c as n,d as a}from"./prism-chunk-VUAM2HCF.js";var o=n(a(),1),s=o.createContext(void 0);function c(r){let t=o.useContext(s);if(t===void 0&&!r)throw new Error(e(69));return t}export{c as a};

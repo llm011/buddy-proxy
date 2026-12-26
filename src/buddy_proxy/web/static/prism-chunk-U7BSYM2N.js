@@ -1,0 +1,1 @@
+import{c as t,d as i,g as o}from"./prism-chunk-U54MY5OV.js";var p=t(i(),1),n=t(o(),1),s=(0,p.forwardRef)(function({className:e,...r},u){return(0,n.jsx)("input",{...r,ref:u,className:["prism-field__input",e].filter(Boolean).join(" ")})});export{s as a};

@@ -219,11 +219,61 @@ function enhanceSelect(el) {
   return true;
 }
 
+/**
+ * 通用挂载入口：按组件名加载对应的 Prism Browser 模块并调用 mountXxx。
+ * 支持全部 27 个组件（与 Prism React 组件一一对应）。
+ * 失败时 reject（由调用方决定回退原生控件），不会静默吞错。
+ */
+const MOUNT_EXPORTS = {
+  'accordion': 'mountAccordion',
+  'alert': 'mountAlert',
+  'alert-dialog': 'mountAlertDialog',
+  'avatar': 'mountAvatar',
+  'badge': 'mountBadge',
+  'button': 'mountButton',
+  'card': 'mountCard',
+  'checkbox': 'mountCheckbox',
+  'dialog': 'mountDialog',
+  'dropdown-menu': 'mountDropdownMenu',
+  'input': 'mountInput',
+  'kbd': 'mountKbd',
+  'popover': 'mountPopover',
+  'preview-card': 'mountPreviewCard',
+  'progress': 'mountProgress',
+  'radio-group': 'mountRadioGroup',
+  'select': 'mountSelect',
+  'separator': 'mountSeparator',
+  'slider': 'mountSlider',
+  'spinner': 'mountSpinner',
+  'switch': 'mountSwitch',
+  'tabs': 'mountTabs',
+  'text-field': 'mountTextField',
+  'textarea': 'mountTextarea',
+  'toggle': 'mountToggle',
+  'toggle-group': 'mountToggleGroup',
+  'tooltip': 'mountTooltip',
+};
+
+function mountPrismComponent(name, container, options) {
+  const fnName = MOUNT_EXPORTS[name];
+  if (!fnName) return Promise.reject(new Error('未知的 Prism 组件：' + name));
+  return loadModule(name).then((mod) => {
+    if (typeof mod[fnName] !== 'function') throw new Error('Prism 模块缺少导出：' + fnName);
+    return mod[fnName](container, options || {});
+  });
+}
+
 /** 启动：加载 select 模块，给首屏的 `[data-prism-select]` 补挂。 */
 function boot() {
   const p = ui();
   p.enhanceSelect = enhanceSelect;
   p.mountSelect = mountSelect;
+  p.mount = mountPrismComponent;
+  p.components = Object.keys(MOUNT_EXPORTS);
+  for (const name of Object.keys(MOUNT_EXPORTS)) {
+    const propName = MOUNT_EXPORTS[name]; // e.g. mountDropdownMenu / mountTextField
+    p[propName] = (container, options) => mountPrismComponent(name, container, options);
+  }
   p.load = loadModule;
   p.ready = loadModule('select')
     .then((mod) => {
