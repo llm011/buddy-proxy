@@ -82,6 +82,7 @@ function enhanceSelect(el) {
     host: null,
     dispose: null,
     observer: null,
+    flushTimer: null,
     failed: false,
     value: el.value,
     protoValue: Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value'),
@@ -96,12 +97,20 @@ function enhanceSelect(el) {
   const unmount = () => {
     try { if (state.dispose) state.dispose(); } catch (e) {}
     state.dispose = null;
-    if (state.host) { try { state.host.innerHTML = ''; } catch (e) {} }
+    mountedKey = null;
+    if (state.host) {
+      try { state.host.innerHTML = ''; } catch (e) {}
+      // 没有 Prism 控件时把外壳也撤掉，别留一个空 span 在页面里
+      try { if (state.host.parentNode) state.host.remove(); } catch (e) {}
+      state.host = null;
+    }
   };
 
   const teardown = () => {
     try { if (state.observer) state.observer.disconnect(); } catch (e) {}
     state.observer = null;
+    try { if (state.flushTimer !== null) clearTimeout(state.flushTimer); } catch (e) {}
+    state.flushTimer = null;
     unmount();
     try { if (state.host) state.host.remove(); } catch (e) {}
     state.host = null;
@@ -111,6 +120,13 @@ function enhanceSelect(el) {
     enhanced.delete(el);
   };
 
+  // 上一次真正挂载时的签名：items 内容 + 当前值 + disabled。
+  // 同一个签名不再重挂——日志页 30 秒重绘都会走 refresh()，没变就不该重建
+  // 一次 React root（每建一次 createRoot 都是白开销）。
+  let mountedKey = null;
+
+  const itemsKey = (items) => items.map((it) => `${it.value}\u0000${it.label}\u0000${it.disabled ? 1 : 0}`).join('\u0001');
+
   const mount = () => {
     if (state.failed) return;
     const mod = modules.select;
@@ -118,19 +134,25 @@ function enhanceSelect(el) {
     // 这里只认「已解析出 mountSelect 的对象」。
     if (!mod || typeof mod.mountSelect !== 'function') return; // 模块还没到位
     if (!el.parentNode) return;
-    if (!state.host) {
-      // 第一次真正挂载时才动 DOM：建外壳 + 隐藏原生 select
-      const host = document.createElement('span');
-      host.className = 'prism-select-host';
-      if (el.id) host.setAttribute('data-prism-select-for', el.id);
-      el.parentNode.insertBefore(host, el.nextSibling);
-      el.hidden = true;
-      state.host = host;
-    }
     const items = readItems();
-    if (!items.length) return;
-    try {
+    if (!items.length) {
+      // 没选项：拆掉 Prism 外壳、把原生 select 放回来（例如日志页清空重填）
       unmount();
+      try { el.hidden = false; } catch (e) {}
+      return;
+    }
+    const key = itemsKey(items) + '\u0002' + state.value + '\u0002' + (el.disabled ? 1 : 0);
+    if (key === mountedKey && state.dispose) return; // 没变就不重挂
+    try {
+      unmount(); // 清掉上一次的 React root（同时会把旧 host 摘掉）
+      // 每次挂载都保证 host 在文档里：上一次空选项可能已经把 host 拆了
+      if (!state.host) {
+        const host = document.createElement('span');
+        host.className = 'prism-select-host';
+        if (el.id) host.setAttribute('data-prism-select-for', el.id);
+        el.parentNode.insertBefore(host, el.nextSibling);
+        state.host = host;
+      }
       state.dispose = mod.mountSelect(state.host, {
         items,
         value: state.value,
@@ -151,6 +173,8 @@ function enhanceSelect(el) {
           } catch (e) {}
         },
       });
+      mountedKey = key;
+      el.hidden = true; // 挂上了才藏原生控件
     } catch (e) {
       state.failed = true;
       teardown();
@@ -165,7 +189,14 @@ function enhanceSelect(el) {
       set(v) {
         state.value = v == null ? '' : String(v);
         if (state.protoValue) state.protoValue.set.call(this, state.value);
-        mount();
+        // 合并到微任务：一段初始化里连写几次 el.value 只重挂一次；
+        // 签名没变时 mount() 自己会短路。
+        if (state.flushTimer === null) {
+          state.flushTimer = setTimeout(() => {
+            state.flushTimer = null;
+            mount();
+          }, 0);
+        }
       },
     });
   } catch (e) {}
