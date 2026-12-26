@@ -67,7 +67,8 @@ _CHANNEL_SPECS: tuple[dict[str, object], ...] = (
     {"id": "codebuddy", "name": "CodeBuddy", "accounts": "ui_codebuddy_accounts",
      "delete": "ui_codebuddy_accounts_delete"},
     {"id": "codebuddyintl", "name": "CodeBuddy 海外版", "accounts": "ui_codebuddyintl_accounts",
-     "delete": "ui_codebuddy_accounts_delete", "delete_pid": "codebuddy", "region": "global"},
+     "delete": "ui_codebuddy_accounts_delete", "delete_pid": "codebuddy",
+     "filter": {"region": "global"}, "region": "global"},
     {"id": "trae", "name": "Trae", "accounts": "ui_trae_accounts",
      "delete": "ui_trae_accounts_delete"},
     {"id": "traeintl", "name": "Trae 海外版", "accounts": "ui_trae_accounts",
@@ -307,7 +308,6 @@ async def ui_accounts_delete(request: Request):
             status_code=400,
             detail={"error": {"message": str(cap.get("unsupported_reason") or "该通道不支持删除账号")}})
     aid = aid.strip()
-    delete_pid = str((cap.get("delete") or {}).get("pid") or pid)
     try:
         await _invoke_delete(spec, aid)
     except HTTPException:
@@ -320,7 +320,11 @@ async def ui_accounts_delete(request: Request):
     if snapshot.get("error"):
         raise HTTPException(status_code=500,
                             detail={"error": {"message": f"账号已删，但重读列表失败：{snapshot['error']}"}})
-    quota = await _provider_quota_after_write(delete_pid, refresh=True)
+    # 重查谁的额度用**组 id**（pid），不是删除路由的 pid：intl 组（codebuddyintl /
+    # traeintl / qoderintl）在 BENEFITS.providers 里各有自己的条目，前端海外面板
+    # 读的是 `id === 'codebuddyintl'` 那条；拿 CN 的 `codebuddy` 条目回来，合并时
+    # id 对不上，海外面板不会重绘（得等下一轮轮询）。
+    quota = await _provider_quota_after_write(pid, refresh=True)
     return {
         "channel": pid,
         "accounts": snapshot.get("accounts") or [],

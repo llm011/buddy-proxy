@@ -253,3 +253,39 @@ def test_delete_kiro_uses_path_param_and_runninghub_uses_account_id(monkeypatch)
     assert rh_seen["body"] == {"account_id": "rh-1"}
     # runninghub 的账号字段是 account_id —— 规范成 id 给前端用
     assert [a["id"] for a in r2.json()["accounts"]] == ["rh-1", "rh-2"]
+
+
+def test_delete_intl_group_requeries_own_provider_quota(monkeypatch):
+    """删海外组（codebuddyintl）时 quota 重查要用组 id（codebuddyintl），不是
+    删除路由的 pid（codebuddy）——前端海外面板读的是 BENEFITS 里 ``id ===
+    'codebuddyintl'`` 的条目，拿 CN 条目回来合不上、面板不会重绘。"""
+    from buddy_proxy.web.ui import channels as ch
+
+    seen = {}
+
+    async def fake_delete(req):
+        seen["body"] = await req.json()
+        return {"enabled": True, "accounts": [{"id": "intl-2", "token": "ok"}]}
+
+    async def fake_quota(pid, *, refresh=False):
+        seen["quota_pid"] = (pid, refresh)
+        return {"id": pid, "quota": {"supported": True, "items": []}}
+
+    async def intl_accounts(_req):
+        return {"enabled": True, "accounts": [
+            {"id": "intl-1", "nickname": "a@x", "region": "global", "token": "missing"},
+            {"id": "intl-2", "nickname": "b@x", "region": "global", "token": "ok"},
+        ]}
+
+    monkeypatch.setattr(ch, "ui_codebuddy_accounts_delete", fake_delete)
+    monkeypatch.setattr(ch, "ui_codebuddyintl_accounts", intl_accounts)
+    monkeypatch.setattr(am_api, "_provider_quota_after_write", fake_quota, raising=False)
+
+    with TestClient(m.app) as c:
+        r = c.post("/ui/api/accounts/delete",
+                   json={"channel": "codebuddyintl", "id": "intl-1"})
+    assert r.status_code == 200, r.text
+    assert seen["body"] == {"id": "intl-1"}
+    assert seen["quota_pid"] == ("codebuddyintl", True)
+    # 回包账号只含 global 区（filter 生效）
+    assert [a["id"] for a in r.json()["accounts"]] == ["intl-1", "intl-2"]
