@@ -204,6 +204,10 @@ class CodeBuddyProvider(BaseProvider):
             st = self._checkin_status_from_payload(payload)
         except Exception as e:  # noqa: BLE001 — 单账号失败不该让整页 500
             log.warning("codebuddy 签到状态查询失败（%s）: %s", acct.id, e)
+            # 签到/额度也是凭据探测面：refresh_token 被吊销（401 invalid_grant /
+            # 12153）时标「凭据失效」让面板/账号管理弹窗标红，别等下一次转发先撞。
+            if failover.is_permanent_cred_error(e):
+                failover.mark_cred_invalid(acct.id, reason=str(e)[:120])
             return None, str(e)[:120]
         if multi:
             st["message"] = f"{self._quota_tag} #{index} · {st.get('message') or ''}".strip()
@@ -488,12 +492,29 @@ class CodeBuddyProvider(BaseProvider):
                         outcomes[acct.id] = fut.result()
                     except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞整页
                         outcomes[acct.id] = e
+        failed_items: list[dict[str, Any]] = []
         for pos, acct in enumerate(accounts, 1):
             i = didx.get(acct.id, pos)
             out = outcomes.get(acct.id)
             if isinstance(out, Exception):
                 log.warning("codebuddy 额度查询失败（%s）: %s", acct.id, out)
+                # 凭据被吊销（refresh 401 invalid_grant / 12153）：标「凭据失效」，
+                # 账号管理弹窗与额度面板都标红，而不是还写 token ok。
+                if failover.is_permanent_cred_error(out):
+                    failover.mark_cred_invalid(acct.id, reason=str(out)[:120])
                 failed.append(f"#{i}")
+                if multi:
+                    # 逐账号失败说明条：label 带「CodeBuddy #N · 」前缀与 ``query_failed``，
+                    # 让前端能按序号把「哪个号取不到额度」挂回对应账号（trae 同款）。
+                    # 汇总条仍保留（「N/M 个账号取不到额度」），只给整体读数。
+                    inv_left = failover.cred_invalid_left(acct.id)
+                    failed_items.append({
+                        "label": f"{self._quota_tag} #{i} · 额度查询失败",
+                        "used": None, "total": None, "remaining": (
+                            "凭据失效，需重登或删除" if inv_left > 0 else "取不到额度"),
+                        "percent": None, "reset_ts": None,
+                        "query_failed": True, "cred_invalid": inv_left > 0,
+                    })
                 continue
             if out is None:
                 continue
@@ -520,6 +541,7 @@ class CodeBuddyProvider(BaseProvider):
                 "percent": None, "reset_ts": None,
                 "query_failed": True,
             })
+            items.extend(failed_items)
         return {"items": items, "sum_items": True, "level": level}
 
     def _demote_exhausted_accounts(self, accounts: list[Any],
@@ -912,9 +934,17 @@ class CodeBuddyProvider(BaseProvider):
                                 acct.id, str(upstream_body.get("model") or ""),
                                 reason=f"HTTP 429 单模型限流: {str(e.detail)[:100]}")
                         else:
-                            failover.mark_cooldown(
-                                acct.id, quota=e.status_code == 429,
-                                reason=f"HTTP {e.status_code}: {str(e.detail)[:120]}")
+                            if e.status_code == 401 and failover.is_permanent_cred_error(e.detail):
+                                # refresh_token 被吊销（401 invalid_grant）：标「凭据失效」
+                                # （6h 落盘），**不再**叠普通 60s 账号冷却——tracker 每账号
+                                # 只存一条，后写的 mark_cooldown 会把 cred 类别顶掉，弹窗
+                                # 又变回「正常」。普通 401 仍走 60s 冷却（refresh 还能救）。
+                                failover.mark_cred_invalid(acct.id,
+                                                           reason=str(e.detail)[:120])
+                            else:
+                                failover.mark_cooldown(
+                                    acct.id, quota=e.status_code == 429,
+                                    reason=f"HTTP {e.status_code}: {str(e.detail)[:120]}")
                         continue
                     # 400 + 11158「该账号套餐不支持该模型」：不是账号坏了，是这一格
                     # 没授权。换号（别的号可能是付费账号）并只冷却 (账号, 模型)，
@@ -925,6 +955,10 @@ class CodeBuddyProvider(BaseProvider):
                             acct.id, str(upstream_body.get("model") or ""),
                             reason=f"HTTP 400 账号套餐不支持该模型: {str(e.detail)[:100]}")
                         continue
+                    # 最后一个账号的 401 凭据吊销（refresh_token revoked）也要标，
+                    # 否则它在弹窗里还是绿色「正常」（转发已经 401 了）。
+                    if e.status_code == 401 and failover.is_permanent_cred_error(e.detail):
+                        failover.mark_cred_invalid(acct.id, reason=str(e.detail)[:120])
                     raise
         except HTTPException as e:
             # 渠道级风控拦截（400 + 11128）：换账号没用，但**整条通道**该歇一会。

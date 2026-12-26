@@ -289,3 +289,132 @@ def test_delete_intl_group_requeries_own_provider_quota(monkeypatch):
     assert seen["quota_pid"] == ("codebuddyintl", True)
     # 回包账号只含 global 区（filter 生效）
     assert [a["id"] for a in r.json()["accounts"]] == ["intl-1", "intl-2"]
+
+
+# ---- 弹窗状态与额度面板一致（#5 refresh revoked 回归）-----------------------
+
+def _fake_benefits_cache(monkeypatch, quota_items_by_pid):
+    """给 ``_cached_quota_items`` 造一份内存额度缓存（不触网）。"""
+    monkeypatch.setattr(
+        am_api, "_cached_quota_items",
+        lambda pid: quota_items_by_pid.get(pid))
+
+
+def test_quota_failed_account_marked_not_normal(monkeypatch):
+    """回归（2026-12 实报）：codebuddy 第 5 个号 refresh_token 被吊销 →
+    额度面板「1/11 个账号取不到额度（#5）」，但 ``/ui/api/codebuddy/accounts``
+    里 ``token: "ok"``、没有 ``cred_invalid`` → 弹窗 11 个号全绿「正常」。
+    聚合层要把缓存里 ``query_failed`` 的账号序号贴回对应账户（quota_error /
+    cred_invalid），不能因为本地凭据有 refresh_token 字符串就写「正常」。"""
+    from buddy_proxy.web.ui import channels as ch
+
+    async def cb_accounts(_req):
+        accts = [{"id": f"cb-{i}", "nickname": f"号{i}", "index": i,
+                  "token": "ok", "cooling": []} for i in range(1, 12)]
+        return {"enabled": True, "accounts": accts}
+
+    async def empty(_req):
+        return {"enabled": True, "accounts": []}
+
+    for name in dir(ch):
+        if name.startswith("ui_") and name.endswith("_accounts"):
+            monkeypatch.setattr(ch, name, empty, raising=False)
+    monkeypatch.setattr(ch, "ui_comate_account", empty, raising=False)
+    monkeypatch.setattr(ch, "ui_codebuddy_accounts", cb_accounts)
+
+    _fake_benefits_cache(monkeypatch, {
+        "codebuddy": [
+            {"label": "CodeBuddy 额度查询失败", "used": None, "total": None,
+             "remaining": "1/11 个账号取不到额度（#5）",
+             "percent": None, "reset_ts": None, "query_failed": True},
+            {"label": "CodeBuddy #1 · 订阅套餐", "used": 10, "total": 100,
+             "remaining": 90, "percent": 10},
+            {"label": "CodeBuddy #5 · 额度查询失败", "used": None, "total": None,
+             "remaining": "凭据失效，需重登或删除", "percent": None,
+             "reset_ts": None, "query_failed": True, "cred_invalid": True},
+        ]})
+
+    with TestClient(m.app) as c:
+        r = c.get("/ui/api/accounts")
+    assert r.status_code == 200, r.text
+    by_id = {ch_["id"]: ch_ for ch_ in r.json()["channels"]}
+    accts = {a["id"]: a for a in by_id["codebuddy"]["accounts"]}
+    # #5 被标了额度失败 + 凭据失效（不再是「正常」）
+    assert accts["cb-5"].get("cred_invalid") is True
+    assert accts["cb-5"].get("quota_error")
+    assert "凭据失效" in accts["cb-5"]["quota_error"]
+    # 其它号不受影响（不能全标红）
+    for i in (1, 2, 3, 4, 6, 7, 8, 9, 10, 11):
+        assert accts[f"cb-{i}"].get("quota_error") is None, f"cb-{i} 不该被标失败"
+        assert accts[f"cb-{i}"].get("cred_invalid") is None
+
+
+def test_quota_failure_without_detail_item_still_marks_account(monkeypatch):
+    """只有汇总条（codebuddy 现在只有「N/M 个账号取不到额度（#1、#5）」这种
+    汇总、没有逐账号条）时，按汇总里的 ``#N`` 序号也要标出来。"""
+    monkeypatch.setattr(am_api, "_cached_quota_items", lambda pid: [
+        {"label": "CodeBuddy 额度查询失败", "used": None, "total": None,
+         "remaining": "2/11 个账号取不到额度（#1、#5）",
+         "percent": None, "reset_ts": None, "query_failed": True},
+    ])
+    accts = [{"id": f"cb-{i}", "index": i} for i in range(1, 12)]
+    out = am_api._apply_quota_failures({"id": "codebuddy"}, accts)
+    by_id = {a["id"]: a for a in out}
+    assert by_id["cb-1"].get("quota_error")
+    assert by_id["cb-5"].get("quota_error")
+    assert by_id["cb-2"].get("quota_error") is None
+    # 汇总条（无逐账号说明）没带 cred_invalid：不能凭空写 True
+    assert by_id["cb-5"].get("cred_invalid") is None
+
+
+def test_no_cached_quota_never_marks_anything_failed(monkeypatch):
+    """没缓存 / 还没查到额度（loading / 没拉过）不能误判成失败。"""
+    monkeypatch.setattr(am_api, "_cached_quota_items", lambda pid: None)
+    accts = [{"id": "cb-1", "index": 1}, {"id": "cb-2", "index": 2}]
+    out = am_api._apply_quota_failures({"id": "codebuddy"}, accts)
+    for a in out:
+        assert a.get("quota_error") is None
+        assert a.get("cred_invalid") is None
+
+
+def test_cached_quota_items_ignores_error_only_cache(monkeypatch):
+    """缓存里只有 ``{"error": ...}``（整通道查询失败）时不当成逐账号失败。"""
+    monkeypatch.setattr(am_api, "_cached_quota_items", lambda pid: None)
+    assert am_api._cached_quota_items("codebuddy") is None
+
+
+def test_cached_quota_items_reads_benefits_cache_without_upstream(monkeypatch):
+    """``_cached_quota_items`` 只读 ``state.benefits._cache``（不触网）：能拿到
+    带 epoch 后缀的键（quota:codebuddy:<epoch>）里最新那份 quota.items。"""
+    import time
+    from types import SimpleNamespace
+
+    from buddy_proxy.core import state as st
+
+    class FakeBenefitManager:
+        def __init__(self, cache):
+            self._cache = cache
+
+        def _providers(self):
+            return {"codebuddy": SimpleNamespace(quota_epoch=lambda: "ep1")}
+
+        @staticmethod
+        def _quota_key(pid, provider):
+            return f"quota:{pid}:{provider.quota_epoch()}" if hasattr(provider, "quota_epoch") else f"quota:{pid}"
+
+    items = [{"label": "CodeBuddy #5 · 额度查询失败", "query_failed": True,
+              "remaining": "凭据失效，需重登或删除", "cred_invalid": True}]
+    cache = {
+        "quota:codebuddy:ep0": (time.time() - 100, {"items": [{"label": "旧快照"}]}),
+        "quota:codebuddy:ep1": (time.time(), {"items": items}),
+        "checkin:codebuddy": (time.time(), {"checked_in": True}),
+    }
+    monkeypatch.setattr(st, "proxy_state", SimpleNamespace(benefits=FakeBenefitManager(cache)))
+    assert am_api._cached_quota_items("codebuddy") == items
+    # 只有 error 的缓存（整通道查询失败）不算逐账号失败
+    monkeypatch.setattr(st, "proxy_state", SimpleNamespace(benefits=FakeBenefitManager(
+        {"quota:codebuddy:ep1": (time.time(), {"error": "网络抖动"})})))
+    assert am_api._cached_quota_items("codebuddy") is None
+    # 没缓存 / 没这个通道
+    monkeypatch.setattr(st, "proxy_state", SimpleNamespace(benefits=FakeBenefitManager({})))
+    assert am_api._cached_quota_items("codebuddy") is None
