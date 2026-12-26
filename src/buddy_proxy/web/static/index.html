@@ -167,9 +167,10 @@
       <div class="log-filters" id="log-filters"></div>
     </div>
     <div class="chart-card" id="usage-watch">
-      <div class="uw-line"><strong class="uw-title">会话消耗 · 近 24 小时</strong><span class="muted">全部请求，不随日志筛选变化</span>
-        <span id="uw-status" class="muted" role="status">加载中…</span></div>
-      <div id="uw-totals" class="uw-line"></div>
+      <div class="uw-line" style="justify-content: space-between">
+        <div id="uw-totals" class="uw-line" style="gap: 8px 16px"></div>
+        <span id="uw-status" class="muted" role="status" style="font-size: 12.5px">加载中…</span>
+      </div>
       <div class="uw-line">
         <details><summary id="uw-count">会话明细</summary><div class="uw-scroll" id="uw-sessions"></div></details>
         <details><summary id="uw-alert-count">告警</summary><div class="uw-scroll" id="uw-alerts"></div></details>

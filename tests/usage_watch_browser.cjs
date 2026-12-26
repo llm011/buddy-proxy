@@ -61,9 +61,9 @@ const overlay = `<div class="overlay" id="overlay"><div class="modal">
     assert.match(await page.textContent('#uw-totals'), /缓存命中 111.*未命中 87/);
     assert.deepEqual(await page.evaluate(() => {
       const weight = sel => getComputedStyle(document.querySelector(sel)).fontWeight;
-      return [weight('.uw-title'), weight('#uw-totals b'), weight('#uw-count'),
+      return [weight('#uw-totals b'), weight('#uw-count'),
         weight('.log-table-card thead th')];
-    }), ['500', '500', '500', '500']);
+    }), ['500', '500', '500']);
     await page.click('#uw-count');
     await page.click('#uw-alert-count');
     assert.ok((await page.innerText('#uw-alerts')).includes(evil));
