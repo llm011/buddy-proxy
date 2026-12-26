@@ -60,6 +60,28 @@ const ACCT_MGR_LOADER = {
   traepat: 'loadTraepatAccounts',
 };
 
+/** 删号后「该通道额度快照」的轻量补拉（响应没带 ``quota`` 时的兜底）。
+ *
+ *  为什么必须补这一发：删号接口在重查失败/旧服务下不带 ``quota``，前端只重绘
+ *  本面板的话被删账号的卡还在 ``BENEFITS`` 里挂着（旧快照），要等下一轮
+ *  60s 轮询才消失——用户看到的就是「删了还在」。这里只拉**这一个通道**的
+ *  额度快照（``/ui/api/benefits/provider/{pid}``，走单通道接口、不碰别的通道），
+ *  把结果并回 ``BENEFITS`` 后重绘该通道面板；绝不 ``refreshAll()``（那会把
+ *  /ui/api/benefits 整包重拉、所有通道一起 loading/闪屏）。
+ *
+ *  返回 true=拿到了新条目；false=没拿到（接口缺失/失败），调用方保留现状。 */
+async function _acctMgrRefreshChannelQuota(pid) {
+  if (!pid || typeof BENEFITS === 'undefined' || !BENEFITS) return false;
+  try {
+    const entry = await api('/ui/api/benefits/provider/' + encodeURIComponent(pid));
+    if (!entry || entry.id !== pid || !BENEFITS || !Array.isArray(BENEFITS.providers)) return false;
+    acctMergeProviderSnapshot(entry);
+    return true;
+  } catch (e) {
+    return false;  // 静默：下一轮轮询会补上
+  }
+}
+
 /** 账号状态小标签（token / 冷却 / 凭据失效 / 额度失败 / 下线）。
  *  返回 [{cls,text}]，cls 是 tag 的修饰（ok/warn/bad）。
  *
@@ -224,7 +246,15 @@ async function accountManagerDelete(channel, id, btnEl) {
       ch.accounts = (ch.accounts || []).filter(a => String(a.id) !== String(id));
     }
     // 2) 该通道额度快照合并 + 只重绘该面板
+    //    正常：后端删除路由作废该通道额度缓存并重查，响应带回 ``quota``。
+    //    兜底：响应没带 quota（旧服务/重查失败/该通道没接这套）时，拉一次
+    //    **该通道**的单通道快照（/ui/api/benefits/provider/{pid}，不碰别的
+    //    通道、不整页 refreshAll），拿到后同样并回 BENEFITS 再重绘——这样
+    //    被删账号的卡立刻消失，不必等下一轮 60s 轮询。
     if (r && r.quota) acctMergeProviderSnapshot(r.quota);
+    else {
+      try { await _acctMgrRefreshChannelQuota(channel); } catch (_) {}
+    }
     const renderName = ACCT_MGR_RENDER[channel];
     const renderFn = renderName && typeof globalThis[renderName] === 'function' ? globalThis[renderName] : null;
     if (renderFn) {
