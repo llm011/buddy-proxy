@@ -60,16 +60,20 @@ def lifecycle_log_path() -> pathlib.Path:
     return state_dir() / "logs" / "lifecycle.jsonl"
 
 
-def _append(event: dict[str, Any]) -> None:
-    """追加一行 JSON。任何失败都不抛出——诊断不能影响主流程。"""
+def _append_to(path: pathlib.Path, event: dict[str, Any]) -> None:
+    """追加一行 JSON 到指定文件。任何失败都不抛出——诊断不能影响主流程。"""
     try:
-        path = lifecycle_log_path()
         path.parent.mkdir(parents=True, exist_ok=True)
         with _LOCK:
             with open(path, "a", encoding="utf-8") as fh:
                 fh.write(json.dumps(event, ensure_ascii=False) + "\n")
     except Exception:  # noqa: BLE001 - 诊断落盘失败绝不抛
         pass
+
+
+def _append(event: dict[str, Any]) -> None:
+    """追加一行 JSON 到当前 lifecycle 日志路径。任何失败都不抛出。"""
+    _append_to(lifecycle_log_path(), event)
 
 
 def _read_cmdline(pid: int) -> str:
@@ -362,13 +366,29 @@ def install_asyncio_exception_handler(loop) -> None:  # noqa: ANN001
 
 
 def install_atexit_diagnostics() -> None:
-    """注册 atexit 钩子：正常/异常退出都会留一条 exit。"""
+    """注册 atexit 钩子：正常/异常退出都会留一条 exit。
+
+    路径在**注册时**快照：测试里 `BUDDY_PROXY_LIFECYCLE_LOG` 常被 monkeypatch
+    指向 tmp，pytest 进程退出时 env 已还原，若此刻再读 `lifecycle_log_path()`
+    会把测试进程的 exit 污染到真实 ~/.buddy-proxy/logs/lifecycle.jsonl。
+    """
     global _ATEXIT_INSTALLED
     if _ATEXIT_INSTALLED:
         return
     _ATEXIT_INSTALLED = True
+    registered_path = lifecycle_log_path()
 
     def _on_exit() -> None:
-        record_exit("atexit", None)
+        _append_to(
+            registered_path,
+            {
+                "ts": time.time(),
+                "event": "exit",
+                "reason": "atexit",
+                "exit_code": None,
+                "pid": os.getpid(),
+                "uptime_s": round(max(0.0, time.time() - _START_TS), 1),
+            },
+        )
 
     atexit.register(_on_exit)
