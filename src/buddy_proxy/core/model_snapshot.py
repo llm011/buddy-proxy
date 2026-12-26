@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import threading
 import time
@@ -57,12 +58,17 @@ def snapshot_path() -> "os.PathLike[str]":
 
 
 def backup_paths() -> list["os.PathLike[str]"]:
-    """当前该文件的全部 ``.bak-`` 备份，按修改时间从新到旧排。"""
+    """当前该文件的全部 ``.bak-`` 备份，按修改时间从新到旧排。
+
+    只认 :func:`_backup_current` 生成的那种命名（``<正式名>.bak-<时间戳>``，
+    同秒冲突时追加 ``-<序号>``）——同目录里手工放的其它 ``.bak-`` 前缀文件
+    不会被当成我们的备份纳入清理。
+    """
     path = snapshot_path()
     parent = path.parent
-    prefix = path.name + _BACKUP_INFIX
+    pattern = re.compile(re.escape(path.name + _BACKUP_INFIX) + r"\d{8}_\d{6}(?:-\d+)?$")
     try:
-        entries = [p for p in parent.iterdir() if p.name.startswith(prefix)]
+        entries = [p for p in parent.iterdir() if pattern.match(p.name)]
     except OSError:
         return []
     # 按 mtime 排序（同一秒内连续写多次时 mtime 可能相同，再按名字兜底——

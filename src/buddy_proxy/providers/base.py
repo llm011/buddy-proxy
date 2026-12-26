@@ -110,6 +110,29 @@ class BaseProvider(abc.ABC):
         return False
 
     # ------------------------------------------------------------------
+    # 可选能力：模型目录刷新结果落盘（见 core.model_snapshot）
+    # 默认实现覆盖「自持 _models 列表」的通道（aistudio / qwenpc …）：
+    # refresh_models 成功后把 models() 落盘，启动时灌回 self._models。
+    # 目录形状不同的通道（qoder 的 _union、trae 的 _discovered）自行覆写。
+    # ------------------------------------------------------------------
+
+    def snapshot_models(self) -> list[dict[str, Any]]:
+        """当前对外目录的可落盘快照（默认 = models() 的浅拷贝）。"""
+        return [dict(m) for m in self.models() if isinstance(m, dict)]
+
+    def restore_snapshot(self, models: list[dict[str, Any]]) -> bool:
+        """启动时把上次落盘的目录灌回内存；默认灌进 ``self._models``。
+
+        没有 ``_models`` 属性或列表为空的 provider 返回 False（保持静态
+        底表，不硬塞形状不匹配的数据）。
+        """
+        items = [m for m in (models or []) if isinstance(m, dict)]
+        if not items or not hasattr(self, "_models"):
+            return False
+        self._models = items  # type: ignore[attr-defined]
+        return True
+
+    # ------------------------------------------------------------------
     # 可选能力：打卡 / 额度（/ui 管理页消费；不支持时返回 None）
     # 全部为同步方法（上游是 urllib/httpx 同步调用），调用方用
     # asyncio.to_thread 包装，避免阻塞事件循环。

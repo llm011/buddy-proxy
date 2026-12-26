@@ -351,3 +351,54 @@ def test_http_ui_refresh_persists_and_backs_up(monkeypatch, tmp_path):
     r2 = client.post("/ui/api/models/refresh", json={"provider": "fakerefresh"})
     assert r2.status_code == 200
     assert len(snap.backup_paths()) == 1
+
+
+def test_generic_models_list_provider_gets_default_persistence(monkeypatch, _isolated_state):
+    """没有自定义快照能力的通道（自持 ``_models`` 列表）：基类默认实现也覆盖。
+
+    审阅意见 1：不止 qoder——aistudio/qwenpc 这类 `self._models` 形状的通道
+    走 BaseProvider.snapshot_models / restore_snapshot 的默认实现。
+    """
+    from buddy_proxy.providers.base import BaseProvider
+    from buddy_proxy.web.ui import models_api as api
+
+    class _Generic(BaseProvider):
+        id = "generic-x"
+        name = "Generic X"
+
+        def __init__(self):
+            self._models = [{"id": "generic-x/static-only"}]
+
+        def models(self):
+            return list(self._models)
+
+        def ensure_auth(self):
+            pass
+
+        async def forward(self, body, protocol, original=None):
+            raise NotImplementedError
+
+        async def refresh_models(self, force=False):
+            self._models = [{"id": "generic-x/a"}, {"id": "generic-x/b", "credits": 0.3}]
+            return self.models()
+
+    p1 = _Generic()
+    refreshed = asyncio.run(p1.refresh_models(force=True))
+    api._persist_refreshed_models("generic-x", p1, refreshed)
+    assert [m["id"] for m in snap.load_provider_models("generic-x")] == [
+        "generic-x/a", "generic-x/b"]
+
+    p2 = _Generic()
+    assert api.restore_refreshed_models({"generic-x": p2}) == 1
+    assert [m["id"] for m in p2.models()] == ["generic-x/a", "generic-x/b"]
+
+
+def test_backup_paths_ignores_foreign_bak_files(_isolated_state):
+    """同目录里手工放的 ``refreshed_models.json.bak-*`` 之外命名不被当成备份。"""
+    state_dir = _isolated_state
+    state_dir.mkdir(parents=True, exist_ok=True)
+    snap.save_provider_models("qoder", _models("a"))
+    snap.save_provider_models("qoder", _models("b"))
+    # 手工放一个不符合 ``<名>.bak-YYYYMMDD_HHMMSS`` 命名规则的文件
+    (state_dir / "refreshed_models.json.bak-manual").write_text("x", encoding="utf-8")
+    assert len(snap.backup_paths()) == 1
