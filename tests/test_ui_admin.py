@@ -213,7 +213,7 @@ def test_ui_static_files_served(env):
 
 
 def test_ui_serves_every_static_file(env):
-    """static/ 里的每个文件都能取到，且后缀决定 Content-Type。
+    """static/（含子目录）里的每个文件都能取到，且后缀决定 Content-Type。
 
     这是「白名单按目录派生」的核心保证：以前 ``page.py`` 里手抄一份文件清单，
     新增前端文件忘了登记就是 404——而 ``/ui`` 页面本身照常 200，只有浏览器控制台
@@ -221,28 +221,39 @@ def test_ui_serves_every_static_file(env):
     把派生逻辑改回手抄清单，这里会立刻看到某个文件 404。
     """
     static = page_mod._STATIC
-    files = sorted(p for p in static.iterdir() if p.is_file())
+    files = sorted(p for p in static.rglob("*") if p.is_file())
     assert files, "static/ 目录不应为空"
     for path in files:
-        r = env.client.get(f"/ui/{path.name}")
-        assert r.status_code == 200, f"{path.name} 未 serve: {r.status_code}"
+        rel = path.relative_to(static).as_posix()
+        r = env.client.get(f"/ui/{rel}")
+        assert r.status_code == 200, f"{rel} 未 serve: {r.status_code}"
         assert r.headers.get("cache-control") == "no-cache"
         if path.suffix == ".svg":
             assert r.headers["content-type"].startswith("image/svg+xml")
             assert r.content == path.read_bytes()  # 二进制原样回传，不做文本解码
         else:
-            assert r.text == path.read_text(encoding="utf-8")
+            assert r.text == path.read_text(encoding="utf-8"), rel
 
 
 def test_every_frontend_script_is_referenced_by_index(env):
-    """反向检查：static/*.js 必须都被 index.html 引用。
+    """反向检查：static 根目录的 *.js 必须都被 index.html 引用。
 
     无人引用的脚本不会执行，是纯粹的「写了但没接上」；没有构建工具的情况下，
     唯一能发现它的地方就是这里。
+
+    ``static/prism/`` 下的预打包 ESM 产物是例外：它们由 ``prism_bridge.js``
+    用动态 ``import()`` 按需加载（ESM 模块不能走普通 ``<script src>``），
+    不该也不需要在 index.html 里写标签。子目录由 ``test_ui_serves_every_static_file``
+    正向验证「每个文件都能取到」。
     """
     html = env.client.get("/ui").text
     referenced = set(re.findall(r'<script src="/ui/([^"?]+\.js)(?:\?v=\d+)?"></script>', html))
     on_disk = {p.name for p in page_mod._STATIC.iterdir() if p.suffix == ".js"}
+    # ``prism-*.js`` 是 Prism UI 的预打包 ESM 模块（React/Base UI 运行时 + 各组件
+    # 入口），由 ``prism_bridge.js`` 用动态 ``import()`` 按需加载——ESM 模块不能
+    # 走普通 ``<script src>``，所以约定不写进 index.html。它们是静态资源而非
+    # 「自己写的前端脚本」，其余 .js 仍要求被页面引用。
+    on_disk -= {name for name in on_disk if name.startswith("prism-")}
     assert not (on_disk - referenced), (
         f"这些前端脚本没有被 index.html 引用（永远不执行）：{sorted(on_disk - referenced)}"
     )

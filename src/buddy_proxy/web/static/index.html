@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-prism-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,6 +8,11 @@
 <meta name="theme-color" content="#17191a">
 <meta name="apple-mobile-web-app-title" content="Buddy Proxy">
 <link rel="stylesheet" href="/ui/style.css">
+<!-- Prism UI 组件库：prism-ui.css 是组件库原样产物，prism-bridge.css 只做
+     金黑 token 映射；组件模块由 /ui/prism_bridge.js 动态 import('/ui/prism-*.js')。 -->
+<link rel="stylesheet" href="/ui/prism-ui.css">
+<link rel="stylesheet" href="/ui/prism-bridge.css">
+<script src="/ui/prism_bridge.js"></script>
 </head>
 <body>
 <div class="topbar">
@@ -342,7 +347,7 @@
       <textarea id="sp-tts-text" rows="3" placeholder="输入要合成的文本，例如：你好，我是 Buddy Proxy 语音助手。"></textarea>
       <div class="sp-row">
         <label class="sp-field">音色
-          <select id="sp-tts-voice">
+          <select id="sp-tts-voice" data-prism-select>
             <option value="male-qn-qingse">male-qn-qingse · 青涩男声</option>
             <option value="female-shaonv">female-shaonv · 少女</option>
             <option value="female-yujie">female-yujie · 御姐</option>
@@ -354,7 +359,7 @@
           </select>
         </label>
         <label class="sp-field">模型
-          <select id="sp-tts-model">
+          <select id="sp-tts-model" data-prism-select>
             <option value="speech-2.8-hd">speech-2.8-hd</option>
             <option value="speech-2.8-turbo">speech-2.8-turbo</option>
             <option value="speech-2.6-hd">speech-2.6-hd</option>
@@ -367,7 +372,7 @@
           <input type="range" id="sp-tts-speed" min="0.5" max="2" step="0.1" value="1.0">
         </label>
         <label class="sp-field">情绪
-          <select id="sp-tts-emotion">
+          <select id="sp-tts-emotion" data-prism-select>
             <option value="">自动</option>
             <option value="happy">happy · 高兴</option>
             <option value="sad">sad · 悲伤</option>
@@ -380,7 +385,7 @@
           </select>
         </label>
         <label class="sp-field">格式
-          <select id="sp-tts-format">
+          <select id="sp-tts-format" data-prism-select>
             <option value="mp3">mp3</option>
             <option value="wav">wav</option>
             <option value="flac">flac</option>
@@ -406,7 +411,7 @@
           <input type="file" id="sp-asr-file" accept="audio/*,.wav,.mp3,.m4a,.aac,.flac,.opus,.ogg">
         </label>
         <label class="sp-field">语言
-          <select id="sp-asr-lang">
+          <select id="sp-asr-lang" data-prism-select>
             <option value="">自动（混合）</option>
             <option value="zh">zh · 中文</option>
             <option value="yue">yue · 粤语</option>
@@ -416,7 +421,7 @@
           </select>
         </label>
         <label class="sp-field">格式
-          <select id="sp-asr-format">
+          <select id="sp-asr-format" data-prism-select>
             <option value="json">json</option>
             <option value="verbose_json">verbose_json</option>
             <option value="srt">srt</option>
