@@ -16,6 +16,8 @@ from __future__ import annotations
 import pathlib
 import re
 
+import pytest
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 STATIC = ROOT / "src/buddy_proxy/web/static"
 
@@ -94,3 +96,103 @@ def test_all_callsites_route_through_ui_controls():
         text = (STATIC / name).read_text(encoding="utf-8")
         assert marker in text, f"{name} 缺 {marker}"
         assert "renderPrism" in text, f"{name} 没有调 renderPrism*"
+
+
+def test_prism_controlled_checked_toggles_four_times():
+    """PR #625 线上回归：mountSwitch/mountCheckbox 的 `checked` 是受控 prop。
+
+    React 会把 `input.checked` 强制回挂载时的布尔值。若不重挂，第一次点击只
+    触发一次 onChange 且 UI 不动，第二次起 onClick 不再触发 onChange（因为
+    React 认为值没变）——表现就是「点一下切了主题但圆点没动，再点没反应」。
+    适配层必须在每次用户切换后重挂 Prism 组件（把新的 checked 传进去）。
+    """
+    import json, shutil, subprocess
+
+    if shutil.which("node") is None:
+        pytest.skip("需要 node")
+
+    js = r"""
+const fs = require('fs');
+globalThis.window = globalThis;
+// 最小 DOM：够 ui_controls.js 跑 Prism 分支即可（只走 callbacks，不查真实 DOM）
+function makeEnv() {
+  const host = { innerHTML: '', isConnected: true, querySelector: () => null,
+                 querySelectorAll: () => [] };
+  let root = null;
+  const log = [];
+  // 模拟真实 mountSwitch：受控 checked + wrapper 内部 useState（只有非受控才更新）。
+  // 关键复刻：受控时 input.checked 永远等于挂载时的 checked；React 在 onClick 后
+  // 认为值未变，下一次点击**不会再触发** onChange。
+  function makeMount(kind) {
+    return function (container, opts) {
+      const checked0 = opts.checked !== undefined ? !!opts.checked
+                      : !!opts.defaultChecked;
+      let alive = true;
+      const state = { checked: checked0, aria: checked0 ? 'true' : 'false' };
+      const input = {
+        get checked() { return state.checked; },
+        set checked(v) { /* 受控：忽略外部写入 */ },
+        click() {
+          if (!alive) return;
+          const next = !state.checked;
+          if (opts.checked !== undefined) {
+            // 受控路径：onChange 被调用一次，但值没被外部更新 → React 下一次
+            // 不会再认为点击改变了值（复刻「第二次点无效」）
+            if (state.fired !== true) { state.fired = true; opts.onCheckedChange?.(next); }
+            else { /* 被 React 还原为受控值，无 onChange */ }
+            return;
+          }
+          state.checked = next;
+          opts.onCheckedChange?.(next);
+        },
+        addEventListener() {},
+        getAttribute(k) { return k === 'aria-checked' ? state.aria : null; },
+      };
+      container.querySelector = (s) => (s.includes('input') ? input : null);
+      const unmount = () => { alive = false; root = null; };
+      root = { input, state };
+      log.push(['mount', kind, opts.checked, state.checked]);
+      return Promise.resolve(unmount);
+    };
+  }
+  window.prismUI = { prismReady: () => Promise.resolve(true),
+                     mountSwitch: makeMount('switch'),
+                     mountCheckbox: makeMount('checkbox') };
+  return { host, log, get root() { return root; } };
+}
+const ui = fs.readFileSync(process.env.UI_CONTROLS_JS, 'utf8');
+const env = makeEnv();
+globalThis.document = { getElementById: () => null, addEventListener() {} };
+eval(ui);
+const changes = [];
+const ctl = window.renderPrismSwitch(env.host, {
+  checked: true,
+  onChange: (on) => changes.push(on),
+});
+(async () => {
+  await new Promise(r => setTimeout(r, 20));
+  const seq = [];
+  for (let i = 0; i < 4; i++) {
+    const input = env.host.querySelector('input');
+    input.click();
+    await new Promise(r => setTimeout(r, 20));
+    seq.push({ ctl: ctl.checked, changes: changes.slice(), rootChecked: env.root && env.root.state.checked });
+  }
+  console.log(JSON.stringify({ seq, mounts: env.log.filter(x => x[0] === 'mount').length }));
+})();
+"""
+    import os
+    proc = subprocess.run(
+        ["node", "-e", js],
+        capture_output=True, text=True, timeout=30,
+        env={**os.environ, "UI_CONTROLS_JS": str(STATIC / "ui_controls.js")},
+    )
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    seq = out["seq"]
+    # 4 次点击：onChange 依次 false / true / false / true，每次 ctl 与实际一致
+    assert [s["changes"] for s in seq] == [
+        [False], [False, True], [False, True, False], [False, True, False, True],
+    ], seq
+    # 每次状态翻转都要重挂一次（mount 次数 ≥ 4 次翻转）
+    assert out["mounts"] >= 4, out

@@ -440,6 +440,12 @@ all via `static/ui_controls.js`: `renderPrismSwitch(host, opts)` and
   `button[role=checkbox]`, not a native input) — keep state in the `onChange` callback.
 - Before `openUiSettings()` rewrites `modal-body.innerHTML` it calls `disposeUiSettingsControls()`
   to unmount the previous React roots.
+- Prism's `mountSwitch` / `mountCheckbox` treat `checked` / `disabled` as **controlled props**:
+  mounting once and passing new values later has no effect (React forces `input.checked` back
+  to the mount-time value, and a second click no longer fires `onCheckedChange` — the root
+  cause of the "theme flips but the thumb stays put, second click dead" regression). The
+  adapter remounts after every user toggle / `setChecked` / `setDisabled` so the new value is
+  passed at mount time — don't mount another component on top of the host from outside.
 - The hand-written `.ui-switch` CSS is gone (its checked thumb, translateX(16px) inside a 38×22
   box, clipped on the top/right — reported from an owner screenshot). Thumb colors now use
   `--text` / checked `--prism-accent-contrast` so both themes have contrast.

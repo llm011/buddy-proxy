@@ -333,6 +333,11 @@ Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请�
   `button[role=checkbox]`，不是原生 input），状态由 `onChange` 回调维护；
 - 弹窗重开（`openUiSettings()` 重写 `modal-body.innerHTML`）前会先调
   `disposeUiSettingsControls()` 卸载上一轮 React root；
+- Prism 的 `mountSwitch`/`mountCheckbox` 把 `checked`/`disabled` 当**受控 prop**：
+  只挂一次后传新值不生效（React 会把 `input.checked` 强制回挂载时的值，第二次点击
+  也不再触发 `onCheckedChange`——这就是线上「点一下主题变了但圆点不动、再点无效」
+  的根因）。适配层在每次用户切换 / `setChecked` / `setDisabled` 后重挂一次，把新值
+  作为挂载参数传进去；不要在外面自己再挂一遍；
 - 旧的手写 `.ui-switch` 样式已删除（选中态圆点右移到 `translateX(16px)` 时右/上沿
   被 38×22 的轨道盒裁掉一截，owner 截图实报）；圆点改用 `--text` / 选中态
   `--prism-accent-contrast`，深浅主题都有对比。
