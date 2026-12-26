@@ -107,7 +107,8 @@ evict_port_squatters() {
     # [:space:] 而非字面 tab：tab 藏在源码里，编辑器一转空格就静默失配
     job="$(launchctl print "gui/$UID/$SERVICE_LABEL" 2>/dev/null | awk '/^[[:space:]]*pid = /{print $3; exit}' || true)"
     [[ "$holder" == "$job" ]] && return 0  # 就是本 job 的进程，交给 kickstart/bootout 流转
-    if ps -o command= -p "$holder" 2>/dev/null | grep -q "buddy_proxy"; then
+    if ps -o command= -p "$holder" 2>/dev/null \
+        | grep -Eq '(^|[[:space:]])-m[[:space:]]+buddy_proxy([[:space:]]|$)'; then
         log "清理占用 ${PROXY_PORT} 的野实例 pid=${holder}（非 launchd job 进程，留着必成 errno 48 死循环）"
         kill -9 "$holder" 2>/dev/null || true
         sleep 0.5
@@ -314,7 +315,20 @@ port_listening() {
 # 「本端口的 buddy_proxy 进程」这个命令行事实：端口在监听，或进程已起但还没 bind。
 proxy_running() {
     port_listening && return 0
-    pgrep -f "buddy_proxy --host ${PROXY_HOST} --port ${PROXY_PORT}" >/dev/null 2>&1
+    # 必须认「python … -m buddy_proxy」：`python -c '<脚本>'` 的 watcher 旧版 cmdline
+    # 里也带着 `buddy_proxy --host … --port …`，只按子串 pgrep 会把 watcher 当成服务进程
+    # （2026-12-27 实测：pattern_kill 曾把 watcher 一起 SIGKILL，launcher_exit 没写成）。
+    local line cmd ps_out
+    ps_out="$(ps -eo pid=,command= 2>/dev/null || true)"
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        cmd="${line#* }"
+        [[ "$cmd" =~ (^|[[:space:]])-m[[:space:]]+buddy_proxy([[:space:]]|$) ]] || continue
+        [[ "$cmd" == *"--host ${PROXY_HOST} --port ${PROXY_PORT}"* ]] || continue
+        [[ "$cmd" =~ python[^[:space:]]*[[:space:]]+-c[[:space:]] ]] && continue
+        return 0
+    done <<< "$ps_out"
+    return 1
 }
 
 # 单一状态行：health 只在 OK / 无响应 之间变化时刷新，避免 status 里同一行

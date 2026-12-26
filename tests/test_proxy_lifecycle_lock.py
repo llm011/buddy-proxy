@@ -48,7 +48,7 @@ find_port_pid() {
 }
 # Original function definitions replace these; override external commands instead.
 lsof() { [[ -f "$FAKE/listener" ]] && cat "$FAKE/listener"; }
-ps() { printf 'buddy_proxy --host 127.0.0.1 --port 18787\n'; }
+ps() { printf 'python3 -m buddy_proxy --host 127.0.0.1 --port 18787\n'; }
 pkill() { printf '%s pkill\n' "$ACTOR" >> "$FAKE/events"; }
 kill() {
     if [[ "$1" == -0 ]]; then [[ -f "$FAKE/alive-$2" ]]; return; fi
@@ -93,6 +93,12 @@ def wait_file(path):
         time.sleep(0.01)
 
 
+def events_text(state):
+    """events 文件只在有 kill/pkill 记录时才被创建；没写过 = 空串。"""
+    path = state / "events"
+    return path.read_text() if path.exists() else ""
+
+
 @pytest.mark.parametrize("action", ["start", "restart"])
 @pytest.mark.parametrize("following", ["start", "stop", "restart"])
 def test_concurrent_alias_lifecycle_is_serialized(sandbox, action, following):
@@ -118,7 +124,7 @@ def test_concurrent_alias_lifecycle_is_serialized(sandbox, action, following):
         # B must remain outside lifecycle while A has written a not-yet-listening PID.
         with pytest.raises(subprocess.TimeoutExpired):
             second.communicate(timeout=0.2)
-        assert "B" not in (state / "events").read_text()
+        assert "B" not in events_text(state)
         (state / "release").touch()
         out_a = first.communicate(timeout=5)[0]
         out_b = second.communicate(timeout=5)[0]
@@ -126,7 +132,7 @@ def test_concurrent_alias_lifecycle_is_serialized(sandbox, action, following):
         assert "started (pid=" in out_a
         if following == "start":
             assert "already running" in out_b
-            assert "B" not in (state / "events").read_text()
+            assert "B" not in events_text(state)
         elif following == "stop":
             assert "stopped" in out_b
             assert not (work / "logs" / "proxy.pid").exists()
@@ -169,7 +175,7 @@ def test_stop_phase_holds_lock(sandbox, action):
         )
         with pytest.raises(subprocess.TimeoutExpired):
             second.communicate(timeout=0.2)
-        assert "B" not in (state / "events").read_text()
+        assert "B" not in events_text(state)
         (state / "release-stop").touch()
         out_a = first.communicate(timeout=5)[0]
         out_b = second.communicate(timeout=5)[0]

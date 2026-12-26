@@ -173,6 +173,17 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
   `flock`. Background children do not inherit the lock, and a failed start only removes its
   own PID file.
 - Graceful `kill` first, then `kill -9` if it has not exited after 45 seconds.
+- Cleanup (`pattern_kill`) only kills processes whose command line is
+  `python … -m buddy_proxy --host H --port P` for this instance's host/port — it
+  never `pkill -f`s on the bare substring. The `start_detached` watcher is a
+  `python -c '<script>'` process whose argv is passed base64'd via
+  `BUDDY_DETACH_CMD_B64` (so its cmdline carries no `--host … --port …`); it is
+  the only process that can record `launcher_exit` when the server is SIGKILLed,
+  so a `pkill -f` on the substring would kill it too.
+- `lifecycle.jsonl`'s `version` (and `app_version` in `proxy.log` /
+  `buddy-proxy.jsonl`) is read from the repository's `pyproject.toml` when
+  running from a source tree (falls back to `importlib.metadata` in a wheel), so
+  an auto-bump of `pyproject.toml` shows up without reinstalling the package.
 
 ---
 

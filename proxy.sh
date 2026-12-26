@@ -81,14 +81,52 @@ find_port_pid() {
     lsof -ti tcp:"$PROXY_PORT" -sTCP:LISTEN 2>/dev/null | head -1
 }
 
-# 防 PID 复用误判：确认该 pid 确实是我们的 buddy_proxy 进程
+# 防 PID 复用误判：确认该 pid 确实是我们的 buddy_proxy 服务进程。
+# 必须带「-m buddy_proxy」：start_detached 的 watcher 是 `python -c '<脚本>'`，
+# 它的 cmdline 里也有 buddy_proxy（脚本文本 + 以前拼在 argv 里的参数）——
+# 只按「含 buddy_proxy」匹配会把 watcher 也认成服务进程，进而被 kill，
+# watcher 一死就没人补记 launcher_exit（SIGKILL 时服务自己写不了日志）。
 is_proxy_cmd() {
-    ps -o command= -p "$1" 2>/dev/null | grep -q "buddy_proxy"
+    ps -o command= -p "$1" 2>/dev/null | grep -Eq '(^|[[:space:]])-m[[:space:]]+buddy_proxy([[:space:]]|$)'
 }
 
-# 兜底清理：按完整启动参数精确匹配（只影响本实例，不误伤其它端口的代理）
+# 「该 pid 还活着且仍是我们这个服务进程」：stop 等待循环里防 PID 复用时
+# 把「已死但 pid 被别的进程复用」误当成还没退，白等 45s。
+is_proxy_alive() {
+    local p="$1"
+    is_running "$p" && is_proxy_cmd "$p"
+}
+
+# 兜底清理：只杀真正的 buddy_proxy 服务进程（python … -m buddy_proxy --host H --port P）。
+#
+# 绝不能用 `pkill -9 -f "buddy_proxy --host H --port P"`：watcher 的 cmdline 里也带
+# 这个子串，pkill 会把服务进程和 watcher 一起 SIGKILL → watcher 来不及写
+# launcher_exit，下次再「莫名挂掉」就查不到是被谁杀的（2026-12-27 实测踩过）。
+# 而且调用方若用 `sh -c '... pkill -f "buddy_proxy --host ..."'`，它自己的 cmdline
+# 也带这个 pattern，pkill 有可能把调用方自己带走。
+#
+# 改为：遍历所有进程，逐个核对 ps cmdline —— 必须是「python 可执行文件 + -m buddy_proxy」
+# （不是 `python -c` 的 watcher），并排除本 shell 自身；命中才 kill -9 单个 pid。
 pattern_kill() {
-    pkill -9 -f "buddy_proxy --host $PROXY_HOST --port $PROXY_PORT" 2>/dev/null || true
+    local self_pid="$$" line pid cmd ps_out
+    # 进程替换 < <(...) 在 POSIX sh（macOS 的 sh 是 bash 3.2 --posix，proxy.sh 被
+    # `sh proxy.sh` 调用）里是语法错误——用命令替换取快照再逐个过。
+    ps_out="$(ps -eo pid=,command= 2>/dev/null || true)"
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        pid="${line%% *}"
+        [[ "$pid" =~ ^[0-9]+$ ]] || continue
+        [[ "$pid" == "$self_pid" ]] && continue
+        cmd="${line#* }"
+        # 只认 `-m buddy_proxy`，且 host/port 与本实例一致（不误伤其它端口实例）
+        [[ "$cmd" =~ (^|[[:space:]])-m[[:space:]]+buddy_proxy([[:space:]]|$) ]] || continue
+        [[ "$cmd" == *"--host $PROXY_HOST --port $PROXY_PORT"* ]] || continue
+        # 拒掉 `python -c` 的 watcher/wrapper（其 cmdline 里没有 -m buddy_proxy 时已被上面筛掉，
+        # 这里再兜一道：-c 出现在 -m 之前的不算服务进程）
+        [[ "$cmd" =~ python[^[:space:]]*[[:space:]]+-c[[:space:]] ]] && continue
+        kill -9 "$pid" 2>/dev/null || true
+    done <<< "$ps_out"
+    return 0
 }
 
 # 以后台独立会话启动命令，并把「真正在跑的那个进程」的 pid 写到 stdout。
@@ -122,12 +160,21 @@ start_detached() {
     # 服务本身的 stdout/stderr 进日志；pid 走临时文件回传。
     local pid_file
     pid_file="$(mktemp "${TMPDIR:-/tmp}/buddy-proxy-pid.XXXXXX")" || return 1
+    # 把子进程 argv 编成 base64 走环境变量，**不**拼在 watcher 的 argv 末尾。
+    # 否则 watcher 的 cmdline 里会出现 `buddy_proxy --host 127.0.0.1 --port 8787`
+    # 连续子串，`pkill -f "buddy_proxy --host ..."` 会把 watcher 一起杀掉
+    # （watcher 一死就没人写 launcher_exit，SIGKILL 无从查证）。
+    local cmd_b64
+    cmd_b64="$(printf '%s\0' "$@" | base64 | tr -d '\n')" || return 1
     # PYTHONPATH 保留调用方已有的值（测试/虚拟环境可能已把 src 挂进来），
     # 只在前面补上本仓库的 src。
-    PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$SCRIPT_DIR/src" "${py_cmd[@]}" -c '
-import os, sys
+    PYTHONPATH="${PYTHONPATH:+$PYTHONPATH:}$SCRIPT_DIR/src" \
+        BUDDY_DETACH_CMD_B64="$cmd_b64" \
+        "${py_cmd[@]}" -c '
+import base64, os, sys
 pid_file = sys.argv[1]
-cmd = sys.argv[2:]
+raw = base64.b64decode(os.environ.pop("BUDDY_DETACH_CMD_B64", ""))
+cmd = [a.decode() for a in raw.split(b"\0") if a]
 pid = os.fork()
 if pid == 0:
     try:
@@ -159,7 +206,7 @@ try:
 except Exception:
     pass
 os._exit(0)
-' "$pid_file" "$@" < /dev/null >>"$LOG_FILE" 2>&1 9>&- &
+' "$pid_file" < /dev/null >>"$LOG_FILE" 2>&1 9>&- &
     # 不能 wait 这个后台进程：它是留守 watcher，会一直等子进程退出。
     # 改为轮询 pid 文件（watcher 写完就 flush，最多等 5s 兜底）。
     # 实际通常 1~2 次（0.02s 粒度）就拿到；轮询间隔小而次数多，避免无谓等待。
@@ -292,7 +339,9 @@ cmd_stop() {
     # 旧连接（新连接已拒），单看端口会误判「已停」然后抢跑启动。
     for _ in $(seq 1 45); do
         sleep 1
-        if ! is_running "$pid"; then
+        if [[ -n "$pid" ]]; then
+            is_proxy_alive "$pid" || { rm -f "$PID_FILE"; log "stopped"; return 0; }
+        elif ! is_running "$port_pid"; then
             rm -f "$PID_FILE"
             log "stopped"
             return 0
