@@ -157,7 +157,7 @@ def _extract_prompt(messages: list[dict[str, Any]]) -> str:
 
 class DoubaoProvider(BaseProvider):
     id = "doubao"
-    name = "豆包 (自研内联)"
+    name = "豆包工作CDP"
     supports_checkin = True  # 每日签到（App 内置 Chromium 的 CDP 通道，见 checkin.py）
 
     def __init__(

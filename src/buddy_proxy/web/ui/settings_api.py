@@ -20,6 +20,8 @@ from .models_api import _model_exists_anywhere, _normalize_model_ref, _validate_
 
 # 没有独立 --flag、注册前只能展示配置指引的通道：别把内部 id 直接丢给用户。
 _STATIC_PROVIDER_NAMES = {
+    "doubao": "豆包工作CDP",
+    "doubaowork": "豆包工作",
     "traepat": "Trae PAT (服务账号直连)",
     "traeintl": "Trae 海外版",
     "qoderintl": "Qoder 海外版",

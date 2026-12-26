@@ -91,6 +91,8 @@ _CHANNEL_SPECS: tuple[dict[str, object], ...] = (
      "filter": {"region": "global"}, "region": "global"},
     {"id": "kimi", "name": "Kimi", "accounts": "ui_kimi_accounts",
      "delete": "ui_kimi_accounts_delete"},
+    {"id": "doubaowork", "name": "豆包工作", "accounts": "ui_doubaowork_accounts",
+     "delete": "ui_doubaowork_accounts_delete"},
     {"id": "raccoon", "name": "小浣熊", "accounts": "ui_raccoon_accounts",
      "delete": "ui_raccoon_accounts_delete"},
     {"id": "codex", "name": "Codex", "accounts": "ui_codex_accounts",

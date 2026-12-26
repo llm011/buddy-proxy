@@ -5,7 +5,7 @@
 - ``qoder.py`` / ``traepat.py`` / ``antigravity.py``
 - ``trae.py`` / ``raccoon.py`` / ``codebuddy.py``
 - ``runninghub.py`` / ``codearts.py`` / ``comate.py``
-- ``inkstone.py`` / ``kimi.py`` / ``codex.py``
+- ``inkstone.py`` / ``kimi.py`` / ``codex.py`` / ``doubaowork.py``
 - ``dumate.py`` / ``joycode.py`` / ``kiro.py`` / ``copilot.py``
 
 共用工具函数在 ``helpers.py``。
@@ -42,6 +42,7 @@ from . import (  # noqa: F401
     codearts,
     codebuddy,
     codex,
+    doubaowork,
     comate,
     copilot,
     dumate,
@@ -98,6 +99,12 @@ from .copilot import ui_copilot_accounts_import  # noqa: F401
 from .copilot import ui_copilot_gh_accounts  # noqa: F401
 from .copilot import ui_copilot_accounts_import_gh  # noqa: F401
 from .copilot import ui_copilot_models_refresh  # noqa: F401
+from .doubaowork import (  # noqa: F401
+    ui_doubaowork_accounts,
+    ui_doubaowork_accounts_delete,
+    ui_doubaowork_import,
+    ui_doubaowork_import_local,
+)
 from .dumate import _dumate_account_info, _dumate_account_info_cached  # noqa: F401
 from .dumate import ui_dumate_status  # noqa: F401
 from .dumate import ui_dumate_accounts  # noqa: F401

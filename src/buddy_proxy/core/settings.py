@@ -232,7 +232,7 @@ def save_settings(update: dict[str, Any]) -> dict[str, Any]:
 #: 分支下注册。
 KNOWN_PROVIDER_IDS = frozenset(
     {"codebuddy", "codebuddyintl", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
-     "doubao", "dumate", "comate", "joycode", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
+     "doubao", "doubaowork", "dumate", "comate", "joycode", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
      "minimax", "minimax-code",
      "yuntoken", "copilot", "zcode-start", "gemini", "antigravity", "raccoon", "qwenpc",
      "kiro", "runninghub", "loomy", "inkstone", "codearts", "aistudio"}
@@ -250,7 +250,7 @@ DEFAULT_ENABLED_PROVIDERS = frozenset({"codebuddy", "trae", "comate"})
 #: ``tests/test_login_cli.py::test_flag_provider_ids_match_cli`` 盯住，加通道时两边一起改。
 FLAG_PROVIDER_IDS = frozenset(
     {"aistudio", "antigravity", "ark", "codearts", "codex", "comate", "copilot", "deepseek",
-     "doubao", "dumate", "gemini", "glm", "inkstone", "joycode", "kimi", "kiro", "loomy",
+     "doubao", "doubaowork", "dumate", "gemini", "glm", "inkstone", "joycode", "kimi", "kiro", "loomy",
      "mimo", "minimax", "minimax-code", "qoder", "qwenpc", "raccoon", "trae", "yuntoken",
      "zcode", "zcode-start"}
 )
@@ -326,6 +326,8 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
     "mimo": "加 --mimo（或设 MIMO_ENABLED=1）",
     "qoder": "加 --qoder（或设 QODER_ENABLED=1）",
     "doubao": "加 --doubao（或设 DOUBAO_ENABLED=1）",
+    "doubaowork": "加 --doubaowork（或设 DOUBAOWORK_ENABLED=1）；"
+                  "先 python -m buddy_proxy.doubaowork.credentials --import-local-state 导入 Cookie",
     "dumate": "加 --dumate（或设 DUMATE_ENABLED=1），并确保百度搭子 App 在运行",
     "comate": "加 --comate（或设 COMATE_ENABLED=1），打开 Comate 完成登录或执行 zulu login",
     "joycode": "加 --joycode（或设 JOYCODE_ENABLED=1），并确保 JoyCode 桌面端已登录且在运行",

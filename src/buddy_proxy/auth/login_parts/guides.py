@@ -340,10 +340,31 @@ def _login_ark(**_kwargs) -> int:
 
 
 def _login_doubao(**_kwargs) -> int:
-    """豆包走 CDP 直连豆包工作 App，无独立登录流程。"""
-    print("豆包 provider 无独立登录：它通过 Chrome CDP 复用本机豆包工作 App 的登录态。")
+    """豆包工作CDP：走 CDP 直连豆包工作 App，无独立登录流程。"""
+    print("豆包工作CDP（doubao）provider 无独立登录：它通过 Chrome CDP 复用本机豆包工作 App 的登录态。")
     print("启动时加 --doubao（或 DOUBAO_ENABLED=1）即可，无需 proxy.sh login。")
+    print("纯 HTTP 多模型渠道是 doubaowork（豆包工作）：buddy login doubaowork 可一键导入 Cookie。")
     return 0
+
+
+def _login_doubaowork(**_kwargs) -> int:
+    """豆包工作（doubaowork）纯 HTTP 渠道：从本机豆包桌面端导入 Cookie 账号池。"""
+    from buddy_proxy.doubaowork import credentials
+
+    print("豆包工作（doubaowork）纯 HTTP 直连渠道：从本机豆包桌面端一次性导入登录 Cookie")
+    print("（会话有效约 60 天；多账号自动 failover；运行时不依赖浏览器/CDP）。")
+    print()
+    summary = credentials.pool_summary()
+    if summary.get("accounts"):
+        print(f"[现有] 账号池 {summary['accounts']} 个，可用 {summary['usable']} 个")
+    result = credentials.import_from_local_state()
+    if result.get("imported", 0) + result.get("updated", 0):
+        print(f"[OK] 已导入/更新 {result['imported']} / {result['updated']} 个账号（uid 尾号：{result['accounts']}）")
+        print("     Cookie 落盘在 ~/.buddy-proxy/doubaowork/accounts/；启动时加 --doubaowork 即可。")
+        return 0
+    print(f"[未就绪] {result.get('error') or '未找到已登录账号'}")
+    print("     请先在本机豆包工作 App 登录，再重试 `buddy login doubaowork`。")
+    return 1
 
 
 def _login_dumate(**_kwargs) -> int:

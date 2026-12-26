@@ -65,7 +65,8 @@ use to authenticate.
 | Comate | Pure-Python direct connection; no vendor Node plugin or wasm | [comate.md](providers/comate.md) [中文] |
 | Kiro | The only provider whose upstream replies with **AWS EventStream binary frames** rather than SSE | [kiro.md](providers/kiro.md) [中文] |
 | 小浣熊 Raccoon | **The heaviest anti-ban engineering**: a concurrency gate, a token budget, and a device ledger | [raccoon.md](providers/raccoon.md) [中文] |
-| 豆包 Doubao | Reuses the app's bundled Chromium with **pure-stdlib CDP and zero dependencies**; no tool use | [doubao.md](providers/doubao.md) [中文] |
+| 豆包工作CDP (Doubao) | Reuses the app's bundled Chromium with **pure-stdlib CDP and zero dependencies**; no tool use | [doubao.md](providers/doubao.md) [中文] |
+| 豆包工作 (DoubaoWork) | **Pure HTTP multi-model** + Cookie account pool, no CDP/browser; tools via text convention | [doubaowork.md](providers/doubaowork.md) |
 | 百度搭子 DuMate | Connects straight to the desktop app's local OpenAI-compatible proxy, **no cloud token required** | [dumate.md](providers/dumate.md) [中文] |
 | JoyCode | Reuses the local sidecar that the desktop client starts on its own (Responses API) | [joycode.md](providers/joycode.md) [中文] |
 | 千问办公 QwenPC | Native dual protocol with no conversion; the credential architecture took three attempts to get right | [qwenpc.md](providers/qwenpc.md) [中文] |
