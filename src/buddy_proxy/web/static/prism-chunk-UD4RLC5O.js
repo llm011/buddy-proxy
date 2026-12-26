@@ -1,0 +1,1 @@
+import{a as t}from"./prism-chunk-6K7AMJWI.js";import{e as r}from"./prism-chunk-4NTDV3SQ.js";import{c as n,d as o}from"./prism-chunk-U54MY5OV.js";var e=n(o(),1);var u=()=>()=>{},c=()=>!0,d=()=>!1;function f(){return t.useSyncExternalStore(u,c,d)}function i(){let[s,a]=e.useState(!1);return e.useEffect(()=>{a(!0)},[]),s}var y=r(18)?f:i;function m(){return!y()}export{m as a};

@@ -1,0 +1,1 @@
+import{a as n}from"./prism-chunk-UD4RLC5O.js";import{a as t}from"./prism-chunk-ORBIPXWO.js";import{c as r,d as c,g as a}from"./prism-chunk-U54MY5OV.js";var u=r(c(),1);var o=r(a(),1);function f(s){let{script:i}=s,{nonce:e}=t();return n()?(0,o.jsx)("script",{nonce:e,dangerouslySetInnerHTML:{__html:i},suppressHydrationWarning:!0}):null}export{f as a};

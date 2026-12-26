@@ -1,0 +1,1 @@
+import{a as f}from"./prism-chunk-7GF6W3YM.js";import{c as u}from"./prism-chunk-4PXUVZRP.js";import{b as r}from"./prism-chunk-6K7AMJWI.js";function c(d,n){let o=u(d.id),e=f(d,o)||void 0;return r(()=>{if(e!==void 0)return n(e),()=>{n(i=>i===e?void 0:i)}},[e,n]),e}export{c as a};

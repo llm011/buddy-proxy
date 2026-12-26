@@ -1,0 +1,1 @@
+import{b as c}from"./prism-chunk-6K7AMJWI.js";import{a as f}from"./prism-chunk-4NTDV3SQ.js";function o(t,e,n,r){return t.addEventListener(e,n,r),()=>{t.removeEventListener(e,n,r)}}function m(t){let e=f(u,t).current;return e.next=t,c(e.effect),e}function u(t){let e={current:t,next:t,effect:()=>{e.current=e.next}};return e}export{o as a,m as b};
