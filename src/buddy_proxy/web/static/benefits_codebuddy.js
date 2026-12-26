@@ -57,7 +57,7 @@ function _codebuddy_failed_card_html(it) {
   const acct = _codebuddy_acct_for(idx);
   const inv = !!it.cred_invalid || !!(acct && acct.cred_invalid);
   const title = acct
-    ? (typeof acctDisplayName === 'function' ? acctDisplayName(acct.id) : (acct.alias || acct.nickname || acct.id))
+    ? (acct.alias || acct.nickname || acct.id)
     : (it.label || '');
   const delBtn = acct
     ? `<button class="ghost danger" title="${inv ? '删除该失效账号' : '删除该账号'}" ` +
@@ -510,7 +510,7 @@ function _codebuddy_intl_failed_card_html(it) {
     : (inRegion.length === 1 ? inRegion[0] : null);
   const inv = !!it.cred_invalid || !!(acct && acct.cred_invalid);
   const title = acct
-    ? (typeof acctDisplayName === 'function' ? acctDisplayName(acct.id) : (acct.alias || acct.nickname || acct.id))
+    ? (acct.alias || acct.nickname || acct.id)
     : (it.label || '');
   const reason = [it.remaining || '额度查询失败',
     inv && it.remaining && !/凭据失效/.test(String(it.remaining)) ? '（需重登或删除）' : '']
