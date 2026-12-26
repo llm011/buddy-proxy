@@ -161,12 +161,13 @@ except Exception:
 os._exit(0)
 ' "$pid_file" "$@" < /dev/null >>"$LOG_FILE" 2>&1 9>&- &
     # 不能 wait 这个后台进程：它是留守 watcher，会一直等子进程退出。
-    # 改为轮询 pid 文件（watcher 写完就 flush，最多等 5s）。
+    # 改为轮询 pid 文件（watcher 写完就 flush，最多等 5s 兜底）。
+    # 实际通常 1~2 次（0.02s 粒度）就拿到；轮询间隔小而次数多，避免无谓等待。
     local _i pid=""
-    for _i in $(seq 1 100); do
+    for _i in $(seq 1 250); do
         pid="$(cat "$pid_file" 2>/dev/null || true)"
         [[ -n "$pid" ]] && break
-        sleep 0.05
+        sleep 0.02
     done
     rm -f "$pid_file"
     [[ "$pid" =~ ^[0-9]+$ ]] && printf '%s\n' "$pid"

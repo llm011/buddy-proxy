@@ -87,7 +87,11 @@ def _read_cmdline(pid: int) -> str:
 
 
 def _proc_info(pid: int) -> dict[str, Any]:
-    """进程身份 + 命令行，用于判断「谁拉起的它」。"""
+    """进程身份 + 命令行，用于判断「谁拉起的它」。
+
+    ``ppid_cmdline`` / ``cmdline`` 依赖 ``ps``；ps 不可用或权限不足时返回空串，
+    **属于可接受的降级**（其余字段照常记录）。排查时若看到空串，先确认 ps 可跑。
+    """
     info: dict[str, Any] = {"pid": pid, "cmdline": _read_cmdline(pid)}
     try:
         info["ppid"] = os.getppid()
@@ -206,7 +210,11 @@ def record_launcher_exit(*, child_pid: int, returncode: int | None) -> None:
     """启动器（proxy.sh）在子进程退出后补记一条。
 
     SIGKILL 时子进程写不了任何东西，只有当爹的知道 ``returncode = -9``。
-    由 ``proxy.sh`` 用 ``python -c`` 直接调用本函数（独立进程，不依赖服务）
+    由 ``proxy.sh`` 用 ``python -c`` 直接调用本函数（独立进程，不依赖服务）。
+
+    每条记录都带 ``child_pid``：watcher 自己也被 setsid 到独立会话，``stop``
+    后紧接 ``start`` 时旧 watcher 可能晚于新实例才落盘——按 ``child_pid``
+    过滤即可对应到具体那一次启动，不会和新实例的 ``start`` 混在一起。
     """
     if returncode is None:
         reason = "unknown"
