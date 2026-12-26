@@ -67,7 +67,7 @@ Every channel has a reason it could not be written any other way — click throu
 | **[Comate](docs/providers/comate.md)** | Pure Python, no vendor Node plugin / wasm; upstream is a three-stage session → task → execute flow |
 | **[Kiro](docs/providers/kiro.md)** | The only channel whose upstream replies with **AWS EventStream binary frames**, not SSE |
 | **[Raccoon](docs/providers/raccoon.md)** | **The heaviest anti-ban engineering**: concurrency gate, token budget, device ledger — all three were forced by real bans Password changes are saved locally in encrypted form before signing back in. 200109 stops this request and cools down only the affected account. This is not a confirmed upstream unlock time. |
-| **[Doubao](docs/providers/doubao.md)** | Drives the app's built-in Chromium over **pure-stdlib CDP, zero dependencies**; no tool use |
+| **[Doubao](docs/providers/doubao.md)** | Drives the app's built-in Chromium over **pure-stdlib CDP, zero dependencies**; no tool use. Daily check-in now runs over **pure HTTP** (`item/reward/claim`) with a CDP button fallback, and covers **all accounts** found in `multi_sids` |
 | **[DuMate](docs/providers/dumate.md)** | Talks to the desktop app's own local OpenAI-compatible proxy — **no cloud token at all** |
 | **[JoyCode](docs/providers/joycode.md)** | Reuses the local sidecar the desktop app already launches (Responses API) |
 | **[QwenPC](docs/providers/qwenpc.md)** | Native dual protocol, zero conversion; the credential architecture took three attempts |

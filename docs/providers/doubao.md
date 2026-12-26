@@ -98,17 +98,41 @@ JS 在后台 async IIFE 里 fetch，逐块解析 SSE，把事件 push 到 `windo
 
 ---
 
-## 特色五：签到必须点主 App 的原生按钮
+## 特色五：签到走纯 HTTP（CDP 按钮兜底，支持多账号）
 
 每日签到属于 `pc_incentive_task_mvp_v3`，任务 `daily_signin`（2026-11-01 在 DoubaoWork 2.34.12 签到 webview 实测）—— 不是旧实现猜测的 `/api/activity/*`。
 
-查询和领取都是 POST，body 必须带活动标识；只带 cookie 或沿用聊天接口的 aid 会得到参数错误。详情接口不需要 `msToken` / `a_bogus`（去掉这两个参数仍返回 `200 + code: 0`）。
+**2026-12-27 起优先纯 HTTP**（`checkin_http.py`，不走 CDP 页面上下文）：
 
-**领取不能复刻请求**：2026-11-28 实测，同源子页面里复刻的精简请求**恒回 `710010702`**，主 App 原生按钮同一账号实领成功。所以 `click_checkin` 走主 App 聊天页的「立即签到」按钮。
+- 状态查询 `POST /alice/ug/campaign/v3/detail/`，body `{"campaign_group_code": "pc_incentive_task_mvp_v3"}`。
+  纯 HTTP 直接可通，不需要 `msToken` / `a_bogus`；query 要带豆包桌面端参数
+  （`aid=1044603&doubao_device_platform=desktop&web_platform=desktop&…`），精简过头
+  会回 `710010702`。
+- 领取 `POST /alice/ug/campaign/item/reward/claim/`，body
+  `{"task_id": "", "campaign_group_code": "pc_incentive_task_mvp_v3", "campaign_item_code": "daily_signin"}`。
+  字段名是 **`campaign_item_code`**，写成 `campaign_code` 会报 `710010202`。
+  响应外层 `code` 为 0 后看 `data.biz_error.code`：缺省或 `0/4/6` 才算成功；
+  `2` = 当前暂不符合领取条件、`3` = 领取结果确认中（稍后重试）。
+  **领取成功不看响应本身** —— 必须复查 `detail` 的 `checked_in_today` 翻成 `true`
+  才算到账。
+- 旧领取接口 `POST /alice/ug/campaign/landing/checkin` 已废：主 App 原生「立即
+  签到」按钮自己发它都回 `710010702`，页面弹「签到失败，请稍后重试」。
+- cookie 来自现有 CDP 连接的 `Network.getAllCookies`（只读，不新建页面）。拿不到
+  就退回原来的 CDP 页面路径：`click_checkin` 走主 App 聊天页的「立即签到」按钮
+  （2026-11-28 实领成功过）。
 
-新建页只在本模块创建的范围内关闭，**绝不关闭用户页面**。
+**多账号**：同一 profile 的 `multi_sids` cookie 是 URL 编码的
+`uid:sessionid|…`；把 `sessionid` / `sessionid_ss` / `sid_tt` 换成目标账号值、其余
+设备级 cookie（`ttwid` / `odin_tt` / `passport_csrf_token` …）沿用，逐个号先查
+`detail`：已签跳过、可领才调 `claim`。失败的号在账号明细里记原因，下一轮再重试。
 
-`_query_with_live_version` 兜底 query 只替换 `pc_version` 这一个参数：其余（aid / version_code / web_platform 等）是渠道标识，与版本无关，跟着 UA 猜反而更危险。
+CDP 页面路径只做兜底：`_query_with_live_version` 兜底 query 只替换 `pc_version`
+这一个参数：其余（aid / version_code / web_platform 等）是渠道标识，与版本无关，
+跟着 UA 猜反而更危险。新建页只在本模块创建的范围内关闭，**绝不关闭用户页面**。
+
+后台自动巡检传 `allow_launch=False`：被动状态查询已经证明 App 在跑且 `claimable`
+时，照常继续纯 HTTP 领取（不拉起 App）；只有被动查询连不上（App 没开 CDP）才
+返回 `skipped`。
 
 ---
 
@@ -126,4 +150,5 @@ JS 在后台 async IIFE 里 fetch，逐块解析 SSE，把事件 push 到 `windo
 - 源码：`src/buddy_proxy/doubao/`
   - `cdp_client.py` —— CDP 客户端（三级降级 / 单例锁 / 死连接自愈）
   - `payloads.py` —— classic / agent 两种请求体（纯函数）
-  - `checkin.py` —— 每日签到
+  - `checkin.py` —— 每日签到（CDP 页面查询 + 主 App 按钮兜底）
+  - `checkin_http.py` —— 每日签到纯 HTTP 通道（多账号遍历、`item/reward/claim`）
