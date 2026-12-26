@@ -106,6 +106,11 @@ def read_source_version() -> str | None:
     wheel 找不到仓库 pyproject 时返回 None，调用方回退 importlib.metadata。
     """
     root = pathlib.Path(__file__).resolve().parents[3]  # src/buddy_proxy/core -> 仓库根
+    # 还要确认这真是「buddy-proxy 的源码树」：wheel 装进 site-packages 后旁边
+    # 若凑巧有个 pyproject.toml（用户自己的项目/某层父目录），不校验会读到不相干
+    # 的版本号。源码树里必有 src/buddy_proxy/。
+    if not (root / "src" / "buddy_proxy").is_dir():
+        return None
     pyproject = root / "pyproject.toml"
     if not pyproject.is_file():
         return None

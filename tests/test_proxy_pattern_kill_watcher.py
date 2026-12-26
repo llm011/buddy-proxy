@@ -202,6 +202,23 @@ def test_read_source_version_reads_pyproject():
     assert f'version = "{v}"' in text
 
 
+def test_read_source_version_ignores_unrelated_pyproject(tmp_path, monkeypatch):
+    """wheel 装进 site-packages 后旁边凑巧有 pyproject.toml，不该误读别人版本。"""
+    from buddy_proxy.core import logging_setup
+
+    # 造一个「不是 buddy-proxy 源码树」的目录：parents[3] 有 pyproject.toml，
+    # 但没有 src/buddy_proxy —— 不能认成自己的源码树。
+    nested = tmp_path / "a" / "b" / "c"
+    nested.mkdir(parents=True)
+    fake_file = nested / "logging_setup.py"
+    fake_file.write_text("", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nversion = "9.9.9"\n', encoding="utf-8"
+    )
+    monkeypatch.setattr(logging_setup, "__file__", str(fake_file))
+    assert logging_setup.read_source_version() is None
+
+
 def _pyproject_version() -> str:
     import re
 
