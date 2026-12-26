@@ -38,7 +38,7 @@
       <button class="tab" data-tab="models">🧩 模型<span class="cnt" id="cnt-models"></span></button>
       <button class="tab" data-tab="order">🔀 顺序<span class="cnt" id="cnt-order"></span></button>
       <button class="tab" data-tab="checkin">✅ 签到<span class="cnt" id="cnt-checkin"></span></button>
-      <button class="tab" data-tab="benefits">💳 额度<span class="cnt" id="cnt-benefits"></span></button>
+      <button class="tab" data-tab="benefits">💳 账号/额度<span class="cnt" id="cnt-benefits"></span></button>
       <button class="tab" data-tab="speech" hidden>🎙️ 语音</button>
       <button class="tab" data-tab="video">🎬 视频生成</button>
       <button class="tab" data-tab="image">🖼️ 图片生成</button>
@@ -294,10 +294,11 @@
          宁可不放，不放会压在日历/卡片上。
          条目由 renderBenefitsNav() 在每次额度数据渲染后重建（通道开关/
          登录状态变了导航也要跟着变）。 -->
-    <nav class="sidenav" id="benefits-sidenav" aria-label="额度页通道导航"></nav>
+    <nav class="sidenav" id="benefits-sidenav" aria-label="账号/额度页通道导航"></nav>
     <div class="sec-head quota-head">
-      <h2>额度 <span class="sub">按通道 · 资源包 / 余额 / 到期</span></h2>
+      <h2>账号 / 额度 <span class="sub">按通道 · 本地账号管理 / 资源包 / 余额 / 到期</span></h2>
       <span class="spacer"></span>
+      <button class="ghost" id="account-manager-open" onclick="openAccountManager()" title="按通道列出全部本地账号（含登录失效、额度查不到的），可删除">👥 账号管理</button>
       <button class="ghost" id="quota-expand" onclick="quotaProviderSetAll(false)">全部展开</button>
       <button class="ghost" id="quota-collapse" onclick="quotaProviderSetAll(true)">全部折叠</button>
     </div>
@@ -530,6 +531,7 @@
 <script src="/ui/benefits_codebuddy.js"></script>
 <script src="/ui/benefits_quota.js"></script>
 <script src="/ui/benefits_nav.js"></script>
+<script src="/ui/account_manager.js"></script>
 <script src="/ui/benefits_dumate.js"></script>
 <script src="/ui/benefits_comate.js"></script>
 <script src="/ui/benefits_joycode.js"></script>

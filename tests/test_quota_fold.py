@@ -964,7 +964,8 @@ def test_quota_header_has_expand_all_and_collapse_all_buttons():
     assert 'onclick="quotaProviderSetAll(false)">全部展开</button>' in quota
     assert 'onclick="quotaProviderSetAll(true)">全部折叠</button>' in quota
     head = quota[quota.index('class="sec-head'):quota.index('id="quota-list"')]
-    assert '额度 <span class="sub">按通道 · 资源包 / 余额 / 到期</span>' in head
+    # 标签改叫「账号/额度」，标题行副标题也跟着带上「本地账号管理」（2026-12 账号管理弹窗）
+    assert '额度 <span class="sub">' in head and '本地账号管理 / 资源包 / 余额 / 到期' in head
     assert head.index('id="quota-expand"') < head.index('id="quota-collapse"')
     assert 'class="spacer"' in head
     css = (STATIC / "style.css").read_text(encoding="utf-8")

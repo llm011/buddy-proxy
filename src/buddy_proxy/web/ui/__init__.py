@@ -24,6 +24,6 @@
 """
 
 from . import (  # noqa: F401
-    channels, generic_relays_api, models_api, page, queries, reconciliation_api,
-    release_api, settings_api,
+    account_manager_api, channels, generic_relays_api, models_api, page, queries,
+    reconciliation_api, release_api, settings_api,
 )
