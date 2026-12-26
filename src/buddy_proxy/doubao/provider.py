@@ -770,6 +770,13 @@ class DoubaoProvider(BaseProvider):
         status, _path = doubao_checkin.fetch_checkin_status(client)
         return status
 
+    @staticmethod
+    def _with_http_reason(message: str, http_reason: str) -> str:
+        """把纯 HTTP 给的失败原因拼进兜底报错里（没有就原样返回）。"""
+        if not http_reason or http_reason in message:
+            return message
+        return f"{message}（纯 HTTP：{http_reason}）"
+
     def checkin_status(self) -> dict[str, Any] | None:
         """今日签到状态（优先纯 HTTP，拿不到 cookie 再退回 CDP 页面查询）。
 
@@ -836,18 +843,26 @@ class DoubaoProvider(BaseProvider):
             claimed = doubao_checkin_http.claim(client)
             if isinstance(claimed, dict) and not claimed.get("error"):
                 return claimed
+            # 记下纯 HTTP 给出的具体原因（确认中 / 暂不符合条件），兜底也失败时
+            # 一并带进报错，别让排查的人看不到上游到底说了什么。
+            http_reason = (
+                str(claimed.get("message") or "").strip()
+                if isinstance(claimed, dict) else ""
+            )
             # 2) CDP 兜底：点主 App 原生「立即签到」按钮（旧活动落地页已废，
             #    但后端若恢复旧路径，这一条仍可用；2026-11-28 曾实领成功）。
             status, path = doubao_checkin.fetch_checkin_status(client)
             if status is None:
-                raise RuntimeError("豆包签到状态查询失败，未发起领取")
+                raise RuntimeError(self._with_http_reason("豆包签到状态查询失败，未发起领取",
+                                                         http_reason))
             if not status.get("claimable"):
                 if status.get("checked_in"):
                     return {**status, "message": "今日已签到（上游记录）"}
-                raise RuntimeError("豆包今日暂无可领签到")
+                raise RuntimeError(self._with_http_reason("豆包今日暂无可领签到", http_reason))
             claimed = doubao_checkin.claim_checkin(client, path)
             if claimed is None:
-                raise RuntimeError("豆包签到领取失败（上游未确认）")
+                raise RuntimeError(self._with_http_reason("豆包签到领取失败（上游未确认）",
+                                                         http_reason))
             return {**claimed, "message": "签到成功"}
 
         return self._run_checkin(_claim, allow_launch=allow_launch)

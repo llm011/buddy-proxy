@@ -546,3 +546,43 @@ def test_provider_background_claim_skips_when_app_not_running(monkeypatch):
     monkeypatch.setattr(provider, "_ensure_started", _ensure_started)
     result = provider.checkin_claim(allow_launch=False)
     assert result["skipped"] is True
+
+
+def test_detail_campaign_not_found_is_inactive_not_failure(monkeypatch):
+    """detail 回 code=2 campaign not found = 该号没参加活动，别算成查询失败。"""
+    _patch_urlopen(monkeypatch, [
+        ("/alice/ug/campaign/v3/detail/", {"code": 2, "message": "campaign not found"}),
+    ])
+    client = FakeClient(_cdp_cookies())
+    status = http_checkin.fetch_status(client)
+    assert status is not None
+    assert all(a.get("inactive") is True for a in status["accounts"])
+    assert all(a.get("ok") is not False for a in status["accounts"])
+    assert "查询失败" not in status["message"]
+
+
+def test_one_inactive_account_is_not_counted_as_failure(monkeypatch):
+    def detail(req):
+        if _session_of(req.get_header("Cookie")) == "sid-a":
+            return FakeResponse({"code": 2, "message": "campaign not found"})
+        return FakeResponse(_detail_payload(checked=True))
+
+    _patch_urlopen(monkeypatch, [("/alice/ug/campaign/v3/detail/", detail)])
+    client = FakeClient(_cdp_cookies())
+    status = http_checkin.fetch_status(client)
+    assert status["checked_in"] is True
+    assert "查询失败" not in status["message"]
+    by_uid = {a["id"]: a for a in status["accounts"]}
+    assert by_uid["111"].get("inactive") is True
+    assert by_uid["222"]["checked_in"] is True
+
+
+def test_with_http_reason_appends_http_message():
+    from buddy_proxy.doubao.provider import DoubaoProvider
+
+    assert DoubaoProvider._with_http_reason("豆包签到领取失败（上游未确认）", "") == \
+        "豆包签到领取失败（上游未确认）"
+    assert "确认中" in DoubaoProvider._with_http_reason(
+        "豆包签到领取失败（上游未确认）", "#1 领取结果确认中")
+    assert DoubaoProvider._with_http_reason("已含 #1 领取结果确认中", "#1 领取结果确认中") == \
+        "已含 #1 领取结果确认中"

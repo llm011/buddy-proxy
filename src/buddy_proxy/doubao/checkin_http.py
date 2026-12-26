@@ -74,10 +74,13 @@ OUTCOME_CLAIMED = "claimed"
 OUTCOME_ALREADY = "already"
 OUTCOME_NOT_ELIGIBLE = "not_eligible"
 OUTCOME_PENDING = "pending"
+OUTCOME_INACTIVE = "inactive"
 OUTCOME_ERROR = "error"
 
 #: 成功类 outcome（查询口径下「已签 / 刚领到」都算好结果）。
 GOOD_OUTCOMES = (OUTCOME_ALREADY, OUTCOME_CLAIMED)
+#: 不算「查询失败」的 outcome（无活动 / 暂不可领只是没得领，不是接口坏了）。
+NON_FAILURE_OUTCOMES = (*GOOD_OUTCOMES, OUTCOME_NOT_ELIGIBLE, OUTCOME_INACTIVE)
 
 
 @dataclass
@@ -243,6 +246,12 @@ def classify_claim(payload: Any) -> tuple[str, str]:
     return OUTCOME_ERROR, message or f"biz_error code {biz.get('code')}"
 
 
+def _is_inactive_detail(res: HttpResult) -> bool:
+    """detail 回 ``code=2 campaign not found`` = 这个号没参加活动（不是查询失败）。"""
+    return (res.status == 200 and isinstance(res.data, dict)
+            and res.data.get("code") == 2)
+
+
 def _detail_error(res: HttpResult) -> str:
     if res.status != 200:
         return res.error or f"http {res.status}"
@@ -294,6 +303,8 @@ def checkin_account(account: DoubaoAccount, base_cookies: dict[str, str],
     detail, res = fetch_detail(account, base_cookies, timeout)
     if detail is None:
         out["message"] = _detail_error(res)
+        if _is_inactive_detail(res):
+            out["outcome"] = OUTCOME_INACTIVE
         return out
     out["daily_credit"] = detail.get("daily_credit")
     if detail.get("checked_in"):
@@ -364,7 +375,9 @@ def _aggregate(results: list[dict[str, Any]]) -> dict[str, Any]:
             "daily_credit": r.get("daily_credit"),
             "message": r.get("message"),
         }
-        if r["outcome"] not in (*GOOD_OUTCOMES, OUTCOME_NOT_ELIGIBLE):
+        if r["outcome"] == OUTCOME_INACTIVE:
+            item["inactive"] = True
+        if r["outcome"] not in NON_FAILURE_OUTCOMES:
             item["error"] = r.get("message") or "查询失败"
             item["ok"] = False
         details.append(item)
@@ -432,6 +445,8 @@ def fetch_status(client: Any, timeout: float = 20.0) -> dict[str, Any] | None:
         checked, claimable, outcome, message = _detail_outcome(detail)
         if detail is None:
             message = _detail_error(res)
+            if _is_inactive_detail(res):
+                outcome = OUTCOME_INACTIVE
         results.append({
             "account": acct, "checked_in": checked, "claimable": claimable,
             "claimed": False, "outcome": outcome,
