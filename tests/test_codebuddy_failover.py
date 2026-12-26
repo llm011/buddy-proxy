@@ -644,3 +644,64 @@ def test_load_balance_single_account_unaffected(monkeypatch):
             {"model": "kimi-k3", "stream": True,
              "messages": [{"role": "user", "content": "hi"}]}))
     assert seen == ["uid-a"]
+
+
+# ---------------------------------------------------------------------------
+# 凭据失效标记（refresh_token 被吊销 → 弹窗/面板标「需重登」而不是「正常」）
+# ---------------------------------------------------------------------------
+
+def test_mark_cred_invalid_sets_flag_and_cred_invalid_left():
+    failover.mark_cred_invalid("u9", reason="401 invalid_grant")
+    assert failover.cred_invalid_left("u9") > 0
+    left, kind = failover.cooldown_left("u9")
+    assert kind == "cred" and left > 0
+    # 6h 档位（不是普通 60s 账号冷却）
+    assert left > 3600
+
+
+def test_cred_invalid_flag_exposed_in_accounts_status():
+    """``accounts_status`` 必须带 ``cred_invalid``，否则弹窗只能看到 token ok
+    → 标绿「正常」（2026-12 实报 #5 refresh revoked 仍全绿）。"""
+    import unittest.mock as mock
+
+    accounts = [_acct("u1"), _acct("u2")]
+    cred = {"token": "t", "refresh_token": "rt",
+            "expires_at_ms": int((time.time() + 2 * 3600) * 1000)}
+    failover.mark_cred_invalid("u2", reason="401 invalid_grant")
+    with unittest_mock(accounts), \
+         mock.patch.object(failover, "load_account_cred", lambda aid: dict(cred)):
+        st = failover.accounts_status()
+    by_id = {a["id"]: a for a in st["accounts"]}
+    assert by_id["u2"]["cred_invalid"] is True
+    assert by_id["u1"]["cred_invalid"] is False
+    # 普通账号冷却不是 cred_invalid
+    failover.clear_cooldown("u2")
+    failover.mark_cooldown("u1")
+    with unittest_mock(accounts), \
+         mock.patch.object(failover, "load_account_cred", lambda aid: dict(cred)):
+        st = failover.accounts_status()
+    by_id = {a["id"]: a for a in st["accounts"]}
+    assert by_id["u1"]["cred_invalid"] is False
+    assert by_id["u1"]["cooling"]
+
+
+def test_is_permanent_cred_error_only_for_revoked_markers():
+    assert failover.is_permanent_cred_error(
+        "刷新失败 HTTP 401: {\"code\":12153,\"msg\":\"12153:refresh token failed:"
+        "idsvc token: invalid_grant: refresh token revoked (http 401)\"}")
+    assert failover.is_permanent_cred_error("HTTP 401 invalid_grant")
+    assert not failover.is_permanent_cred_error("HTTP 401 unauthorized")
+    assert not failover.is_permanent_cred_error("网络超时")
+    assert not failover.is_permanent_cred_error(None)
+
+
+def test_mark_cooldown_does_not_clobber_cred_invalid():
+    """先标了 cred_invalid（6h 需重登），后续普通账号冷却不能把它顶成 60s
+    account 冷却（否则弹窗又变「正常」）。"""
+    failover.mark_cred_invalid("u8", reason="401 invalid_grant")
+    before = failover.cred_invalid_left("u8")
+    failover.mark_cooldown("u8", reason="429")
+    assert abs(failover.cred_invalid_left("u8") - before) < 1
+    assert failover.cred_invalid_left("u8") > 3600
+    left, kind = failover.cooldown_left("u8")
+    assert kind == "cred"

@@ -229,3 +229,63 @@ def test_quota_fetches_accounts_concurrently(three_accounts, monkeypatch):
     assert out is not None
     assert len(out["items"]) == 3
     assert all(not it.get("query_failed") for it in out["items"])
+
+
+def test_quota_failure_emits_per_account_item_and_marks_cred_invalid(three_accounts, monkeypatch):
+    """回归（2026-12 实报）：3 个号里 #2 refresh_token 被吊销（401 invalid_grant /
+    12153）→ 额度面板「1/3 个账号取不到额度（#2）」，账号管理弹窗不能还全绿。
+    quota() 要给逐账号 ``query_failed`` 说明条（带序号前缀、cred_invalid），
+    并把该账号标成「凭据失效」（accounts_status → cred_invalid true）。"""
+    failover._tracker.clear_all()
+
+    def fake(self, acct):
+        if acct.id == "b":
+            raise RuntimeError(
+                '刷新失败 HTTP 401: {"code":12153,"msg":"12153:refresh token failed:'
+                'idsvc token: invalid_grant: refresh token revoked (http 401)"}')
+        return ([{"label": "资源包", "used": 1.0, "total": 100.0,
+                  "remaining": 50.0, "percent": 1,
+                  "reset_ts": None, "expire_ts": None, "unit": "credit"}], "pro")
+
+    monkeypatch.setattr(CodeBuddyProvider, "_quota_one_account", fake)
+    out = CodeBuddyProvider().quota()
+    assert out is not None
+    items = out["items"]
+    summary = [it for it in items if it.get("query_failed")
+               and "个账号取不到额度" in str(it.get("remaining"))]
+    detail = [it for it in items if it.get("query_failed")
+              and "个账号取不到额度" not in str(it.get("remaining"))]
+    assert len(summary) == 1 and "1/3" in summary[0]["remaining"] and "#2" in summary[0]["remaining"]
+    assert len(detail) == 1
+    assert detail[0]["label"] == "CodeBuddy #2 · 额度查询失败"
+    assert detail[0]["cred_invalid"] is True
+    assert "凭据失效" in detail[0]["remaining"]
+    # 额度查询失败也标了凭据失效（不等下一次转发先撞）
+    assert failover.cred_invalid_left("b") > 0
+    st = failover.accounts_status()
+    by_id = {a["id"]: a for a in st["accounts"]}
+    assert by_id["b"]["cred_invalid"] is True
+    assert by_id["a"]["cred_invalid"] is False
+    failover._tracker.clear_all()
+
+
+def test_quota_transient_failure_not_marked_cred_invalid(three_accounts, monkeypatch):
+    """瞬态失败（网络抖 / 429）不是凭据的锅：不标 cred_invalid，只是 query_failed。"""
+    failover._tracker.clear_all()
+
+    def fake(self, acct):
+        if acct.id == "b":
+            raise RuntimeError("网络超时")
+        return ([{"label": "资源包", "used": 1.0, "total": 100.0,
+                  "remaining": 50.0, "percent": 1,
+                  "reset_ts": None, "expire_ts": None, "unit": "credit"}], "pro")
+
+    monkeypatch.setattr(CodeBuddyProvider, "_quota_one_account", fake)
+    out = CodeBuddyProvider().quota()
+    detail = [it for it in out["items"] if it.get("query_failed")
+              and "个账号取不到额度" not in str(it.get("remaining"))]
+    assert len(detail) == 1
+    assert detail[0]["cred_invalid"] is False
+    assert "凭据" not in detail[0]["remaining"]
+    assert failover.cred_invalid_left("b") == 0.0
+    failover._tracker.clear_all()

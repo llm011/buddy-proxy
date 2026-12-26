@@ -60,18 +60,24 @@ const ACCT_MGR_LOADER = {
   traepat: 'loadTraepatAccounts',
 };
 
-/** 账号状态小标签（token / 冷却 / 凭据失效 / 下线）。
- *  返回 [{cls,text}]，cls 是 tag 的修饰（ok/warn/bad）。 */
+/** 账号状态小标签（token / 冷却 / 凭据失效 / 额度失败 / 下线）。
+ *  返回 [{cls,text}]，cls 是 tag 的修饰（ok/warn/bad）。
+ *
+ *  判定顺序：**凭据失效**（cred_invalid，红）→ **额度查询失败**（quota_error，
+ *  黄）→ 冷却/封禁/下线 → 都没有才「正常」。与额度面板说同一件事——面板写
+ *  「N/M 个账号取不到额度（#5）」时，这里绝不能还是绿色「正常」。 */
 function _acctMgrBadges(a, ch) {
   const out = [];
   const pid = ch && ch.id;
   if (a.token === 'missing') out.push({cls: 'bad', text: 'token 缺失'});
   else if (a.token === 'expiring') out.push({cls: 'warn', text: 'token 将过期'});
-  if (a.cred_invalid) out.push({cls: 'bad', text: '刷新失败·需重登'});
+  if (a.cred_invalid) out.push({cls: 'bad', text: '登录失效·需重登'});
+  else if (a.quota_error) out.push({cls: 'warn', text: '额度查询失败'});
   for (const c of a.cooling || []) {
     const left = Number(c.minutes_left) || 0;
     const human = left >= 120 ? (left / 60).toFixed(1) + 'h' : Math.round(left) + 'min';
     if (c.kind === 'blacklist') out.push({cls: 'bad', text: `疑似拉黑 剩${human}`});
+    else if (c.kind === 'cred') continue;  // 凭据失效已由 cred_invalid 单独成标
     else out.push({cls: 'warn', text: `${c.kind === 'quota' ? '额度' : '账号'}冷却 剩${human}`});
   }
   if (a.banned) out.push({cls: 'bad', text: '平台封禁'});
@@ -146,6 +152,8 @@ function renderAccountManager() {
   box.innerHTML =
     `<div class="muted" style="font-size:12px;margin:0 0 8px">` +
     `共 ${total} 个本地账号（按通道分组，含登录失效 / 额度查不到的号）。` +
+    `状态 = 本地凭据 + 额度面板最近一次查询结果（读缓存，不重查上游）；` +
+    `额度面板的「N/M 个账号取不到额度」会同步标在这里。` +
     `删除会移除本机凭据，不可恢复。</div>` +
     channels.map(_acctMgrChannel).join('');
   if (!channels.length) {

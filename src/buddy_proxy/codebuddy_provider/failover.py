@@ -22,15 +22,33 @@ from __future__ import annotations
 
 import logging
 import time
+from pathlib import Path
 from typing import Any
 
 from ..core.account_failover import CooldownTracker, diagnose_available
-from .credentials import AccountRef, list_accounts, load_account_cred
+from .credentials import (
+    AccountRef,
+    codebuddy_state_dir,
+    list_accounts,
+    load_account_cred,
+)
 
 log = logging.getLogger(__name__)
 
 #: 模块级冷却状态机。
-_tracker = CooldownTracker()
+#:
+#: 额外类别 ``cred``：**凭据永久失效**（refresh_token 被上游吊销 / 刷新 HTTP 401
+#: 带 ``invalid_grant`` / code 12153）。codebuddy 的转发失败只标 60s 账号冷却，
+#: 太短——revoked 的 refresh_token 永远不会自愈，面板上「正常」绿标会一直撒谎
+#: （2026-12 实报：#5 号 refresh 401，`/ui/api/codebuddy/accounts` 仍写 token ok，
+#: 账号管理弹窗全绿，额度面板却 1/11 取不到额度）。这个类别 6h + 落盘，与 trae
+#: 的 ``mark_cred_invalid`` 同款；到期重探，不永久锁死（重登或删号立即解除）。
+_CRED_INVALID_COOLDOWN_S = 6 * 3600.0
+_tracker = CooldownTracker(
+    extra_kinds={"cred": _CRED_INVALID_COOLDOWN_S},
+    persist_path=lambda: Path(codebuddy_state_dir()) / "failover_state.json",
+    persist=True,
+)
 
 #: 活引用 tracker 内部 dict（同 ``_tracker._cooldowns``）：测试直接
 #: ``failover._cooldowns.clear()`` / 赋值造过期条目，保留入口。
@@ -49,10 +67,53 @@ def mark_cooldown(account_id: str, *, retry_after: str | None = None,
     单模型限流（code 6004）请用 :func:`mark_model_cooldown`，否则会把一个模型的
     限制放大成整个账号不可用——实测 6 个账号只因 kimi 限流被全部冷却 5 分钟，
     期间连 deepseek/glm 都调不了。
+
+    已有 ``cred``（凭据永久失效）标记时**不覆盖**：tracker 每账号只存一条，
+    后写的 60s 账号冷却会把 6h 的「需重登」顶掉，弹窗又变回「正常」。
     """
+    if cred_invalid_left(account_id) > 0:
+        return _tracker.left(account_id)[0]
     return _tracker.mark(account_id, retry_after=retry_after,
                          kind="quota" if quota else "account",
                          reason=reason, log=log)
+
+
+def mark_cred_invalid(account_id: str, *, reason: str = "") -> float:
+    """标「凭据永久失效」（refresh_token 被上游吊销 / refresh 401 带 invalid_grant）。
+
+    走同一个 :class:`CooldownTracker`，类别 ``cred``、6h + 落盘（``persist=True``，
+    与 trae 的 :func:`trae.failover.mark_cred_invalid` 同款）。面板标「需重登」，
+    用户一眼看出哪些号转发/额度会 401、该删或该重登。到期重探，不永久锁死。
+    """
+    return _tracker.mark(account_id, kind="cred", reason=reason, log=log)
+
+
+def cred_invalid_left(account_id: str) -> float:
+    """凭据失效标记的剩余秒数（0 表示没被标失效）——账号管理与额度卡标
+    「需重登」用。"""
+    left, kind = _tracker.left(account_id)
+    return left if kind == "cred" else 0.0
+
+
+#: 上游「refresh_token 已吊销」的特征串（HTTP 401 body 里的 code/msg）。
+#: 12153 = idsvc token invalid_grant: refresh token revoked；invalid_grant 是
+#: OAuth 标准拒绝原因。命中任一即认为凭据**永久**失效（重探也不会自愈）。
+_CRED_REVOKED_MARKERS = (
+    "invalid_grant",
+    "refresh token revoked",
+    "12153",
+)
+
+
+def is_permanent_cred_error(exc: object) -> bool:
+    """该异常是不是「凭据被吊销、重试无意义」的永久性认证失败。
+
+    只认特征串，不靠裸 401 猜：codebuddy 的 401 也可能是 access token 过期
+    但 refresh 还能救（``api_post_as`` 自己会重试一次刷新）。真正吊销时上游
+    body 一定带 ``invalid_grant`` / ``12153``（2026-12 实测）。
+    """
+    text = str(exc or "").lower()
+    return any(m in text for m in _CRED_REVOKED_MARKERS)
 
 
 #: 「账号 + 模型」复合冷却键的分隔符。账号 id 是 UUID/短 hex，不含 ``\x00``。
@@ -188,5 +249,9 @@ def accounts_status(region: str | None = None) -> dict[str, Any]:
             "token": "ok" if cred.get("refresh_token") else "missing",
             "hours_left": max(hours_left, 0.0) if hours_left is not None else None,
             "cooling": ([{"kind": kind, "minutes_left": round(left / 60, 1)}] if left > 0 else []),
+            # 凭据永久失效标记（refresh_token 被吊销 / 刷新 401 invalid_grant）：
+            # 转发/额度都会 401，面板与账号管理弹窗标「需重登」而不是「正常」。
+            # 只认 ``cred`` 类别——普通 60s 账号冷却/额度冷却是会自愈的，不是凭据坏了。
+            "cred_invalid": kind == "cred" and left > 0,
         })
     return {"enabled": bool(items), "accounts": items}

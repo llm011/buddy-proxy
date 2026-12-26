@@ -220,3 +220,58 @@ def test_index_has_account_manager_entry_and_script():
     html = _html()
     assert "openAccountManager" in html, "页面缺「账号管理」按钮入口"
     assert 'src="/ui/account_manager.js"' in html, "index.html 必须引入 account_manager.js"
+
+
+# ---- 状态标签：额度失败 / 凭据失效 不能显示成「正常」-----------------------
+
+def test_quota_error_and_cred_invalid_badges_not_normal():
+    """回归：额度失败 / 刷新失效的账号必须有红/黄标签，不能是绿色「正常」；
+    只有两者都没有才显示「正常」。"""
+    out = _run_js(r"""
+const ch = {id: 'codebuddy', name: 'CodeBuddy'};
+const failed = _acctMgrBadges({id: 'a', token: 'ok', quota_error: '凭据失效，需重登或删除'}, ch);
+if (failed.some(b => b.text === '正常')) throw new Error('额度失败号不该显示正常: ' + JSON.stringify(failed));
+if (!failed.some(b => b.cls === 'warn' && b.text === '额度查询失败')) throw new Error('缺额度失败标签: ' + JSON.stringify(failed));
+
+const revoked = _acctMgrBadges({id: 'b', token: 'ok', cred_invalid: true, quota_error: 'x'}, ch);
+if (revoked.some(b => b.text === '正常')) throw new Error('凭据失效号不该显示正常');
+if (!revoked.some(b => b.cls === 'bad' && b.text === '登录失效·需重登')) throw new Error('缺凭据失效红标: ' + JSON.stringify(revoked));
+if (revoked.some(b => b.text === '额度查询失败')) throw new Error('有 cred_invalid 时不该再叠额度失败标: ' + JSON.stringify(revoked));
+
+const ok = _acctMgrBadges({id: 'c', token: 'ok'}, ch);
+if (ok.length !== 1 || ok[0].text !== '正常' || ok[0].cls !== 'ok') throw new Error('正常号应只有正常标: ' + JSON.stringify(ok));
+console.log('ok');
+""")
+    assert out.strip() == "ok"
+
+
+def test_cred_cooling_kind_not_duplicated_as_account_cooldown():
+    """``cred`` 冷却类别已由 ``cred_invalid`` 成红标，不该再叠一条黄「账号冷却」。"""
+    out = _run_js(r"""
+const ch = {id: 'codebuddy', name: 'CodeBuddy'};
+const b = _acctMgrBadges({id: 'a', token: 'ok', cred_invalid: true,
+  cooling: [{kind: 'cred', minutes_left: 360}]}, ch);
+if (b.some(x => /账号冷却/.test(x.text))) throw new Error('cred 冷却不该再画账号冷却: ' + JSON.stringify(b));
+if (!b.some(x => x.text === '登录失效·需重登')) throw new Error('缺登录失效标');
+console.log('ok');
+""")
+    assert out.strip() == "ok"
+
+
+def test_modal_renders_quota_failed_account_red_not_green():
+    """接口回带 quota_error 的号：弹窗 HTML 里要有「额度查询失败」而不是「正常」。"""
+    out = _run_js(r"""
+globalThis.__RESP = {'/ui/api/accounts': () => ({channels: [
+  {id: 'codebuddy', name: 'CodeBuddy', can_delete: true, unsupported_reason: null,
+   accounts: [
+     {id: 'cb-1', display_name: '主号', token: 'ok', cooling: []},
+     {id: 'cb-5', display_name: '号5', token: 'ok', cooling: [],
+      quota_error: '凭据失效，需重登或删除', cred_invalid: true},
+   ]}]})};
+await openAccountManager();
+const html = document.getElementById('account-manager-list').innerHTML;
+if (!html.includes('登录失效·需重登')) throw new Error('缺登录失效红标');
+if (!html.includes('额度面板最近一次查询结果')) throw new Error('缺状态来源说明');
+console.log('ok');
+""")
+    assert out.strip() == "ok"

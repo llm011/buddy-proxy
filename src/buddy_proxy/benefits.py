@@ -811,6 +811,45 @@ class BenefitsManager:
         """
         self._cache.pop(f"checkin:{provider_id}", None)
 
+    def cached_quota_items(self, provider_id: str) -> list[dict[str, Any]] | None:
+        """该通道**当前已缓存**的 quota.items（不触网、不 await 上游）。
+
+        「账号管理」弹窗要拿额度查询失败（``query_failed``）的账号序号标红，
+        但不能为了弹窗把 19 个通道上游全重查一遍——所以只读内存缓存，让
+        聚合层与额度面板说同一件事。没缓存 / 只有 ``error`` 兜底时返回
+        ``None``（「还没查过」不等于「查询失败」，不能误标）。
+
+        键与 :meth:`_quota_key` / :meth:`invalidate_quota` 同源：``quota:<pid>``
+        或带 ``quota_epoch`` 后缀的 ``quota:<pid>:<epoch>``；多个候选（epoch
+        变更/残留旧键）取时间戳最新的那一份。收口在这里而不是让调用方直接翻
+        ``_cache``——缓存键的拼法只该有一处知道。
+        """
+        cache = getattr(self, "_cache", None)
+        if not isinstance(cache, dict):
+            return None
+        try:
+            providers = self._providers()
+            p = providers.get(provider_id) if isinstance(providers, dict) else None
+            key = self._quota_key(provider_id, p) if p is not None else None
+        except Exception:  # noqa: BLE001 - 拿不到键就退回前缀扫描
+            key = None
+        prefix = f"quota:{provider_id}"
+        candidates: list[tuple[float, Any]] = []
+        for k, entry in cache.items():
+            if not isinstance(k, str):
+                continue
+            if k == key or k == prefix or k.startswith(prefix + ":"):
+                if isinstance(entry, tuple) and len(entry) == 2:
+                    candidates.append(entry)
+        if not candidates:
+            return None
+        candidates.sort(key=lambda e: float(e[0] or 0), reverse=True)
+        data = candidates[0][1]
+        if not isinstance(data, dict) or data.get("error"):
+            return None
+        items = data.get("items")
+        return items if isinstance(items, list) else None
+
     # ------------------------------------------------------------------
     # 手动 / 自动打卡
     # ------------------------------------------------------------------
