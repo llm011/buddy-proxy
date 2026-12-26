@@ -233,9 +233,13 @@ def test_quota_fetches_accounts_concurrently(three_accounts, monkeypatch):
 
 def test_quota_failure_emits_per_account_item_and_marks_cred_invalid(three_accounts, monkeypatch):
     """回归（2026-12 实报）：3 个号里 #2 refresh_token 被吊销（401 invalid_grant /
-    12153）→ 额度面板「1/3 个账号取不到额度（#2）」，账号管理弹窗不能还全绿。
+    12153）→ 额度面板应看到「#2 凭据失效」，账号管理弹窗不能还全绿。
     quota() 要给逐账号 ``query_failed`` 说明条（带序号前缀、cred_invalid），
-    并把该账号标成「凭据失效」（accounts_status → cred_invalid true）。"""
+    并把该账号标成「凭据失效」（accounts_status → cred_invalid true）。
+
+    多账号时**不再插「N/M 个账号取不到额度（#2）」汇总条**：逐账号条已经写明
+    是哪个号、什么原因，再叠一条汇总条同一个失效账号就出现两次（用户 2026-12
+    实报「显示重复」）。单账号才用汇总条兜底。"""
     failover._tracker.clear_all()
 
     def fake(self, acct):
@@ -255,7 +259,7 @@ def test_quota_failure_emits_per_account_item_and_marks_cred_invalid(three_accou
                and "个账号取不到额度" in str(it.get("remaining"))]
     detail = [it for it in items if it.get("query_failed")
               and "个账号取不到额度" not in str(it.get("remaining"))]
-    assert len(summary) == 1 and "1/3" in summary[0]["remaining"] and "#2" in summary[0]["remaining"]
+    assert len(summary) == 0, "多账号不再出汇总失败条（会和逐账号条重复）"
     assert len(detail) == 1
     assert detail[0]["label"] == "CodeBuddy #2 · 额度查询失败"
     assert detail[0]["cred_invalid"] is True
@@ -288,4 +292,26 @@ def test_quota_transient_failure_not_marked_cred_invalid(three_accounts, monkeyp
     assert detail[0]["cred_invalid"] is False
     assert "凭据" not in detail[0]["remaining"]
     assert failover.cred_invalid_left("b") == 0.0
+    failover._tracker.clear_all()
+
+
+def test_quota_all_failed_multi_emits_per_account_items_without_summary(
+        three_accounts, monkeypatch):
+    """多账号**全部**失败：每个号各一条（#1、#2、#3），仍然不叠汇总条；
+    序号取 display_index（与账号快照/删除卡一致）。"""
+    failover._tracker.clear_all()
+
+    def fake(self, acct):
+        raise RuntimeError("网络超时")
+
+    monkeypatch.setattr(CodeBuddyProvider, "_quota_one_account", fake)
+    out = CodeBuddyProvider().quota()
+    assert out is not None
+    qf = [it for it in out["items"] if it.get("query_failed")]
+    assert [it["label"] for it in qf] == [
+        "CodeBuddy #1 · 额度查询失败",
+        "CodeBuddy #2 · 额度查询失败",
+        "CodeBuddy #3 · 额度查询失败",
+    ]
+    assert all("个账号取不到额度" not in str(it.get("remaining")) for it in qf)
     failover._tracker.clear_all()

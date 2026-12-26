@@ -454,6 +454,10 @@ class CodeBuddyProvider(BaseProvider):
         分组；个别账号失败插 ``query_failed`` 说明条（benefits 层认这个标记走
         短缓存）。
 
+        失败账号的说明条：**多账号只出逐账号条**（label 带 ``CodeBuddy #N ·``
+        前缀，前端按序号挂回对应账号卡），不再叠一条「N/M 个账号取不到额度」
+        的汇总条——那样同一个失效账号会在页面上出现两次；单账号才用汇总条。
+
         ⚠️ 资源汇总走无前缀路径（/v2 下反而 404），与签到接口的前缀规则相反。
 
         查询过程中顺带做一件事：**把额度耗尽的账号自动调到顺位末尾**（用户
@@ -469,7 +473,7 @@ class CodeBuddyProvider(BaseProvider):
         # 拿到的才是同一个账号，删号是不可逆的）。
         didx = failover.display_index(self._region)
         items: list[dict[str, Any]] = []
-        failed: list[str] = []
+        failed: list[dict[str, Any]] = []
         # 账号 id -> 该账号所有包的剩余总量（只收查询成功的）
         remaining_by_id: dict[str, float] = {}
         level = None
@@ -492,7 +496,6 @@ class CodeBuddyProvider(BaseProvider):
                         outcomes[acct.id] = fut.result()
                     except Exception as e:  # noqa: BLE001 — 单账号失败不阻塞整页
                         outcomes[acct.id] = e
-        failed_items: list[dict[str, Any]] = []
         for pos, acct in enumerate(accounts, 1):
             i = didx.get(acct.id, pos)
             out = outcomes.get(acct.id)
@@ -502,19 +505,12 @@ class CodeBuddyProvider(BaseProvider):
                 # 账号管理弹窗与额度面板都标红，而不是还写 token ok。
                 if failover.is_permanent_cred_error(out):
                     failover.mark_cred_invalid(acct.id, reason=str(out)[:120])
-                failed.append(f"#{i}")
-                if multi:
-                    # 逐账号失败说明条：label 带「CodeBuddy #N · 」前缀与 ``query_failed``，
-                    # 让前端能按序号把「哪个号取不到额度」挂回对应账号（trae 同款）。
-                    # 汇总条仍保留（「N/M 个账号取不到额度」），只给整体读数。
-                    inv_left = failover.cred_invalid_left(acct.id)
-                    failed_items.append({
-                        "label": f"{self._quota_tag} #{i} · 额度查询失败",
-                        "used": None, "total": None, "remaining": (
-                            "凭据失效，需重登或删除" if inv_left > 0 else "取不到额度"),
-                        "percent": None, "reset_ts": None,
-                        "query_failed": True, "cred_invalid": inv_left > 0,
-                    })
+                inv_left = failover.cred_invalid_left(acct.id)
+                failed.append({
+                    "idx": i,
+                    "cred_invalid": inv_left > 0,
+                    "reason": "凭据失效，需重登或删除" if inv_left > 0 else "取不到额度",
+                })
                 continue
             if out is None:
                 continue
@@ -533,15 +529,32 @@ class CodeBuddyProvider(BaseProvider):
         # 分布，转发路径直接读，不必自己再打计费接口。
         lb_mod.weights_from_items(self.id, remaining_by_id)
         if failed:
-            items.insert(0, {
-                "label": f"{self._quota_tag} 额度查询失败",
-                "used": None, "total": None,
-                "remaining": f"{len(failed)}/{len(accounts)} 个账号取不到额度"
-                             f"（{'、'.join(failed)}）",
-                "percent": None, "reset_ts": None,
-                "query_failed": True,
-            })
-            items.extend(failed_items)
+            # 失败账号的展示：**多账号只出逐账号说明条（label 带
+            # 「CodeBuddy #N · 额度查询失败」前缀 + query_failed），不再在多
+            # 账号时额外插一条汇总条**——两者同时在页面上会造成同一个失效账号
+            # 出现两次（「1/11 个账号取不到额度（#4）」+「#4 · 凭据失效…」），
+            # 用户 2026-12 实报「展示重复」。单账号没有卡可挂（前端不按 #N
+            # 分组），才用一条汇总条兜底。
+            # 多账号的逐账号条由前端按序号挂回对应账号卡（trae 同款）；账号
+            # 管理弹窗的 _quota_failures_by_index 也认逐账号条，序号取
+            # display_index（与 /ui 账号快照同源）。
+            if multi:
+                items.extend({
+                    "label": f"{self._quota_tag} #{f['idx']} · 额度查询失败",
+                    "used": None, "total": None,
+                    "remaining": f["reason"],
+                    "percent": None, "reset_ts": None,
+                    "query_failed": True, "cred_invalid": f["cred_invalid"],
+                } for f in failed)
+            else:
+                items.insert(0, {
+                    "label": f"{self._quota_tag} 额度查询失败",
+                    "used": None, "total": None,
+                    "remaining": f"{len(failed)}/{len(accounts)} 个账号取不到额度"
+                                 f"（{'、'.join('#%s' % f['idx'] for f in failed)}）",
+                    "percent": None, "reset_ts": None,
+                    "query_failed": True,
+                })
         return {"items": items, "sum_items": True, "level": level}
 
     def _demote_exhausted_accounts(self, accounts: list[Any],

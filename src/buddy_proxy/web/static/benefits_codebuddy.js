@@ -45,6 +45,38 @@ function _codebuddy_sub_html(a) {
     : '';
 }
 
+// 失败账号卡（query_failed 逐账号条，label 形如「CodeBuddy #N · 额度查询失败」）：
+// 画成一张**该账号的卡片**——标题=账号名、带 ✕ 删除按钮，排在正常账号卡后面
+// （trae 同款）。2026-12 实报：以前逐账号条被当 notice 横贯全宽画一遍，
+// 顶上还多一条「N/M 个账号取不到额度（#4）」汇总条，同一个失效号既看不见是
+// 哪个号（没名字、没删除按钮）又出现两次；改成账号卡后一个账号只出现一次，
+// 用户能直接在这个号上重登/删除。
+function _codebuddy_failed_card_html(it) {
+  const m = /^CodeBuddy #(\d+)$/.exec(((String(it.label || '').match(/^(.*?)\s*·/) || [])[1] || ''));
+  const idx = m ? Number(m[1]) : null;
+  const acct = _codebuddy_acct_for(idx);
+  const inv = !!it.cred_invalid || !!(acct && acct.cred_invalid);
+  const title = acct
+    ? (acct.alias || acct.nickname || acct.id)
+    : (it.label || '');
+  const delBtn = acct
+    ? `<button class="ghost danger" title="${inv ? '删除该失效账号' : '删除该账号'}" ` +
+      `onclick="codebuddyDeleteAccount('${acct.id}')">✕</button>` : '';
+  const moveBtns = (acct && idx != null)
+    ? _codebuddy_move_btns(idx, Math.max((CODEBUDDY_ACCTS || []).length, 1), acct.id) : '';
+  const rowBtns = acct
+    ? acctToolbar('codebuddy', {acct, buttons: `${acctRenameButton('codebuddy', acct)}${moveBtns}${acctDisableButton('codebuddy', acct)}${delBtn}`})
+    : '';
+  const reason = [it.remaining || '额度查询失败', inv && it.remaining && !/凭据失效/.test(String(it.remaining)) ? '（需重登或删除）' : '']
+    .filter(Boolean).join('');
+  return `<div class="pat-pkg" data-codebuddy-failed="${idx != null ? idx : ''}">
+      <div class="acct-plan-heading"><span class="pat-pkg-name"${idx != null ? ` data-codebuddy-idx="${idx}"` : ''}>${esc(title)}</span></div>
+      ${_codebuddy_sub_html(acct)}
+      <div class="qitem" style="color:var(--warn)">${esc(reason)}</div>
+      ${rowBtns}
+    </div>`;
+}
+
 function _codebuddy_move_btns(idx, n, id) {
   // 上/下移按钮（与 _qoder_move_btns 同构；顺位语义按快照里该 id 的实际位次挪）
   const arg = id ? `,'${id}'` : '';
@@ -259,15 +291,37 @@ function renderCodebuddyPanel() {
   if (cb.loading || cb.load_error) return renderQuotaLoadingCard(panel, 'CodeBuddy', 'CodeBuddy 订阅', cb);
 
   // 按「CodeBuddy #N」分组（label 形如「CodeBuddy #1 · 订阅套餐」），qoder 同款切法。
+  // 失败账号分三档：
+  //  - 逐账号失败条（label 带「CodeBuddy #N · 」前缀 + query_failed）→ 单独成卡，
+  //    画成带 ✕ 删除的账号卡（trae 同款），排正常卡后面；
+  //  - 渠道级汇总失败条（label「CodeBuddy 额度查询失败」，无 #N）→ 横贯全宽的
+  //    notice；多账号时后端已不再下发，单账号才出现；
+  //  - 其它无数字、无前缀的孤条 → notice（原样）。
   const groups = new Map();
   const notices = [];
+  const failedCards = [];
   for (const it of (cb.quota && cb.quota.supported ? cb.quota.items : []) || []) {
+    if (it.query_failed && /^CodeBuddy #\d+ · /.test(it.label || '')) {
+      failedCards.push(it); continue;
+    }
     if (it.query_failed || (it.percent == null && it.used == null)) { notices.push(it); continue; }
     const idx = it.label.indexOf(' · ');
     const grp = idx >= 0 ? it.label.slice(0, idx) : 'CodeBuddy';
     const sub = idx >= 0 ? it.label.slice(idx + 3) : it.label;
     if (!groups.has(grp)) groups.set(grp, []);
     groups.get(grp).push(Object.assign({}, it, {label: sub}));
+  }
+  // 去重保险（兼容旧版后端/旧缓存）：已有逐账号失败卡时，不再画「N/M 个账号
+  // 取不到额度（#N）」的汇总失败条——同一个失效号会同时出现在两处，读起来像
+  // 两个问题（用户 2026-12 实报「展示重复」）。逐账号卡已经点名到号，汇总条
+  // 多余的只剩"N/M"这个读数。
+  if (failedCards.length) {
+    for (let i = notices.length - 1; i >= 0; i--) {
+      const n = notices[i];
+      if (n && n.query_failed && /个账号取不到额度/.test(String(n.remaining || ''))) {
+        notices.splice(i, 1);
+      }
+    }
   }
   const n = Math.max(...[...groups.keys()]
     .map(g => g.match(/^CodeBuddy #(\d+)$/)).filter(Boolean).map(mm => Number(mm[1])), 1);
@@ -298,12 +352,16 @@ function renderCodebuddyPanel() {
     </div>`;
   }).join('');
   const noticeHtml = notices.map(quotaItemHtml).join('');
+  const failedHtml = failedCards.map(it => _codebuddy_failed_card_html(it)).join('');
   const multi = n > 1;
 
   // 有卡才有额度可看：一张卡都画不出来（没登录 / 查询失败）就收起整块明细，
   // 标题行留徽标与展开开关（用户 2026-11-02：没额度的通道不该大敞着）。
   // 没登录 / 查询失败时没有任何账号卡，展开只剩一句空态：一并收起。
-  const fold = quotaProviderFold((groups.size || notices.length) ? cb.quota.items || [] : 'empty', 'codebuddy');
+  const fold = quotaProviderFold((groups.size || failedCards.length || notices.length) ? cb.quota.items || [] : 'empty', 'codebuddy');
+  const gridHtml = (groups.size || failedCards.length)
+    ? `<div class="pat-quota-grid">${quotaHtml}${failedHtml}</div>`
+    : `<div class="empty" style="padding:12px 0">${cb.quota && cb.quota.error ? `额度查询失败：${esc(cb.quota.error)}` : '暂无账号额度数据（未登录：跑 <span class="mono">buddy login codebuddy</span>）'}</div>`;
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
       <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
@@ -314,8 +372,7 @@ function renderCodebuddyPanel() {
         </span>
         <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}<button class="ghost" title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）" onclick="codebuddyOpenImport()">⬆ 导入</button>${providerRefreshButton('codebuddy')}${fold.toggle}</span>
       </div>
-      ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
-        : `<div class="empty" style="padding:12px 0">${cb.quota && cb.quota.error ? `额度查询失败：${esc(cb.quota.error)}` : '暂无账号额度数据（未登录：跑 <span class="mono">buddy login codebuddy</span>）'}</div>`}${fold.bodyEnd}
+      ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${gridHtml}${fold.bodyEnd}
     </div>`;
   loadCodebuddyAccounts();
 }
@@ -379,15 +436,30 @@ function renderCodebuddyIntlPanel() {
 
   // 按「CodeBuddy 海外版 #N」分组（label 形如「CodeBuddy 海外版 #1 · 订阅套餐」），
   // CN 卡同款切法；组名兜底（单账号无前缀）用「CodeBuddy 海外版」。
+  // 失败账号与 CN 卡同款：逐账号条（label 带「CodeBuddy 海外版 #N · 」前缀）
+  // 单独成卡，汇总条/孤条才进 notice。
   const groups = new Map();
   const notices = [];
+  const failedCards = [];
   for (const it of (provider.quota && provider.quota.supported ? provider.quota.items : []) || []) {
+    if (it.query_failed && /^CodeBuddy 海外版 #\d+ · /.test(it.label || '')) {
+      failedCards.push(it); continue;
+    }
     if (it.query_failed || (it.percent == null && it.used == null)) { notices.push(it); continue; }
     const idx = it.label.indexOf(' · ');
     const grp = idx >= 0 ? it.label.slice(0, idx) : 'CodeBuddy 海外版';
     const sub = idx >= 0 ? it.label.slice(idx + 3) : it.label;
     if (!groups.has(grp)) groups.set(grp, []);
     groups.get(grp).push(Object.assign({}, it, {label: sub}));
+  }
+  // 同 CN 卡的去重保险：已有逐账号失败卡时不再画「N/M 个账号取不到额度」汇总条。
+  if (failedCards.length) {
+    for (let i = notices.length - 1; i >= 0; i--) {
+      const n = notices[i];
+      if (n && n.query_failed && /个账号取不到额度/.test(String(n.remaining || ''))) {
+        notices.splice(i, 1);
+      }
+    }
   }
   const quotaHtml = [...groups.entries()].map(([grp, its]) => {
     const m = grp.match(/^CodeBuddy 海外版 #(\d+)$/);
@@ -407,10 +479,14 @@ function renderCodebuddyIntlPanel() {
         `onclick="openUsageLogs('codebuddy','${acct.id}')">📜 明细</button>` +
         `${acctDisableButton('codebuddyintl', acct)}`}) : ''}</div>`;
   }).join('');
+  const failedHtml = failedCards.map(it => _codebuddy_intl_failed_card_html(it)).join('');
   const noticeHtml = notices.map(quotaItemHtml).join('');
   // 同上：没有账号卡（未登录 / 查询为空）就收起明细，以免整块空白占屏。
   // 没登录 / 查询失败时没有任何账号卡，展开只剩一句空态：一并收起。
-  const fold = quotaProviderFold((groups.size || notices.length) ? provider.quota.items || [] : 'empty', 'codebuddyintl');
+  const fold = quotaProviderFold((groups.size || failedCards.length || notices.length) ? provider.quota.items || [] : 'empty', 'codebuddyintl');
+  const gridHtml = (groups.size || failedCards.length)
+    ? `<div class="pat-quota-grid">${quotaHtml}${failedHtml}</div>`
+    : '<div class="empty" style="padding:12px 0">暂无海外账号额度数据（<span class="mono">buddy login codebuddy --region global</span> 后重启 Buddy）</div>';
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
       <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)"><span class="name">CodeBuddy 海外版</span>
@@ -418,10 +494,36 @@ function renderCodebuddyIntlPanel() {
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}</span>
         <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddyintl', groups.size > 1)}${providerRefreshButton('codebuddyintl')}${fold.toggle}</span>
       </div>
-      ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
-        : '<div class="empty" style="padding:12px 0">暂无海外账号额度数据（<span class="mono">buddy login codebuddy --region global</span> 后重启 Buddy）</div>'}${fold.bodyEnd}
+      ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${gridHtml}${fold.bodyEnd}
     </div>`;
   loadCodebuddyIntlAccounts();
+}
+
+// 海外版失败账号卡（query_failed 逐账号条，label 形如「CodeBuddy 海外版 #N ·
+// 额度查询失败」）：同 CN 卡——单独成卡、带改名/明细/停用按钮；海外面板没有
+// ✕ 删除（主卡只管 CN 账号，海外面板不做删除）。
+function _codebuddy_intl_failed_card_html(it) {
+  const m = /^CodeBuddy 海外版 #(\d+)$/.exec(((String(it.label || '').match(/^(.*?)\s*·/) || [])[1] || ''));
+  const idx = m ? Number(m[1]) : null;
+  const inRegion = (CODEBUDDY_INTL_ACCTS || []);
+  const acct = idx != null ? (inRegion.find(a => a && a.index === idx) || null)
+    : (inRegion.length === 1 ? inRegion[0] : null);
+  const inv = !!it.cred_invalid || !!(acct && acct.cred_invalid);
+  const title = acct
+    ? (acct.alias || acct.nickname || acct.id)
+    : (it.label || '');
+  const reason = [it.remaining || '额度查询失败',
+    inv && it.remaining && !/凭据失效/.test(String(it.remaining)) ? '（需重登或删除）' : '']
+    .filter(Boolean).join('');
+  return `<div class="pat-pkg" data-codebuddyintl-failed="${idx != null ? idx : ''}">
+      <div class="acct-plan-heading"><span class="pat-pkg-name"${idx != null ? ` data-codebuddyintl-idx="${idx}"` : ''}>${esc(title)}</span></div>
+      ${acctSubHtml(acct, null, 'data-codebuddyintl-sub')}
+      <div class="qitem" style="color:var(--warn)">${esc(reason)}</div>
+      ${acct ? acctToolbar('codebuddyintl', {acct, buttons: `${acctRenameButton('codebuddyintl', acct)}` +
+        `<button class="ghost" title="查看该账号的官方消耗明细（请求级，最近 30 天）" ` +
+        `onclick="openUsageLogs('codebuddy','${acct.id}')">📜 明细</button>` +
+        `${acctDisableButton('codebuddyintl', acct)}`}) : ''}
+    </div>`;
 }
 
 // fillCodebuddyIntlAccounts：账号快照的就地回填（首份快照后的变化、以及静默重绘路径都用它）。
