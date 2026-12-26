@@ -1,5 +1,13 @@
 # 豆包每日签到故障排查记录
 
+> **2026-12-27 追加**：旧领取接口 `/alice/ug/campaign/landing/checkin` 已废 ——
+> 主 App 原生「立即签到」按钮自己发的就是它，返回 `code=710010702 系统错误`，
+> 页面弹「签到失败，请稍后重试」。新领取接口是
+> `POST /alice/ug/campaign/item/reward/claim/`（body 用 `campaign_item_code`，
+> 不是 `campaign_code`）；`v3/detail/` 纯 HTTP 可通。签到改为**纯 HTTP 优先 +
+> CDP 按钮兜底**，并支持**多账号**（`multi_sids`）。详见下文「2026-12-27 纯 HTTP
+> 通道」一节。
+
 > 最新结论：2026-11-28 已确认主 App 聊天页的原生「立即签到」按钮可以成功领取。
 > 代理修复改为点击该按钮，不再从同源 iframe 复刻领取请求。
 > 今天已真实签到；新代码的首次自动领取仍需下一个未签到日自然验证。
@@ -89,10 +97,62 @@ HTTP 200 + code=710010702 + 系统错误
 截断响应，Cookie、`msToken`、`a_bogus`、`fp`、`device_id`、`web_id`、`tea_uuid`、
 `web_tab_id`、`sessionid` 等值都不能写进文档或日志。
 
+## 2026-12-27：纯 HTTP 通道（CDP 按钮兜底 / 多账号）
+
+### 旧接口已废，新接口纯 HTTP 可通
+
+- `POST /alice/ug/campaign/landing/checkin`（`{"scene": "pc_incentive_task_mvp_v3"}`）
+  恒回 `710010702 系统错误`：在 `https://www.doubao.com/pc/agent-explore` 页面用
+  真实 CDP 鼠标点击「立即签到」，以及主 App `doubaowork-chat` 的「立即签到」按钮
+  都是这条接口，也都**失败**（页面提示「签到失败，请稍后重试」）。
+- 新接口 `POST /alice/ug/campaign/item/reward/claim/`，body：
+  `{"task_id": "", "campaign_group_code": "pc_incentive_task_mvp_v3", "campaign_item_code": "daily_signin"}`。
+  字段名是 `campaign_item_code`（写 `campaign_code` 会报 `710010202`）。外层
+  `code: 0` 后看 `data.biz_error.code`：缺省或 `0/4/6` 是成功码；`2` = 当前暂不
+  符合领取条件、`3` = 领取结果确认中，请稍后重试。成功与否只看复查
+  `detail` 的 `checked_in_today` 翻 `true`。
+- `POST /alice/ug/campaign/v3/detail/` 纯 HTTP 可通（`code: 0`），不需要
+  `msToken` / `a_bogus`；query 必须是页面那套桌面参数
+  （`doubao_device_platform=desktop&aid=1044603&web_platform=desktop…`），缩得
+  太干净会回 `710010702`。请求头带 `Cookie`、`Origin`、`Referer`、桌面 UA
+  （`SamanthaDoubaoWork/2.42.17`）和 `X-Tt-Passport-Csrf-Token`
+  （取 `passport_csrf_token` cookie）。
+- 实测当天（2026-12-27）新接口对当前账号反复返回 `biz_error.code = 3`（领取结果
+  确认中），`detail` 未变 `true` —— **没确认到账就不算成功**；当天没有可用的
+  签到入口，需上游恢复/次日再试。
+- 顺带修了 `checkin_claim` 的后台洞：`allow_launch=False` 时，被动状态查询已经证明
+  App 在跑且 `claimable=True`，旧代码却落到 `if not allow_launch: return skipped`
+  —— 自动巡检永远只跳过、从不领取。现在只有被动查询连不上（App 没开 CDP）才
+  skipped；`claimable=True` 就带着 `allow_launch=False` 继续领（纯 HTTP 不需要
+  拉起 App）。
+
+### 多账号
+
+- 同 profile 的 `multi_sids` cookie 是 URL 编码的 `uid:sessionid|…`（实测 5 个号）；
+  把 `sessionid` / `sessionid_ss` / `sid_tt` 换成目标账号值、其余设备级 cookie
+  （`ttwid` / `odin_tt` / `passport_csrf_token` …）沿用。
+- 实测：只有当前激活号的 sessionid 能查到活动状态；另一个号 `detail` 返回
+  `code=2 campaign not found`（未参加活动），其余 3 个 sessionid 已失效
+  （`710012014 账户不存在`）。失败原因逐账号记录，下一轮重试。
+- cookie 从现有 CDP 连接的 `Network.getAllCookies` 读取（只读，不新建页面）。
+
+### 代码
+
+- `src/buddy_proxy/doubao/checkin_http.py`：纯 HTTP 通道（`accounts_from_cookies`
+  / `fetch_detail` / `claim_reward` / `checkin_account` / `fetch_status` /
+  `claim`）。`claim` 失败（拿不到 cookie / 全账号失败）返回 `None`，让
+  provider 退回 CDP。
+- `src/buddy_proxy/doubao/provider.py`：`checkin_status` / `checkin_claim` 优先
+  纯 HTTP；不可用时回落到原先的 CDP 页面查询 + 主 App 按钮。
+- `tests/test_doubao_checkin_http.py`：参数构造、响应解析（成功/暂不符合/确认中/
+  失败）、主流程与多账号遍历的回归测试。
+
 ## 代码位置
 
-- `src/buddy_proxy/doubao/checkin.py`：页面选择、真实点击、状态查询和领取确认。
+- `src/buddy_proxy/doubao/checkin.py`：页面选择、真实点击、状态查询和领取确认（CDP 兜底）。
+- `src/buddy_proxy/doubao/checkin_http.py`：纯 HTTP 签到通道（多账号）。
 - `src/buddy_proxy/doubao/provider.py`：对外签到接口和错误提示。
 - `src/buddy_proxy/web/ui/queries.py`：`POST /ui/api/checkin` 生产入口。
 - `src/buddy_proxy/benefits.py`：自动打卡和失败退避。
 - `tests/test_doubao_checkin.py`：本模块的 CDP 假页面与回归测试。
+- `tests/test_doubao_checkin_http.py`：纯 HTTP 通道的回归测试。

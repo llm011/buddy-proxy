@@ -759,20 +759,27 @@ class DoubaoProvider(BaseProvider):
             self._login_state = probe_state
         return result
 
-    def checkin_status(self) -> dict[str, Any] | None:
-        """今日签到状态（CDP 内 fetch，见 ``doubao/checkin.py`` 的接口说明）。
-
-        查不到（App 未登录 / 活动接口没给出可解析响应）时**不返回裸
-        ``None``**：这样面板会画成「状态未知」，不会退化成可点的「未签到」。
-        """
+    def _checkin_status_once(self, client: Any) -> dict[str, Any] | None:
+        """查一遍签到状态：纯 HTTP 优先（全部账号），拿不到再退回 CDP 页面。"""
         from . import checkin as doubao_checkin
+        from . import checkin_http as doubao_checkin_http
 
-        def _query(client: Any) -> dict[str, Any] | None:
-            status, _path = doubao_checkin.fetch_checkin_status(client)
+        status = doubao_checkin_http.fetch_status(client)
+        if isinstance(status, dict):
             return status
+        status, _path = doubao_checkin.fetch_checkin_status(client)
+        return status
 
+    def checkin_status(self) -> dict[str, Any] | None:
+        """今日签到状态（优先纯 HTTP，拿不到 cookie 再退回 CDP 页面查询）。
+
+        纯 HTTP 直接打 ``v3/detail``，所有账号逐个查；cookie 来自现有 CDP
+        连接的 ``Network.getAllCookies``。查不到（App 未登录 / 活动接口没给出
+        可解析响应）时**不返回裸 ``None``**：这样面板会画成「状态未知」，
+        不会退化成可点的「未签到」。
+        """
         # 状态查询是面板轮询/自动打卡的被动路径，只复用现有 CDP，不拉起 App。
-        status = self._run_checkin(_query, allow_launch=False)
+        status = self._run_checkin(self._checkin_status_once, allow_launch=False)
         if isinstance(status, dict):
             return status
         return {
@@ -795,6 +802,7 @@ class DoubaoProvider(BaseProvider):
 
     def checkin_claim(self, *, allow_launch: bool = True) -> dict[str, Any] | None:
         from . import checkin as doubao_checkin
+        from . import checkin_http as doubao_checkin_http
 
         # 先走一遍**被动**状态查询：已签到时直接返回，绝不进入
         # ``allow_launch=True`` 的启动链路。否则用户在已签到当天点一次
@@ -803,18 +811,15 @@ class DoubaoProvider(BaseProvider):
         # 事了吧」）。被动路径连不上（App 没开 CDP）时，只有用户明确点击的
         # 手动领取才允许继续原路径；后台自动巡检传 ``allow_launch=False``，
         # 绝不替用户拉起/激活桌面 App。
-        def _query(client: Any) -> dict[str, Any] | None:
-            status, _path = doubao_checkin.fetch_checkin_status(client)
-            return status
-
-        passive = self._run_checkin(_query, allow_launch=False)
+        passive = self._run_checkin(self._checkin_status_once, allow_launch=False)
         if isinstance(passive, dict) and not passive.get("query_failed"):
             if not passive.get("claimable"):
                 if passive.get("checked_in"):
                     return {**passive, "message": "今日已签到（上游记录）"}
                 raise RuntimeError("豆包今日暂无可领签到")
-
-        if not allow_launch:
+        elif not allow_launch:
+            # 被动查询连不上（App 没开 CDP）时，后台巡检只能跳过；
+            # 手动点击才允许走 ``allow_launch=True`` 的启动链路。
             return {
                 "checked_in": False,
                 "claimable": False,
@@ -824,6 +829,15 @@ class DoubaoProvider(BaseProvider):
             }
 
         def _claim(client: Any) -> dict[str, Any] | None:
+            # 1) 纯 HTTP：遍历全部账号逐个「查状态 → 未签则领 → 复查 detail
+            #    确认」（新接口 item/reward/claim，已签跳过）。只有复查到
+            #    checked_in_today 翻 true 才算成功；拿不到可用结果（cookie
+            #    读不到 / 全部失败）再退回下面的 CDP 按钮兜底。
+            claimed = doubao_checkin_http.claim(client)
+            if isinstance(claimed, dict) and not claimed.get("error"):
+                return claimed
+            # 2) CDP 兜底：点主 App 原生「立即签到」按钮（旧活动落地页已废，
+            #    但后端若恢复旧路径，这一条仍可用；2026-11-28 曾实领成功）。
             status, path = doubao_checkin.fetch_checkin_status(client)
             if status is None:
                 raise RuntimeError("豆包签到状态查询失败，未发起领取")
