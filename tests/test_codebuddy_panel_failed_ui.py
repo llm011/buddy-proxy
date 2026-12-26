@@ -288,34 +288,56 @@ globalThis.__RESP = {'/ui/api/accounts': () => ({channels: [
 
 
 def test_delete_without_quota_in_response_falls_back_to_single_channel_fetch():
-    """删除响应没带 quota：改为拉**该通道**单通道快照并回 BENEFITS 后重绘，
-    不整页 refreshAll。"""
+    """删除响应没带 quota：先本地摘掉被删账号立刻重绘（不等上游），再**后台**
+    拉该通道单通道快照并回 BENEFITS 后补一次重绘；不整页 refreshAll。"""
     out = _run_account_manager(_FEED + r"""
+globalThis.BENEFITS = {providers: [{id: 'codebuddy', quota: {supported: true, items: [
+  {label: 'CodeBuddy #1 · 主号包', remaining: 10},
+  {label: 'CodeBuddy #2 · 备号包', remaining: 20},
+]}}]};
+globalThis.__RESP = {'/ui/api/accounts': () => ({channels: [
+  {id: 'codebuddy', name: 'CodeBuddy', can_delete: true, unsupported_reason: null,
+   accounts: [{id: 'cb-1', display_name: '主号', token: 'ok', index: 1},
+              {id: 'cb-2', display_name: '备号', token: 'ok', index: 2}]},
+]})};
 await openAccountManager();
 globalThis.__CALLS.length = 0;
 globalThis.__RESP['/ui/api/accounts/delete'] = () => ({
   channel: 'codebuddy',
-  accounts: [{id: 'cb-2', display_name: '备号', token: 'ok'}],
+  accounts: [{id: 'cb-2', display_name: '备号', token: 'ok', index: 1}],
   quota: null,
 });
-globalThis.__RESP['/ui/api/benefits/provider/codebuddy'] = () => ({
-  id: 'codebuddy', quota: {supported: true, items: [
-    {label: 'CodeBuddy #1 · B包', remaining: 20}]}});
+let resolveProvider;
+globalThis.__RESP['/ui/api/benefits/provider/codebuddy'] = () => new Promise(r => { resolveProvider = r; });
 await accountManagerDelete('codebuddy', 'cb-1');
-const q = globalThis.BENEFITS.providers.find(p => p.id === 'codebuddy');
+// 删号刚返回：本地已摘掉被删账号并重绘，不等单通道补拉
+const afterDelete = {
+  rendered: globalThis.__RENDERED_renderCodebuddyPanel,
+  labels: globalThis.BENEFITS.providers.find(p => p.id === 'codebuddy').quota.items.map(i => i.label),
+};
+// 单通道补拉是后台 Promise：让它 resolve 并等一拍
+resolveProvider({id: 'codebuddy', quota: {supported: true, items: [
+  {label: 'CodeBuddy #1 · 备号包', remaining: 20}]}});
+await new Promise(r => setTimeout(r, 10));
+const afterFetch = {
+  rendered: globalThis.__RENDERED_renderCodebuddyPanel,
+  labels: globalThis.BENEFITS.providers.find(p => p.id === 'codebuddy').quota.items.map(i => i.label),
+};
 console.log(JSON.stringify({
   calls: globalThis.__CALLS.map(c => c.path),
   refreshed: globalThis.__REFRESHED || 0,
-  rendered: globalThis.__RENDERED_renderCodebuddyPanel,
-  labels: q.quota.items.map(i => i.label),
+  afterDelete, afterFetch,
 }));
 """)
     data = json.loads(out.strip().splitlines()[-1])
     assert "/ui/api/benefits/provider/codebuddy" in data["calls"], "没带 quota 要补拉该通道快照"
     assert "/ui/api/benefits" not in data["calls"], "不许整包拉 /ui/api/benefits"
     assert data["refreshed"] == 0, "不许 refreshAll"
-    assert data["rendered"] == 1
-    assert data["labels"] == ["CodeBuddy #1 · B包"], "新快照要并回 BENEFITS 再重绘"
+    assert data["afterDelete"]["rendered"] >= 1, "删号返回后先重绘一次（不等上游）"
+    assert "CodeBuddy #1 · 主号包" not in data["afterDelete"]["labels"], \
+        "删号返回后立刻摘掉被删账号的额度块（不等单通道补拉）"
+    assert data["afterFetch"]["labels"] == ["CodeBuddy #1 · 备号包"], \
+        "后台补拉的新快照要并回 BENEFITS 再补一次重绘"
 
 
 def test_delete_with_quota_in_response_does_not_fetch_extra():

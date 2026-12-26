@@ -69,6 +69,11 @@ const ACCT_MGR_LOADER = {
  *  把结果并回 ``BENEFITS`` 后重绘该通道面板；绝不 ``refreshAll()``（那会把
  *  /ui/api/benefits 整包重拉、所有通道一起 loading/闪屏）。
  *
+ *  ⚠️ 这一发是**后台跑**的，不能等它再重绘：删号接口已作废该通道额度缓存，
+ *  单通道接口会同步重查上游（最慢几十秒）——等它的话删号后要卡很久面板才变。
+ *  所以调用方先立刻重绘一次（快照里摘掉被删号 / 渠道自己本地摘），这里拿到
+ *  新快照后再补一次重绘。
+ *
  *  返回 true=拿到了新条目；false=没拿到（接口缺失/失败），调用方保留现状。 */
 async function _acctMgrRefreshChannelQuota(pid) {
   if (!pid || typeof BENEFITS === 'undefined' || !BENEFITS) return false;
@@ -80,6 +85,43 @@ async function _acctMgrRefreshChannelQuota(pid) {
   } catch (e) {
     return false;  // 静默：下一轮轮询会补上
   }
+}
+
+/** 删号响应没带 ``quota`` 时，先在旧快照里把该账号的额度块摘掉（立刻重绘用）。
+ *
+ *  只认带 ``… #N · …`` 前缀的条目（各通道多账号额度标签都以展示序号编号，
+ *  ``#N`` 与账号快照的 ``index`` 同源）；被删号的块摘掉、排在它后面的
+ *  ``#N`` 前移一位。无编号条目（汇总说明条等）原样留着。
+ *
+ *  ``acct.index`` 缺失（个别通道账号不带 index）时不猜——交给后台补拉。
+ *  返回是否改了快照。 */
+function _acctMgrDropAccountFromQuota(channel, acct) {
+  if (typeof BENEFITS === 'undefined' || !BENEFITS) return false;
+  const idx = acct && acct.index != null ? Number(acct.index) : null;
+  if (idx == null || !Number.isFinite(idx)) return false;
+  const entry = (BENEFITS.providers || []).find(p => p && p.id === channel);
+  const q = entry && entry.quota;
+  if (!q || !Array.isArray(q.items)) return false;
+  let changed = false;
+  const out = [];
+  for (const it of q.items) {
+    const label = it && typeof it.label === 'string' ? it.label : '';
+    // 「<前缀> #N · <子项>」或「<前缀> #N · 额度查询失败」都匹配
+    const m = label.match(/^(.*?)#(\d+)(\s*·\s*.*)$/);
+    if (!m) { out.push(it); continue; }
+    const oldIdx = Number(m[2]);
+    if (oldIdx === idx) { changed = true; continue; }
+    const ni = oldIdx > idx ? oldIdx - 1 : oldIdx;
+    if (ni !== oldIdx) {
+      out.push(Object.assign({}, it, {label: `${m[1]}${ni}${m[3]}`}));
+      changed = true;
+    } else {
+      out.push(it);
+    }
+  }
+  if (!changed) return false;
+  entry.quota = Object.assign({}, q, {items: out});
+  return true;
 }
 
 /** 账号状态小标签（token / 冷却 / 凭据失效 / 额度失败 / 下线）。
@@ -247,14 +289,13 @@ async function accountManagerDelete(channel, id, btnEl) {
     }
     // 2) 该通道额度快照合并 + 只重绘该面板
     //    正常：后端删除路由作废该通道额度缓存并重查，响应带回 ``quota``。
-    //    兜底：响应没带 quota（旧服务/重查失败/该通道没接这套）时，拉一次
-    //    **该通道**的单通道快照（/ui/api/benefits/provider/{pid}，不碰别的
-    //    通道、不整页 refreshAll），拿到后同样并回 BENEFITS 再重绘——这样
-    //    被删账号的卡立刻消失，不必等下一轮 60s 轮询。
+    //    兜底：响应没带 quota（旧服务/重查失败/该通道没接这套）时，先在旧快照
+    //    里本地摘掉被删账号（立刻重绘，用户马上看到卡消失），再**后台**拉一次
+    //    该通道单通道快照（/ui/api/benefits/provider/{pid}，不碰别的通道、不
+    //    整页 refreshAll），回来再补一次重绘——不等它，因为缓存刚被作废，
+    //    单通道接口会同步重查上游（慢的时候几十秒）。
     if (r && r.quota) acctMergeProviderSnapshot(r.quota);
-    else {
-      try { await _acctMgrRefreshChannelQuota(channel); } catch (_) {}
-    }
+    else _acctMgrDropAccountFromQuota(channel, acct);
     const renderName = ACCT_MGR_RENDER[channel];
     const renderFn = renderName && typeof globalThis[renderName] === 'function' ? globalThis[renderName] : null;
     if (renderFn) {
@@ -269,6 +310,16 @@ async function accountManagerDelete(channel, id, btnEl) {
       try { await loader(); } catch (e) { /* 快照回填失败不影响删除结果 */ }
     }
     toast(`${name} 已删除`);
+    // 4) 后台补拉该通道新快照（响应没带 quota 的那条路径）：拿到就再重绘一次。
+    if (!(r && r.quota)) {
+      _acctMgrRefreshChannelQuota(channel).then(ok => {
+        if (!ok) return;
+        if (typeof renderFn === 'function') {
+          renderFn();
+          if (typeof syncQuotaFold === 'function') syncQuotaFold();
+        }
+      }).catch(() => {});
+    }
   } catch (e) {
     toast('删除失败：' + (e && e.message ? e.message : e), true);
     // 失败后重拉一次，避免本地列表与实际不一致
