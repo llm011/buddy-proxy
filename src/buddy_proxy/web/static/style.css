@@ -2184,3 +2184,22 @@ button.danger { color: var(--err) !important; }
   .mg-dot.ok { background: var(--ok); }
   .mg-dot.bad { background: var(--err); }
   .mg-result[hidden], .mg-task[hidden] { display: none; }
+
+/* ---- 账号管理弹窗（account_manager.js）：按通道分组列全部本地账号 ----
+   每行：左侧显示名 + 状态标签 + 可选副说明（区域/位次/原始 id），右侧删除按钮。
+   窄屏（弹窗 620px 以下）行内换行，不让长邮箱把删除按钮挤出去。 */
+  .am-group { border: 1px solid var(--line); border-radius: 10px; padding: 8px 10px;
+              margin-bottom: 8px; background: var(--bg); }
+  .am-group-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .am-group-name { font-weight: 600; font-size: 13px; }
+  .am-row { display: flex; align-items: center; gap: 8px; padding: 4px 0;
+            border-top: 1px dashed var(--line); }
+  .am-row:first-of-type { border-top: 0; }
+  .am-row-main { flex: 1 1 auto; min-width: 0; display: flex; align-items: center;
+                 flex-wrap: wrap; gap: 4px 8px; }
+  .am-name { font-size: 13px; word-break: break-all; }
+  .am-badges { display: inline-flex; gap: 4px; flex-wrap: wrap; }
+  .am-sub { font-size: 11px; color: var(--muted); }
+  .am-id { font-size: 10px; color: var(--muted); word-break: break-all; }
+  .am-act { flex: 0 0 auto; }
+  .am-act .ghost { padding: 2px 8px; font-size: 12px; }

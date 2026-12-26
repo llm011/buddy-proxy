@@ -1,0 +1,244 @@
+// ---- 账号管理弹窗（跨通道：全部本地账号 + 删除）----
+// 痛点（owner）：「登录失效的账号在额度列表里看不到，所以更没法删掉」。
+// 额度页各通道面板按 quota.items 分组渲染，某个号额度查不到（query_failed）时
+// 不一定单独成卡，于是失效号在列表里看不见、也就点不到删除按钮。
+//
+// 这个弹窗的数据源是 GET /ui/api/accounts：**按本地账号索引**列每个通道的
+// 全部账号（不看额度查询结果），所以 token 缺失、刷新失败、冷却中的号全在。
+//
+// 删除走 POST /ui/api/accounts/delete（channel + id，统一回包含该通道最新
+// 账号快照与重查后的额度快照 quota）。删除成功后：
+//   - 弹窗列表就地移除该行（不重开、不整页刷新）；
+//   - 该通道的全局账号快照数组同步改掉（面板下一次渲染用的是新快照）；
+//   - quota 并进 BENEFITS、只重绘**该通道**面板（不 refreshAll()——那会把
+//     整页 benefits 重拉一遍、所有通道的卡都重新 loading/闪一遍）。
+// 不支持删除的通道（dumate / joycode 复用本机登录态；comate 是整 License）
+// 置灰并写明原因，绝不静默调 no-op。
+
+let ACCT_MGR = null;   // 弹窗状态：{channels, busy, error, loaded}
+let ACCT_MGR_BUSY = false;  // 删除/刷新在途：忽略重复点按
+let ACCT_MGR_DELETING = null;  // 正在删的 key `${channel}:${id}`
+
+/** pid → 该通道面板的「重绘函数」（quota 合并后只重绘这一个面板）。
+ *  intl 通道也有自己的面板；comate/joycode 的账号状态另由 load* 兜底。 */
+const ACCT_MGR_RENDER = {
+  codebuddy: 'renderCodebuddyPanel',
+  codebuddyintl: 'renderCodebuddyIntlPanel',
+  trae: 'renderTraePanel',
+  traeintl: 'renderTraeIntlPanel',
+  kimi: 'renderKimiPanel',
+  raccoon: 'renderRaccoonPanel',
+  codex: 'renderCodexPanel',
+  copilot: 'renderCopilotPanel',
+  qoder: 'renderQoderPanel',
+  qoderintl: 'renderQoderIntlPanel',
+  antigravity: 'renderAntigravityPanel',
+  comate: 'renderComatePanel',
+  joycode: 'renderJoyCodePanel',
+  kiro: 'renderKiroPanel',
+  codearts: 'renderCodeArtsPanel',
+  inkstone: 'renderInkstonePanel',
+  traepat: 'renderTraepatPanel',
+  runninghub: 'renderRunningHubPanel',
+};
+
+/** 该通道账号面板的「重新拉账号快照」函数（删后同步全局快照数组）。
+ *  只调用那些有独立 loader 的；comate 的 loadComateStatus 在 COMATE_STATE 上。 */
+const ACCT_MGR_LOADER = {
+  codebuddy: 'loadCodebuddyAccounts',
+  codebuddyintl: 'loadCodebuddyIntlAccounts',
+  trae: 'loadTraeAccounts',
+  kimi: 'loadKimiAccounts',
+  raccoon: 'loadRaccoonAccounts',
+  codex: 'loadCodexAccounts',
+  copilot: 'loadCopilotAccounts',
+  qoder: 'loadQoderAccounts',
+  qoderintl: 'loadQoderIntlAccounts',
+  antigravity: 'loadAntigravityAccounts',
+  kiro: 'loadKiroAccounts',
+  inkstone: 'loadInkstoneAccounts',
+  traepat: 'loadTraepatAccounts',
+};
+
+/** 账号状态小标签（token / 冷却 / 凭据失效 / 下线）。
+ *  返回 [{cls,text}]，cls 是 tag 的修饰（ok/warn/bad）。 */
+function _acctMgrBadges(a, ch) {
+  const out = [];
+  const pid = ch && ch.id;
+  if (a.token === 'missing') out.push({cls: 'bad', text: 'token 缺失'});
+  else if (a.token === 'expiring') out.push({cls: 'warn', text: 'token 将过期'});
+  if (a.cred_invalid) out.push({cls: 'bad', text: '刷新失败·需重登'});
+  for (const c of a.cooling || []) {
+    const left = Number(c.minutes_left) || 0;
+    const human = left >= 120 ? (left / 60).toFixed(1) + 'h' : Math.round(left) + 'min';
+    if (c.kind === 'blacklist') out.push({cls: 'bad', text: `疑似拉黑 剩${human}`});
+    else out.push({cls: 'warn', text: `${c.kind === 'quota' ? '额度' : '账号'}冷却 剩${human}`});
+  }
+  if (a.banned) out.push({cls: 'bad', text: '平台封禁'});
+  // 下线状态（disabled_accounts 键形如 `${pid}:${id}`；region 子面板用各自 pid）
+  const disabled = (typeof DISABLED_ACCOUNTS !== 'undefined' ? DISABLED_ACCOUNTS : []) || [];
+  if (pid && disabled.includes(`${pid}:${a.id}`)) out.push({cls: 'warn', text: '已下线'});
+  if (!out.length) out.push({cls: 'ok', text: '正常'});
+  return out;
+}
+
+function _acctMgrRow(ch, a) {
+  const hasId = a.id != null && String(a.id).trim() !== '';
+  const name = a.display_name || a.alias || a.nickname || a.name || a.id || '';
+  const subBits = [];
+  if (a.region) subBits.push(a.region === 'cn' ? 'CN 区' : (a.region === 'global' ? 'Global 区' : a.region));
+  if (a.index != null && ch && /#|多账号/.test(String(ch.name || '')) === false) subBits.push('#' + a.index);
+  const badges = _acctMgrBadges(a, ch).map(b =>
+    `<span class="tag ${b.cls}" style="font-size:10px;padding:0 4px">${esc(b.text)}</span>`).join('');
+  const canDel = !!(ch.can_delete && hasId);
+  const delBtn = canDel
+    ? `<button class="ghost danger am-del" title="删除该账号（凭据一并移除）" ` +
+      `onclick="accountManagerDelete('${esc(ch.id)}','${esc(a.id)}',this)">删除</button>`
+    : (hasId
+      ? `<button class="ghost" disabled title="${esc(ch.unsupported_reason || '该通道不支持删除账号')}">删除</button>`
+      : '');
+  const delKey = `${ch.id}:${a.id}`;
+  const deleting = ACCT_MGR_DELETING === delKey;
+  return `<div class="am-row" data-am-channel="${esc(ch.id)}" data-am-id="${esc(a.id)}">
+      <div class="am-row-main">
+        <span class="am-name">${esc(name)}</span>
+        <span class="am-badges">${badges}</span>
+        ${subBits.length ? `<span class="am-sub">${esc(subBits.join(' · '))}</span>` : ''}
+        ${a.id && String(a.id) !== String(name)
+          ? `<span class="am-id mono">${esc(a.id)}</span>` : ''}
+      </div>
+      <span class="am-act">${deleting ? '<span class="muted">删除中…</span>' : delBtn}</span>
+    </div>`;
+}
+
+function _acctMgrChannel(ch) {
+  const accts = (ch.accounts || []);
+  const rows = accts.map(a => _acctMgrRow(ch, a)).join('');
+  const note = ch.error
+    ? `<div class="muted" style="color:var(--err);font-size:12px;padding:4px 0">读取失败：${esc(ch.error)}</div>`
+    : (ch.unsupported_reason
+      ? `<div class="muted" style="font-size:11px;padding:4px 0 2px">${esc(ch.unsupported_reason)}</div>` : '');
+  const empty = !accts.length && !ch.error
+    ? '<div class="muted" style="font-size:12px;padding:4px 0">暂无本地账号</div>' : '';
+  return `<div class="am-group" data-am-group="${esc(ch.id)}">
+      <div class="am-group-head">
+        <span class="am-group-name">${esc(ch.name || ch.id)}</span>
+        <span class="tag" style="font-size:10px;padding:0 4px">${accts.length}</span>
+        ${ch.can_delete ? '' : '<span class="muted" style="font-size:10px">不支持删除</span>'}
+      </div>
+      ${note}${rows}${empty}
+    </div>`;
+}
+
+function renderAccountManager() {
+  const box = document.getElementById('account-manager-list');
+  if (!box || !ACCT_MGR) return;
+  const channels = (ACCT_MGR.channels || []).filter(ch => (ch.accounts || []).length || ch.error || ch.can_delete);
+  if (ACCT_MGR.error) {
+    box.innerHTML = `<div class="empty" style="color:var(--err);padding:14px 0">账号列表读取失败：${esc(ACCT_MGR.error)}</div>`;
+    return;
+  }
+  if (ACCT_MGR.loading) {
+    box.innerHTML = '<div class="empty" style="padding:14px 0">加载中…</div>';
+    return;
+  }
+  const total = channels.reduce((n, ch) => n + ((ch.accounts || []).length), 0);
+  box.innerHTML =
+    `<div class="muted" style="font-size:12px;margin:0 0 8px">` +
+    `共 ${total} 个本地账号（按通道分组，含登录失效 / 额度查不到的号）。` +
+    `删除会移除本机凭据，不可恢复。</div>` +
+    channels.map(_acctMgrChannel).join('');
+  if (!channels.length) {
+    box.innerHTML += '<div class="empty" style="padding:14px 0">没有本地账号</div>';
+  }
+}
+
+/** 打开「账号管理」弹窗（拉一次 /ui/api/accounts）。 */
+async function openAccountManager() {
+  ACCT_MGR = {channels: [], loading: true, error: null};
+  document.getElementById('modal-title').textContent = '账号管理';
+  document.getElementById('modal-body').innerHTML =
+    '<div id="account-manager-list"><div class="empty" style="padding:14px 0">加载中…</div></div>';
+  setModalFoot(
+    '<button class="ghost" onclick="accountManagerRefresh()">↻ 刷新</button>' +
+    '<button class="ghost" onclick="closeModal()">关闭</button>');
+  document.getElementById('overlay').classList.add('show');
+  await accountManagerRefresh();
+}
+
+/** 只重渲染弹窗列表（从服务端重读 /ui/api/accounts）。 */
+async function accountManagerRefresh() {
+  if (!ACCT_MGR) ACCT_MGR = {channels: [], loading: true, error: null};
+  ACCT_MGR.loading = true;
+  ACCT_MGR.error = null;
+  renderAccountManager();
+  try {
+    const r = await api('/ui/api/accounts');
+    ACCT_MGR.channels = r.channels || [];
+    ACCT_MGR.loading = false;
+  } catch (e) {
+    ACCT_MGR.error = (e && e.message) ? e.message : String(e);
+    ACCT_MGR.loading = false;
+  }
+  renderAccountManager();
+}
+
+/** 删一个账号：二次确认 → POST /ui/api/accounts/delete → 就地更新弹窗列表 +
+ *  该通道面板（不整页 refreshAll）。 */
+async function accountManagerDelete(channel, id, btnEl) {
+  const ch = ((ACCT_MGR && ACCT_MGR.channels) || []).find(c => c.id === channel);
+  // 前端双保险：不支持删除的通道不调删除接口（后端也会 400 拒掉）
+  if (!ch || !ch.can_delete) {
+    toast('该通道不支持删除账号', true);
+    return;
+  }
+  if (ACCT_MGR_BUSY || ACCT_MGR_DELETING) return;
+  const acct = ((ch && ch.accounts) || []).find(a => String(a.id) === String(id));
+  const name = (acct && (acct.display_name || acct.alias || acct.nickname || acct.name)) || id;
+  if (!(await confirmAccountDelete({
+    title: `删除账号 · ${(ch && ch.name) || channel}`,
+    name,
+    extra: '该账号的本地凭据会一并移除，转发不再使用它；需要时可重新登录 / 导入。',
+    yes: '删除该账号',
+  }))) return;
+  ACCT_MGR_DELETING = `${channel}:${id}`;
+  ACCT_MGR_BUSY = true;
+  renderAccountManager();
+  try {
+    const r = await api('/ui/api/accounts/delete', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({channel, id}),
+    });
+    // 1) 弹窗列表就地替换为该通道最新账号（不重开弹窗，避免滚动位置丢）
+    if (ch && r && Array.isArray(r.accounts)) {
+      ch.accounts = r.accounts;
+    } else if (ch) {
+      ch.accounts = (ch.accounts || []).filter(a => String(a.id) !== String(id));
+    }
+    // 2) 该通道额度快照合并 + 只重绘该面板
+    if (r && r.quota) acctMergeProviderSnapshot(r.quota);
+    const renderName = ACCT_MGR_RENDER[channel];
+    const renderFn = renderName && typeof globalThis[renderName] === 'function' ? globalThis[renderName] : null;
+    if (renderFn) {
+      renderFn();
+      if (typeof syncQuotaFold === 'function') syncQuotaFold();
+    }
+    // 3) 同步该通道的全局账号快照数组（面板下次渲染不闪回旧账号）
+    const loaderName = ACCT_MGR_LOADER[channel];
+    const loader = loaderName && typeof globalThis[loaderName] === 'function' ? globalThis[loaderName] : null;
+    if (loader) {
+      // loader 内部带 acctFetch 去重 + 数据没变早退；这里等它落定即可
+      try { await loader(); } catch (e) { /* 快照回填失败不影响删除结果 */ }
+    }
+    toast(`${name} 已删除`);
+  } catch (e) {
+    toast('删除失败：' + (e && e.message ? e.message : e), true);
+    // 失败后重拉一次，避免本地列表与实际不一致
+    try { await accountManagerRefresh(); } catch (_) {}
+  } finally {
+    ACCT_MGR_DELETING = null;
+    ACCT_MGR_BUSY = false;
+    ACCT_CONFIRM_OPEN = false;
+    renderAccountManager();
+  }
+}
