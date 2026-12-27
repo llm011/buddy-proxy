@@ -106,6 +106,14 @@ def _account_tag(acc: Any) -> str:
     return f"****{tail}" if tail else "unknown"
 
 
+def _pool_err(acc: Any, exc: "DoubaoWorkError") -> dict[str, str]:
+    """失败账号的错误记录（kind + 脱敏账号标识 + 可读摘要，供 :meth:`_pool_error` 判 401/502）。"""
+    return {
+        "kind": exc.kind,
+        "text": f"{_account_tag(acc)} {_error_summary(exc)}".strip(),
+    }
+
+
 def _error_summary(exc: "DoubaoWorkError") -> str:
     """可读错误摘要：带上游 code/中文 error_msg，不拼 ``4206:http`` 这类像端口的串。"""
     code = str(getattr(exc, "code", "") or "").strip()
@@ -533,7 +541,7 @@ class DoubaoWorkProvider(BaseProvider):
         重试策略：login_required → 标记失效并换号；rate_limited → 账号冷却并换号；
         timeout/network → 换号（同一账号每请求只试一次）。全过程不串 conversation_id。
         """
-        errors: list[str] = []
+        errors: list[dict[str, str]] = []
         tried: set[str] = set()
         use_conv = conversation_id
         # 每个账号最多试一次（tried 防重复）；_pick_sync_account 本身已过滤
@@ -555,7 +563,7 @@ class DoubaoWorkProvider(BaseProvider):
                     model_extra_params=spec.get("extra"),
                 )
             except DoubaoWorkError as exc:
-                errors.append(f"{_account_tag(acc)} {_error_summary(exc)}")
+                errors.append(_pool_err(acc, exc))
                 self._handle_error(acc, exc)
                 use_conv = ""  # 换号后不复用上一位账号的会话
                 if exc.kind in _NON_ACCOUNT_KINDS:
@@ -605,10 +613,12 @@ class DoubaoWorkProvider(BaseProvider):
             if isinstance(e, DoubaoWorkError):
                 kinds.append(e.kind)
                 spots.append(_error_summary(e))
+            elif isinstance(e, dict):
+                kinds.append(str(e.get("kind") or "http"))
+                spots.append(str(e.get("text") or ""))
             elif e:
-                text = str(e)
-                kinds.append("login_required" if "login_required" in text or "登录" in text else "http")
-                spots.append(text)
+                kinds.append("http")
+                spots.append(str(e))
         summary = credentials.pool_summary()
         if not summary.get("accounts"):
             return HTTPException(
@@ -879,7 +889,7 @@ class DoubaoWorkProvider(BaseProvider):
                     _put("done", None)
                     return
                 except DoubaoWorkError as exc:
-                    errors.append(f"{_account_tag(acc)} {_error_summary(exc)}")
+                    errors.append(_pool_err(acc, exc))
                     self._handle_error(acc, exc)
                     use_conv = ""
                     if emitted_any or exc.kind in _NON_ACCOUNT_KINDS:
@@ -926,6 +936,9 @@ class DoubaoWorkProvider(BaseProvider):
                     err = result_holder.get("error")
                     if isinstance(err, HTTPException):
                         return {"error": err}
+                    if isinstance(err, DoubaoWorkError):
+                        status = 401 if err.kind == "login_required" else 502
+                        return {"error": HTTPException(status_code=status, detail=_error_summary(err))}
                     return {"error": self._pool_error([])}
                 return {
                     "first_deltas": [],
