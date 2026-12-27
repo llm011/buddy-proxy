@@ -18,9 +18,9 @@ function calling / 原生 messages 历史；多轮按文本压平，工具靠约
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
+import math
 import time
 import uuid
 from typing import Any, AsyncIterator, Sequence
@@ -138,41 +138,51 @@ def _empty_rest() -> AsyncIterator[Any]:
     return _gen()
 
 
-def _extract_usage(parser: Any) -> dict[str, int]:
-    """从 SSE 事件里尽力抠出 usage（上游多数模型不返回，缺省 0）。"""
-    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+def _estimate_tokens(text: str) -> int:
+    """字符估算 token（参照 dz ``internal_server_handler.go`` 的 ``estimateTokens``：
+    字符 rune 数 / 1.7，向上取整）。上游 SSE 不返回 usage 时的兜底口径。"""
+    if not text:
+        return 0
+    return max(1, int(math.ceil(len(text) / 1.7)))
+
+
+def _usage_from_parser(parser: Any, *, prompt_text: str = "") -> dict[str, int]:
+    """从 SSE 事件里抠 usage；上游不给时按字符估算（绝不返回全 0）。
+
+    - 上游真给了非 0 ``usage``（``prompt_tokens``/``completion_tokens``）→ 优先用；
+    - 否则 ``prompt_tokens`` 按实际发送的 prompt 文本估算、``completion_tokens``
+      按正文 + reasoning + tool arguments 文本估算（dz 同口径 rune 数 / 1.7）。
+    """
+    upstream: dict[str, int] = {}
     for ev in getattr(parser, "events", None) or []:
         data = getattr(ev, "data", None)
         if isinstance(data, dict) and isinstance(data.get("usage"), dict):
             u = data["usage"]
             for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
                 v = u.get(k)
-                if isinstance(v, int) and not isinstance(v, bool):
-                    usage[k] = v
-    return usage
-
-
-
-def _session_fingerprint(messages: list[dict[str, Any]], body: dict[str, Any]) -> str:
-    """会话指纹：优先 body.metadata 的会话 ID，否则取首条非系统 user 文本哈希。
-
-    Claude Code 在同一对话内的首条用户 prompt 保持不变；compact 后若首条变了会新建会话。
-    """
-    meta = body.get("metadata")
-    if isinstance(meta, dict):
-        for k in ("conversation_id", "session_id", "user_id"):
-            v = meta.get(k)
-            if isinstance(v, str) and v.strip():
-                return "m:" + v.strip()[:200]
-    explicit = body.get("user")
-    if isinstance(explicit, str) and explicit.strip():
-        return "u:" + explicit.strip()[:200]
-    for m in messages:
-        if str(m.get("role") or "").lower() == "user":
-            t = protocol.extract_text(m.get("content")).strip()
-            if t:
-                return "h:" + hashlib.sha256(t.encode("utf-8")).hexdigest()[:20]
-    return ""
+                if isinstance(v, int) and not isinstance(v, bool) and v > 0:
+                    upstream[k] = v
+    if upstream.get("prompt_tokens") and upstream.get("completion_tokens"):
+        upstream.setdefault("total_tokens", upstream["prompt_tokens"] + upstream["completion_tokens"])
+        return upstream
+    content = ""
+    reasoning = ""
+    if parser is not None:
+        try:
+            content = getattr(parser, "content", "") or ""
+        except Exception:  # noqa: BLE001 - 解析器异常不该打挂指标
+            content = ""
+        try:
+            reasoning = getattr(parser, "reasoning_content", "") or ""
+        except Exception:  # noqa: BLE001
+            reasoning = ""
+    prompt_tokens = upstream.get("prompt_tokens") or _estimate_tokens(prompt_text)
+    completion_tokens = upstream.get("completion_tokens") or _estimate_tokens(content + reasoning)
+    return {
+        "prompt_tokens": max(0, int(prompt_tokens)),
+        "completion_tokens": max(0, int(completion_tokens)),
+        "total_tokens": max(0, int(prompt_tokens) + int(completion_tokens)),
+    }
 
 
 class DoubaoWorkProvider(BaseProvider):
@@ -191,12 +201,8 @@ class DoubaoWorkProvider(BaseProvider):
         #: 模型目录刷新状态（``refresh_models``）。
         self._last_refresh_at: float = 0.0
         self._last_refresh_error: str = ""
-        #: 会话 → 账号 uid 的绑定（多账号之间不串 conversation_id）。
-        self._conversation_owner: dict[str, str] = {}
-        # 会话指纹 -> {"conv": 上游 conversation_id, "uid": 创建它的账号 uid, "ts": 最后活跃时间}
-        # Claude Code 不会传 conversation_id，但同一会话首条 user 文本稳定：据此复用上游会话，
-        # 后续轮次只发增量（避免每次都把全量历史压进一条新会话触发单次字符墙）。
-        self._session_convs: dict[str, dict[str, Any]] = {}
+        # 无会话模式：**不保留任何跨请求的上游会话状态**（没有 conversation_id 缓存、
+        # 没有会话 → 账号绑定）。每轮都是「首轮」，完整历史压平进单次 prompt。
         #: 本次进程里最后一次成功响应用的模型/参数（测试与排障用）。
         self._last_used_model: dict[str, Any] = {}
 
@@ -280,6 +286,12 @@ class DoubaoWorkProvider(BaseProvider):
         protocol_name: str,
         original: dict[str, Any] | None = None,
     ) -> StreamingResponse | JSONResponse:
+        """转发一次对话。
+
+        **无会话模式**：不使用、不缓存、不回传任何上游 ``conversation_id``。每轮都
+        把 ``messages`` 完整压平进 ``build_user_prompt``；换号重试直接重发同一份
+        prompt（没有会话绑定，天然不会串号）。
+        """
         requested_model = body.get("model", catalog.DEFAULT_MODEL)
         spec = self.resolve_model(requested_model)
         if spec is None:
@@ -292,36 +304,22 @@ class DoubaoWorkProvider(BaseProvider):
         messages = body.get("messages") or []
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="no messages")
-        conversation_id = str(body.get("conversation_id") or "")
-        session_key = _session_fingerprint(messages, body)
-        prefer_uid = ""
-        msg_count = len(messages)
-        if not conversation_id and session_key:
-            st = self._session_get(session_key)
-            # 仅当消息数比上次推进了（正常多轮工具交互）才走增量续聊；
-            # 同一条请求重试或 compact 重排时新建会话（压平精简历史），避免把同一轮重复塞进旧会话。
-            if st and msg_count > int(st.get("count") or 0):
-                conversation_id = st["conv"]
-                prefer_uid = st["uid"]
         tools = body.get("tools")
         tool_choice = body.get("tool_choice")
         effort = _effort_for_model(spec, body.get("reasoning_effort"))
-        prompt = protocol.build_user_prompt(
-            messages,
-            tools=tools,
-            tool_choice=tool_choice,
-            has_conversation=bool(conversation_id),
-        )
+        prompt = protocol.build_user_prompt(messages, tools=tools, tool_choice=tool_choice)
         if not prompt.strip():
             raise HTTPException(status_code=400, detail="no text content")
         if body.get("stream"):
-            include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
+            # anthropic 协议没有 stream_options，但 message_delta 需要 usage →
+            # 强制向 _stream_open 要 usage chunk（_to_anthropic_stream 会消费掉它）。
+            include_usage = bool((body.get("stream_options") or {}).get("include_usage")) \
+                or protocol_name == "anthropic"
             # 首包闸门：先拿到第一段内容（或全部账号失败）才建 StreamingResponse；
             # 首包前失败直接抛 HTTPException（502/401），让网关换档层 / 客户端
             # 看到真实非 200 状态码，而不是 HTTP 200 + 一段 [Error: ...] 文本。
             reply = await self._open_stream(
-                prompt=prompt, spec=spec, conversation_id=conversation_id, effort=effort,
-                prefer_uid=prefer_uid, session_key=session_key, session_count=msg_count,
+                prompt=prompt, spec=spec, effort=effort,
             )
             if reply.get("error") is not None:
                 raise reply["error"]
@@ -336,9 +334,7 @@ class DoubaoWorkProvider(BaseProvider):
                 headers={"Cache-Control": "no-cache", "Connection": "close"},
             )
 
-        result = await asyncio.to_thread(
-            self._collect, prompt, spec, conversation_id, effort, prefer_uid, session_key, msg_count
-        )
+        result = await asyncio.to_thread(self._collect, prompt, spec, effort)
         payload = self._build_nonstream_response(result, model_id, spec)
         if protocol_name == "anthropic":
             from ..protocols.anthropic_adapter import chat_completion_to_anthropic_message
@@ -588,41 +584,6 @@ class DoubaoWorkProvider(BaseProvider):
         return pool[0] if pool else None
 
 
-    def _session_get(self, key: str) -> dict[str, Any] | None:
-        item = self._session_convs.get(key)
-        if not item:
-            return None
-        if time.time() - float(item.get("ts") or 0) > 3600:
-            self._session_convs.pop(key, None)
-            return None
-        return item
-
-    def _session_put(self, key: str, conv_id: str, uid: str, count: int = 0) -> None:
-        if len(self._session_convs) > 5000:
-            now = time.time()
-            for k in [k for k, v in self._session_convs.items() if now - float(v.get("ts") or 0) > 3600]:
-                self._session_convs.pop(k, None)
-        self._session_convs[key] = {"conv": conv_id, "uid": uid, "ts": time.time(), "count": count}
-
-    def _pick_prefer_sync_account(self, prefer_uid: str, *, exclude: set[str] | None = None) -> Any:
-        exclude = exclude or set()
-        if prefer_uid and prefer_uid not in exclude:
-            acc = credentials.load_account(prefer_uid)
-            if acc is not None and not acc.disabled and not acc.expired:
-                return acc
-        return self._pick_sync_account(exclude=exclude)
-
-    def _account_for(self, conversation_id: str) -> tuple[credentials.Account | None, bool]:
-        """按会话尽量固定账号（返回 (账号, 是否需要新建会话)）。"""
-        owner = self._conversation_owner.get(conversation_id) if conversation_id else None
-        if owner:
-            acc = credentials.load_account(owner)
-            if acc is not None and not acc.disabled and not acc.expired:
-                return acc, False
-            # 绑定的账号失效了：只好换号，并强制丢弃旧 conversation_id
-            return self._pick_sync_account(), True
-        return self._pick_sync_account(), bool(conversation_id)
-
     # ------------------------------------------------------------------
     # 非流式
     # ------------------------------------------------------------------
@@ -631,28 +592,22 @@ class DoubaoWorkProvider(BaseProvider):
         self,
         prompt: str,
         spec: dict[str, Any],
-        conversation_id: str,
         effort: int,
-        prefer_uid: str = "",
-        session_key: str = "",
-        session_count: int = 0,
     ) -> dict[str, Any]:
-        """多账号 failover 的非流式收齐。
+        """多账号 failover 的非流式收齐（无会话：每号都重发同一整份 prompt）。
 
         重试策略：login_required → 标记失效并换号；rate_limited → 账号冷却并换号；
-        timeout/network → 换号（同一账号每请求只试一次）。全过程不串 conversation_id。
+        timeout/network → 换号（同一账号每请求只试一次）。没有任何会话绑定，
+        换号天然不串上下文。
         """
         errors: list[dict[str, str]] = []
         tried: set[str] = set()
-        use_conv = conversation_id
         # 每个账号最多试一次（tried 防重复）；_pick_sync_account 本身已过滤
         # 失效/冷却账号——这里再加一层上限，防止账号池异常时死循环。
         for _ in range(max(1, len(credentials.list_accounts()) + 1)):
-            acc = self._pick_prefer_sync_account(prefer_uid if use_conv else "", exclude=tried)
+            acc = self._pick_sync_account(exclude=tried)
             if acc is None:
                 break
-            if use_conv and prefer_uid and acc.uid != prefer_uid:
-                use_conv = ""
             tried.add(acc.uid)
             test_account.note_account(acc.uid)
             client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
@@ -663,7 +618,6 @@ class DoubaoWorkProvider(BaseProvider):
                     item_id=str(spec.get("item_id") or "10001"),
                     mode_id=str(spec.get("mode_id") or "3"),
                     reasoning_effort=effort,
-                    conversation_id=use_conv,
                     model_extra_params=spec.get("extra"),
                     memory_profile_key=str(spec.get("memory_profile_key") or ""),
                 )
@@ -673,23 +627,28 @@ class DoubaoWorkProvider(BaseProvider):
                     exc.kind = "context_overflow"
                 errors.append(_pool_err(acc, exc))
                 self._handle_error(acc, exc)
-                use_conv = ""  # 换号后不复用上一位账号的会话
                 if exc.kind in _NON_ACCOUNT_KINDS:
                     # 请求级错误（含输入超上游字符上限）换号无意义，立刻止损上报
                     break
                 continue
             credentials.mark_ok(acc.uid)
             self._last_ok_at = time.time()
-            if session_key and result.get("conversation_id"):
-                self._session_put(session_key, result["conversation_id"], acc.uid, session_count)
             self._last_error = ""
             self._last_used_model = {
                 "id": spec.get("id"), "item_key": spec["item_key"],
                 "item_id": str(spec.get("item_id") or "10001"),
                 "effort": effort, "account": acc.uid[-4:],
             }
-            if result.get("conversation_id"):
-                self._conversation_owner[result["conversation_id"]] = acc.uid
+            # 无会话模式：绝不回传/保存上游 conversation_id；usage 用字符估算兜底
+            result["conversation_id"] = ""
+            if not isinstance(result.get("usage"), dict) or not any(
+                result["usage"].get(k) for k in ("prompt_tokens", "completion_tokens")
+            ):
+                result["usage"] = _usage_from_parser(None, prompt_text=prompt)
+                # 非流式也要把 completion 估算补上（chat_collect 已收齐正文）
+                comp = _estimate_tokens(str(result.get("text") or "") + str(result.get("reasoning") or ""))
+                result["usage"]["completion_tokens"] = comp
+                result["usage"]["total_tokens"] = result["usage"]["prompt_tokens"] + comp
             return result
         raise self._pool_error(errors)
 
@@ -748,7 +707,9 @@ class DoubaoWorkProvider(BaseProvider):
             detail = "doubaowork 所有账号登录态失效，请重新从豆包桌面端导入 Cookie：" + joined
         elif all_overflow:
             detail = (
-                "doubaowork 输入文本超过豆包上游单条消息字符上限（约 262,144 字符），"
+                "doubaowork 输入文本超过豆包上游单次请求的字符上限"
+                f"（上游硬上限约 26 万字符；本地目标 {protocol.PROMPT_TOTAL_CHARS:,} 字符，"
+                "与模型窗口无关，1M 窗口模型也会被这条单次请求上限挡住），"
                 "上游拒绝处理：" + joined
             )
             return HTTPException(
@@ -800,8 +761,7 @@ class DoubaoWorkProvider(BaseProvider):
                 "total_tokens": 0,
             },
         }
-        if result.get("conversation_id"):
-            resp["conversation_id"] = result["conversation_id"]
+        # 无会话模式：不回传任何上游 conversation_id
         usage = result.get("usage")
         if isinstance(usage, dict) and any(usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")):
             resp["usage"] = usage
@@ -817,14 +777,11 @@ class DoubaoWorkProvider(BaseProvider):
         prompt: str,
         model_name: str,
         spec: dict[str, Any],
-        conversation_id: str,
         effort: int,
         include_usage: bool,
     ) -> AsyncIterator[str]:
         """兼容入口：开流 + 转发 SSE（供直接调用 ``_stream(...)`` 的旧代码/测试）。"""
-        reply = await self._open_stream(
-            prompt=prompt, spec=spec, conversation_id=conversation_id, effort=effort,
-        )
+        reply = await self._open_stream(prompt=prompt, spec=spec, effort=effort)
         if reply.get("error") is not None:
             raise reply["error"]
         async for chunk in self._stream_open(reply, model_name=model_name, include_usage=include_usage):
@@ -887,9 +844,7 @@ class DoubaoWorkProvider(BaseProvider):
         tool_calls = holder.get("tool_calls") or reply.get("tool_calls") or []
         finish_reason = "tool_calls" if tool_calls else "stop"
         final_delta: dict[str, Any] = {}
-        conv_id = holder.get("conversation_id") or reply.get("conversation_id")
-        if conv_id:
-            final_delta["conversation_id"] = conv_id
+        # 无会话模式：不回传任何上游 conversation_id
         if tool_calls:
             final_delta["tool_calls"] = [
                 {
@@ -902,13 +857,16 @@ class DoubaoWorkProvider(BaseProvider):
             ]
         yield f"data: {json.dumps(_chunk(final_delta, finish_reason), ensure_ascii=False)}\n\n"
         if include_usage:
+            usage = reply.get("usage") or {}
+            if not any(usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")):
+                usage = holder.get("usage") or usage
             usage_chunk = {
                 "id": request_id,
                 "object": "chat.completion.chunk",
                 "created": int(time.time()),
                 "model": model_name,
                 "choices": [],
-                "usage": reply.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+                "usage": usage or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
             }
             yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n"
         yield "data: [DONE]\n\n"
@@ -918,18 +876,16 @@ class DoubaoWorkProvider(BaseProvider):
         *,
         prompt: str,
         spec: dict[str, Any],
-        conversation_id: str,
         effort: int,
-        prefer_uid: str = "",
-        session_key: str = "",
-        session_count: int = 0,
     ) -> dict[str, Any]:
         """多账号 failover 的流式开流：拿到**首段可见内容**（或全部账号失败）才返回。
+
+        无会话模式：不使用/不保存 conversation_id；换号后重发同一份 ``prompt``。
 
         返回 dict：
         - 失败：``{"error": HTTPException}``（首包前，还没向客户端吐任何内容）；
         - 成功：``{"first_deltas": [...], "rest": async iterator, "tool_calls": [...],
-          "conversation_id": "...", "usage": {...}}``。
+          "usage": {...}}``（``conversation_id`` 恒为 ``""``）。
 
         ``rest`` 迭代时产出 OpenAI ``delta`` dict；中途失败产出 ``HTTPException`` 后结束。
         """
@@ -944,14 +900,11 @@ class DoubaoWorkProvider(BaseProvider):
         def _worker() -> None:
             errors: list[DoubaoWorkError] = []
             tried: set[str] = set()
-            use_conv = conversation_id
             # 同 _collect：每个账号最多试一次，外加循环上限防呆
             for _ in range(max(1, len(credentials.list_accounts()) + 1)):
-                acc = self._pick_prefer_sync_account(prefer_uid if use_conv else "", exclude=tried)
+                acc = self._pick_sync_account(exclude=tried)
                 if acc is None:
                     break
-                if use_conv and prefer_uid and acc.uid != prefer_uid:
-                    use_conv = ""
                 tried.add(acc.uid)
                 test_account.note_account(acc.uid)
                 client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
@@ -964,24 +917,21 @@ class DoubaoWorkProvider(BaseProvider):
                         item_id=str(spec.get("item_id") or "10001"),
                         mode_id=str(spec.get("mode_id") or "3"),
                         reasoning_effort=effort,
-                        conversation_id=use_conv,
                         model_extra_params=spec.get("extra"),
-                    memory_profile_key=str(spec.get("memory_profile_key") or ""),
+                        memory_profile_key=str(spec.get("memory_profile_key") or ""),
                     )
                     resp = client.open_completion(payload)
-                    # 工具调用被 <tool_call> 标签切开在多个 delta 里：还没开始
-                    # 向客户端吐正文前，先缓冲看这段文本会不会变成工具块，避免把
-                    # "<tool_call>" 前缀泄给客户端。一旦开始吐正文就逐 delta 直通。
-                    streaming_started = False
-                    in_tool_block = False
-                    text_buf = ""  # 未确认非工具调用前暂存的 text delta
+                    # 工具调用被 <tool_call> 标签切开在多个 delta 里（或官方 brief 把标签
+                    # 剥成裸 JSON）：由 StreamTextSplitter 做「前缀缓冲 / 证伪即 flush」，
+                    # 只有累计完整匹配工具标记才进工具块（审计 P0-2：短 "<" 分片不再吞正文）。
+                    splitter = protocol.StreamTextSplitter()
 
-                    def _flush_text_buf() -> None:
-                        nonlocal text_buf, emitted_any
-                        if text_buf:
-                            emitted_any = True
-                            _put("sse", {"role": "assistant", "content": text_buf})
-                            text_buf = ""
+                    def _emit_text(text: str) -> None:
+                        nonlocal emitted_any
+                        if not text:
+                            return
+                        emitted_any = True
+                        _put("sse", {"role": "assistant", "content": text})
 
                     for ev in client.iter_events(resp):
                         deltas.extend(getattr(ev, "deltas", []) or [])
@@ -990,65 +940,50 @@ class DoubaoWorkProvider(BaseProvider):
                             if kind == "reasoning" and delta:
                                 emitted_any = True
                                 _put("sse", {"reasoning_content": delta})
-                        if in_tool_block:
-                            continue
-                        if not streaming_started:
-                            for kind, delta in getattr(ev, "deltas", []) or []:
-                                if kind == "text" and delta:
-                                    text_buf += delta
-                            acc_text = text_buf.lstrip()
-                            if not acc_text:
-                                continue
-                            # 前缀仍可能是 <tool_call> 或 {"name":...}：继续攒（最多攒 128 字符）
-                            # JSON 起始后允许换行/空白，只要仍处于 '{"name"' / '{"arguments"' 的前缀就继续缓冲
-                            compact_head = acc_text[:32].replace("\n", "").replace(" ", "")
-                            is_json_tool_prefix = (
-                                compact_head.startswith("{")
-                                and len(compact_head) <= 18
-                                and (compact_head == "{"
-                                     or '{"name"'.startswith(compact_head)
-                                     or '{"arguments"'.startswith(compact_head))
-                            )
-                            is_prefix = (
-                                (len(acc_text) < 11 and "<tool_call>".startswith(acc_text))
-                                or is_json_tool_prefix
-                            )
-                            if "<tool_call>" in acc_text or ('"name"' in acc_text[:32] and acc_text.startswith("{")):
-                                in_tool_block = True
-                                text_buf = ""
-                                continue
-                            if is_prefix and len(acc_text) < 128:
-                                continue
-                            # 确认是普通正文，放出缓冲并进入直通模式
-                            streaming_started = True
-                            _flush_text_buf()
-                            continue
-                        # 已开始吐普通正文：若中途出现 <tool_call> 起始则停发后续内容，留到最后统一补 tool_calls
                         for kind, delta in getattr(ev, "deltas", []) or []:
                             if kind != "text" or not delta:
                                 continue
-                            if "<tool_call>" in delta or (len(delta) <= 11 and "<tool_call>".startswith(delta)):
-                                in_tool_block = True
-                                break
-                            emitted_any = True
-                            _put("sse", {"role": "assistant", "content": delta})
+                            for piece in splitter.feed(delta):
+                                _emit_text(piece)
 
-                    # 流结束后清理残余缓冲（非工具块时放出）
-                    if text_buf and not in_tool_block:
-                        _flush_text_buf()
+                    # 流结束后清理残余缓冲：未确认成工具的 pending 一律当正文吐出，绝不丢
+                    for piece in splitter.finish():
+                        _emit_text(piece)
                     full_text = "".join(t for _, t in deltas)
-                    visible, calls = protocol.extract_tool_calls(full_text)
-                    result_holder["conversation_id"] = getattr(client, "conversation_id", "")
+                    try:
+                        visible, calls = protocol.extract_tool_calls(full_text)
+                    except Exception:  # noqa: BLE001 - 解析失败退化成纯文本
+                        visible, calls = full_text, []
+                    if calls and not splitter.in_tool_block and visible.strip():
+                        # 直通模式已把含工具块分片的内容（连同标签）外发过：把原文补发不现实，
+                        # 这里只记录工具调用；客户端拿到 tool_calls 后不会再依赖这段文本。
+                        log.info("doubaowork: 流式直通后仍解析到 %d 个工具调用", len(calls))
                     result_holder["tool_calls"] = calls
                     result_holder["text"] = visible
-                    result_holder["usage"] = _extract_usage(getattr(client, "_parser", None))
+                    parser = getattr(client, "_parser", None)
+                    result_holder["usage"] = _usage_from_parser(parser, prompt_text=prompt)
+                    if not result_holder["usage"]["completion_tokens"]:
+                        # 解析器没挂上（或上游走了纯 delta 流）时才用累积的 deltas 估
+                        out_text = "".join(
+                            t for kind, t in deltas if kind in ("text", "reasoning")
+                        )
+                        result_holder["usage"]["completion_tokens"] = _estimate_tokens(out_text)
+                    if calls:
+                        result_holder["usage"]["completion_tokens"] += sum(
+                            _estimate_tokens(c.arguments) for c in calls
+                        )
+                        result_holder["usage"]["total_tokens"] = (
+                            result_holder["usage"]["prompt_tokens"]
+                            + result_holder["usage"]["completion_tokens"]
+                        )
                     credentials.mark_ok(acc.uid)
                     self._last_ok_at = time.time()
                     self._last_error = ""
-                    if result_holder.get("conversation_id"):
-                        self._conversation_owner[result_holder["conversation_id"]] = acc.uid
-                    if session_key and result_holder.get("conversation_id"):
-                        self._session_put(session_key, result_holder["conversation_id"], acc.uid, session_count)
+                    self._last_used_model = {
+                        "id": spec.get("id"), "item_key": spec["item_key"],
+                        "item_id": str(spec.get("item_id") or "10001"),
+                        "effort": effort, "account": acc.uid[-4:],
+                    }
                     result_holder["finish"] = "ok"
                     _put("done", None)
                     return
@@ -1058,7 +993,6 @@ class DoubaoWorkProvider(BaseProvider):
                         exc.kind = "context_overflow"
                     errors.append(_pool_err(acc, exc))
                     self._handle_error(acc, exc)
-                    use_conv = ""
                     if emitted_any or exc.kind in _NON_ACCOUNT_KINDS:
                         # 已向客户端吐过内容（不能拼接另一账号），或账号本身很好、
                         # 是模型/请求级错误（换号也没用）：如实收尾不重试。
@@ -1116,7 +1050,7 @@ class DoubaoWorkProvider(BaseProvider):
                     "rest": _empty_rest(),
                     "_result_holder": result_holder,
                     "tool_calls": result_holder.get("tool_calls") or [],
-                    "conversation_id": result_holder.get("conversation_id") or "",
+                    "conversation_id": "",
                     "usage": result_holder.get("usage") or {},
                     "text": result_holder.get("text") or "",
                 }
@@ -1155,7 +1089,7 @@ class DoubaoWorkProvider(BaseProvider):
             "close": _close,
             "_result_holder": result_holder,
             "tool_calls": result_holder.get("tool_calls") or [],
-            "conversation_id": result_holder.get("conversation_id") or "",
+            "conversation_id": "",
             "usage": result_holder.get("usage") or {},
             "text": result_holder.get("text") or "",
         }

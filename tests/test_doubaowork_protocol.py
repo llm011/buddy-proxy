@@ -37,13 +37,20 @@ def test_payload_has_message_block_and_bot_id():
     assert msg["content_block"][0]["block_type"] == 10000
     assert msg["content_block"][0]["content"]["text_block"]["text"] == "hello"
     assert payload["client_meta"]["bot_id"] == protocol.DEFAULT_BOT_ID
-    assert payload["option"]["need_create_conversation"] is True
-
-
-def test_conversation_id_disables_create_flag():
-    payload = protocol.build_payload(_req(conversation_id="38462334779429122"))
-    assert payload["client_meta"]["conversation_id"] == "38462334779429122"
+    # 无会话模式：不创建上游会话
     assert payload["option"]["need_create_conversation"] is False
+    assert payload["option"]["message_storage_type"] == protocol.MESSAGE_STORAGE_TYPE_EPHEMERAL
+    assert payload["client_meta"]["conversation_id"] == ""
+
+
+def test_never_sends_conversation_id_upstream():
+    """任何情况下都不向上游传非空 conversation_id（纯模型接口，不落会话）。"""
+    payload = protocol.build_payload(_req(conversation_id="38462334779429122"))
+    assert payload["client_meta"]["conversation_id"] == ""
+    assert payload["option"]["need_create_conversation"] is False
+    assert payload["option"]["message_storage_type"] == 1
+    # local_conversation_id 必传（为空会报 710020202）
+    assert payload["client_meta"]["local_conversation_id"].startswith("cli-")
 
 
 def test_build_user_prompt_flattens_history_on_first_turn():
@@ -58,14 +65,15 @@ def test_build_user_prompt_flattens_history_on_first_turn():
     assert "[system]" in p
 
 
-def test_build_user_prompt_skips_history_when_conversation_exists():
+def test_build_user_prompt_is_stateless_even_with_has_conversation():
+    """has_conversation 已废弃：每轮都是首轮，历史会被压平带上。"""
     messages = [
         {"role": "user", "content": "旧问题"},
+        {"role": "assistant", "content": "旧回复"},
         {"role": "user", "content": "新问题"},
     ]
     p = protocol.build_user_prompt(messages, has_conversation=True)
-    assert "新问题" in p and "旧问题" not in p
-    assert "严禁调用豆包自带" in p
+    assert "旧问题" in p and "旧回复" in p and "新问题" in p
 
 
 def test_build_user_prompt_injects_tools_schema_and_choice():

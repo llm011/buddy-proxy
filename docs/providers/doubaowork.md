@@ -43,8 +43,8 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - 有效期：`sessionid` 实测 **60 天**（2026-12 实测），`ttwid` 约 1 年；导入时写入
   `expires_at`，`/health` 与额度页显示「还剩 N 天」，过期前 7 天内标记 `expiring_soon`。
 - **多账号 failover**：登录失效（401 / `710012001` 等）→ 标记失效并换下一个；
-  限流（429 / `710022004` / `710012007`）→ 冷却 60s 后换号；会话 `conversation_id`
-  按账号绑定，换号不复用旧会话。
+  限流（429 / `710022004` / `710012007`）→ 冷却 60s 后换号。**无会话模式**：不保存、
+  不绑定任何上游 `conversation_id`，换号直接重发同一份完整 prompt，天然不会串号。
 - **昵称自动拉取（2026-12）**：导入（本机批量 / 手工 Cookie）后 best-effort 调
   `POST /passport/account/info/`（纯 HTTP，body `{}`）把官方昵称写入 `nickname`
   （优先 `data.nickname`，再 `data.screen_name`）；失败/失效账号（业务码非 0）不覆盖
@@ -74,13 +74,37 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 - 请求体：`agent_mode` 固定 `"2"`（Chat 模式；Work 模式 `1` 会走云沙箱原生工具）；
   `model_item_key` 在 `option.model_config`、`option.aggregate_params`、
   `option.conversation_init_ext` **三处一致**；
-- 多轮：上游没有原生 messages 数组，首轮把历史压成一段文本（`[role]: content`），
-  带 `conversation_id` 续聊时不重复压历史；
+- **纯模型接口、永不创建上游会话**（用户铁律：不要在豆包 App 侧边栏多出会话）：
+  `option.message_storage_type = 1`（`TOOL_MESSAGE`，上游不落会话）+
+  `option.need_create_conversation = False` + `client_meta.conversation_id` 恒为空串。
+  上游 `SSE_ACK.ack_client_meta.conversation_id` 回字符串 `"0"`（无会话），解析器
+  归一化成 `""`，不向客户端回传任何 `conversation_id`。`local_conversation_id`
+  仍带 `cli-<hex>`（为空会报 `710020202`）。
+- 多轮：上游没有原生 messages 数组，**每轮都是首轮**，把完整历史压成一段文本
+  （`[user]/[assistant]/[tool 名]`）；assistant 的 `tool_calls` / Anthropic
+  `tool_use`/`tool_result` 块渲染成 `[assistant 调用工具 名] {...}` / `[工具返回 name=...]`，
+  `role=tool` 缺 `name` 时用 `tool_call_id` 查回工具名。总 prompt 目标预算
+  **180,000 字符**（上游单次请求体硬上限约 26 万字符，与模型窗口无关）：
+  system prompt 独立额度（头 2.5 万 + 尾 1 万，超长保留头尾）、当前最后一轮优先
+  （单条超 6 万字保留头尾）、剩余预算从最新往最旧装历史（单条超长保留头尾，中间标
+  省略，不拦腰截断 JSON）。超预算上游报 `613020001` 仍按 `context_length_exceeded`
+  换档/报错。
 - SSE：正文增量优先 `CHUNK_DELTA` 的 `{"text"}`，否则退回 `STREAM_CHUNK` 的
   `block_type=10000` 的 `text_block.text`；思考是 `block_type=10040` 的
   `thinking_block`（`streaming_title`/`finish_title`，同一 `block_id` 去重）；
-  会话 id 取 `SSE_ACK.ack_client_meta.conversation_id`；`SSE_REPLY_END.end_type=3`
-  即整个回复结束（主动收尾，不等心跳长连）。
+  `SSE_REPLY_END.end_type=3` 即整个回复结束（主动收尾，不等心跳长连）。
+  流式文本经 `StreamTextSplitter` 分流：只有累计完整匹配 `<tool_call>`（或裸 JSON
+  工具调用，且带 `arguments`）才进工具块，短 `"<"` 分片被证伪立即当正文放行；
+  流结束时未确认的 pending 也作为正文吐出，绝不丢。
+- token 用量：上游 SSE 不返回 `usage` → 本地按字符估算（rune 数 / 1.7）：流式
+  `prompt_tokens` 按实际发送的 prompt 估算、`completion_tokens` 按正文 + reasoning
+  + tool arguments 估算；非流式 `chat_collect` 同样带估算 `usage`。Anthropic
+  `/v1/messages` 流式会强制要 usage chunk（`include_usage=True`），
+  `message_delta.usage` 里 `input_tokens` / `output_tokens` 非 0，可被
+  `SSEUsageExtractor` 抽取。
+- 工具调用纯 JSON 兜底收紧：裸 JSON 必须 `dict` + 非空字符串 `name` + 含
+  `arguments` 键；请求带 `tools` 时还要求 `name` 在工具名白名单内。
+  `{"name":"config","value":1}` 这类普通 JSON 答案原样作为正文，不会被吞成工具调用。
 - 推理强度：`reasoning_effort` 必须取该模型菜单 `reasoning_effort_config.option_list`
   里的合法档位（例：Kimi K3.2 Flash 只有 3/5/7，没有 4；豆包 2.1 Lite 的默认档是 8）。
   没传或传了非法值 → 用 `default_level`；`model_extra_params` 原样带
