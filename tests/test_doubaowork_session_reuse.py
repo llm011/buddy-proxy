@@ -116,3 +116,54 @@ def test_provider_reuses_conversation_for_second_turn(monkeypatch, tmp_path):
     asyncio.run(p.forward(body2, "openai"))
     assert calls[1]["conversation_id"] == "conv-fixed-1"  # 复用了上游会话
     assert "第一轮提问" not in calls[1]["text"] and "第二轮提问" in calls[1]["text"]
+
+
+def test_stream_leading_whitespace_json_tool_call_not_leaked_as_text(monkeypatch):
+    """带前导空格/换行的纯 JSON 工具调用：流式输出只有 tool_calls，不泄成 text。"""
+    import json as _json
+    from fastapi.responses import StreamingResponse
+
+    monkeypatch.setattr(credentials, "list_accounts", lambda: [
+        SimpleNamespace(uid="u1", disabled=False, expired=False, cooldown_until=0)
+    ])
+    monkeypatch.setattr(credentials, "load_account", lambda uid: SimpleNamespace(uid=uid, disabled=False, expired=False, cooldown_until=0))
+    monkeypatch.setattr(credentials, "mark_ok", lambda uid: None)
+
+    # 模拟流式上游逐 delta 吐：先空格换行再 {"name":...}
+    full_json = _json.dumps({"name": "Bash", "arguments": {"command": "ls"}})
+    parts = ["\n  "] + [full_json[i:i + 3] for i in range(0, len(full_json), 3)]
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            self.conversation_id = "conv-x"
+            self._parser = None
+
+        def build_request(self, **kw):
+            return kw
+
+        def open_completion(self, payload):
+            return payload
+
+        def iter_events(self, resp):
+            for p in parts:
+                yield SimpleNamespace(name="CHUNK_DELTA", deltas=[("text", p)])
+
+    import buddy_proxy.doubaowork.provider as pm
+    monkeypatch.setattr(pm, "make_client", lambda acc, **kw: _FakeClient())
+
+    p = DoubaoWorkProvider()
+    body = {"model": "auto", "stream": True, "messages": [{"role": "user", "content": "查目录"}],
+            "tools": [{"type": "function", "function": {"name": "Bash", "parameters": {"type": "object"}}}]}
+
+    async def run():
+        resp = await p.forward(body, "openai")
+        raw = b""
+        async for c in resp.body_iterator:
+            raw += c if isinstance(c, bytes) else c.encode()
+        return raw.decode()
+
+    out = asyncio.run(run())
+    assert '"tool_calls"' in out
+    assert '"finish_reason": "tool_calls"' in out
+    # 不允许把 JSON 工具调用片段当正文吐出去
+    assert '"content": "name"' not in out and '"content": "{"' not in out

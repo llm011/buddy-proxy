@@ -883,11 +883,13 @@ class DoubaoWorkProvider(BaseProvider):
             yield "data: [DONE]\n\n"
             return
 
-        tool_calls = reply.get("tool_calls") or []
+        holder = reply.get("_result_holder") or {}
+        tool_calls = holder.get("tool_calls") or reply.get("tool_calls") or []
         finish_reason = "tool_calls" if tool_calls else "stop"
         final_delta: dict[str, Any] = {}
-        if reply.get("conversation_id"):
-            final_delta["conversation_id"] = reply["conversation_id"]
+        conv_id = holder.get("conversation_id") or reply.get("conversation_id")
+        if conv_id:
+            final_delta["conversation_id"] = conv_id
         if tool_calls:
             final_delta["tool_calls"] = [
                 {
@@ -981,17 +983,6 @@ class DoubaoWorkProvider(BaseProvider):
                             _put("sse", {"role": "assistant", "content": text_buf})
                             text_buf = ""
 
-                    def _looks_like_tool_start(acc_text: str) -> bool:
-                        stripped = acc_text.lstrip()
-                        # 只要还是 <tool_call> 的前缀（如 "<", "<tool", "<tool_call"），或 JSON 工具调用前缀
-                        prefix_candidates = ("<tool_call>", '{"name"', '{\n"name"', '{"name"')
-                        if "<tool_call>" in acc_text:
-                            return True
-                        for cand in ("<tool_call>", '{"name"', '{"'):
-                            if cand.startswith(stripped) and stripped:
-                                return True
-                        return False
-
                     for ev in client.iter_events(resp):
                         deltas.extend(getattr(ev, "deltas", []) or [])
                         # reasoning 思考块可以直接实时透传，不影响工具标签判断
@@ -1009,9 +1000,18 @@ class DoubaoWorkProvider(BaseProvider):
                             if not acc_text:
                                 continue
                             # 前缀仍可能是 <tool_call> 或 {"name":...}：继续攒（最多攒 128 字符）
+                            # JSON 起始后允许换行/空白，只要仍处于 '{"name"' / '{"arguments"' 的前缀就继续缓冲
+                            compact_head = acc_text[:32].replace("\n", "").replace(" ", "")
+                            is_json_tool_prefix = (
+                                compact_head.startswith("{")
+                                and len(compact_head) <= 18
+                                and (compact_head == "{"
+                                     or '{"name"'.startswith(compact_head)
+                                     or '{"arguments"'.startswith(compact_head))
+                            )
                             is_prefix = (
                                 (len(acc_text) < 11 and "<tool_call>".startswith(acc_text))
-                                or (len(acc_text) < 16 and '{"' in acc_text and (acc_text.startswith('{"') or acc_text.startswith("{")))
+                                or is_json_tool_prefix
                             )
                             if "<tool_call>" in acc_text or ('"name"' in acc_text[:32] and acc_text.startswith("{")):
                                 in_tool_block = True
@@ -1114,6 +1114,7 @@ class DoubaoWorkProvider(BaseProvider):
                 return {
                     "first_deltas": [],
                     "rest": _empty_rest(),
+                    "_result_holder": result_holder,
                     "tool_calls": result_holder.get("tool_calls") or [],
                     "conversation_id": result_holder.get("conversation_id") or "",
                     "usage": result_holder.get("usage") or {},
@@ -1152,6 +1153,7 @@ class DoubaoWorkProvider(BaseProvider):
             "first_deltas": [first_delta],
             "rest": _rest(),
             "close": _close,
+            "_result_holder": result_holder,
             "tool_calls": result_holder.get("tool_calls") or [],
             "conversation_id": result_holder.get("conversation_id") or "",
             "usage": result_holder.get("usage") or {},
