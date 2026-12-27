@@ -339,3 +339,22 @@ def test_session_fingerprint_same_user_id_different_first_user_not_shared():
     a = [{"role": "user", "content": "重构 A 模块"}]
     b = [{"role": "user", "content": "排查 B 线上问题"}]
     assert _session_fingerprint(a, body, "doubaowork") != _session_fingerprint(b, body, "doubaowork")
+
+
+def test_session_reuse_decision_caps_retry_reuse():
+    from buddy_proxy.doubaowork.provider import _session_reuse_decision, _last_message_hash
+
+    msgs = [{"role": "user", "content": "a"}]
+    st = {"count": 1, "tail": _last_message_hash(msgs), "retries": 2}
+    assert _session_reuse_decision(st, msgs, 1) == "new"  # 连续重试超限 → 新建（首轮压平）
+
+
+def test_first_user_fingerprint_strips_nested_multiline_reminder():
+    from buddy_proxy.doubaowork.provider import _first_user_fingerprint
+
+    a = [{"role": "user", "content": (
+        "<system-reminder>\n外层\n<system-reminder>内层</system-reminder>\n</system-reminder>"
+        "\n\n真正的任务 ABC"
+    )}]
+    b = [{"role": "user", "content": "真正的任务 ABC"}]
+    assert _first_user_fingerprint(a) == _first_user_fingerprint(b)

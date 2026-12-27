@@ -193,12 +193,47 @@ def _metadata_session_id(meta: Any) -> str:
     return ""
 
 
+#: Claude Code 注入的动态块标签名（环境信息/命令提示等，内容会随上下文变化）。
+_DYNAMIC_TAGS = (
+    "system-reminder", "local-command-caveat", "command-name", "command-message",
+    "command-args", "system_reminder",
+)
+_DYNAMIC_TAG_RE = re.compile(
+    r"<\s*(/?)\s*(" + "|".join(_DYNAMIC_TAGS) + r")\b[^>]*>", re.I,
+)
+
+
+def _strip_dynamic_blocks(raw: str) -> str:
+    """剥掉 Claude Code 注入的动态块（支持嵌套/跨行/大小写差异）。
+
+    逐标签做深度计数：遇到开标签深度 +1、闭标签 -1，深度 > 0 的区间内容整体丢弃；
+    嵌套（外层里还有同名标签）也能整块剥掉，不会只剥一半。
+    """
+    out: list[str] = []
+    depth = 0
+    cursor = 0
+    for m in _DYNAMIC_TAG_RE.finditer(raw):
+        closing = bool(m.group(1))
+        seg = raw[cursor:m.start()]
+        if depth == 0:
+            out.append(seg)
+        cursor = m.end()
+        if closing:
+            depth = max(0, depth - 1)
+        else:
+            depth += 1
+    tail = raw[cursor:]
+    if depth == 0:
+        out.append(tail)
+    return "".join(out)
+
+
 def _first_user_fingerprint(messages: list[dict[str, Any]]) -> str:
     """首条 user 文本的规范化指纹（去动态注入块前缀 + 取前 500 字符哈希）。
 
     Claude Code 的 ``messages[0]`` 常带 ``<system-reminder>`` / ``<local-command-caveat>``
     等注入块（环境信息、提醒偶尔变化），整段哈希会让同一会话每轮换指纹。这里剥掉
-    这些标签块，再取稳定前缀做哈希。
+    这些标签块（多行/嵌套也剥，反复直到稳定），再取稳定前缀做哈希。
     """
     for m in messages:
         if not isinstance(m, dict) or str(m.get("role") or "").lower() != "user":
@@ -206,8 +241,7 @@ def _first_user_fingerprint(messages: list[dict[str, Any]]) -> str:
         raw = protocol.extract_text(m.get("content")).strip()
         if not raw:
             continue
-        norm = re.sub(r"<(system-reminder|local-command-caveat|command-name|command-message|"
-                      r"command-args|system_reminder)>.*?</\1>", " ", raw, flags=re.S)
+        norm = _strip_dynamic_blocks(raw)
         norm = re.sub(r"\s+", " ", norm).strip()
         if not norm:
             continue
@@ -244,12 +278,18 @@ def _format_tool_calls_for_hash(tool_calls: Any) -> str:
         return str(tool_calls)
 
 
+#: 同一条请求连续重试时最多复用几次同一会话；超过就改走新建会话（首轮压平带
+#: 完整上下文），避免同一条增量被反复重发、在旧会话里重复叠加。
+_MAX_RETRY_REUSE = 2
+
+
 def _session_reuse_decision(st: dict[str, Any], messages: list[dict[str, Any]], msg_count: int) -> str:
     """判定本次请求能否复用上次的上游 ``conversation_id``。
 
     - ``reuse``：消息数变大（正常多轮推进/新增工具返回）→ 走增量续聊；
     - ``retry``：消息数不变且末条消息一致（同一条请求超时重试）→ 复用同一会话，
-      重发同一份增量，不去新建空白会话浪费积分；
+      重发同一份增量，不去新建空白会话浪费积分（连续重试超过 ``_MAX_RETRY_REUSE``
+      次则改判 ``new``，防止重复叠加）；
     - ``new``：消息数变小（/compact 重写历史）或末条不一致（分叉）→ 新建会话，
       由首轮压平带上完整上下文（新预算下装得下摘要 + 近期轮次）。
     """
@@ -259,6 +299,8 @@ def _session_reuse_decision(st: dict[str, Any], messages: list[dict[str, Any]], 
     if msg_count > prev_count:
         return "reuse"
     if msg_count == prev_count and (not prev_tail or prev_tail == cur_tail):
+        if int(st.get("retries") or 0) >= _MAX_RETRY_REUSE:
+            return "new"
         return "retry"
     return "new"
 
@@ -427,6 +469,10 @@ class DoubaoWorkProvider(BaseProvider):
                     #        增量重发，避免每次重试都新建空白会话浪费积分。
                     conversation_id = st["conv"]
                     prefer_uid = st["uid"]
+                    if decision == "retry":
+                        st["retries"] = int(st.get("retries") or 0) + 1
+                    else:
+                        st["retries"] = 0
         tools = body.get("tools")
         tool_choice = body.get("tool_choice")
         effort = _effort_for_model(spec, body.get("reasoning_effort"))
@@ -728,8 +774,13 @@ class DoubaoWorkProvider(BaseProvider):
             now = time.time()
             for k in [k for k, v in self._session_convs.items() if now - float(v.get("ts") or 0) > 3600]:
                 self._session_convs.pop(k, None)
+        prev = self._session_convs.get(key) or {}
+        retries = 0
+        if str(prev.get("conv") or "") == conv_id and str(prev.get("tail") or "") == tail:
+            retries = int(prev.get("retries") or 0)  # 同一轮的重试计数保留
         self._session_convs[key] = {
             "conv": conv_id, "uid": uid, "ts": time.time(), "count": count, "tail": tail,
+            "retries": retries,
         }
 
     def _pick_prefer_sync_account(self, prefer_uid: str, *, exclude: set[str] | None = None) -> Any:

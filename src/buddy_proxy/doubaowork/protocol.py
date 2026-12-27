@@ -118,6 +118,10 @@ def extract_text(content: Any) -> str:
     return ""
 
 
+#: 历史里渲染工具调用参数的单条上限（字符）：长命令留足够辨识度，又不拖爆预算。
+_TOOL_ARGS_MAX_CHARS = 1_000
+
+
 def _format_tool_calls(tool_calls: Any) -> str:
     """OpenAI ``tool_calls`` / Anthropic ``tool_use`` 块 → 紧凑可读文本。
 
@@ -147,8 +151,8 @@ def _format_tool_calls(tool_calls: Any) -> str:
                 arg_text = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
             except (TypeError, ValueError):
                 arg_text = str(args)
-        if len(arg_text) > 400:
-            arg_text = arg_text[:400] + "…"
+        if len(arg_text) > _TOOL_ARGS_MAX_CHARS:
+            arg_text = arg_text[:_TOOL_ARGS_MAX_CHARS] + "…"
         out.append(f"[assistant 调用工具 {name}] {arg_text}".rstrip())
     return "\n".join(out)
 
@@ -174,8 +178,8 @@ def _anthropic_block_text(blocks: list[Any]) -> tuple[str, list[str]]:
                 arg = json.dumps(inp, ensure_ascii=False, separators=(",", ":")) if inp is not None else "{}"
             except (TypeError, ValueError):
                 arg = str(inp)
-            if len(arg) > 400:
-                arg = arg[:400] + "…"
+            if len(arg) > _TOOL_ARGS_MAX_CHARS:
+                arg = arg[:_TOOL_ARGS_MAX_CHARS] + "…"
             extras.append(f"[assistant 调用工具 {name}] {arg}")
         elif btype == "tool_result":
             body = b.get("content", "")
