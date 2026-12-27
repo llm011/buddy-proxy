@@ -57,7 +57,7 @@ def test_static_ratios_come_from_real_menu():
     assert catalog.get("kimi-k3.2-flash")["effort"]["options"] == [3, 5, 7]
     m = next(x for x in catalog.models() if x["id"] == "kimi-k3.2-flash")
     assert m["ratio"] == "0.08x"
-    assert m["context"] == 300000
+    assert m["context"] == 1_000_000  # 支持 1m 档的模型默认对齐 1M 窗口
     assert m["tags"] == ["新上线"]
     assert m["reasoning_effort_default"] == 5
     assert m["reasoning_effort_options"] == [3, 5, 7]
@@ -91,7 +91,7 @@ def test_apply_menu_maps_by_name_and_updates_key_ratio_window():
     assert spec["tags"] == ["即将下线"]
     assert spec["effort"] == {"default": 5, "options": [3, 4, 5]}
     d = catalog.get("kimi-k3.2-flash")
-    assert d["ratio"] == "0.08x" and d["context"] == 300000
+    assert d["ratio"] == "0.08x" and d["context"] == 1_000_000  # 含 1m 选项 → 1M 窗口
     assert d["context_options"] == ["256k", "300k", "1m"]
     assert d["effort"] == {"default": 5, "options": [3, 5, 7]}
     assert d["extra"] == {"memory_profile": "300k_230", "total_window_size": "300000"}
@@ -155,5 +155,5 @@ def test_restore_rejects_bad_shapes():
 def test_models_include_tool_call_and_context():
     m = next(x for x in catalog.models() if x["id"] == "deepseek-v4-flash")
     assert m["tool_call"] is True
-    assert m["context"] == 300000
+    assert m["context"] == 1_000_000  # 支持 1m 档的模型默认对齐 1M 窗口
     assert m["ratio"] == "0.01x"

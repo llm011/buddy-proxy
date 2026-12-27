@@ -224,6 +224,9 @@ class CompletionRequest:
     device_id: str = ""
     workspace: str = "/tmp"
     model_extra_params: dict[str, Any] = field(default_factory=dict)
+    #: 切上下文档位（如 ``"1m"``）：与网页版一致只写 ``model_config.memory_profile_key``，
+    #: ``model_extra_params`` 保持服务端默认不动。
+    memory_profile_key: str = ""
     now_ms: int | None = None
     now_sec: int | None = None
 
@@ -295,6 +298,8 @@ def build_payload(req: CompletionRequest) -> dict[str, Any]:
         "model_extra_params": extra,
         "reasoning_effort": effort,
     }
+    if req.memory_profile_key:
+        model_config["memory_profile_key"] = str(req.memory_profile_key)
 
     option: dict[str, Any] = {
         "send_message_scene": "",

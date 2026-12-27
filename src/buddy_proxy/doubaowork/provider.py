@@ -592,6 +592,7 @@ class DoubaoWorkProvider(BaseProvider):
                     reasoning_effort=effort,
                     conversation_id=use_conv,
                     model_extra_params=spec.get("extra"),
+                    memory_profile_key=str(spec.get("memory_profile_key") or ""),
                 )
             except DoubaoWorkError as exc:
                 errors.append(_pool_err(acc, exc))
@@ -865,6 +866,7 @@ class DoubaoWorkProvider(BaseProvider):
                         reasoning_effort=effort,
                         conversation_id=use_conv,
                         model_extra_params=spec.get("extra"),
+                    memory_profile_key=str(spec.get("memory_profile_key") or ""),
                     )
                     resp = client.open_completion(payload)
                     # 工具调用被 <tool_call> 标签切开在多个 delta 里：还没开始
