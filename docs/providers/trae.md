@@ -83,9 +83,16 @@ CN 原生通道改走 **`POST /api/agent/v5/generate`（明文 JSON + SSE）**�
 - `context_window_tokens.dev`：默认档输入窗口
 - `context_window_tokens.max`：Max 档输入窗口（`max_mode=False` 时通常缺失）
 
-转发时在请求体顶层加 `is_max_mode: true` 即走 Max 档。
+转发时的请求级开关有两处，**同一决策点**（`max_mode.effective_window`）：
 
-> **强耦合不变量**：对外声明的 `context_window` 与 `is_max_mode` 必须一致 —— `context_guard` 按声明的窗口预检截断，两边不一致会出现「客户端按 200K 发、网关按 100K 截」的静默丢内容。
+- 顶层 `is_max_mode: true`（v3 `llm_utils_chat` / 文本协议旧路径）；
+- v5/generate 的 `run_context.agent.mode_type: 2`（Max 枚举值；仅 Max 生效时
+  传，关闭时**不出现该字段**，上游 400 时自动去 field 重试一次）。
+
+> **强耦合不变量**：对外声明的 `context_window`、context_guard 预检窗口、
+> 实际请求档位三者必须一致（同开同关）。两档各自封顶：**dev 256k**
+> （`MEASURED_DEV_WINDOW`，4026 实测 ~230-257k 撞墙）、**max 384k**
+> （`MEASURED_MAX_WINDOW`）。目录写的 1M / 350k 只是上限标称，按实测收窄。
 
 ---
 

@@ -70,7 +70,8 @@
     "agent": {
       "agent_type": "solo_agent_lite",
       "config_name": "kimi-k3.2-flash",
-      "model_name": "Kimi-K3.2-Flash"
+      "model_name": "Kimi-K3.2-Flash",
+      "mode_type": 2
     },
     "base_render_context": {"raw_rules": [{"file_path": "SYSTEM_INSTRUCTIONS.md",
                                            "content": "<system prompt>", "rule_type": "always_apply"}]},
@@ -92,6 +93,12 @@
   user）会被转写成 `## Conversation Transcript` 块塞进 **user 消息**（不能放进
   raw_rules——官方 v5 会静默丢弃超大 raw_rules，导致失忆）。本次最新 user 文本放
   在转录末尾 `User (latest):`。
+- `mode_type`：**仅 Max 模式生效时注入 2**（`v5_chat.V5_MODE_TYPE_MAX`，枚举
+  Manual=0 / Auto=1 / Max=2，见 Trae 客户端 bundle 的 `VY`）。决定点与
+  `max_mode.effective_window` 同一开关（`trae_max_mode`）：开 → 2 写入
+  `run_context.agent.mode_type`；关 → **字段不出现**（官方非 Max 请求也不带）。
+  上游若 400 参数拒绝，`stream_v5_events` 去掉 mode_type 重试一次（与
+  lite→remote 翻转解耦：各一次，见 §2.6）。
 
 ### 2.2 配套必需请求头
 
@@ -184,6 +191,10 @@ Ethan1 的实测值：dev `450538375820069`，mid
   冷却 + 换号（既有 provider_forward 逻辑）。
 - v5 的 500 `{"code":5900000,"message":"V5 request failed"}` → lite 下换
   `solo_agent_remote` 重试一次并记住（见 §2.1）。
+- HTTP 400 参数拒绝有两种独立触发，**按顺序各试一次**（不互吞、不死循环）：
+  1) 带 `mode_type=2` 被拒 → 去掉 mode_type 重试；
+  2) lite 下仍 400/500 → 翻 `solo_agent_remote` 重试。
+  组合场景（400 on mode_type → 去 mode_type 仍 400 → remote 成功）= 3 次请求。
 - **旧的「403 U002 整通道 120s 短标记」已删除**——CN 改走 v5 后不会再出现 U002，
   也不该把任何单次错误升级成整个模型不可用。`provider_policy` 里 U002 的特殊
   分支（4011+u002 → 403 model_not_available_in_channel）也一并去掉了。
@@ -226,10 +237,14 @@ failover 认），其它 4xx/5xx 包 502。
    `state.vscdb`（SQLite 只读）：
    - 路径（macOS）：`~/Library/Application Support/Trae CN/User/globalStorage/state.vscdb`
      （Windows `%APPDATA%/Trae CN/...`；Linux `~/.config/Trae CN/...`）
-   - 键：`<uid>_AI.agent.model.model_list_map`，分组 `chat_v3` / `solo_agent`
+   - 键：`<uid>_AI.agent.model.model_list_map`，分组 `solo_agent` / `chat_v3`
+     （**优先级 `solo_agent` 在前**——v5/generate 实际发的 `agent_type` 是
+     solo_agent_lite / solo_agent_remote（solo_agent 体系）。同一模型两组
+     `context_window_tokens.dev` 不同：kimi-k3.2-flash 在 chat_v3 是 200k、在
+     solo_agent 是 350k；去重先到先得，顺序反了 dev 会错成 200k）
    - 字段→目录条目：`name`→id(小写)/name，`display_name`，
      `features.consumption_rate.data.rate`，`context_window_tokens.dev/max`，
-     `max_mode`，`multimodal`
+     `max_mode`（**条目顶层**，display_config 恒 null），`multimodal`
    - 找不到客户端/库返回 `[]`（不报错，不影响主流程）。**部署在无 Trae 客户端的
      机器上就没有这一步，新模型靠 `MODEL_IDS` 静态表兜底。**
 3. 新候选（不在底表的 id）走 `_probe_model`（CN 走 `_send_native_chat` → v5）探活，

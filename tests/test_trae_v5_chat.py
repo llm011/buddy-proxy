@@ -128,6 +128,170 @@ def test_build_v5_body_remote_models():
 
 
 # ---------------------------------------------------------------------------
+# Max 模式：run_context.agent.mode_type=2（仅 max_mode 生效时）
+# ---------------------------------------------------------------------------
+def test_build_v5_body_injects_mode_type_only_when_requested():
+    """mode_type 必须**只在** max_mode=True 时注入；不传时字段不出现。
+
+    2026-12-27：v5 目录里 kimi-k3.2-flash 的 max 窗口（1M）与 max_mode=true 只有
+    mode_type=2 才走 max 档；非 Max 请求官方客户端也不带该字段（传 0 是 Manual）。
+    """
+    msgs = [{"role": "user", "content": "hi"}]
+    on, _ = v5_chat.build_v5_body(msgs, "kimi-k3.2-flash", None,
+                                  mode_type=v5_chat.V5_MODE_TYPE_MAX)
+    assert on["run_context"]["agent"]["mode_type"] == 2
+    off, _ = v5_chat.build_v5_body(msgs, "kimi-k3.2-flash", None)
+    assert "mode_type" not in off["run_context"]["agent"]
+    # 显式传 None 等同不传（不写字段）
+    none, _ = v5_chat.build_v5_body(msgs, "kimi-k3.2-flash", None, mode_type=None)
+    assert "mode_type" not in none["run_context"]["agent"]
+
+
+def _ok_v5_response():
+    """一条最小合法的 v5 SSE 响应（read1 形态，流式消费）。"""
+
+    class _Resp:
+        def __init__(self):
+            self._chunks = [
+                b'event: output_text_delta\ndata: {"delta": "2"}\n\n'
+                b'event: token_usage\ndata: {"prompt_tokens": 1, '
+                b'"completion_tokens": 1, "total_tokens": 2}\n\n'
+                b'event: request_completion\ndata: {"status": "completed", '
+                b'"finish_reason": "stop"}\n\n',
+            ]
+
+        def read1(self, n):
+            return self._chunks.pop(0) if self._chunks else b""
+
+        def close(self):
+            pass
+
+    return _Resp()
+
+
+def _http_error(req, code, body=b'{"code":400,"message":"param invalid"}'):
+    import urllib.error
+
+    err = urllib.error.HTTPError(req.full_url, code, "err", {}, None)
+    err.read = lambda: body
+    return err
+
+
+def test_stream_v5_events_max_mode_injects_mode_type(monkeypatch):
+    """max_mode=True → 请求体 run_context.agent.mode_type=2；False → 无该字段。"""
+    v5_chat._V5_AGENT_TYPE_CACHE.clear()
+    sent: list[dict] = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(json.loads(req.data.decode("utf-8")))
+        return _ok_v5_response()
+
+    monkeypatch.setattr(v5_chat.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(v5_chat, "_resolve_account",
+                        lambda: ({"access_token": "t", "uid": "u"}, "cn"))
+
+    list(v5_chat.stream_v5_events([{"role": "user", "content": "1+1"}],
+                                  "kimi-k3.2-flash", max_mode=True))
+    assert sent[-1]["run_context"]["agent"]["mode_type"] == 2
+
+    sent.clear()
+    list(v5_chat.stream_v5_events([{"role": "user", "content": "1+1"}],
+                                  "kimi-k3.2-flash", max_mode=False))
+    assert "mode_type" not in sent[-1]["run_context"]["agent"]
+
+
+def test_stream_v5_events_400_drops_mode_type_and_retries(monkeypatch):
+    """400 参数拒绝（带 mode_type 的那次）→ 去掉 mode_type 重试一次并成功。
+
+    上游若不认 mode_type 字段：第一次带 mode_type → 400；第二次不带 → 200。
+    重试只做一次，不能死循环。
+    """
+    v5_chat._V5_AGENT_TYPE_CACHE.clear()
+    sent: list[dict] = []
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        sent.append(body)
+        if body["run_context"]["agent"].get("mode_type") is not None:
+            raise _http_error(req, 400)
+        return _ok_v5_response()
+
+    monkeypatch.setattr(v5_chat.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(v5_chat, "_resolve_account",
+                        lambda: ({"access_token": "t", "uid": "u"}, "cn"))
+
+    events = list(v5_chat.stream_v5_events(
+        [{"role": "user", "content": "1+1"}], "kimi-k3.2-flash", max_mode=True))
+    ev_names = [e for e, _ in events]
+    assert "output" in ev_names and "done" in ev_names
+    assert len(sent) == 2, "应只多打一次（去 mode_type 后成功）"
+    assert sent[0]["run_context"]["agent"].get("mode_type") == 2
+    assert "mode_type" not in sent[1]["run_context"]["agent"]
+    # 去 mode_type 的那次不能偷换成 remote（agent_type 仍 lite）
+    assert sent[1]["run_context"]["agent"]["agent_type"] == "solo_agent_lite"
+
+
+def test_stream_v5_events_400_mode_type_and_lite_flip_compose(monkeypatch):
+    """组合场景：mode_type 400 → 去 mode_type 仍 400 → 翻 remote 才成功。
+
+    两个 400 触发点必须解耦：第一次去 mode_type，第二次翻 remote，各一次。
+    """
+    v5_chat._V5_AGENT_TYPE_CACHE.clear()
+    sent: list[dict] = []
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data.decode("utf-8"))
+        sent.append(body)
+        agent = body["run_context"]["agent"]
+        if agent.get("mode_type") is not None:
+            raise _http_error(req, 400)
+        if agent["agent_type"] == "solo_agent_lite":
+            raise _http_error(req, 400)
+        return _ok_v5_response()
+
+    monkeypatch.setattr(v5_chat.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(v5_chat, "_resolve_account",
+                        lambda: ({"access_token": "t", "uid": "u"}, "cn"))
+
+    events = list(v5_chat.stream_v5_events(
+        [{"role": "user", "content": "1+1"}], "fake-combo-model", max_mode=True))
+    ev_names = [e for e, _ in events]
+    assert "output" in ev_names and "done" in ev_names
+    assert len(sent) == 3
+    # 1) lite + mode_type → 2) lite 无 mode_type → 3) remote 无 mode_type
+    assert sent[0]["run_context"]["agent"]["agent_type"] == "solo_agent_lite"
+    assert sent[0]["run_context"]["agent"].get("mode_type") == 2
+    assert sent[1]["run_context"]["agent"]["agent_type"] == "solo_agent_lite"
+    assert "mode_type" not in sent[1]["run_context"]["agent"]
+    assert sent[2]["run_context"]["agent"]["agent_type"] == "solo_agent_remote"
+    assert "mode_type" not in sent[2]["run_context"]["agent"]
+    assert v5_chat._V5_AGENT_TYPE_CACHE.get("fake-combo-model") == "solo_agent_remote"
+
+
+def test_stream_v5_events_mode_type_retry_only_once(monkeypatch):
+    """去 mode_type 后仍 400：只多打一次、不死循环（最终按 502 抛出）。"""
+    v5_chat._V5_AGENT_TYPE_CACHE.clear()
+    sent: list[dict] = []
+
+    def fake_urlopen(req, timeout=None):
+        sent.append(json.loads(req.data.decode("utf-8")))
+        raise _http_error(req, 400)
+
+    monkeypatch.setattr(v5_chat.urllib.request, "urlopen", fake_urlopen)
+    monkeypatch.setattr(v5_chat, "_resolve_account",
+                        lambda: ({"access_token": "t", "uid": "u"}, "cn"))
+
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as ei:
+        list(v5_chat.stream_v5_events(
+            [{"role": "user", "content": "hi"}], "kimi-k3.2-flash", max_mode=True))
+    assert ei.value.status_code == 502
+    assert len(sent) == 3  # 1 初始 + 去 mode_type 1 次 + flip remote 1 次
+    assert sum(1 for b in sent
+               if b["run_context"]["agent"].get("mode_type") is not None) == 1
+
+
+# ---------------------------------------------------------------------------
 # 工具 capabilities
 # ---------------------------------------------------------------------------
 def test_build_mcp_capabilities_and_restore():

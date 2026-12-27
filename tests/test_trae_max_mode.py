@@ -318,6 +318,89 @@ def test_invariant_holds_with_discovered_override(monkeypatch):
                                 f"实际 {declared}")
                         else:
                             assert declared == min(d["context_window"],
-                                                  max_mode_mod.MEASURED_MAX_WINDOW), (
+                                                  max_mode_mod.MEASURED_DEV_WINDOW), (
                                 f"{region} {mid}: 不注入应声明封顶后的 dev "
                                 f"{d['context_window']}，实际 {declared}")
+
+
+# ---------------------------------------------------------------------------
+# dev / max 分开封顶 + 别名归一（2026-12-27）
+# ---------------------------------------------------------------------------
+def test_dev_window_capped_separately_from_max():
+    """dev 档封在 256k、max 档封在 384k：两个封顶值不能合并回一个。"""
+    assert max_mode_mod.MEASURED_DEV_WINDOW == 256_000
+    assert max_mode_mod.MEASURED_MAX_WINDOW == 384_000
+    assert max_mode_mod.MEASURED_DEV_WINDOW < max_mode_mod.MEASURED_MAX_WINDOW
+
+    # 350k 的 dev（v5 solo_agent 体系目录值）被收到 256k；max 档仍 384k
+    discovered = {"max_mode": True, "context_window": 350_000,
+                  "max_window": 1_000_000}
+    win_on, inject_on = max_mode_mod.effective_window(
+        "cn", "kimi-k3.2-flash", discovered=discovered, enabled=True)
+    assert win_on == max_mode_mod.MEASURED_MAX_WINDOW and inject_on is True
+    win_off, inject_off = max_mode_mod.effective_window(
+        "cn", "kimi-k3.2-flash", discovered=discovered, enabled=False)
+    assert win_off == max_mode_mod.MEASURED_DEV_WINDOW and inject_off is False
+
+
+def test_alias_resolves_to_internal_for_static_window():
+    """外部 id → 内部名再查静态表（direct caller 传哪个都能查到）。
+
+    ``deepseek-v4-pro-official`` 的 MODEL_MAP 内部名与静态表键同名（都是小写
+    形式），两种拼写都必须命中；别名归一（``_resolve_alias``）让不经过
+    ``map_model_for`` 的 direct caller 也一致。
+    """
+    for name in ("deepseek-v4-pro-official", "DeepSeek-V4-Pro-Official"):
+        win, inject = max_mode_mod.effective_window("cn", name, enabled=True)
+        assert win == max_mode_mod.MEASURED_MAX_WINDOW, name
+        assert inject is True, name
+    # 大小写混合的别名也要归一
+    assert max_mode_mod._resolve_alias("cn", "DeepSeek-V4-Pro-Official") == \
+        "deepseek-v4-pro-official"
+
+
+def test_max_inject_matches_declared_window_for_k3_2(monkeypatch):
+    """kimi-k3.2-flash（discovered: dev 350k/max 1M/max_mode=True）：
+    开关开 → 声明 384k 且注入；关 → 声明 256k 且不注入（守卫按它预检，非 None）。
+    """
+    p = TraeProvider()
+    p._discovered["kimi-k3.2-flash"] = {
+        "display_name": "Kimi-K3.2-Flash",
+        "max_mode": True,
+        "context_window": 350_000,
+        "max_window": 1_000_000,
+    }
+    for enabled, expected in ((True, max_mode_mod.MEASURED_MAX_WINDOW),
+                              (False, max_mode_mod.MEASURED_DEV_WINDOW)):
+        monkeypatch.setattr(max_mode_mod, "max_mode_enabled",
+                            lambda e=enabled: e)
+        entry = next(m for m in p.models() if m["id"] == "kimi-k3.2-flash")
+        assert entry["context_window"] == expected
+        assert isinstance(entry["context_window"], int) and entry["context_window"] > 0
+        assert p._max_inject("kimi-k3.2-flash") is (enabled is True)
+
+
+def test_context_guard_window_is_not_none_for_k3_2(monkeypatch):
+    """守卫取窗口不为 None（旧行为：声明里没有窗口 → 守卫放空 → 4026）。"""
+    import asyncio
+    from buddy_proxy.core import context_guard as cg
+
+    cg.reset_cache()
+    p = TraeProvider()
+    p._discovered["kimi-k3.2-flash"] = {
+        "display_name": "Kimi-K3.2-Flash",
+        "max_mode": True,
+        "context_window": 350_000,
+        "max_window": 1_000_000,
+    }
+    for enabled, expected in ((True, max_mode_mod.MEASURED_MAX_WINDOW),
+                              (False, max_mode_mod.MEASURED_DEV_WINDOW)):
+        monkeypatch.setattr(max_mode_mod, "max_mode_enabled",
+                            lambda e=enabled: e)
+        cg.reset_cache()
+        win = asyncio.run(cg.get_window(p, "kimi-k3.2-flash"))
+        assert win == expected, f"开关 {enabled}: 守卫窗口应等于声明窗口 {expected}"
+        declared = next(m for m in p.models()
+                        if m["id"] == "kimi-k3.2-flash")["context_window"]
+        assert win == declared, "守卫窗口必须与 /v1/models 声明一致"
+    cg.reset_cache()

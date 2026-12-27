@@ -235,8 +235,11 @@ def test_never_listed_models_always_hidden(fake_fetch, monkeypatch):
 def test_discovered_entry_shape(fake_fetch, monkeypatch):
     from buddy_proxy.trae.intl_provider import TraeIntlProvider
 
-    # 关 Max 开关：本条钉的是目录字段拷贝形状（dev 窗口原样进 discovered），
+    # 关 Max 开关：本条钉的是目录字段拷贝形状（dev 窗口进 discovered），
     # 与 Max 模式无关；开着会让 context_window 变成 max 档。Max 行为有专门用例。
+    # 注意路径是 ``effective_window`` 先 dev 封顶（MEASURED_DEV_WINDOW=256k）：
+    # 272k 的目录 dev 值对外声明时收 256k（2026-12-27：4026 实测墙 ~230-257k，
+    # 声明不能超过它，否则守卫放空），discovered 里仍原样保留 272000 供上界判断。
     monkeypatch.setattr("buddy_proxy.trae.max_mode.max_mode_enabled", lambda: False)
     _save_globals(monkeypatch, [_global_cred("u1", "U1")])
     fake_fetch({"u1": [_catalog("gpt-6.1-sol", ctx=272000)]})
@@ -244,7 +247,8 @@ def test_discovered_entry_shape(fake_fetch, monkeypatch):
     models = asyncio.run(p.refresh_models())
     entry = next(m for m in models if m["id"] == "gpt-6.1-sol")
     assert entry["owned_by"] == "traeintl"
-    assert entry["context_window"] == 272000
+    assert entry["context_window"] == 256000
+    assert p._discovered["gpt-6.1-sol"]["context_window"] == 272000
     assert entry["images"] is False  # 未实测不声明读图
 
 

@@ -40,6 +40,15 @@ traework2api / TraeWorkAssistant 实测，2026-11-25 复核）即走 Max 档。
 等于这两道保护全部失效——这正是 4026 的根因。遇到窗口更大的账号最多是「少
 声明」（守卫截早一点），不会报错；撞 4026 时另有兜底（归账号级、换号重试、
 按 (账号, 模型) 短跳过，见 provider._is_context_overflow）。
+
+## dev 档也有两套封顶值（2026-12-27 补）
+
+``MEASURED_MAX_WINDOW`` 只管 max 档；**dev（默认档）另收 256k**
+（``MEASURED_DEV_WINDOW``）。起因：v5 的 ``solo_agent`` 体系目录把 dev 写成
+350k（kimi-k3.2-flash 等，见 2026-12-27 本机 model_list_map），而 2026-11-26 的
+4026 实测里 glm-5.4 在 ~230k 就有账号撞墙、~257k 才部分账号能过——dev 若按
+350k 声明，关 Max 时守卫（350k×0.88≈308k）仍然放空，4026 照旧。dev 收 256k、
+max 收 384k，两个封顶分开写，别合并回一个 `_cap`。
 """
 
 from __future__ import annotations
@@ -147,9 +156,30 @@ def supports_max_mode(region_key: str, model: str) -> bool:
 #: 真遇到窗口更大的账号，最多是「少声明」——守卫按 384k 截断，不会报错。
 MEASURED_MAX_WINDOW = 384_000
 
+#: **dev（默认档）** 的封顶。2026-12-27 补：v5 的 solo_agent 体系目录把 dev
+#: 写成 350k（kimi-k3.2-flash 等），而 2026-11-26 的 4026 实测里 glm-5.4 在
+#: ~230k 就有账号撞墙。这里取 2026-11-26 实测的「~257k 部分账号能过」这档
+#: 向下取整 256k：比它更松的 dev 值（350k）一律收到 256k，比它紧的
+#: （116k / 200k）原样保留。**只封 dev，不封 max 档**——max 走
+#: MEASURED_MAX_WINDOW（384k）。
+MEASURED_DEV_WINDOW = 256_000
+
 
 def _cap(window: int) -> int:
+    """Max 档封顶（见 MEASURED_MAX_WINDOW）。"""
     return min(window, MEASURED_MAX_WINDOW)
+
+
+def _cap_dev(window: int) -> int:
+    """dev 档封顶（见 MEASURED_DEV_WINDOW）。
+
+    dev 与 max 分开封顶是 2026-12-27 修的一个洞：原实现让 dev 也过 ``_cap``
+    （384k），solo_agent 的 dev=350k 原样放行；而 glm-5.4/kimi-k3.2-flash 的
+    4026 实测上限是 ~230-257k，等于「关 Max 时守卫其实也放空」（350k×0.88
+    ≈ 308k > 256k 的实测墙）。dev 收 256k 后开关关也守得住；开 Max 的
+    ``discovered`` 分支（``context_window`` 取 solo_agent dev=350k）同样受益。
+    """
+    return min(window, MEASURED_DEV_WINDOW)
 
 
 def effective_window(
@@ -170,10 +200,20 @@ def effective_window(
     - 都不命中 → 返回 ``(None, False)``（不声明窗口、不注入；守卫跳过，让上游
       自己裁决，与改动前行为一致，不引入新故障）。
 
+    封顶：dev 经 ``_cap_dev``（256k），max 经 ``_cap``（384k）。max 档常是目录
+    写的 1M，封顶差异决定了「声明窗口 = 守卫预检窗口 = 实际请求档位」三者
+    一致（见模块 docstring 的强耦合不变量）。
+
     ``enabled`` 允许调用方注入开关值（测试 / 避免重复读文件），缺省现读。
     """
     if enabled is None:
         enabled = max_mode_enabled()
+
+    # 0. 别名归一：调用方可能直接传对外 id（如 deepseek-v4-flash-official），
+    # 静态表却按内部名（deepseek-v4-flash）收录——provider 那几处调用已经先
+    # map_model_for 过了，但 direct caller（含测试/新入口）不归一就永远查不到
+    # 静态兜底。这里自己归一一次，避免「有的调用方忘了」这类静默不一致。
+    resolved = _resolve_alias(region_key, model)
 
     # 1. 目录发现值优先（运行时真值）
     info = discovered or {}
@@ -184,15 +224,32 @@ def effective_window(
         if disc_max_mode and isinstance(max_w, int) and max_w > 0 and enabled:
             return (_cap(max_w), True)
         if isinstance(dev_w, int) and dev_w > 0:
-            return (_cap(dev_w), False)
+            return (_cap_dev(dev_w), False)
         return (None, False)
 
     # 2. 静态兜底
-    static = static_windows(region_key, model)
+    static = static_windows(region_key, resolved)
     if static is not None:
         dev_w, max_w = static
         if enabled and isinstance(max_w, int) and max_w > dev_w:
             return (_cap(max_w), True)
-        return (_cap(dev_w), False)
+        return (_cap_dev(dev_w), False)
 
     return (None, False)
+
+
+def _resolve_alias(region_key: str, model: str) -> str:
+    """对外 id → 内部名（小写）；查不到原样返回。查表失败不阻断（返回原值）。"""
+    key = (model or "").strip().lower()
+    if not key:
+        return key
+    try:
+        from . import config as _cfg
+
+        model_map = _cfg.model_tables(region_key)[0] or {}
+        for alias, internal in model_map.items():
+            if str(alias).lower() == key:
+                return str(internal).lower()
+    except Exception:  # noqa: BLE001 - 静态表是常量，读不到只说明还没初始化
+        return key
+    return key
