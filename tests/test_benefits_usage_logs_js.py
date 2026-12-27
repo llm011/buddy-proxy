@@ -189,6 +189,52 @@ console.log('@@' + JSON.stringify({r1, r2, r3, r4}));
     assert out == {"r1": "$0.1235", "r2": "1", "r3": "1.526", "r4": "—"}
 
 
+def test_doubaowork_cost_column_distinguishes_credits_and_percent():
+    """豆包工作：积分池显示「-0.83 积分」，订阅月额度池显示原百分比；混合分页逐行正确。"""
+    out = _run(r"""
+globalThis.__data = {currency: 'mixed', has_more: false, rows: [
+  {ts: 1, model: 'Kimi K3.2 Flash', mode: '活动赠送', cost_kind: 'credits',
+   credits: 0.83, cost_text: '0.83', preview: 'a'},
+  {ts: 2, model: 'Kimi K3.2 Flash', mode: '豆包订阅', cost_kind: 'percent',
+   credits: null, cost_text: '25.04%', preview: 'b'},
+  {ts: 3, model: 'Kimi K3.2 Flash', mode: '个人订阅', cost_kind: 'percent',
+   credits: null, cost_text: '<0.01%', preview: 'c'},
+  // 旧后端行级 currency='percent_text' 兜底
+  {ts: 4, model: 'Kimi K3.2 Flash', mode: '个人订阅', currency: 'percent_text',
+   credits: null, cost_text: '0.01%', preview: 'd'},
+]};
+await openUsageLogs('doubaowork', 'acc-1');
+const html = document.getElementById('modal-body').innerHTML;
+const ths = [...html.matchAll(/<th[^>]*>([^<]*)<\/th>/g)].map(m => m[1]);
+const tds = [...html.matchAll(/<td class="num mono ok">([\s\S]*?)<\/td>/g)].map(m => m[1]);
+console.log('@@' + JSON.stringify({ths, tds}));
+""")
+    assert out["ths"] == ["时间", "模型", "来源", "消耗", "对话预览"], out["ths"]
+    assert out["tds"][0] == "-0.83 积分", out["tds"]
+    assert "25.04%" in out["tds"][1] and "积分" not in out["tds"][1], out["tds"]
+    assert "&lt;0.01%" in out["tds"][2] and "积分" not in out["tds"][2], out["tds"]
+    assert "0.01%" in out["tds"][3] and "积分" not in out["tds"][3], out["tds"]
+    assert "活动赠送" in _run("""
+globalThis.__data = {currency: 'credits', has_more: false, rows: [
+  {ts: 1, mode: '活动赠送', cost_kind: 'credits', credits: 0.83, cost_text: '0.83'}]};
+await openUsageLogs('doubaowork', 'acc-1');
+console.log('@@' + JSON.stringify({body: document.getElementById('modal-body').innerHTML}));
+""")["body"]
+
+
+def test_doubaowork_credits_row_level_currency_not_overwritten_by_mixed():
+    """混合分页顶层 currency='mixed' 时，行级 currency/cost_kind 不能被覆盖成 mixed。"""
+    out = _run("""
+globalThis.__data = {currency: 'mixed', has_more: false, rows: [
+  {ts: 1, mode: '活动赠送', cost_kind: 'credits', currency: 'credits',
+   credits: 0.83, cost_text: '0.83'},
+]};
+await openUsageLogs('doubaowork', 'acc-1');
+console.log('@@' + JSON.stringify({body: document.getElementById('modal-body').innerHTML}));
+""")["body"]
+    assert "-0.83 积分" in out
+
+
 def test_empty_rows_show_empty_state():
     out = _run("""
 globalThis.__data = {rows: [], total: 0, currency: 'credits'};
