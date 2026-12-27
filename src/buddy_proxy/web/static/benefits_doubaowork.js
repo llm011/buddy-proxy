@@ -60,6 +60,8 @@ function _dbw_sub_html(a) {
     bits.push('<span style="color:var(--err)">会话已过期</span>');
   } else if (a.status === 'cooling') {
     bits.push(`<span style="color:var(--warn)">限流冷却中${a.reason ? `（${esc(a.reason)}）` : ''}</span>`);
+  } else if (manualOff) {
+    bits.push('<span style="color:var(--warn)">已临时下线（点击「恢复」重新参与转发）</span>');
   } else {
     bits.push('<span style="color:var(--ok)">✓ 可用</span>');
     if (a.days_left != null) bits.push(`会话还剩约 ${esc(a.days_left)} 天`);
