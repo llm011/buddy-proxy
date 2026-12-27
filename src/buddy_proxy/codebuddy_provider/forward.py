@@ -49,7 +49,7 @@ from buddy_proxy.core import cooldown as cooldown_mod
 from buddy_proxy.core import context_guard
 from buddy_proxy.core.errors import is_local_dns_failure
 
-from .observability import _instrument
+from .observability import _instrument, _record_failures_var
 from .provider import (
     _default_codebuddy,
     _exc_is_channel_block,
@@ -852,6 +852,31 @@ def _raccoon_keepalive_response(
     )
 
 
+def _record_order_terminal_failure(state: Any, model: str, protocol: str,
+                                   exc: HTTPException | None, trace: list[dict[str, Any]],
+                                   last_target: str, duration_ms: int = 0) -> None:
+    """顺序链**全部失败**时只落**一条**终端失败指标（中间尝试只进 context_trace）。"""
+    metrics = getattr(state, "metrics", None)
+    if metrics is None or not hasattr(metrics, "record"):
+        return
+    pid, mid = _split_target(last_target) if last_target else ("model_order", model)
+    status = int(getattr(exc, "status_code", 502) or 502) if exc is not None else 502
+    detail = getattr(exc, "detail", None) if exc is not None else "model_order 所有候选均不可用"
+    try:
+        from .observability import _exc_text
+        msg = _exc_text(detail)
+    except Exception:
+        msg = str(detail)[:300]
+    try:
+        metrics.record(
+            provider=pid, model=mid, protocol=protocol, status=status,
+            duration_ms=max(0, int(duration_ms)), error=msg[:400] or f"HTTP {status}",
+            context_trace=trace,
+        )
+    except Exception:
+        log.debug("record order terminal failure failed", exc_info=True)
+
+
 async def _forward_with_order(
     state: Any,
     key: str,
@@ -879,6 +904,7 @@ async def _forward_with_order(
     last_note = ""
     overflow_est = 0
     measurement = None
+    last_dispatched_target = ""
     # 按原因记下被跳过的候选：``cooldown``（冷却中）/ ``gated``（管理页停用或不在
     # 可用时段）/ ``channel_blocked``（整条通道被上游风控拦截）。全部候选都被跳过、
     # last_exc 仍是 None 时，末尾按原因如实报（见下方三个分支）：只说「均处于冷却或
@@ -886,6 +912,7 @@ async def _forward_with_order(
     # 客户端。同一个目标若因多种原因命中，只记第一次（循环里 skip 即 continue）。
     skipped_by_reason: dict[str, list[str]] = {}
     trace: list[dict[str, Any]] = []
+    order_started = time.monotonic()
     for target in targets:
         provider_id, model = _split_target(target)
         candidate = {"provider": provider_id, "model": model, "stage": "order"}
@@ -928,10 +955,15 @@ async def _forward_with_order(
             measurement = context_guard.measure_body(body)
         check = context_guard.preflight(measurement, provider_id, model, protocol, window)
         check["stage"] = "order"
+        last_dispatched_target = target
         try:
-            resp = await _dispatch_once(
-                state, provider_id, model, body, protocol, original,
-                strict_window=True, context_trace=[*trace, check])
+            _tok = _record_failures_var.set(False)
+            try:
+                resp = await _dispatch_once(
+                    state, provider_id, model, body, protocol, original,
+                    strict_window=True, context_trace=[*trace, check])
+            finally:
+                _record_failures_var.reset(_tok)
         except HTTPException as exc:
             overflow_exc = _exc_is_context_overflow(exc)
             local_skip = bool(getattr(exc, "local_context_skip", False))
@@ -981,6 +1013,8 @@ async def _forward_with_order(
                 # 每个请求都白撞一次（dsh 2026-11-07 事故：02:05 之后每条请求
                 # 都先 400，model_order 里配的另外 5 档一次都没试过）。
                 if not _exc_is_channel_block(exc):
+                    trace.append(dict(check, reason=f"http_{exc.status_code}"))
+                    _record_order_terminal_failure(state, key, protocol, exc, trace, target, int((time.monotonic() - order_started) * 1000))
                     raise  # 确定性错误（参数/模型不存在等）：换谁都没用，原样上抛
                 last_exc = exc
                 last_note = f"HTTP {exc.status_code} channel_block"
@@ -1075,6 +1109,10 @@ async def _forward_with_order(
     # 上游报的超窗可能是 403（Trae 4026）/ 502（豆包 613020001）等任意状态码；
     # 当它是本轮最后且唯一的失败（last_note 以 context_overflow 结尾）时，
     # 统一包装成客户端认得的 400 context_length_exceeded。
+    # 本轮只要派发过候选且最终失败（last_exc / 超窗 / 风控 / 全部跳过），只在这里
+    # 统一落一条失败指标（context_trace 里保留每个尝试过的候选及失败原因），
+    # 中间换档成功的请求列表里只有一条 200 成功主日志。
+    failed_dispatched = bool(last_dispatched_target)
     if last_exc is not None and last_note.endswith("context_overflow"):
         _record_rejection(state, key, protocol, trace)
         est_hint = f"请求估算 ~{overflow_est} tokens，" if overflow_est else ""
@@ -1085,11 +1123,18 @@ async def _forward_with_order(
             msg += (f"另外，候选 {('、'.join(skipped))} 被停用、不在可用时段、处于冷却"
                     "或被上游风控拦截，本轮未派发——compact 之后若仍失败，"
                     "请到管理页 /ui 检查这些候选。")
+        if failed_dispatched:
+            _record_order_terminal_failure(
+                state, key, protocol,
+                ContextWindowExceeded(status_code=400, detail={"error": {"message": msg, "type": "context_length_exceeded"}}),
+                trace, last_dispatched_target, int((time.monotonic() - order_started) * 1000))
         raise ContextWindowExceeded(
             status_code=400,
             detail={"error": {"message": msg, "type": "context_length_exceeded"}},
         )
     if last_exc is not None:
+        if failed_dispatched:
+            _record_order_terminal_failure(state, key, protocol, last_exc, trace, last_dispatched_target, int((time.monotonic() - order_started) * 1000))
         raise last_exc
     if blocked_targets:
         # 不落回被挡的通道硬撞（那只会再吃一次 400），直接把这个事实报出来。

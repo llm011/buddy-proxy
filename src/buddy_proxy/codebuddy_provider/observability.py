@@ -185,6 +185,14 @@ def resolve_client_tag(user_agent: str, client_name: str, api_key: str = "") -> 
     return ua.split(" ")[0][:40]
 
 
+import contextvars as _contextvars
+
+#: 顺序路由（model_order）尝试候选期间置为 False：未提交即失败的中间尝试不单独写指标，
+#: 只把失败原因留在 context_trace；成功候选正常写 200，全失败由换档层写 1 条终端失败。
+_record_failures_var: "_contextvars.ContextVar[bool]" = _contextvars.ContextVar(
+    "record_failures_in_metrics", default=True)
+
+
 async def _instrument(
     state: Any,
     coro,
@@ -231,6 +239,8 @@ async def _instrument(
                            **_metric_kwargs(account_meta, context_trace))
         raise
     except HTTPException as exc:
+        if not _record_failures_var.get():
+            raise
         if getattr(exc, "local_context_skip", False):
             # model_order 本地容量预检跳过：不是真实上游调用，不单独写一条该通道的
             # 4xx 指标污染请求日志，只由外层换档层记进 context_trace 随主请求落盘。
@@ -279,6 +289,10 @@ async def _instrument(
     if success and "error" not in payload:
         on_success()
     if metrics is None:
+        return resp
+    if not _record_failures_var.get() and not (200 <= resp.status_code < 300):
+        # 顺序链中未提交即失败（如上游 400 超窗 JSON）将换下一档：
+        # 不单独落失败指标，原因由换档层写入 context_trace 随主请求记录。
         return resp
     try:
         norm = normalize_usage(usage)
