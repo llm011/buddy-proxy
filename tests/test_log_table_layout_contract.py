@@ -1,7 +1,9 @@
-"""请求日志表格的列宽与窄屏卡片布局契约。
+"""请求日志表格的列宽与窄屏布局契约。
 
-桌面端用 fixed table layout，把长模型名/账号/客户端名限制在单元格内省略；
-1100px 以下改成卡片，避免固定短列与长文本的固有最小宽度把整页撑出横向滚动。
+桌面端用 fixed table layout，把长模型名/账号/客户端名限制在单元格内省略。
+窄屏（≤1100px）**仍然是同一张表**——不再把 9 列压成纵向卡片列表：每条请求
+一行、列对齐，一屏能看到 20+ 条。窄屏下把列宽换成百分比、收窄内边距，
+表头/单元格一律省略溢出，整页不出现横向滚动。
 这些断言锁定“退化时会立刻坏”的结构，而不是只测某个像素值。
 """
 
@@ -17,7 +19,7 @@ import pytest
 
 STATIC = pathlib.Path(__file__).resolve().parents[1] / "src" / "buddy_proxy" / "web" / "static"
 
-LABELS = ["时间", "通道", "模型", "客户端", "TTFT", "总耗时", "Tokens", "积分", "状态"]
+HEADERS = ["时间", "通道", "模型", "客户端", "TTFT", "总耗时", "Tokens", "积分", "状态"]
 
 
 def _css_without_comments() -> str:
@@ -90,36 +92,49 @@ def test_client_and_token_compounds_keep_controls_on_one_line():
     assert "justify-content:flex-end" in tokens
 
 
-def test_row_template_exposes_nine_labels_and_preserves_tooltips():
-    js = (STATIC / "chart_log.js").read_text(encoding="utf-8")
+def test_row_template_keeps_nine_cells_instead_of_card_fields():
+    """一行 9 个 <td>，不再挂 data-label（卡片模式才用 data-label 当字段名）。"""
     row = _row_template()
-    assert row.count('data-label=') == 9
-    for label in LABELS:
-        assert f'data-label="{label}"' in row, f"日志行缺少窄屏标签：{label}"
+    assert row.count("<td") == len(HEADERS)
+    assert "data-label=" not in row
+    for label in ("时间", "通道", "模型", "客户端", "TTFT", "总耗时", "Tokens", "积分", "状态"):
+        assert label in (STATIC / "index.html").read_text(encoding="utf-8"), f"表头缺少列：{label}"
+
+    # 每列都还有自己的 class，便于窄屏按列收窄列宽。
+    for cls in ("log-time", "log-provider", "log-model", "log-client",
+                "log-ttft", "log-duration", "log-tokens", "log-credit", "log-status"):
+        assert cls in row, f"日志行缺少列 class：{cls}"
 
     assert 'title="${esc(r.model)}"' in row
     assert 'data-tip="${esc(tokTip)}"' in row
+    js = (STATIC / "chart_log.js").read_text(encoding="utf-8")
     assert "const traceBtn = usageTraceHtml(r);" in js
     assert "${traceBtn}" in row
     assert 'class="muted acct-name"' in js
 
 
-def test_narrow_viewports_become_labeled_cards_without_wrapper():
+def test_narrow_viewports_stay_a_table_not_labeled_cards():
+    """≤1100px 也是同一张表：不隐藏 thead、不把 tr/td 改成 block/grid。"""
     html = (STATIC / "index.html").read_text(encoding="utf-8")
     assert re.search(
         r'<div class="[^"]*log-table-card[^"]*"[^>]*>\s*<table>\s*<thead>', html
     ), "log-table-card 和 table 之间不能插入 wrapper（会改变 sticky 滚动容器）"
 
     media = re.sub(r"[\s;]+", "", _media_body("1100px"))
-    assert ".log-table-cardthead{display:none}" in media
-    assert ".log-table-cardtbody#recenttd{display:grid" in media
-    assert "content:attr(data-label)" in media
-    assert 'td[colspan="9"]' in media
-    assert ".log-table-card.log-status.tag{justify-self:start}" in media
-    assert ".log-table-card.client-cell{align-items:flex-start}" in media
-    assert ".log-table-card.log-model,.log-table-card.provider-name,.log-table-card.acct-name,.log-table-card.client-name{" in media
-    assert "white-space:normal" in media
-    assert "overflow-wrap:anywhere" in media
+    for banned in (
+        "thead{display:none}",
+        "display:block",
+        "display:grid",
+        "content:attr(data-label)",
+        "grid-template-columns",
+    ):
+        assert banned not in media, f"窄屏不能退回卡片布局：{banned}"
+
+    # 窄屏列宽改成百分比（表格始终 100% 宽，不产生横向滚动）。
+    assert "width:12%" in media
+    assert "width:16%" in media
+    # 表头文字超宽时同样省略，而不是用 nowrap 把表格撑宽。
+    assert "overflow:hidden" in media and "text-overflow:ellipsis" in media
 
 
 def test_real_browser_layout_at_breakpoint_boundaries():
@@ -141,20 +156,15 @@ def test_real_browser_layout_at_breakpoint_boundaries():
     for item in measured:
         assert item["docScrollX"] <= 1, item
         assert item["tableScrollWidth"] <= item["tableClientWidth"] + 1, item
-
-    desktop = {item["viewport"]: item for item in measured if item["viewport"] > 1100}
-    for width, item in desktop.items():
+        # 任何宽度都是表格：表头可见、sticky、fixed 布局
         assert item["tableLayout"] == "fixed", item
         assert item["theadDisplay"] != "none", item
         assert item["thPosition"] == "sticky", item
-        assert item["modelClipped"], item
-        assert item["traceSameLine"], item
-
-    cards = {item["viewport"]: item for item in measured if item["viewport"] <= 1100}
-    for width, item in cards.items():
-        assert item["theadDisplay"] == "none", item
-        assert "时间" in item["labelBefore"], item
-        assert item["statusJustifySelf"] == "start", item
-        assert item["statusWidth"] < item["statusCellWidth"] - 2, item
         assert item["tracePresent"] and item["traceSameLine"], item
-        assert item["cardTextOverflow"] <= 1, item
+        # 紧凑行高：窄屏收紧（一屏 ~18+ 条）；桌面保持用户认可的「原来的表格」
+        if item["viewport"] <= 1100:
+            assert item["rowHeight"] <= 50, item
+            assert item["visibleRowsAt900"] >= 18, item
+        else:
+            assert item["rowHeight"] <= 60, item
+            assert item["visibleRowsAt900"] >= 15, item

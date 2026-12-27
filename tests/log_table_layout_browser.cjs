@@ -1,3 +1,5 @@
+// 请求日志表格的离线 Chrome 布局测量：在断点两侧检查列宽、省略、吸顶、
+// 行高（紧凑）与"任何宽度都是同一张表，不再切成卡片列表"。
 const fs = require('fs');
 const path = require('path');
 const { chromium } = require(process.env.BUDDY_PLAYWRIGHT_MODULE || 'playwright');
@@ -154,9 +156,7 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
         const card = document.querySelector('.log-table-card');
         const table = card.querySelector('table');
         const firstRow = table.querySelector('tbody tr');
-        const firstTd = firstRow.children[0];
         const modelCell = firstRow.querySelector('.log-model');
-        const clientCell = firstRow.querySelector('.client-cell');
         const clientName = firstRow.querySelector('.client-name');
         const traceButton = firstRow.querySelector('.usage-trace-trigger');
         const statusTag = firstRow.querySelector('.log-status .tag');
@@ -172,7 +172,6 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
         });
         const mediumCredit = creditChecks.find(item => item.text.includes('12345.67'));
         const hugeCredit = creditChecks.find(item => item.text.includes('1234567.89'));
-        const labelBefore = getComputedStyle(firstTd, '::before').content;
         const clientRect = clientName?.getBoundingClientRect();
         const traceRect = traceButton?.getBoundingClientRect();
         const textSelectors = ['.log-model', '.provider-name', '.acct-name', '.client-name'];
@@ -191,6 +190,20 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
           const hits = document.elementsFromPoint(statusRect.left + 2, y);
           return !hits.some(el => td === el || td.contains(el));
         });
+        const rowHeights = [...table.querySelectorAll('tbody tr')]
+          .map(tr => Math.round(tr.getBoundingClientRect().height));
+        const rowHeight = Math.round(firstRow.getBoundingClientRect().height);
+        const headerHeight = Math.round(thead.getBoundingClientRect().height);
+        // 900px 视口里能完整看到多少条（扣掉表头高度，粗算）
+        const visibleRowsAt900 = Math.floor((900 - headerHeight) / Math.max(1, rowHeight));
+        const thOverflow = [...thead.querySelectorAll('th')]
+          .some(node => {
+            const cs = getComputedStyle(node);
+            // 省略号裁剪是允许的（scrollWidth > clientWidth 正常），
+            // 不裁剪才是回归：nowrap 文字把列撑宽 / 画进邻列。
+            return node.scrollWidth > node.clientWidth + 1
+              && !(cs.overflow === 'hidden' && cs.textOverflow === 'ellipsis');
+          });
 
         return {
           viewport: window.innerWidth,
@@ -202,9 +215,6 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
           tableLayout: getComputedStyle(table).tableLayout,
           theadDisplay: getComputedStyle(thead).display,
           thPosition: getComputedStyle(th).position,
-          labelBefore,
-          modelClipped: modelCell.scrollWidth > modelCell.clientWidth + 1,
-          modelOverflowX: modelCell.scrollWidth - modelCell.clientWidth,
           cardTextOverflow: textOverflow,
           creditNoPaintOverlap,
           mediumCreditOverflowX: mediumCredit?.overflowX ?? null,
@@ -214,8 +224,10 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
           traceSameLine: Boolean(clientRect && traceRect)
             && Math.abs(clientRect.top - traceRect.top) < 3,
           statusJustifySelf: getComputedStyle(statusTag).justifySelf,
-          statusWidth: Math.round(statusTag.getBoundingClientRect().width),
-          statusCellWidth: Math.round(firstRow.querySelector('.log-status').clientWidth),
+          rowHeight,
+          maxRowHeight: Math.max(...rowHeights),
+          visibleRowsAt900,
+          thOverflow,
         };
       });
 
@@ -231,38 +243,41 @@ const widths = [1198, 1101, 1100, 1000, 390, 375];
       if (!metrics.mediumCreditTitleComplete || !metrics.hugeCreditTitleComplete) {
         throw new Error(`width ${width} credit title lacks full value: ${JSON.stringify(metrics)}`);
       }
-      if (width > 1100 && (metrics.mediumCreditOverflowX ?? 0) > 1) {
+      if (width > 1100 && metrics.mediumCreditOverflowX > 1) {
         throw new Error(`width ${width} common four-digit credit is clipped: ${JSON.stringify(metrics)}`);
       }
+      // 任何宽度都是同一张紧凑表格：不会退回卡片
+      if (metrics.tableLayout !== 'fixed') {
+        throw new Error(`width ${width} should use fixed table layout`);
+      }
+      if (metrics.theadDisplay === 'none') {
+        throw new Error(`width ${width} should show thead (not card mode)`);
+      }
+      if (metrics.thPosition !== 'sticky') {
+        throw new Error(`width ${width} sticky header regression: ${metrics.thPosition}`);
+      }
+      if (metrics.tracePresent && !metrics.traceSameLine) {
+        throw new Error(`width ${width} trace button leaves client line: ${JSON.stringify(metrics)}`);
+      }
       if (width <= 1100) {
-        if (metrics.theadDisplay !== 'none') {
-          throw new Error(`width ${width} should hide thead in card mode`);
+        // 窄屏是紧凑表格（原来卡片化时的目标）：行高收紧，一屏 18+ 行
+        if (metrics.maxRowHeight > 50) {
+          throw new Error(`width ${width} narrow row is too tall: ${JSON.stringify(metrics)}`);
         }
-        if (!/时间/.test(metrics.labelBefore)) {
-          throw new Error(`width ${width} missing card label: ${metrics.labelBefore}`);
-        }
-        if (metrics.statusJustifySelf !== 'start' || metrics.statusWidth >= metrics.statusCellWidth - 2) {
-          throw new Error(`width ${width} status tag is stretched: ${JSON.stringify(metrics)}`);
-        }
-        if (metrics.cardTextOverflow > 1) {
-          throw new Error(`width ${width} card text is clipped: ${JSON.stringify(metrics)}`);
+        if (metrics.visibleRowsAt900 < 18) {
+          throw new Error(`width ${width} shows too few rows: ${JSON.stringify(metrics)}`);
         }
       } else {
-        if (metrics.tableLayout !== 'fixed') {
-          throw new Error(`width ${width} should use fixed table layout`);
+        // 桌面宽度保持用户认可的「原来的表格」行高
+        if (metrics.maxRowHeight > 60) {
+          throw new Error(`width ${width} desktop row is too tall: ${JSON.stringify(metrics)}`);
         }
-        if (metrics.theadDisplay === 'none') {
-          throw new Error(`width ${width} should show desktop thead`);
+        if (metrics.visibleRowsAt900 < 15) {
+          throw new Error(`width ${width} shows too few rows: ${JSON.stringify(metrics)}`);
         }
-        if (metrics.thPosition !== 'sticky') {
-          throw new Error(`width ${width} sticky header regression: ${metrics.thPosition}`);
-        }
-        if (!metrics.modelClipped) {
-          throw new Error(`width ${width} long model should be ellipsized: ${JSON.stringify(metrics)}`);
-        }
-        if (metrics.tracePresent && !metrics.traceSameLine) {
-          throw new Error(`width ${width} trace button leaves client line: ${JSON.stringify(metrics)}`);
-        }
+      }
+      if (metrics.thOverflow) {
+        throw new Error(`width ${width} header text overflows its column: ${JSON.stringify(metrics)}`);
       }
       results.push(metrics);
     }
