@@ -32,6 +32,7 @@ from .protocol import (
     build_brief_list_query,
     build_payload,
     build_query_params,
+    estimate_tokens as protocol_estimate_tokens,
 )
 from ..doubaowork import credentials as _creds  # noqa: F401  (re-export for tests)
 
@@ -54,6 +55,22 @@ LOGIN_REQUIRED_CODES = {
 RATE_LIMIT_CODES = {"710022004", "710012007"}
 _RISK_PATTERN = ("验证码", "风控", "verify", "captcha", "too many", "shark_admin")
 _RATE_PATTERN = ("访问频繁", "请求频繁", "操作频繁", "过于频繁", "稍后重试", "rate limit", "too many")
+
+
+def usage_estimate(prompt_text: str, parser: Any) -> dict[str, int]:
+    """本地估算 token 用量（上游 SSE 不返回 usage）：字符 rune 数 / 1.7。
+
+    统一走 :func:`protocol.estimate_tokens`，与 provider 层同一口径（避免两边公式漂移）。
+    """
+    content = getattr(parser, "content", "") or ""
+    reasoning = getattr(parser, "reasoning_content", "") or ""
+    prompt_tokens = protocol_estimate_tokens(prompt_text)
+    completion_tokens = protocol_estimate_tokens(content + reasoning)
+    return {
+        "prompt_tokens": prompt_tokens,
+        "completion_tokens": completion_tokens,
+        "total_tokens": prompt_tokens + completion_tokens,
+    }
 
 
 class DoubaoWorkError(Exception):
@@ -296,17 +313,18 @@ class DoubaoWorkClient:
         item_id: str = "10001",
         mode_id: str = "3",
         reasoning_effort: int = 4,
-        conversation_id: str = "",
+        conversation_id: str = "",  # 已废弃：纯模型无会话模式，忽略（保留签名兼容）
         model_extra_params: dict[str, Any] | None = None,
         memory_profile_key: str = "",
     ) -> dict[str, Any]:
+        del conversation_id  # 无会话模式：绝不向上游传非空 conversation_id
         req = CompletionRequest(
             text=text,
             model_item_key=model_item_key,
             item_id=item_id,
             mode_id=mode_id,
             reasoning_effort=reasoning_effort,
-            conversation_id=conversation_id,
+            conversation_id="",
             bot_id=self.bot_id,
             device_id=self.account.device_id,
             workspace=self.workspace,
@@ -370,7 +388,9 @@ class DoubaoWorkClient:
                 self._raise_for_stream_error(parser, ev)
                 yield ev
         finally:
-            self.conversation_id = parser.conversation_id
+            # 无会话模式：上游 ack 回的 "0" 归一化为 ""
+            cid = parser.conversation_id
+            self.conversation_id = "" if cid in ("", "0") else cid
             try:
                 resp.close()
             except Exception:  # noqa: BLE001
@@ -417,15 +437,16 @@ class DoubaoWorkClient:
         item_id: str = "10001",
         mode_id: str = "3",
         reasoning_effort: int = 4,
-        conversation_id: str = "",
+        conversation_id: str = "",  # 已废弃：忽略（无会话模式）
         model_extra_params: dict[str, Any] | None = None,
         memory_profile_key: str = "",
     ) -> dict[str, Any]:
-        """非流式：发一轮并收齐正文/思考/会话 id。"""
+        """非流式：发一轮并收齐正文/思考（无会话：conversation_id 恒为 ""）。"""
+        del conversation_id
         payload = self.build_request(
             text=text, model_item_key=model_item_key, item_id=item_id,
             mode_id=mode_id, reasoning_effort=reasoning_effort,
-            conversation_id=conversation_id, model_extra_params=model_extra_params,
+            model_extra_params=model_extra_params,
             memory_profile_key=memory_profile_key,
         )
         resp = self.open_completion(payload)
@@ -435,8 +456,10 @@ class DoubaoWorkClient:
         return {
             "text": parser.content,
             "reasoning": parser.reasoning_content,
-            "conversation_id": parser.conversation_id,
+            # 无会话模式：上游 ack 回的 "0" 已被 parser 归一化成 ""，这里再兜一层
+            "conversation_id": "" if parser.conversation_id in ("", "0") else parser.conversation_id,
             "end_type": parser.end_type,
+            "usage": usage_estimate(text, parser),
         }
 
 

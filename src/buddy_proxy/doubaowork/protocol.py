@@ -9,8 +9,11 @@
   ``option.conversation_init_ext`` 三处一致（否则服务端会忽略/报错）；
 - ``agent_mode`` 固定 ``"2"``（Chat 模式）：``agent_mode="1"``（Work 模式）会让
   服务端云沙箱跑原生工具，看不到本机文件，且不会按我们的文本工具约定输出；
-- 多轮：上游无原生 messages 数组，把历史压成一段文本（与 doubao2api 首轮
-  flatten 一致）；``conversation_id`` 只用于同一账号内的连续会话，多账号之间不串；
+- **纯模型接口、永不创建上游会话**（用户铁律：不要在豆包 App 里多出会话）：
+  ``option.message_storage_type = 1``（``TOOL_MESSAGE``，上游不落会话、不在
+  App 侧边栏建对话）+ ``need_create_conversation = False`` + ``client_meta.conversation_id``
+  恒为空串。上游 ``SSE_ACK`` 回的 ``conversation_id`` 是 ``"0"``（没有会话）。
+  因此每轮都是「首轮」：把完整历史压平成一段文本（见 :func:`build_user_prompt`）；
 - 工具：上游不接收 OpenAI ``tools`` 数组，这里用文本约定
   ``<tool_call>`` JSON 块（参照 ``trae/text_toolcall`` 思路）；
 - 正文增量优先 ``CHUNK_DELTA`` 的 ``{"text": "..."}``，否则退回 ``STREAM_CHUNK``
@@ -118,8 +121,134 @@ def extract_text(content: Any) -> str:
     return ""
 
 
+#: 历史里渲染工具调用参数的单条上限（字符）：长命令留足够辨识度，又不拖爆预算。
+_TOOL_ARGS_MAX_CHARS = 1_000
+
+
+def _format_tool_calls(tool_calls: Any) -> str:
+    """OpenAI ``tool_calls`` / Anthropic ``tool_use`` 块 → 紧凑可读文本。
+
+    无会话模式下每轮都是「首轮」，assistant 的 ``content`` 往往是 ``None``（Claude
+    Code 调工具的轮次只有 ``tool_calls``）——只取 content 会把整轮 assistant 动作
+    丢掉，模型只看到用户说话、不知道自己干过什么（多轮「失忆」的根因之一）。这里
+    把调用渲染成明确的**历史动作**标注，不用 ``<tool_call>`` 标签（避免模型误以为
+    「现在就要调工具」而立刻重复调用）。
+    """
+    if not isinstance(tool_calls, list):
+        return ""
+    out: list[str] = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+        name = str(fn.get("name") or tc.get("name") or "").strip()
+        if not name:
+            continue
+        args = fn.get("arguments", tc.get("input", tc.get("arguments", "")))
+        if isinstance(args, str):
+            arg_text = args.strip()
+        elif args is None:
+            arg_text = ""
+        else:
+            try:
+                arg_text = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+            except (TypeError, ValueError):
+                arg_text = str(args)
+        if len(arg_text) > _TOOL_ARGS_MAX_CHARS:
+            arg_text = arg_text[:_TOOL_ARGS_MAX_CHARS] + "…"
+        out.append(f"[assistant 调用工具 {name}] {arg_text}".rstrip())
+    return "\n".join(out)
+
+
+def _anthropic_block_lines(blocks: list[Any]) -> list[str]:
+    """Anthropic 原生 content blocks → 按原顺序的可读行。
+
+    直接传 Anthropic messages（``type=tool_use`` / ``type=tool_result``）时，
+    ``extract_text`` 只认得 ``text`` 块，会把工具块整段丢掉；这里按原始顺序补回来
+    （text 块保持原文，tool_use/tool_result 渲染成摘要行）。
+    """
+    lines: list[str] = []
+    text_buf: list[str] = []
+
+    def _flush_text() -> None:
+        text = "".join(text_buf).strip()
+        text_buf.clear()
+        if text:
+            lines.append(text)
+
+    for b in blocks:
+        if not isinstance(b, dict):
+            if isinstance(b, str):
+                text_buf.append(b)
+            continue
+        btype = str(b.get("type") or "")
+        if btype == "tool_use":
+            _flush_text()
+            name = str(b.get("name") or "").strip()
+            inp = b.get("input")
+            try:
+                arg = json.dumps(inp, ensure_ascii=False, separators=(",", ":")) if inp is not None else "{}"
+            except (TypeError, ValueError):
+                arg = str(inp)
+            if len(arg) > _TOOL_ARGS_MAX_CHARS:
+                arg = arg[:_TOOL_ARGS_MAX_CHARS] + "…"
+            lines.append(f"[assistant 调用工具 {name}] {arg}")
+        elif btype == "tool_result":
+            _flush_text()
+            body = b.get("content", "")
+            body_text = extract_text(body) if not isinstance(body, str) else body
+            tid = str(b.get("tool_use_id") or "")
+            lines.append(f"[tool_result{f' id={tid}' if tid else ''}] {body_text.strip()}")
+        elif isinstance(b.get("text"), str):
+            text_buf.append(b["text"])
+    _flush_text()
+    return lines
+
+
+def _message_body(msg: dict[str, Any]) -> str:
+    """一条消息的完整可读正文（content + tool_calls / Anthropic 工具块）。"""
+    content = msg.get("content")
+    chunks: list[str] = []
+    if isinstance(content, list):
+        chunks.extend(_anthropic_block_lines(content))
+    else:
+        text = extract_text(content).strip()
+        if text:
+            chunks.append(text)
+    calls = _format_tool_calls(msg.get("tool_calls"))
+    if calls:
+        chunks.append(calls)
+    return "\n".join(c for c in chunks if c)
+
+
+def _tool_name_index(messages: list[dict[str, Any]]) -> dict[str, str]:
+    """``tool_call_id`` → 工具名（从前面 assistant 的 ``tool_calls`` 查）。
+
+    Anthropic 协议转换后的 ``role="tool"`` 消息只有 ``tool_call_id``、没有 ``name``；
+    工具返回头里带上工具名，模型才认得出这是哪个工具的返回。
+    """
+    index: dict[str, str] = {}
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            name = str(fn.get("name") or tc.get("name") or "").strip()
+            tid = str(tc.get("id") or "").strip()
+            if name and tid:
+                index[tid] = name
+    return index
+
+
 def _flatten_history(messages: list[dict[str, Any]], *, include_system: bool = True) -> str:
-    """把 OpenAI messages 压成一段文本（首轮/无会话时携带全部历史）。"""
+    """把 OpenAI messages 压成一段文本（无会话时携带全部历史）。
+
+    与 :func:`_message_body` 同口径：assistant 的 ``tool_calls``（以及 Anthropic
+    原生 ``tool_use``/``tool_result`` 块）都要渲染出来，不能只取 content。
+    """
+    names = _tool_name_index(messages)
     lines: list[str] = []
     for msg in messages:
         if not isinstance(msg, dict):
@@ -127,34 +256,52 @@ def _flatten_history(messages: list[dict[str, Any]], *, include_system: bool = T
         role = str(msg.get("role") or "user")
         if role == "system" and not include_system:
             continue
-        content = extract_text(msg.get("content"))
-        if not content.strip():
+        body = _message_body(msg)
+        if not body.strip():
             continue
         if role == "system":
-            lines.append(f"[system]: {content}")
+            lines.append(f"[system]: {body}")
         elif role == "assistant":
-            lines.append(f"[assistant]: {content}")
+            lines.append(f"[assistant]: {body}")
         elif role == "tool":
-            name = msg.get("name") or ""
-            lines.append(f"[tool:{name}]: {content}" if name else f"[tool]: {content}")
+            name = _resolve_tool_name(msg, names)
+            lines.append(f"[工具返回 name={name}]: {body}" if name else f"[工具返回]: {body}")
         else:
-            lines.append(f"[user]: {content}")
+            lines.append(f"[user]: {body}")
     return "\n".join(lines)
 
 
 def _last_user_text(messages: list[dict[str, Any]]) -> str:
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "user":
-            return extract_text(msg.get("content"))
+            return _message_body(msg)
     return ""
 
 
-#: 豆包上游对单次 ``/chat/completion`` 请求体的文本长度存在约 262,144 字符的软/硬限制
-#: （issue #10 实测；模型切到 1M 档时仍需控制单次塞入的历史文本量）。
-#: 这里只作为工具描述分级收紧的参考目标，**不**在本地按它拒绝请求（避免误杀 1M 档）。
+#: 豆包上游对单次 ``/chat/completion`` 请求体的文本长度存在约 26 万字符的硬限制
+#: （issue #10 实测；模型切到 1M 档也不能突破——那是**单次请求体**的上限，与
+#: 模型 token 窗口无关）。``build_user_prompt`` 把总 prompt 压到 ``PROMPT_TOTAL_CHARS``
+#: 以内；仅作为工具描述分级收紧的参考目标，**不**在本地按它拒绝请求。
 MAX_INPUT_CHARS = 240_000
 
-#: 工具描述长度分档（字符）：逐级收紧，直到总 prompt 塞进 MAX_INPUT_CHARS。
+#: 无会话模式下的**总** prompt 预算（字符）：上游硬上限约 26 万，留足安全余量取 18 万。
+#: system prompt / 工具定义 / 当前输入各自有独立额度，剩余全部留给历史
+#: （从最新往最旧装，优先保留最近的对话）。
+PROMPT_TOTAL_CHARS = 180_000
+
+#: system prompt 的独立额度：头 2.5 万 + 尾 1 万，超长时保留头尾（中间省略标注），
+#: 避免 3~4 万字的 Claude Code system 把历史预算吃光。
+SYSTEM_KEEP_HEAD = 25_000
+SYSTEM_KEEP_TAIL = 10_000
+
+#: 当前最后一轮（user/tool 输入）的单条上限：超过时保留头尾（省略中段）。
+CURRENT_KEEP_HEAD = 50_000
+CURRENT_KEEP_TAIL = 10_000
+
+#: 历史部分的最小保底预算（即使 system/当前输入很长也要给最近的对话留这么多）。
+FIRST_TURN_HIST_CHARS = 24_000  # 旧名保留兼容；实际历史预算见 build_user_prompt
+
+#: 工具描述长度分档（字符）：逐级收紧，直到总 prompt 塞进 PROMPT_TOTAL_CHARS。
 _DESC_BUDGETS = (600, 200, 60)
 
 
@@ -234,13 +381,7 @@ def _format_tools_for_prompt(tools: Any, tool_choice: Any, desc_max: int = 200) 
     return TOOL_CALL_SYSTEM_PROMPT + hint + "\n可用工具：\n" + payload
 
 
-#: 首轮（或换号新开会话）压平历史时，历史部分的字符预算。
-#: 上游 /chat/completion 对单次请求文本量有硬限制（实测超约 26 万字符 0.3s 秒拒 613020001）；
-#: 把首轮历史控制在 2.4 万字符内（与 doubao2api DefaultMaxHistoryRunes=24000 对齐），
-#: 后续轮次复用 conversation_id 只发新增内容，由豆包服务端保存上下文，才能真正用上 1M 窗口。
-FIRST_TURN_HIST_CHARS = 24_000
-
-#: 续聊时每轮末尾附带的外部工具约束：防止模型去调豆包自己的云端/本地沙箱工具。
+#: 每轮末尾附带的外部工具约束：防止模型去调豆包自己的云端/本地沙箱工具。
 TOOL_REMINDER = (
     "\n\n[重要执行约束] 严禁调用豆包自带的 bash/终端/文件/云沙箱/skill 工具"
     "（那是豆包隔离容器，不是用户的机器）。如需执行命令或操作文件，必须且只能输出 "
@@ -249,8 +390,8 @@ TOOL_REMINDER = (
 )
 
 
-def last_turn_start(messages: list[dict[str, Any]]) -> int:
-    """末尾连续 ``user``/``tool`` 消息的起始下标（本轮新增的用户提问或工具返回）。"""
+def _tail_start_raw(messages: list[dict[str, Any]]) -> int:
+    """末尾连续 ``user``/``tool`` 消息的起始下标（未做 user 去重）。"""
     idx = len(messages)
     for i in range(len(messages) - 1, -1, -1):
         role = str(messages[i].get("role") or "").strip().lower()
@@ -258,30 +399,68 @@ def last_turn_start(messages: list[dict[str, Any]]) -> int:
             idx = i
         else:
             break
-    # 若末尾连续 user/tool 里有多条 user（纯文本多 user 或无 assistant 分隔的旧历史），
-    # 只保留最后一条 user 及其后面的 tool；否则「旧问题\n\n新问题」会把旧问题重复发进会话。
-    roles_tail = [str(m.get("role") or "").strip().lower() for m in messages[idx:]]
-    last_user_in_tail = max((j for j, r in enumerate(roles_tail) if r == "user"), default=-1)
-    if last_user_in_tail > 0:
-        idx = idx + last_user_in_tail
-    if idx >= len(messages):
-        for i in range(len(messages) - 1, -1, -1):
-            role = str(messages[i].get("role") or "").strip().lower()
-            if role in ("user", "tool"):
-                return i
     return idx
 
 
-def format_delta_messages(msgs: list[dict[str, Any]]) -> str:
-    """把本轮新增的 user/tool 消息格式化为一段增量文本。"""
+def last_turn_start(messages: list[dict[str, Any]]) -> int:
+    """本轮新增 tail 的起始下标（本轮的用户提问 + 工具返回）。
+
+    - 末尾连续 ``user``/``tool`` 里有多条 ``user``（纯文本多 user 或无 assistant
+      分隔的旧历史，或 Claude Code 的 tool_result + 插话 user）时：**工具返回
+      （``role="tool"``）一条都不能丢**——它们是模型刚调工具的输出；只跳过
+      「在第一条 tool 之前」的那些旧 user。
+    - 纯 user 连发（无 tool）→ 只保留最后一条 user（避免「旧问题\\n\\n新问题」重复发）。
+    """
+    raw = _tail_start_raw(messages)
+    tail = messages[raw:]
+    if not tail:
+        return raw
+    roles = [str(m.get("role") or "").strip().lower() for m in tail]
+    if "tool" not in roles:
+        # 纯 user 连发：只留最后一条
+        last_user = max((j for j, r in enumerate(roles) if r == "user"), default=-1)
+        if last_user > 0:
+            return raw + last_user
+        return raw
+    # 有 tool：从第一条 tool 往前，跳过在它之前的多余 user（只保留最后一条 user 前缀）
+    first_tool = roles.index("tool")
+    before = roles[:first_tool]
+    if before.count("user") > 1:
+        last_user_before = max(j for j, r in enumerate(before) if r == "user")
+        return raw + last_user_before
+    return raw
+
+
+def _resolve_tool_name(msg: dict[str, Any], names: dict[str, str]) -> str:
+    """tool 消息的工具名：原 ``name`` 字段优先，缺失时用 ``tool_call_id`` 查回。"""
+    name = str(msg.get("name") or "").strip()
+    if name:
+        return name
+    tid = str(msg.get("tool_call_id") or "").strip()
+    if tid:
+        return names.get(tid, "")
+    return ""
+
+
+def format_delta_messages(msgs: list[dict[str, Any]], *, names: dict[str, str] | None = None) -> str:
+    """把本轮新增的 user/tool 消息格式化为一段文本。
+
+    ``names`` 是 ``tool_call_id → 工具名`` 索引（见 :func:`_tool_name_index`）：
+    Anthropic 转换后的 tool 消息只有 id 没有 name，用它补上工具名，模型才认得出
+    这是哪个工具的返回。tool 返回是模型刚发起调用的结果，**一条都不丢**。
+    """
+    names = names or {}
     parts: list[str] = []
     for m in msgs:
+        if not isinstance(m, dict):
+            continue
         role = str(m.get("role") or "user").strip().lower()
-        text = extract_text(m.get("content")).strip()
-        # OpenAI assistant.tool_calls 的 arguments 一般不需要重发（模型自己刚输出过），
-        # 但 tool 消息带上 tool_call_id 便于模型对齐多个并行调用。
+        text = _message_body(m).strip()
+        calls = _format_tool_calls(m.get("tool_calls"))
+        if calls and calls not in text:
+            parts.append(calls)
         if role == "tool":
-            name = m.get("name") or ""
+            name = _resolve_tool_name(m, names)
             hdr = f"[工具返回{f' name={name}' if name else ''}]"
             tid = m.get("tool_call_id")
             if tid and not name:
@@ -293,6 +472,30 @@ def format_delta_messages(msgs: list[dict[str, Any]]) -> str:
     return "\n\n".join(parts)
 
 
+def _cap_system(block: str) -> str:
+    """system prompt 独立额度：超长时保留头 2.5 万 + 尾 1 万字。"""
+    limit = SYSTEM_KEEP_HEAD + SYSTEM_KEEP_TAIL
+    if len(block) <= limit:
+        return block
+    head = block[:SYSTEM_KEEP_HEAD]
+    tail = block[-SYSTEM_KEEP_TAIL:]
+    omitted = len(block) - len(head) - len(tail)
+    return f"{head}\n…（system prompt 中间 {omitted} 字符已省略）…\n{tail}"
+
+
+def _head_tail(text: str, head: int, tail: int) -> str:
+    """单条超长文本保留头尾、中段标省略（不拦腰截断 JSON）。"""
+    if len(text) <= head + tail:
+        return text
+    omitted = len(text) - head - tail
+    return f"{text[:head]}\n…（中段省略 {omitted} 字符）…\n{text[-tail:]}"
+
+
+def _cap_current(block: str) -> str:
+    """当前最后一轮（user/tool 输入）优先保证，但单条超过 6 万字时保留头尾。"""
+    return _head_tail(block, CURRENT_KEEP_HEAD, CURRENT_KEEP_TAIL)
+
+
 def build_user_prompt(
     messages: list[dict[str, Any]],
     *,
@@ -300,79 +503,120 @@ def build_user_prompt(
     tool_choice: Any = None,
     has_conversation: bool = False,
 ) -> str:
-    """组装发给豆包的文本。
+    """组装发给豆包的文本（**无会话模式：每轮都压平完整历史**）。
 
-    - **续聊**（``has_conversation=True``，上游已有该会话历史）：只发本轮新增的
-      user/tool 消息 + 外部工具约束，绝不重复发送全量历史。
-    - **首轮/新会话**：压平历史但**按 FIRST_TURN_HIST_CHARS（2.4 万字符）预算**截取
-      系统提示与最近轮次，绝不把几十万字历史一次性塞给上游。
+    上游永不创建会话（``message_storage_type=1``），所以每次请求都是「首轮」：
+    - system prompt 有独立额度（头 2.5 万 + 尾 1 万，超长保留头尾）；
+    - 当前最后一轮 user/tool 输入优先保证（单条超 6 万字保留头尾）；
+    - 剩余预算（总 ``PROMPT_TOTAL_CHARS`` = 18 万，上游硬上限约 26 万）从最新
+      往最旧装历史——assistant 的 ``tool_calls`` / Anthropic 工具块都渲染出来，
+      单条超长工具结果保留头尾（中间标省略），不拦腰截断 JSON。
+
+    ``has_conversation=True`` 的增量模式已废弃（上游不再有会话），此参数仅为
+    兼容旧调用方保留，行为与 ``False`` 相同。
     """
-    if has_conversation:
-        start = last_turn_start(messages)
-        tail = messages[start:]
-        delta = format_delta_messages(tail)
-        if not delta.strip():
-            delta = _last_user_text(messages).strip() or "请继续。"
-        # 带上简短工具清单提示（工具名），让模型记住可用外部工具名
-        tool_names = []
-        if isinstance(tools, list):
-            for t in tools[:20]:
-                fn = t.get("function") if isinstance(t, dict) and isinstance(t.get("function"), dict) else t
-                if isinstance(fn, dict) and fn.get("name"):
-                    tool_names.append(str(fn["name"]))
-        reminder = TOOL_REMINDER
-        if tool_names:
-            reminder += "（可用外部工具：" + "、".join(tool_names) + "）"
-        return delta + reminder
-
+    del has_conversation  # 已废弃：无会话模式下每轮都是首轮
+    names = _tool_name_index(messages)
     start = last_turn_start(messages)
-    last_user = format_delta_messages(messages[start:]).strip() or _last_user_text(messages).strip()
+    tail = messages[start:]
+    last_user = format_delta_messages(tail, names=names).strip() or _last_user_text(messages).strip()
+    if not last_user.strip():
+        last_user = "请继续。"
+    last_user = _cap_current(last_user)
     system_texts = [
-        extract_text(m.get("content")).strip() for m in messages
+        _message_body(m).strip() for m in messages
         if str(m.get("role") or "").lower() in ("system", "developer")
-        and extract_text(m.get("content")).strip()
+        and _message_body(m).strip()
     ]
-    system_block = "\n\n".join(f"[system]: {t}" for t in system_texts)
-    # 历史部分（不含本轮）按预算从后往前装，优先保留最近的对话
-    hist_budget = max(2000, FIRST_TURN_HIST_CHARS - len(system_block) - len(last_user) - 100)
-    history_lines: list[str] = []
-    used = 0
-    for m in reversed(messages[:start]):
-        role = str(m.get("role") or "user").lower()
+    system_raw = "\n\n".join(f"[system]: {t}" for t in system_texts)
+    system_block = _cap_system(system_raw)
+
+    # 历史（不含本轮 tail，也不含 system）按预算从后往前装
+    history_pool: list[str] = []
+    for m in messages[:start]:
+        if not isinstance(m, dict):
+            continue
+        role = str(m.get("role") or "").lower()
         if role in ("system", "developer"):
             continue
-        content = extract_text(m.get("content")).strip()
-        if not content:
+        body = _message_body(m)
+        if not body.strip():
             continue
-        label = "assistant" if role == "assistant" else ("tool" if role == "tool" else "user")
-        line = f"[{label}]: {content}"
-        if used + len(line) > hist_budget:
-            # 当前这条太长也允许截断保留尾部信息，避免单条超大工具输出撑爆首轮
-            remaining = max(0, hist_budget - used)
-            if remaining > 200:
-                history_lines.append(line[:remaining] + "\n…（早期内容已省略）")
-            break
-        history_lines.append(line)
-        used += len(line)
-    history_lines.reverse()
+        if role == "assistant":
+            label = "assistant"
+        elif role == "tool":
+            tname = _resolve_tool_name(m, names)
+            history_pool.append(f"[工具返回 name={tname}]: {body}" if tname else f"[工具返回]: {body}")
+            continue
+        else:
+            label = "user"
+        history_pool.append(f"[{label}]: {body}")
 
+    def _history_budget(tools_prompt_len: int) -> int:
+        """历史预算 = 总预算 - system(独立额度) - 当前输入 - 工具定义 - 固定开销。"""
+        reserved = len(system_block) + len(last_user) + tools_prompt_len + 600
+        return max(4_000, PROMPT_TOTAL_CHARS - reserved)
+
+    def _harvest(budget: int) -> list[str]:
+        """从最新往最旧装历史；单条超长保留头尾（带省略标记），装不下就停。"""
+        lines: list[str] = []
+        used = 0
+        for line in reversed(history_pool):
+            remaining = budget - used
+            if len(line) <= remaining:
+                lines.append(line)
+                used += len(line)
+                continue
+            if remaining <= 600:
+                break
+            # 这条太长：保留头尾（给后面留位置），中间标省略
+            head = max(200, int(remaining * 0.7) - 80)
+            tail = max(100, remaining - head - 80)
+            trimmed = _head_tail(line, head, tail)
+            lines.append(trimmed)
+            used += len(trimmed)
+            break
+        lines.reverse()
+        return lines
+
+    _HISTORY_HDR = "（以下为会话历史，仅供上下文参考）\n"
     chosen = ""
     for desc_max in _DESC_BUDGETS:
-        parts: list[str] = []
         tools_prompt = _format_tools_for_prompt(tools, tool_choice, desc_max=desc_max)
+        history_lines = _harvest(_history_budget(len(tools_prompt)))
+        parts: list[str] = []
         if tools_prompt:
             parts.append(tools_prompt)
         if system_block:
             parts.append(system_block)
         if history_lines:
-            parts.append("（以下为会话历史，仅供上下文参考）\n" + "\n".join(history_lines))
+            parts.append(_HISTORY_HDR + "\n".join(history_lines))
         parts.append("用户：" + last_user if tools_prompt else last_user)
         if tools_prompt or tools:
             parts.append(TOOL_REMINDER)
         candidate = "\n\n".join(p for p in parts if p)
         chosen = candidate
-        if len(candidate) <= FIRST_TURN_HIST_CHARS + 40_000:
+        if len(candidate) <= PROMPT_TOTAL_CHARS + 500:
             break
+    # 总长硬校验：system（独立额度）+ 当前输入 + 工具定义 叠加时，_history_budget 已经把
+    # 总预算扣到 18 万；这里再做最后一道兜底，绝不让总长顶到上游 26 万硬上限。
+    hard_cap = int(PROMPT_TOTAL_CHARS * 1.2)
+    if len(chosen) > hard_cap:
+        over = len(chosen) - PROMPT_TOTAL_CHARS
+        # 优先砍历史段（"（以下为会话历史…" 到 "用户：" 之前）
+        hdr = _HISTORY_HDR
+        i = chosen.find(hdr)
+        if i >= 0:
+            tail_marker = "\n\n用户：" if "\n\n用户：" in chosen else "\n\n"
+            j = chosen.rfind(tail_marker)
+            if j > i:
+                keep_head = chosen[:i + len(hdr) + max(0, 2000)]
+                keep_tail = chosen[max(j, i + len(hdr)):]
+                cut = len(keep_head) + len(keep_tail)
+                if cut < len(chosen):
+                    chosen = (keep_head + "\n…（历史中段已省略）…" + keep_tail)[:hard_cap]
+        if len(chosen) > hard_cap:
+            chosen = chosen[:hard_cap]
     return chosen
 
 
@@ -398,15 +642,29 @@ class CompletionRequest:
     now_sec: int | None = None
 
 
+#: ``option.message_storage_type`` 枚举：``1 = TOOL_MESSAGE``——上游**不落会话**、
+#: 不在豆包 App 侧边栏建对话（纯模型接口）。``0 = DEFAULT`` 是正常会话，会进会话列表。
+MESSAGE_STORAGE_TYPE_EPHEMERAL = 1
+
+
 def build_payload(req: CompletionRequest) -> dict[str, Any]:
     """构造 ``/chat/completion`` 请求体。
 
     ``model_item_key`` 三处一致：``option.model_config``、``option.aggregate_params``、
     ``option.conversation_init_ext``。``agent_mode`` 固定 Chat 模式（``"2"``）。
+
+    纯模型无会话模式（用户铁律：不要在豆包 App 多出会话）：
+    - ``option.message_storage_type = 1``（``TOOL_MESSAGE``，不落会话）；
+    - ``option.need_create_conversation = False``；
+    - ``client_meta.conversation_id`` 恒为空串——**任何情况下都不向上游传非空
+      conversation_id**（``req.conversation_id`` 被忽略，只为签名兼容保留）。
+      实测：``message_storage_type=1`` + ``need_create_conversation=False`` 时
+      上游 ``SSE_ACK.conversation_id`` 回 ``"0"``（无会话），正文照常流式返回；
+      但 ``local_conversation_id`` 带 ``cli-xxxx`` 仍必传（为空会报 ``710020202``）。
     """
     now_ms = req.now_ms if req.now_ms is not None else int(time.time() * 1000)
     now_sec = req.now_sec if req.now_sec is not None else now_ms // 1000
-    need_create = not req.conversation_id
+    need_create = False
     local_message_id = str(uuid.uuid4())
     block_id = str(uuid.uuid4())
     local_conversation_id = "cli-" + uuid.uuid4().hex[:16]
@@ -507,7 +765,7 @@ def build_payload(req: CompletionRequest) -> dict[str, Any]:
             "req_create_time_sec": now_sec,
             "append_sse_event_scene": 0,
         },
-        "message_storage_type": 0,
+        "message_storage_type": MESSAGE_STORAGE_TYPE_EPHEMERAL,
         "related_deleted_message_ids": {},
         "connector_info_list": [],
         "model_config": model_config,
@@ -531,7 +789,8 @@ def build_payload(req: CompletionRequest) -> dict[str, Any]:
     return {
         "client_meta": {
             "local_conversation_id": local_conversation_id,
-            "conversation_id": req.conversation_id,
+            # 无会话模式：恒空串（绝不把任何 conversation_id 传给上游）
+            "conversation_id": "",
             "bot_id": req.bot_id,
             "last_section_id": "",
             "last_message_index": 0,
@@ -702,8 +961,11 @@ class SseParser:
         if name == "SSE_ACK":
             meta = (data or {}).get("ack_client_meta") if isinstance(data, dict) else None
             if isinstance(meta, dict):
-                if meta.get("conversation_id"):
-                    self.conversation_id = str(meta["conversation_id"])
+                # 无会话模式（message_storage_type=1）：上游不建会话，ack 里 conversation_id
+                # 是字符串 "0"，归一化成 ""——绝不把 "0" 当有效会话 id 交给上层。
+                cid = meta.get("conversation_id")
+                if cid is not None and str(cid).strip() not in ("", "0"):
+                    self.conversation_id = str(cid).strip()
                 if meta.get("section_id"):
                     self.section_id = str(meta["section_id"])
             return
@@ -828,11 +1090,48 @@ def _coerce_args(raw: Any) -> str:
         return "{}"
 
 
-def extract_tool_calls(text: str) -> tuple[str, list[ParsedToolCall]]:
+def estimate_tokens(text: str) -> int:
+    """字符估算 token（参照 dz ``internal_server_handler.go`` 的 ``estimateTokens``：
+    rune 数 / 1.7，向上取整）。上游 SSE 不返回 usage 时的统一口径。"""
+    import math
+
+    if not text:
+        return 0
+    return max(1, int(math.ceil(len(text) / 1.7)))
+
+
+def _tool_name_set(tools: Any) -> set[str] | None:
+    """OpenAI ``tools`` 数组 → 工具名白名单（无 tools 返回 None=不限制）。"""
+    if not isinstance(tools, list) or not tools:
+        return None
+    names: set[str] = set()
+    for t in tools:
+        if not isinstance(t, dict):
+            continue
+        fn = t.get("function") if isinstance(t.get("function"), dict) else t
+        name = fn.get("name") or t.get("name")
+        if isinstance(name, str) and name.strip():
+            names.add(name.strip())
+    return names or None
+
+
+def extract_tool_calls(
+    text: str,
+    *,
+    allowed_tools: set[str] | None = None,
+) -> tuple[str, list[ParsedToolCall]]:
     """从模型输出里抽出 ``<tool_call>{...}</tool_call>``。
 
     返回 ``(remaining_text, tool_calls)``：``remaining_text`` 是去掉工具块后的
     可见文本；工具块解析失败的保留原文（不静默丢弃）。
+
+    ``allowed_tools``：请求带了 ``tools`` 清单时传工具名白名单，兜底解析（纯 JSON /
+    代码块）只认白名单里的工具名——避免把用户要的普通 JSON 答案（``{"name":"config",
+    "value":1}``）误吞成工具调用。``<tool_call>`` 标签块是模型显式约定，仍按标签认
+    （不要求白名单）。
+
+    裸 JSON 兜底（官方 brief 会把 ``<tool_call>`` 标签剥掉）必须同时满足：
+    dict、含非空字符串 ``name``、**且含 ``arguments`` 键**。
     """
     if not text:
         return "", []
@@ -852,6 +1151,20 @@ def extract_tool_calls(text: str) -> tuple[str, list[ParsedToolCall]]:
             name=name.strip(),
             arguments=_coerce_args(args),
         )
+
+    def _try_parse_fallback(obj: Any) -> ParsedToolCall | None:
+        """兜底（无标签）只认「明确是工具调用」的 JSON：必须有 arguments 键。"""
+        if not isinstance(obj, dict):
+            return None
+        fn = obj.get("function") if isinstance(obj.get("function"), dict) else obj
+        name = fn.get("name") or obj.get("name")
+        if not isinstance(name, str) or not name.strip():
+            return None
+        if "arguments" not in obj and not isinstance(obj.get("function"), dict):
+            return None
+        if allowed_tools is not None and name.strip() not in allowed_tools:
+            return None
+        return _try_parse(obj)
 
     matches = list(_TOOL_CALL_RE.finditer(text))
     if not matches and "</tool_call>" in text:
@@ -875,11 +1188,7 @@ def extract_tool_calls(text: str) -> tuple[str, list[ParsedToolCall]]:
                 obj = json.loads(m.group(1))
             except (TypeError, ValueError):
                 continue
-            if not isinstance(obj, dict):
-                continue
-            if "name" not in obj and "function" not in obj:
-                continue
-            call = _try_parse(obj)
+            call = _try_parse_fallback(obj)
             if call is not None:
                 calls.append(call)
                 consumed.append((m.start(), m.end()))
@@ -896,7 +1205,7 @@ def extract_tool_calls(text: str) -> tuple[str, list[ParsedToolCall]]:
                 obj = json.loads(cand)
             except (TypeError, ValueError):
                 continue
-            call = _try_parse(obj)
+            call = _try_parse_fallback(obj)
             if call is not None:
                 calls.append(call)
                 consumed.append((text.index(cand), text.index(cand) + len(cand)))
@@ -916,6 +1225,150 @@ def extract_tool_calls(text: str) -> tuple[str, list[ParsedToolCall]]:
         pieces.append(text[cursor:])
     remaining = "".join(pieces).strip()
     return remaining, calls
+
+
+#: 流式文本里的工具块起点标记：``<tool_call>`` 标签，或官方 brief 把标签剥成裸 JSON。
+_TC_TAG = "<tool_call>"
+_TC_TAG_CLOSER = "</tool_call>"
+
+
+def _json_head_for_tool(compact: str) -> tuple[bool, bool]:
+    """紧凑化（去空白/换行）后的开头是否为 ``{"name"`` 的工具 JSON 前缀。
+
+    返回 ``(is_prefix, is_confirmed)``：
+    - ``is_prefix``：还可能是 ``{"name"`` / ``{"arguments"`` 的开头，要继续缓冲；
+    - ``is_confirmed``：已经出现 ``"name"`` 或 ``"arguments"``（进入工具块）；
+    - 两者皆 False：已证伪（如 ``{"value":1}``、``{"ok": true}``），应立即 flush。
+    """
+    if not compact:
+        return True, False
+    head = compact[:24]
+    if head.startswith('{"name"') or head.startswith('{"arguments"'):
+        return False, True
+    targets = ('{"name"', '{"arguments"')
+    for t in targets:
+        if t.startswith(head):
+            return True, False
+    return False, False
+
+
+def is_tool_like_text(text: str) -> bool:
+    """整段正文像工具块吗（``<tool_call>`` 或裸 JSON 工具调用）？
+
+    用于流已经直通过正文后、末尾才出现工具块的情况：工具块本身不能当正文吐，
+    由 :func:`extract_tool_calls` 解析成 tool_calls。
+    """
+    stripped = (text or "").strip()
+    if not stripped:
+        return False
+    if _TC_TAG in stripped or "_call>" in stripped and _TC_TAG_CLOSER in stripped:
+        return True
+    if stripped.startswith("{"):
+        compact = stripped.replace("\n", "").replace("\r", "").replace(" ", "").replace("\t", "")
+        if not (compact.startswith('{"name"') or compact.startswith('{"arguments"')):
+            return False
+        try:
+            obj = json.loads(stripped)
+        except (TypeError, ValueError):
+            return False
+        return isinstance(obj, dict) and "arguments" in obj
+    return False
+
+
+class StreamTextSplitter:
+    """流式正文的「工具块 / 普通文本」分流器。
+
+    问题（审计 P0-2）：upstream 把 ``<tool_call>`` 拆成 ``"<"`` / ``"<t"`` 等短 delta
+    时，旧逻辑「见到前缀就永久进 tool block」，后续正文全被吞。这里改成：
+
+    - 只有**累计完整匹配** ``<tool_call>``（或 JSON 工具前缀 ``{"name"`` /
+      ``{"arguments"``）才进工具块；
+    - 缓冲期间**被后续字符证伪**（不再是前缀）→ 立刻把 pending 当普通正文 flush；
+    - 流结束时 pending 仍不是完整工具标记 → 也作为普通正文输出，绝不丢弃；
+    - 进入工具块后普通文本不再外发（工具调用在流尾统一解析成 tool_calls）。
+    """
+
+    def __init__(self) -> None:
+        self._pending = ""
+        self._in_tool = False
+        self._first = True
+        self._plain = False
+
+    @property
+    def in_tool_block(self) -> bool:
+        return self._in_tool
+
+    def feed(self, text: str) -> list[str]:
+        """喂一个 text delta，返回应立即外发的普通文本片段（可能为空）。"""
+        if not text or self._in_tool:
+            return []
+        if self._plain:
+            # 直通模式（已确认不是工具块）：只有可能开启 <tool_call> 的尾巴需缓冲
+            combined = self._pending + text
+            self._pending = ""
+            idx = combined.find(_TC_TAG)
+            if idx >= 0:
+                head = combined[:idx]
+                self._in_tool = True
+                return [head] if head else []
+            keep = 0
+            for k in range(min(len(combined), len(_TC_TAG) - 1), 0, -1):
+                if _TC_TAG.startswith(combined[-k:]):
+                    keep = k
+                    break
+            if keep:
+                self._pending = combined[-keep:]
+                head = combined[:-keep]
+            else:
+                head = combined
+            return [head] if head else []
+        # 首包阶段：判断是不是工具块起点
+        self._pending += text
+        stripped = self._pending.lstrip()
+        if not stripped:
+            return []  # 全是前导空白：留着，等下一个 delta
+        if stripped.startswith(_TC_TAG):
+            self._in_tool = True
+            self._pending = ""
+            return []
+        if len(stripped) < len(_TC_TAG) and _TC_TAG.startswith(stripped):
+            return []  # 仍是 <tool_call> 的前缀，等下一帧
+        if stripped[0] == "{":
+            compact = stripped.replace("\n", "").replace("\r", "").replace(" ", "").replace("\t", "")
+            is_prefix, is_confirmed = _json_head_for_tool(compact)
+            if is_confirmed:
+                # 仅凭 {"name" 前缀还不能确认是工具调用（普通 JSON 答案也是 {"name":...）：
+                # 等整段 JSON 或出现 "arguments" 键再定。
+                # 已确认出现 "arguments" 键 → 立刻进工具块
+                if ',"arguments"' in compact or '{"arguments"' in compact:
+                    self._in_tool = True
+                    self._pending = ""
+                    return []
+                return []  # 继续攒着，等下一帧判断
+            if is_prefix:
+                return []  # 仍是 {"name" 前缀，等下一帧
+            # 看起来是 JSON 工具块的开头但尚未确认：若 pending 已能完整解析（说明只是
+            # 一段普通 JSON 答案，如 {"name":"config","value":1}）且不像工具调用 → 证伪
+            if stripped.endswith("}") and not is_tool_like_text(stripped):
+                self._plain = True
+                out = self._pending
+                self._pending = ""
+                return [out] if out else []
+        # 证伪：不是工具块 → 放出 pending，进入直通模式
+        self._plain = True
+        self._first = False
+        out = self._pending
+        self._pending = ""
+        return [out] if out else []
+
+    def finish(self) -> list[str]:
+        """流结束：把仍剩的 pending 作为普通文本吐出（除非已进工具块）。"""
+        if self._in_tool:
+            self._pending = ""
+            return []
+        rest = self._pending
+        self._pending = ""
+        return [rest] if rest else []
 
 
 def streaming_toolcall_visible_text(text: str) -> str:

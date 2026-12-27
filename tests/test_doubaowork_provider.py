@@ -123,11 +123,14 @@ def test_forward_nonstream_plain_answer():
     choice = data["choices"][0]
     assert choice["finish_reason"] == "stop"
     assert choice["message"]["content"] == "好"
-    assert data["conversation_id"] == "3846"
+    # 无会话模式：响应里不回传任何上游 conversation_id
+    assert "conversation_id" not in data
+    assert data["usage"]["prompt_tokens"] > 0
+    assert data["usage"]["completion_tokens"] > 0
     # model_item_key 走的是 auto → auto_tier_balance（均衡档，真实菜单）
     collect = next(c["collect"] for c in calls if "collect" in c)
     assert collect["model_item_key"] == "auto_tier_balance"
-    assert collect["conversation_id"] == ""
+    assert "conversation_id" not in collect
     assert collect["model_extra_params"] is None or isinstance(collect["model_extra_params"], dict)
 
 
@@ -222,14 +225,14 @@ def test_collect_failover_on_login_required_then_success():
     import buddy_proxy.doubaowork.provider as pm
     pm.make_client = _Fake
     spec = catalog.get("auto")
-    result = p._collect("hi", spec, "", 4)
+    result = p._collect("hi", spec, 4)
     assert result["text"] == "好"
     # 第一个账号被标记失效，后续不再选它
     a = credentials.load_account("uid-a")
     assert a.disabled is True and a.disabled_reason == "login_required"
     assert credentials.usable_accounts()[0].uid == "uid-b"
-    # 会话归属记录到成功账号
-    assert p._conversation_owner["conv-b"] == "uid-b"
+    # 无会话模式：不保存任何上游 conversation_id / 账号绑定
+    assert not hasattr(p, "_conversation_owner") and not hasattr(p, "_session_convs")
 
 
 def test_collect_all_accounts_fail_returns_401_when_all_login_required():
@@ -248,7 +251,7 @@ def test_collect_all_accounts_fail_returns_401_when_all_login_required():
     import buddy_proxy.doubaowork.provider as pm
     pm.make_client = _Fake
     with pytest.raises(HTTPException) as ei:
-        p._collect("hi", catalog.get("auto"), "", 4)
+        p._collect("hi", catalog.get("auto"), 4)
     assert ei.value.status_code == 401
     assert "登录态失效" in str(ei.value.detail)
 
@@ -271,7 +274,7 @@ def test_collect_rate_limited_marks_cooldown_and_failover():
 
     import buddy_proxy.doubaowork.provider as pm
     pm.make_client = _Fake
-    assert p._collect("hi", catalog.get("auto"), "", 4)["text"] == "ok"
+    assert p._collect("hi", catalog.get("auto"), 4)["text"] == "ok"
     a = credentials.load_account("uid-a")
     assert a.cooldown_until > 0 and a.disabled is False
 
@@ -673,7 +676,7 @@ def test_collect_upstream_stream_error_returns_400_context_overflow():
     import buddy_proxy.doubaowork.provider as pm
     pm.make_client = _Fake
     with pytest.raises(HTTPException) as ei:
-        p._collect("hi", catalog.get("auto"), "", 4)
+        p._collect("hi", catalog.get("auto"), 4)
     assert ei.value.status_code == 400
     assert ei.value.detail["error"]["type"] == "context_length_exceeded"
     detail = str(ei.value.detail)
@@ -704,7 +707,7 @@ def test_context_overflow_does_not_cooldown_accounts_or_rotate():
     pm.make_client = _Fake
     try:
         with pytest.raises(HTTPException) as ei:
-            p._collect("hi", catalog.get("auto"), "", 4)
+            p._collect("hi", catalog.get("auto"), 4)
     finally:
         pm.make_client = orig_factory
     assert ei.value.status_code == 400

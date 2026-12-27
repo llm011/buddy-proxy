@@ -46,28 +46,21 @@ def test_extract_tool_calls_accepts_bare_brief_json():
     assert vis == ""
 
 
-def test_last_turn_start_picks_only_latest_user_turn():
-    msgs = [
-        {"role": "user", "content": "旧问题"},
-        {"role": "assistant", "content": "旧回复"},
-        {"role": "user", "content": "新问题"},
-    ]
-    p = protocol.build_user_prompt(msgs, has_conversation=True)
-    assert "新问题" in p and "旧问题" not in p and "旧回复" not in p
-
-
-def test_first_turn_history_is_bounded(monkeypatch):
+def test_history_budget_caps_huge_history_under_total_prompt_budget():
+    """无会话：每轮压平全部历史，但总 prompt 必须被总预算封顶（≤18 万）。"""
     long_hist = "x" * 600_000
     msgs = [
         {"role": "user", "content": long_hist},
         {"role": "assistant", "content": long_hist},
         {"role": "user", "content": "最新提问"},
     ]
-    p = protocol.build_user_prompt(msgs, has_conversation=False)
-    assert len(p) < 80_000  # 首轮历史有预算封顶，不会 60 万字符塞爆上游
+    p = protocol.build_user_prompt(msgs)
+    assert len(p) <= protocol.PROMPT_TOTAL_CHARS + 1000
+    assert p.endswith("最新提问")
 
 
-def test_provider_reuses_conversation_for_second_turn(monkeypatch, tmp_path):
+def test_provider_sends_full_prompt_every_turn_without_conversation(monkeypatch, tmp_path):
+    """无会话模式：多轮每次都是完整 prompt、不带 conversation_id、不存任何 conv 缓存。"""
     monkeypatch.setattr(credentials, "list_accounts", lambda: [
         SimpleNamespace(uid="u1", disabled=False, expired=False, cooldown_until=0)
     ])
@@ -91,22 +84,21 @@ def test_provider_reuses_conversation_for_second_turn(monkeypatch, tmp_path):
             return payload
 
         def iter_events(self, resp):
-            cid = "conv-fixed-1"
-            self.conversation_id = cid
-            text = "ok"
-            yield SimpleNamespace(name="CHUNK_DELTA", deltas=[("text", text)])
+            self.conversation_id = "0"
+            yield SimpleNamespace(name="CHUNK_DELTA", deltas=[("text", "ok")])
 
         def chat_collect(self, **kw):
             calls.append(kw)
-            return {"text": "ok", "reasoning": "", "conversation_id": "conv-fixed-1"}
+            return {"text": "ok", "reasoning": "", "conversation_id": "0"}
 
     import buddy_proxy.doubaowork.provider as pm
     monkeypatch.setattr(pm, "make_client", lambda acc, **kw: _FakeClient())
 
     p = DoubaoWorkProvider()
     body1 = {"model": "auto", "messages": [{"role": "user", "content": "第一轮提问"}], "stream": False}
-    asyncio.run(p.forward(body1, "openai"))
-    assert calls[0].get("conversation_id", "") == ""
+    r1 = asyncio.run(p.forward(body1, "openai"))
+    assert "conversation_id" not in calls[0]
+    assert not hasattr(p, "_session_convs") and not hasattr(p, "_conversation_owner")
 
     body2 = {"model": "auto", "messages": [
         {"role": "user", "content": "第一轮提问"},
@@ -114,8 +106,11 @@ def test_provider_reuses_conversation_for_second_turn(monkeypatch, tmp_path):
         {"role": "user", "content": "第二轮提问"},
     ], "stream": False}
     asyncio.run(p.forward(body2, "openai"))
-    assert calls[1]["conversation_id"] == "conv-fixed-1"  # 复用了上游会话
-    assert "第一轮提问" not in calls[1]["text"] and "第二轮提问" in calls[1]["text"]
+    assert "conversation_id" not in calls[1]
+    # 完整历史每次都压平进同一份 prompt（此前会话复用的增量模式已彻底废弃）
+    assert "第一轮提问" in calls[1]["text"] and "第二轮提问" in calls[1]["text"]
+    # 响应不回传上游 conversation_id
+    assert "conversation_id" not in json.loads(r1.body)
 
 
 def test_stream_leading_whitespace_json_tool_call_not_leaked_as_text(monkeypatch):

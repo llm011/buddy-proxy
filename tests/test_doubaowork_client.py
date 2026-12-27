@@ -113,9 +113,36 @@ def test_chat_collect_parses_chunks(monkeypatch):
     monkeypatch.setattr(c, "open_completion", lambda payload: resp)
     result = c.chat_collect(text="hi", model_item_key="5", item_id="5")
     assert result["text"] == "你好"
-    assert result["conversation_id"] == "3846"
     assert result["end_type"] == 3
     assert resp.closed is True
+    # 本地估算 usage（上游 SSE 不返回 usage）
+    assert result["usage"]["prompt_tokens"] > 0
+    assert result["usage"]["completion_tokens"] > 0
+
+
+def test_chat_collect_normalizes_zero_conversation_id(monkeypatch):
+    """message_storage_type=1 时上游 ack 回 conversation_id="0" → 归一化成 ""。"""
+    acc = _account()
+    c = client_mod.make_client(acc)
+    events = [
+        _sse("SSE_ACK", {"ack_client_meta": {"conversation_id": "0"}}),
+        _sse("CHUNK_DELTA", {"text": "好"}),
+        _sse("SSE_REPLY_END", {"end_type": 3}),
+    ]
+    monkeypatch.setattr(c, "open_completion", lambda payload: _FakeResp(events=events))
+    result = c.chat_collect(text="hi", model_item_key="5")
+    assert result["conversation_id"] == ""
+
+
+def test_build_request_ignores_conversation_id_and_sets_ephemeral_flags():
+    acc = _account()
+    c = client_mod.make_client(acc)
+    payload = c.build_request(
+        text="hi", model_item_key="5", conversation_id="38462334779429122",
+    )
+    assert payload["option"]["message_storage_type"] == 1
+    assert payload["option"]["need_create_conversation"] is False
+    assert payload["client_meta"]["conversation_id"] == ""
 
 
 def test_chat_collect_non_sse_json_login_error(monkeypatch):
