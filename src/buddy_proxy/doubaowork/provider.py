@@ -580,6 +580,24 @@ class DoubaoWorkProvider(BaseProvider):
         pool = self._ordered_accounts(exclude)
         return pool[0] if pool else None
 
+    @staticmethod
+    def _note_acct_meta(acc: credentials.Account, fallback_meta: Any = None) -> None:
+        """把实际选中的账号写进请求级 metrics holder（``ACCOUNT_META``）。
+
+        与 codebuddy / trae 同口径：``_instrument`` 在本请求上下文里放一个可变
+        dict，metrics 落库时从同一对象读回 ``account``。流式路径的写入发生在
+        ``asyncio.to_thread`` worker 里——ContextVar 赋值不跨线程（线程里
+        ``ACCOUNT_META.get()`` 拿到的是 None），所以调用方先在主协程里
+        ``ACCOUNT_META.get()`` 拿到 holder，再经 ``fallback_meta`` 传进来；同一
+        dict 对象的变更全局可见（见 ``core.metrics_protocol.ACCOUNT_META`` 注释）。
+        直接 forward 的调用方可能没有 holder，判空跳过即可。
+        """
+        meta = ACCOUNT_META.get()
+        if not isinstance(meta, dict):
+            meta = fallback_meta
+        if isinstance(meta, dict):
+            meta["account"] = str(acc.uid or "")
+
 
     # ------------------------------------------------------------------
     # 非流式
@@ -607,11 +625,7 @@ class DoubaoWorkProvider(BaseProvider):
                 break
             tried.add(acc.uid)
             test_account.note_account(acc.uid)
-            # metrics 账号归属：_instrument 预置的 holder dict（非流式由在本协程内
-            # 直接写；流式在下面的 worker 线程里写同一个 dict，见 _open_stream）。
-            meta = ACCOUNT_META.get()
-            if isinstance(meta, dict):
-                meta["account"] = str(acc.uid or "")
+            self._note_acct_meta(acc)
             client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
             try:
                 result = client.chat_collect(
@@ -898,7 +912,8 @@ class DoubaoWorkProvider(BaseProvider):
         loop = asyncio.get_running_loop()
         # ContextVar 不跨线程传播：在进入 to_thread 之前的主协程上下文里取到
         # _instrument 预置的 holder dict，把**同一个对象**交给 worker 线程写
-        # ``account``；流结束后 _instrument 从同一对象读回并落 metrics.jsonl。
+        # ``account``（worker 里 ACCOUNT_META.get() 是 None）；流结束后
+        # _instrument 从同一对象读回并落 metrics.jsonl。
         # 换号重试时每次都覆盖写同一 dict → 落库的是最后一个尝试的账号 uid；
         # 首包前全部失败/未选到账号则保持空串（不写错号）。
         account_meta = ACCOUNT_META.get()
@@ -918,8 +933,7 @@ class DoubaoWorkProvider(BaseProvider):
                     break
                 tried.add(acc.uid)
                 test_account.note_account(acc.uid)
-                if isinstance(account_meta, dict):
-                    account_meta["account"] = str(acc.uid or "")
+                self._note_acct_meta(acc, fallback_meta=account_meta)
                 client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
                 emitted_any = False
                 deltas: list[tuple[str, str]] = []

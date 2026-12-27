@@ -128,15 +128,17 @@ console.log(JSON.stringify({{
   showsFailReason: html.includes('login_required'),
   hasRefreshNickBtn: html.includes('doubaoworkRefreshNicknames()'),
   hasImportLocal: html.includes('dbwImportLocal()'),
-  hasImportCookie: html.includes('dbwImportCookie()'),
+  hasCookieInput: html.includes('dbw-cookie-input'),
+  hasImportCookie: html.includes('dbwImportCookie('),
 }}));
 """)
     data = json.loads(out)
     for key in ("hasGrid", "hasRename", "hasMove", "hasDisable", "hasDel",
                 "showsNickname", "showsAliasOverNickname", "showsTail",
-                "showsFailReason", "hasRefreshNickBtn", "hasImportLocal",
-                "hasImportCookie"):
+                "showsFailReason", "hasRefreshNickBtn", "hasImportLocal"):
         assert data[key] is True, f"{key} 不满足: {data}"
+    assert data["hasCookieInput"] is False, "底部的 Cookie 输入框已按用户要求移除"
+    assert data["hasImportCookie"] is False, "只服务输入框的 dbwImportCookie 已移除"
     assert data["pkgCount"] == 3 and data["agMoveCount"] == 3
 
 
@@ -344,3 +346,74 @@ console.log(JSON.stringify(calls.filter(c => c === '/ui/api/doubaowork/credits')
 """)
     credit_gets = json.loads(out)
     assert credit_gets == ["/ui/api/doubaowork/credits"], credit_gets
+
+
+def test_doubaowork_head_pill_sums_credits_across_accounts_and_drops_single_account_quota_items():
+    """头部 pat-head-mid 用跨账号合计胶囊（Trae 同款），不再画旧的单账号 quota items 行。"""
+    out = _run_js(f"""
+globalThis.BENEFITS = {{providers: [{{
+  id: 'doubaowork', name: '豆包工作',
+  quota: {{supported: true, items: [
+    {{label: '免费体验·赠送', remaining: 100, used: 0, total: 100, unit: 'percent'}},
+    {{label: '剩余积分', remaining: 2826, unit: 'credits'}},
+  ]}},
+}}]}};
+DBW_ACCTS = {json.dumps(_ACCTS, ensure_ascii=False)};
+DBW_CREDITS = {json.dumps(_CREDITS, ensure_ascii=False)};
+globalThis.DISABLED_ACCOUNTS = [];
+globalThis.api = async () => ({{enabled: true, accounts: {json.dumps(_ACCTS, ensure_ascii=False)}}});
+globalThis.toast = () => {{}};
+renderDoubaoWorkPanel();
+const html = PANEL.innerHTML;
+console.log(JSON.stringify({{
+  hasMid: html.includes('pat-head-mid'),
+  hasSum: html.includes('剩 2,826') && html.includes('1 账号合计'),
+  hasAcctCount: html.includes('账号 3 个') && html.includes('可用 2 个'),
+  hasOldQuotaRow: html.includes('免费体验·赠送') || html.includes('class="qbody"'),
+  hasQuotaItemsFn: typeof dbwQuotaItems !== 'undefined',
+  hasCreditLine: html.includes('data-dbw-credit'),
+}}));
+""")
+    data = json.loads(out)
+    assert data["hasMid"] is True, data
+    assert data["hasSum"] is True, "头部胶囊应显示跨账号剩余积分合计（只有 1 个账号有余额）"
+    assert data["hasAcctCount"] is True, "旁边的小字「账号 N 个 · 可用 M 个」应保留"
+    assert data["hasOldQuotaRow"] is False, "旧的单账号 quota items 行应从面板顶部移除"
+    assert data["hasQuotaItemsFn"] is False, "dbwQuotaItems 已无调用点，应一并删除"
+    assert data["hasCreditLine"] is True, "账号卡内的积分行保留"
+
+
+def test_doubaowork_head_pill_placeholder_before_credits_load_and_sum_when_loaded():
+    """DBW_CREDITS 为 null 时占位「加载中…」，不显示 0；加载后合计 N 个账号。"""
+    out = _run_js(f"""
+globalThis.BENEFITS = {{providers: [{{
+  id: 'doubaowork', name: '豆包工作', quota: {{supported: true, items: []}},
+}}]}};
+DBW_ACCTS = {json.dumps(_ACCTS, ensure_ascii=False)};
+DBW_CREDITS = null;
+globalThis.DISABLED_ACCOUNTS = [];
+globalThis.api = async () => ({{enabled: true, accounts: {json.dumps(_ACCTS, ensure_ascii=False)}}});
+globalThis.toast = () => {{}};
+renderDoubaoWorkPanel();
+const before = PANEL.innerHTML;
+DBW_CREDITS = {{
+  accounts: [
+    {{uid: '2553529766254206', remaining: 2826.0, status: 'ok'}},
+    {{uid: '239074339466058', remaining: 5168.0, status: 'ok'}},
+    {{uid: '2490874153145003', remaining: null, status: 'unknown'}},
+  ],
+}};
+renderDoubaoWorkPanel();
+const after = PANEL.innerHTML;
+console.log(JSON.stringify({{
+  loadingPlaceholder: before.includes('积分汇总加载中'),
+  noZeroBefore: !before.includes('剩 0'),
+  sumAfter: after.includes('剩 7,994') && after.includes('2 账号合计'),
+  noFakeUsedPct: !after.includes('已用 100%') && !after.includes('已用 '),
+}}));
+""")
+    data = json.loads(out)
+    assert data["loadingPlaceholder"] is True, data
+    assert data["noZeroBefore"] is True, "加载前不能显示 0"
+    assert data["sumAfter"] is True, "加载后合计 2826 + 5168 = 7,994，2 个账号有余额"
+    assert data["noFakeUsedPct"] is True, "积分没有分母，绝不能出现「已用 N%」"
