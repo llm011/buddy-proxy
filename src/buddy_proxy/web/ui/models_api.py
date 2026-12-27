@@ -1360,7 +1360,26 @@ _TEST_ACCOUNT_SHAPERS = {
 
 
 def _doubaowork_test_accounts(payload: dict[str, Any]) -> list[dict[str, Any]]:
-    """``pool_summary().items`` → 统一账号条目（尾号当 id——只有尾 6 位，够选号）。"""
+    """``pool_summary().items`` → 统一账号条目。
+
+    **id 必须用完整 uid**：pin 过滤（``core.test_account.filter_candidates``）是按
+    ``Account.uid`` 全串比的，用 uid 尾号当 id 会让候选池被滤成空（报「账号池无可用
+    账号」）。``public_view()`` 只给 ``uid_tail``，所以按尾号回查 ``list_accounts()``
+    拿完整 uid；回查不到（账号刚被删）就把该条丢掉，不拿尾号冒充 id。
+    """
+    from buddy_proxy.doubaowork import credentials
+
+    full_by_tail: dict[str, str] = {}
+    try:
+        for acc in credentials.list_accounts():
+            full_by_tail[acc.uid[-6:] if len(acc.uid) > 6 else acc.uid] = acc.uid
+    except Exception as exc:  # noqa: BLE001 - 读不到账号池 = 没有候选，不打断弹窗
+        # 读失败会让候选列表变空、前端只剩「自动选择」——留一行日志，至少排查有据。
+        import logging
+
+        logging.getLogger(__name__).warning("doubaowork 测试候选：读账号池失败：%s", exc)
+        full_by_tail = {}
+
     out: list[dict[str, Any]] = []
     for i, item in enumerate(payload.get("items") or []):
         if not isinstance(item, dict):
@@ -1368,8 +1387,11 @@ def _doubaowork_test_accounts(payload: dict[str, Any]) -> list[dict[str, Any]]:
         tail = str(item.get("uid_tail") or "")
         if not tail:
             continue
+        full_uid = full_by_tail.get(tail)
+        if not full_uid:
+            continue
         out.append({
-            "id": tail,
+            "id": full_uid,
             "nickname": item.get("nickname") or "",
             "index": i + 1,
             "disabled": bool(item.get("disabled")),
