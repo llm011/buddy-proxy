@@ -651,6 +651,8 @@ class DoubaoWorkProvider(BaseProvider):
             acc = self._pick_prefer_sync_account(prefer_uid if use_conv else "", exclude=tried)
             if acc is None:
                 break
+            if use_conv and prefer_uid and acc.uid != prefer_uid:
+                use_conv = ""
             tried.add(acc.uid)
             test_account.note_account(acc.uid)
             client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
@@ -946,6 +948,8 @@ class DoubaoWorkProvider(BaseProvider):
                 acc = self._pick_prefer_sync_account(prefer_uid if use_conv else "", exclude=tried)
                 if acc is None:
                     break
+                if use_conv and prefer_uid and acc.uid != prefer_uid:
+                    use_conv = ""
                 tried.add(acc.uid)
                 test_account.note_account(acc.uid)
                 client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
