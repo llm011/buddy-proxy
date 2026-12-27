@@ -202,6 +202,38 @@ def test_fetch_brief_list_parses_and_rejects_business_error(monkeypatch):
     assert ei.value.kind == "login_required"
 
 
+def test_fetch_model_menu_uses_desktop_aid_and_parses(monkeypatch):
+    """mode_model/menu 必须带 aid=1044603（才返回带倍率的 23 项菜单），纯 HTTP。"""
+    acc = _account()
+    c = client_mod.make_client(acc)
+    seen = {}
+
+    def _fake_open(path, payload, *, for_chat=True, accept="", query=None):
+        seen["path"] = path
+        seen["payload"] = payload
+        seen["query"] = query or ""
+        seen["for_chat"] = for_chat
+        return _FakeResp(body=json.dumps({"code": 0, "data": {"menu_conf_v2": {}}}).encode(), json_body=True)
+
+    monkeypatch.setattr(c, "_open", _fake_open)
+    c.fetch_model_menu()
+    assert seen["path"] == "/alice/slot/mode_model/menu"
+    assert seen["payload"] == {"page_scene": "web_conversation"}
+    assert "aid=1044603" in seen["query"]
+    assert "real_aid=1072024" in seen["query"] or "real_aid=1044603" in seen["query"]
+    assert "device_id=1234567890123456" in seen["query"]
+
+
+def test_fetch_model_menu_rejects_business_error(monkeypatch):
+    acc = _account()
+    c = client_mod.make_client(acc)
+    bad = _FakeResp(body=json.dumps({"code": 710012001, "msg": "登录已过期"}).encode(), json_body=True)
+    monkeypatch.setattr(c, "_open", lambda *a, **k: bad)
+    with pytest.raises(client_mod.DoubaoWorkError) as ei:
+        c.fetch_model_menu()
+    assert ei.value.kind == "login_required"
+
+
 def test_candidates_skips_disabled_and_cooling():
     credentials.save_account(credentials.Account(uid="u1", sessionid="s", imported_at=1))
     credentials.save_account(credentials.Account(uid="u2", sessionid="s", imported_at=2))

@@ -68,6 +68,29 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
   `thinking_block`（`streaming_title`/`finish_title`，同一 `block_id` 去重）；
   会话 id 取 `SSE_ACK.ack_client_meta.conversation_id`；`SSE_REPLY_END.end_type=3`
   即整个回复结束（主动收尾，不等心跳长连）。
+- 推理强度：`reasoning_effort` 必须取该模型菜单 `reasoning_effort_config.option_list`
+  里的合法档位（例：Kimi K3.2 Flash 只有 3/5/7，没有 4；豆包 2.1 Lite 的默认档是 8）。
+  没传或传了非法值 → 用 `default_level`；`model_extra_params` 原样带
+  `total_window_size` / `memory_profile`（见菜单）。
+
+### 错误传播（不再伪装成成功文本）
+
+实测（2026-12-27）：上游流内 `STREAM_ERROR {error_code: 613020001, error_msg: "stream error"}`
+的触发条件是**单轮 prompt 超过模型上下文窗口**（如 Kimi K3.2 Flash 的 300k token ≈
+26 万汉字 / 32 万英文字符；模型声明窗口更小时更早触发），上游返回 HTTP 200 的 SSE 流，
+错误事件在流里。旧实现会把它写成 `[Error: 4206:http]` 当正常 assistant 文本，且 200
+状态码让网关换档层拿不到可重试的信号。
+
+现在：
+
+- **首包前**所有账号都失败（还没向客户端吐过任何内容）→ 直接返回非 200：
+  全部登录失效 `401`、其它上游错误（含 613020001 / 5xx）`502`，`detail` 带每个账号的
+  可读摘要（`****5003 豆包工作流内错误 613020001: stream error`），可被网关
+  `model_order` 换档层（只认非 2xx 响应）与 Claude Code 识别；
+- **首包后**才出错 → 发 OpenAI 风格 `{"error": {...}}` chunk（Anthropic 流转换后是
+  `event: error`）收尾，不再用 assistant 文本伪装；
+- 非流式：同一套 `_pool_error`（401/502），不再返回 HTTP 200 的错误文本；
+- 账号尾号仍是脱敏标识（`****5003`），不再拼 `4206:http` 这种像端口的串。
 
 ### 工具调用（文本约定）
 
@@ -85,16 +108,47 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 
 ## 模型目录
 
-静态表 + `brief_list` 刷新（模型页「↻ 重新拉取」）：
+静态表 + `mode_model/menu` 刷新（模型页「↻ 重新拉取」）：
 
-- 实测 2026-12-27 菜单：`9` Auto、`5` Doubao 2.1 Pro、`4` Doubao 2.1 Turbo、
-  `seed-lite-7b` 豆包 2.1 Lite、`seed-2-2-preview` 豆包 2.2 Turbo、
-  `deepseek-v4.1-flash-1214-bytedance` DeepSeek V4.1 Flash 1214、
-  `ap/glm-5.4` GLM 5.4、`ap/gpt-6.2-*` 等；
-- 静态表另保留 `person-*` 老 key（`deepseek-v4-flash`、`kimi-k3.1-pro`、`glm-5.3-flash` 等）；
-- `refresh_models` 走 `POST /alice/slot/action_bar_v3/brief_list`，按菜单生成/更新友好 id，
-  并兼容 `core.model_snapshot` 落盘（重启回灌）；
-- 模型名解析：友好 id / 别名（`doubao`、`deepseek`、`kimi`、`glm`）/ 上游 `model_item_key` 都认。
+- 实测 2026-12-27 豆包工作桌面端模型选择器菜单（23 项，**带倍率**）：
+
+  | 友好 id | 上游 key | 倍率 | 档位（effort） | 窗口/标签 |
+  |---|---|---|---|---|
+  | `auto-fast` / `auto` / `auto-ultra` | `auto_tier_fast` / `auto_tier_balance` / `auto_tier_ultra` | 0.01x / 0.25x / 0.50x | 默认 4 | item_id=10002 |
+  | `doubao-2.2-turbo` | `seed-2-2-preview` | 0.05x | 5（3/4/5） | 256k · 限时优惠 |
+  | `doubao-2.1-pro` | `seed-pro-60b` | 0.65x | 5（3/4/5） | 256k · 即将下线 |
+  | `doubao-2.1-lite` | `seed-lite-7b` | 0.01x | 8（8/3/4/5） | 256k · 限时优惠 |
+  | `deepseek-v4-flash` | `person-deepseek-v4-1-flash-261017` | 0.01x | 5（3–7） | 300k/1m · 1214 更新 |
+  | `deepseek-v4-pro` | `person-deepseek-v4-pro-ga-260813` | 0.46x | 5（3–7） | 300k/1m |
+  | `kimi-k3.2-flash` | `person-kimi-k3-2-flash` | 0.08x | 5（3/5/7） | 300k/1m · 新上线 |
+  | `kimi-k3.1-pro-highspeed` | `person-kimi-k3-1-pro-highspeed-261111` | 1.44x | 5（3–7） | 300k/1m |
+  | `kimi-k3.1-pro` | `person-kimi-k3-1-pro-261111` | 0.95x | 5（3–7） | 300k/1m |
+  | `kimi-k3` | `person-kimi-k3-261111` | 1.48x | 5（3–7） | 300k/1m · 即将下线 |
+  | `qwen4-max` | `person-qwen4-max` | 0.47x | 5（3/5/6） | 300k/1m |
+  | `qwen3.8-max` / `qwen3.8-flash` | `person-qwen3-8-max` / `person-qwen3-8-flash` | 0.74x / 0.05x | 5（3/5/6） | 300k |
+  | `glm-5.4` | `person-glm-5-4` | 0.80x | 5（3/5/7） | 300k/1m |
+  | `glm-5.3` / `glm-5.3-flash` | `person-glm-5-3-261111` / `person-glm-5-3-flash-261111` | 0.80x / 0.08x | 5（3/5/7） | 300k/1m |
+  | `minimax-m4` / `minimax-m4-highspeed` | `person-minimax-m4` / `person-minimax-m4-highspeed` | 0.38x / 0.76x | 5（3–7） | 300k |
+  | `mimo-v2.6-pro` / `mimo-v2.6-flash` | `person-mimo-v2-6-pro` / `person-mimo-v2-6-flash` | 0.07x / 0.03x | 5（3/4/5） | 300k/1m |
+  | `step-5` | `person-step-5` | 0.38x | 5（3–7） | 300k |
+
+- 上游旧 key（`9`/`5`/`4`/`ap/glm-5.4`/`deepseek-v4.1-flash-1214-bytedance`）已改版：
+  豆包 2.1 Pro 是 `seed-pro-60b`、GLM 5.4 是 `person-glm-5-4`、Kimi K3.2 Flash 新上线；
+  刷新时**按显示名**归并到同一个友好 id，不会堆叠重复项；旧友好 id
+  `kimi-k3.1-pro-fast` / `deepseek-v4-flash-1214` 仍可路由（映射到新 id）。
+- 接口：`POST /alice/slot/mode_model/menu`，body `{"page_scene":"web_conversation"}`，
+  query 的 `aid=1044603`（**不是** CLI 默认的 1072024，后者只给 10 来项精简菜单且无倍率）。
+  部分老账号（如 145003）即使 aid 对了也只返回 11 项无倍率精简菜单，刷新时优先挑返回带
+  `multiplier` 的账号（254206 返回完整 23 项）。纯 HTTP，不需要 `a_bogus` / `msToken`。
+- 解析字段：`multiplier.text` → `ratio`（真实倍率）、`tag_list[].text` → `tags`、
+  `context_length_config.default_key` / `model_extra_params.total_window_size` → `context`、
+  `reasoning_effort_config.default_level` / `option_list` → 该模型合法档位（对话时默认用
+  `default_level`，客户端传了非法档位会被改成合法值）。
+- 落盘：`snapshot_models()` / `restore_snapshot()` 接通 `core.model_snapshot`
+  （`~/.buddy-proxy/refreshed_models.json` 的 `providers.doubaowork`），模型页「↻ 重新拉取」
+  写盘，重启后自动恢复，不再退回静态表。
+- 模型名解析：友好 id / 旧友好 id / 别名（`doubao`、`deepseek`、`kimi`、`glm`、`qwen`、
+  `minimax`、`mimo`、`step`）/ 上游 `model_item_key` 都认。
 
 ---
 

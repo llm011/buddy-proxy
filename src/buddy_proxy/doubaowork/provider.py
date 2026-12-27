@@ -45,10 +45,11 @@ DISPLAY_NAME = "豆包工作"
 #: 渠道说明（管理页/PR 展示）。
 CHANNEL_DESC = "多模型纯 HTTP 直连，支持 Kimi / DeepSeek / GLM / 豆包"
 
-#: 推理强度：OpenAI reasoning_effort 文本 → 豆包 1..7 档（none..max）。
+#: 推理强度：OpenAI reasoning_effort 文本 → 豆包 1..8 档（none..max；8 是豆包 2.1
+#: Lite 的「自动」档）。各模型合法档位见菜单 ``reasoning_effort_config``。
 _EFFORT_MAP = {
     "none": 1, "minimal": 2, "low": 3, "medium": 4, "high": 5,
-    "xhigh": 6, "max": 7,
+    "xhigh": 6, "max": 7, "auto": 8,
 }
 
 
@@ -59,15 +60,90 @@ _NON_ACCOUNT_KINDS = frozenset({"risk_control", "permission_denied", "invalid_mo
 def _effort_to_int(value: Any, default: int = 4) -> int:
     if isinstance(value, bool):
         return default
-    if isinstance(value, int) and 1 <= value <= 7:
+    if isinstance(value, int) and 1 <= value <= 8:
         return value
     if isinstance(value, str):
         key = value.strip().lower()
         if key in _EFFORT_MAP:
             return _EFFORT_MAP[key]
-        if key.isdigit() and 1 <= int(key) <= 7:
+        if key.isdigit() and 1 <= int(key) <= 8:
             return int(key)
     return default
+
+
+def _effort_for_model(spec: dict[str, Any], requested: Any) -> int:
+    """选出本次请求的 ``reasoning_effort``：必须是该模型菜单里的合法档位。
+
+    菜单 ``reasoning_effort_config.option_list`` 决定合法档位（例：Kimi K3.2 Flash
+    只有 3/5/7，没有 4）；客户端没传或传了不在档位里的值 → 用菜单
+    ``default_level``（例：5）；都没有 → 4（旧默认，兼容静态兜底）。
+    """
+    effort_cfg = spec.get("effort") if isinstance(spec.get("effort"), dict) else {}
+    options = [int(o) for o in (effort_cfg.get("options") or []) if str(o).isdigit()]
+    fallback = effort_cfg.get("default")
+    fallback = int(fallback) if str(fallback or "").isdigit() else 4
+    effort = _effort_to_int(requested, default=fallback)
+    if options and effort not in options:
+        effort = fallback if fallback in options else options[0]
+    return effort
+
+
+#: 上游「流内服务端错误」码：``STREAM_ERROR {error_code: 613020001, error_msg: "stream error"}``。
+#: 实测（2026-12-27）触发条件：单轮 prompt 超过模型的上下文窗口（如 Kimi K3.2 Flash 的
+#: 300k token ≈ 26 万汉字 / 32 万英文字符），上游不返回 400，而是在 SSE 流里吐一个
+#: error 事件（HTTP 200 + ``STREAM_ERROR``）。失败账号 5003/4206 报的就是这个码。
+#: 命中后应按 502 返回（让网关换档层/客户端识别），不再当成 assistant 文本
+#: ``[Error: 4206:http]`` 喂给客户端。
+STREAM_OVERFLOW_CODES = frozenset({"613020001"})
+
+
+def _account_tag(acc: Any) -> str:
+    """错误摘要里的账号标识：优先昵称，其次脱敏尾四位（``****5003``）。"""
+    nick = str(getattr(acc, "nickname", "") or "").strip()
+    uid = str(getattr(acc, "uid", "") or "")
+    tail = uid[-4:] if uid else ""
+    if nick:
+        return f"{nick}(****{tail})" if tail else nick
+    return f"****{tail}" if tail else "unknown"
+
+
+def _pool_err(acc: Any, exc: "DoubaoWorkError") -> dict[str, str]:
+    """失败账号的错误记录（kind + 脱敏账号标识 + 可读摘要，供 :meth:`_pool_error` 判 401/502）。"""
+    return {
+        "kind": exc.kind,
+        "text": f"{_account_tag(acc)} {_error_summary(exc)}".strip(),
+    }
+
+
+def _error_summary(exc: "DoubaoWorkError") -> str:
+    """可读错误摘要：带上游 code/中文 error_msg，不拼 ``4206:http`` 这类像端口的串。"""
+    code = str(getattr(exc, "code", "") or "").strip()
+    text = str(exc)
+    if code and code not in text:
+        return f"[{code}] {text}"
+    return text
+
+
+def _empty_rest() -> AsyncIterator[Any]:
+    async def _gen() -> AsyncIterator[Any]:
+        return
+        yield None  # pragma: no cover - 让它是 async generator
+
+    return _gen()
+
+
+def _extract_usage(parser: Any) -> dict[str, int]:
+    """从 SSE 事件里尽力抠出 usage（上游多数模型不返回，缺省 0）。"""
+    usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    for ev in getattr(parser, "events", None) or []:
+        data = getattr(ev, "data", None)
+        if isinstance(data, dict) and isinstance(data.get("usage"), dict):
+            u = data["usage"]
+            for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                v = u.get(k)
+                if isinstance(v, int) and not isinstance(v, bool):
+                    usage[k] = v
+    return usage
 
 
 class DoubaoWorkProvider(BaseProvider):
@@ -88,6 +164,8 @@ class DoubaoWorkProvider(BaseProvider):
         self._last_refresh_error: str = ""
         #: 会话 → 账号 uid 的绑定（多账号之间不串 conversation_id）。
         self._conversation_owner: dict[str, str] = {}
+        #: 本次进程里最后一次成功响应用的模型/参数（测试与排障用）。
+        self._last_used_model: dict[str, Any] = {}
 
     # ------------------------------------------------------------------
     # BaseProvider 接口
@@ -106,10 +184,29 @@ class DoubaoWorkProvider(BaseProvider):
                 "context": m.get("context"),
                 "max_output": m.get("max_output"),
                 "ratio": m.get("ratio") or "",
-                "tool_call": True,
+                "tags": list(m.get("tags") or []),
+                "tool_call": bool(m.get("tool_call", True)),
                 "reasoning": True,
+                # 模型页「credits」tag 位复用倍率文案（与 trae/raccoon 同口径）
+                "credits": m.get("ratio") or None,
+                "context_window": m.get("context"),
             })
         return out
+
+    def snapshot_models(self) -> list[dict[str, Any]]:
+        """可持久化的刷新快照：当前目录的裸条目（含 item_key/item_id/ratio/extra/effort/tags）。
+
+        落到 ``~/.buddy-proxy/refreshed_models.json`` 的 ``providers.doubaowork``；
+        重启后 :meth:`restore_snapshot` 灌回，目录不再退回 23 项静态表以外的旧 14 项。
+        """
+        return catalog.snapshot()
+
+    def restore_snapshot(self, models: list[dict[str, Any]]) -> bool:
+        """启动时把上次落盘的刷新目录灌回 catalog（形状不对返回 False，保留静态表）。"""
+        ok = catalog.restore(list(models or []))
+        if ok:
+            log.info("doubaowork: 已从落盘快照恢复 %d 个模型", len(catalog.model_ids()))
+        return ok
 
     def ensure_auth(self) -> None:
         """启动时软检查：账号池里有没有可用账号（失败只告警，首个请求再报 401）。"""
@@ -154,7 +251,6 @@ class DoubaoWorkProvider(BaseProvider):
         spec = self.resolve_model(requested_model)
         if spec is None:
             raise HTTPException(status_code=400, detail=f"unknown doubaowork model '{requested_model}'")
-        model_plain = spec.get("name") or requested_model
         model_id = str(requested_model)
         prefix = f"{self.id}/"
         if model_id.startswith(prefix):
@@ -166,7 +262,7 @@ class DoubaoWorkProvider(BaseProvider):
         conversation_id = str(body.get("conversation_id") or "")
         tools = body.get("tools")
         tool_choice = body.get("tool_choice")
-        effort = _effort_to_int(body.get("reasoning_effort"), default=4)
+        effort = _effort_for_model(spec, body.get("reasoning_effort"))
         prompt = protocol.build_user_prompt(
             messages,
             tools=tools,
@@ -178,13 +274,16 @@ class DoubaoWorkProvider(BaseProvider):
 
         if body.get("stream"):
             include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
-            gen = self._stream(
-                prompt=prompt,
-                model_name=model_id,
-                spec=spec,
-                conversation_id=conversation_id,
-                effort=effort,
-                include_usage=include_usage,
+            # 首包闸门：先拿到第一段内容（或全部账号失败）才建 StreamingResponse；
+            # 首包前失败直接抛 HTTPException（502/401），让网关换档层 / 客户端
+            # 看到真实非 200 状态码，而不是 HTTP 200 + 一段 [Error: ...] 文本。
+            reply = await self._open_stream(
+                prompt=prompt, spec=spec, conversation_id=conversation_id, effort=effort,
+            )
+            if reply.get("error") is not None:
+                raise reply["error"]
+            gen = self._stream_open(
+                reply, model_name=model_id, include_usage=include_usage,
             )
             if protocol_name == "anthropic":
                 gen = _to_anthropic_stream(gen, model_id)
@@ -230,6 +329,10 @@ class DoubaoWorkProvider(BaseProvider):
             "last_error": self._last_error or None,
             "last_ok_at": self._last_ok_at or None,
             "mode": "http",
+            "default_model": catalog.DEFAULT_MODEL,
+            "model_ids": list(catalog.model_ids()),
+            "last_refresh_at": self._last_refresh_at or None,
+            "last_refresh_error": self._last_refresh_error or None,
         }
 
     def quota(self) -> dict[str, Any] | None:
@@ -356,7 +459,7 @@ class DoubaoWorkProvider(BaseProvider):
     # ------------------------------------------------------------------
 
     async def refresh_models(self, force: bool = False) -> list[dict[str, Any]]:
-        """拉 ``brief_list`` 真实菜单并更新目录（落盘由 core.model_snapshot 负责）。"""
+        """拉 ``mode_model/menu`` 完整菜单并更新目录（落盘由 models_api 统一负责）。"""
         try:
             items = await asyncio.to_thread(self._fetch_menu_items)
         except DoubaoWorkError as exc:
@@ -370,23 +473,35 @@ class DoubaoWorkProvider(BaseProvider):
         return list(self.models())
 
     def _fetch_menu_items(self) -> list[dict[str, Any]]:
-        """用账号池逐个试 ``brief_list``，解析菜单项。"""
+        """用账号池逐个试 ``mode_model/menu``，拿**带倍率**的完整菜单。
+
+        只有 ``aid=1044603`` 的请求才返回完整 23 项带 ``multiplier``；老账号（如
+        145003）即使 aid 对了也只返回 11~12 项无倍率精简菜单——优先挑返回带
+        ``multiplier`` 的账号的菜单，先拿到的精简菜单留作兜底（都不带倍率时才用）。
+        """
         errors: list[str] = []
+        fallback: list[dict[str, Any]] = []
         for acc in self._ordered_accounts():
             client = make_client(acc, timeout=30.0, workspace=self._workspace)
             try:
-                data = client.fetch_brief_list()
+                data = client.fetch_model_menu()
             except DoubaoWorkError as exc:
                 errors.append(f"{acc.uid[-4:]}:{exc.kind}")
                 if exc.kind == "login_required":
                     credentials.mark_disabled(acc.uid, "login_required")
                 continue
-            items = parse_brief_list_menu(data)
-            if items:
-                credentials.mark_ok(acc.uid)
+            items = parse_model_menu(data)
+            if not items:
+                continue
+            credentials.mark_ok(acc.uid)
+            if any(it.get("ratio") for it in items):
                 return items
+            if not fallback:
+                fallback = items
+        if fallback:
+            return fallback
         if errors:
-            raise DoubaoWorkError("brief_list 全部账号失败: " + "; ".join(errors), kind="http")
+            raise DoubaoWorkError("mode_model/menu 全部账号失败: " + "; ".join(errors), kind="http")
         raise DoubaoWorkError("没有可用账号", kind="login_required")
 
     # ------------------------------------------------------------------
@@ -428,7 +543,7 @@ class DoubaoWorkProvider(BaseProvider):
         重试策略：login_required → 标记失效并换号；rate_limited → 账号冷却并换号；
         timeout/network → 换号（同一账号每请求只试一次）。全过程不串 conversation_id。
         """
-        errors: list[str] = []
+        errors: list[dict[str, str]] = []
         tried: set[str] = set()
         use_conv = conversation_id
         # 每个账号最多试一次（tried 防重复）；_pick_sync_account 本身已过滤
@@ -451,7 +566,7 @@ class DoubaoWorkProvider(BaseProvider):
                     model_extra_params=spec.get("extra"),
                 )
             except DoubaoWorkError as exc:
-                errors.append(f"{acc.uid[-4:]}:{exc.kind}")
+                errors.append(_pool_err(acc, exc))
                 self._handle_error(acc, exc)
                 use_conv = ""  # 换号后不复用上一位账号的会话
                 if exc.kind in _NON_ACCOUNT_KINDS:
@@ -460,25 +575,53 @@ class DoubaoWorkProvider(BaseProvider):
             credentials.mark_ok(acc.uid)
             self._last_ok_at = time.time()
             self._last_error = ""
+            self._last_used_model = {
+                "id": spec.get("id"), "item_key": spec["item_key"],
+                "item_id": str(spec.get("item_id") or "10001"),
+                "effort": effort, "account": acc.uid[-4:],
+            }
             if result.get("conversation_id"):
                 self._conversation_owner[result["conversation_id"]] = acc.uid
             return result
         raise self._pool_error(errors)
 
     def _handle_error(self, acc: credentials.Account, exc: DoubaoWorkError) -> None:
-        self._last_error = f"{acc.uid[-4:]}:{exc.kind}: {exc}"
+        detail = _error_summary(exc)
+        self._last_error = f"{_account_tag(acc)} · {exc.kind}: {detail}"
         if exc.kind == "login_required":
             credentials.mark_disabled(acc.uid, "login_required")
-            log.warning("doubaowork: 账号 %s 登录失效，已标记失效", acc.uid[-4:])
+            log.warning("doubaowork: 账号 %s 登录失效，已标记失效", _account_tag(acc))
         elif exc.kind == "rate_limited":
             credentials.mark_cooldown(acc.uid, 60.0, "rate_limited")
         else:
             st = self._pool.state(acc.uid)
             st.failures += 1
-            st.last_error = str(exc)
+            st.last_error = detail
             st.cooldown_until = time.time() + min(60.0, 5.0 * st.failures)
 
-    def _pool_error(self, errors: list[str]) -> HTTPException:
+    def _pool_error(self, errors: list[Any]) -> HTTPException:
+        """所有账号都失败 → HTTP 错误（502/401），**不再**在流里伪装成正常文本。
+
+        - 没配账号 / 全部登录失效 → 401；
+        - 其它（上游 5xx、流内服务端错误、超窗 ``613020001`` 等）→ 502，
+          ``detail`` 带每个账号的可读错误摘要（脱敏账号尾号 + 上游 code），让网关
+          换档层（``_retryable_failure`` 只认真实非 2xx 响应）和 Claude Code 都能识别。
+
+        ``errors`` 可以是 ``DoubaoWorkError``（自动加脱敏账号标识）或已经拼好的
+        摘要字符串（``"****5003 豆包工作流内错误 613020001: ..."``）。
+        """
+        spots: list[str] = []
+        kinds: list[str] = []
+        for e in errors or []:
+            if isinstance(e, DoubaoWorkError):
+                kinds.append(e.kind)
+                spots.append(_error_summary(e))
+            elif isinstance(e, dict):
+                kinds.append(str(e.get("kind") or "http"))
+                spots.append(str(e.get("text") or ""))
+            elif e:
+                kinds.append("http")
+                spots.append(str(e))
         summary = credentials.pool_summary()
         if not summary.get("accounts"):
             return HTTPException(
@@ -486,11 +629,15 @@ class DoubaoWorkProvider(BaseProvider):
                 detail="doubaowork 未配置账号：请从本机豆包桌面端导入 Cookie"
                        "（python -m buddy_proxy.doubaowork.credentials --import-local-state）",
             )
-        all_login = errors and all(":login_required" in e for e in errors)
-        detail = "doubaowork 账号池无可用账号：" + ("; ".join(errors) if errors else "全部失效/冷却中")
+        joined = "; ".join(spots)
+        all_login = bool(kinds) and all(k == "login_required" for k in kinds)
         if all_login:
-            detail = "doubaowork 所有账号登录态失效，请重新从豆包桌面端导入 Cookie：" + "; ".join(errors)
-        return HTTPException(status_code=401 if all_login or not errors else 502, detail=detail)
+            detail = "doubaowork 所有账号登录态失效，请重新从豆包桌面端导入 Cookie：" + joined
+        elif spots:
+            detail = "doubaowork 上游调用失败：" + joined
+        else:
+            detail = "doubaowork 账号池无可用账号：全部失效/冷却中"
+        return HTTPException(status_code=401 if all_login or not spots else 502, detail=detail)
 
     def _build_nonstream_response(
         self, result: dict[str, Any], model: str, spec: dict[str, Any]
@@ -533,6 +680,9 @@ class DoubaoWorkProvider(BaseProvider):
         }
         if result.get("conversation_id"):
             resp["conversation_id"] = result["conversation_id"]
+        usage = result.get("usage")
+        if isinstance(usage, dict) and any(usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")):
+            resp["usage"] = usage
         return resp
 
     # ------------------------------------------------------------------
@@ -549,6 +699,28 @@ class DoubaoWorkProvider(BaseProvider):
         effort: int,
         include_usage: bool,
     ) -> AsyncIterator[str]:
+        """兼容入口：开流 + 转发 SSE（供直接调用 ``_stream(...)`` 的旧代码/测试）。"""
+        reply = await self._open_stream(
+            prompt=prompt, spec=spec, conversation_id=conversation_id, effort=effort,
+        )
+        if reply.get("error") is not None:
+            raise reply["error"]
+        async for chunk in self._stream_open(reply, model_name=model_name, include_usage=include_usage):
+            yield chunk
+
+    async def _stream_open(
+        self,
+        reply: dict[str, Any],
+        *,
+        model_name: str,
+        include_usage: bool,
+    ) -> AsyncIterator[str]:
+        """把 :meth:`_open_stream` 已拿到首段的 reply 转成 OpenAI SSE 文本。
+
+        首包后（已向客户端吐过内容）上游再报错 → 发一个 OpenAI 风格的
+        ``{"error": {...}}`` chunk 收尾（带错误码与脱敏摘要），不再伪装成 assistant
+        文本。
+        """
         request_id = f"chatcmpl-{uuid.uuid4().hex[:24]}"
 
         def _chunk(delta: dict[str, Any], finish_reason: str | None = None) -> dict[str, Any]:
@@ -560,16 +732,90 @@ class DoubaoWorkProvider(BaseProvider):
                 "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
             }
 
-        queue: asyncio.Queue[tuple[str, str]] = asyncio.Queue()
+        for delta in reply.get("first_deltas") or []:
+            yield f"data: {json.dumps(_chunk(delta), ensure_ascii=False)}\n\n"
+        error: HTTPException | None = None
+        try:
+            async for item in reply["rest"]:
+                if item == "done":
+                    break
+                if isinstance(item, HTTPException):
+                    error = item
+                    continue
+                if isinstance(item, DoubaoWorkError):
+                    # worker 在首包后失败：带 kind 判断，登录失效→401，其余（含 613020001）→502
+                    status = 401 if item.kind == "login_required" else 502
+                    error = HTTPException(status_code=status, detail=_error_summary(item))
+                    continue
+                if isinstance(item, BaseException):
+                    error = HTTPException(status_code=502, detail=f"doubaowork 流式失败：{item}")
+                    continue
+                yield f"data: {json.dumps(_chunk(item), ensure_ascii=False)}\n\n"
+        finally:
+            closer = reply.get("close")
+            if callable(closer):
+                closer()
+        if error is not None:
+            # 已向客户端吐过内容之后才失败：发 OpenAI 风格 error chunk 收尾（不伪装正常文本）。
+            yield f"data: {json.dumps({'error': {'message': str(error.detail), 'type': 'upstream_error', 'code': getattr(error, 'status_code', 502)}}, ensure_ascii=False)}\n\n"
+            yield "data: [DONE]\n\n"
+            return
+
+        tool_calls = reply.get("tool_calls") or []
+        finish_reason = "tool_calls" if tool_calls else "stop"
+        final_delta: dict[str, Any] = {}
+        if reply.get("conversation_id"):
+            final_delta["conversation_id"] = reply["conversation_id"]
+        if tool_calls:
+            final_delta["tool_calls"] = [
+                {
+                    "index": i,
+                    "id": c.id,
+                    "type": "function",
+                    "function": {"name": c.name, "arguments": c.arguments},
+                }
+                for i, c in enumerate(tool_calls)
+            ]
+        yield f"data: {json.dumps(_chunk(final_delta, finish_reason), ensure_ascii=False)}\n\n"
+        if include_usage:
+            usage_chunk = {
+                "id": request_id,
+                "object": "chat.completion.chunk",
+                "created": int(time.time()),
+                "model": model_name,
+                "choices": [],
+                "usage": reply.get("usage") or {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+            }
+            yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n"
+        yield "data: [DONE]\n\n"
+
+    async def _open_stream(
+        self,
+        *,
+        prompt: str,
+        spec: dict[str, Any],
+        conversation_id: str,
+        effort: int,
+    ) -> dict[str, Any]:
+        """多账号 failover 的流式开流：拿到**首段可见内容**（或全部账号失败）才返回。
+
+        返回 dict：
+        - 失败：``{"error": HTTPException}``（首包前，还没向客户端吐任何内容）；
+        - 成功：``{"first_deltas": [...], "rest": async iterator, "tool_calls": [...],
+          "conversation_id": "...", "usage": {...}}``。
+
+        ``rest`` 迭代时产出 OpenAI ``delta`` dict；中途失败产出 ``HTTPException`` 后结束。
+        """
+        queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         loop = asyncio.get_running_loop()
 
-        def _put(kind: str, payload: str) -> None:
+        def _put(kind: str, payload: Any) -> None:
             loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
 
         result_holder: dict[str, Any] = {}
 
         def _worker() -> None:
-            errors: list[str] = []
+            errors: list[DoubaoWorkError] = []
             tried: set[str] = set()
             use_conv = conversation_id
             # 同 _collect：每个账号最多试一次，外加循环上限防呆
@@ -615,103 +861,218 @@ class DoubaoWorkProvider(BaseProvider):
                             for kind, delta in getattr(ev, "deltas", []) or []:
                                 if kind == "reasoning":
                                     emitted_any = True
-                                    _put("sse", f"data: {json.dumps(_chunk({'reasoning_content': delta}), ensure_ascii=False)}\n\n")
+                                    _put("sse", {"reasoning_content": delta})
                                 elif delta:
                                     emitted_any = True
-                                    _put("sse", f"data: {json.dumps(_chunk({'role': 'assistant', 'content': delta}), ensure_ascii=False)}\n\n")
+                                    _put("sse", {"role": "assistant", "content": delta})
                             continue
                         # 已开始吐正文：逐 delta 直通（跳过工具块标签）
                         for kind, delta in getattr(ev, "deltas", []) or []:
                             if kind == "reasoning":
                                 emitted_any = True
-                                _put("sse", f"data: {json.dumps(_chunk({'reasoning_content': delta}), ensure_ascii=False)}\n\n")
+                                _put("sse", {"reasoning_content": delta})
                                 continue
                             if "<tool_call>" in delta:
                                 in_tool_block = True
                                 break
                             if delta:
                                 emitted_any = True
-                                _put("sse", f"data: {json.dumps(_chunk({'role': 'assistant', 'content': delta}), ensure_ascii=False)}\n\n")
+                                _put("sse", {"role": "assistant", "content": delta})
                     full_text = "".join(t for _, t in deltas)
                     visible, calls = protocol.extract_tool_calls(full_text)
                     result_holder["conversation_id"] = getattr(client, "conversation_id", "")
                     result_holder["tool_calls"] = calls
                     result_holder["text"] = visible
+                    result_holder["usage"] = _extract_usage(getattr(client, "_parser", None))
                     credentials.mark_ok(acc.uid)
                     self._last_ok_at = time.time()
                     self._last_error = ""
                     if result_holder.get("conversation_id"):
                         self._conversation_owner[result_holder["conversation_id"]] = acc.uid
                     result_holder["finish"] = "ok"
-                    _put("done", "")
+                    _put("done", None)
                     return
                 except DoubaoWorkError as exc:
-                    errors.append(f"{acc.uid[-4:]}:{exc.kind}")
+                    errors.append(_pool_err(acc, exc))
                     self._handle_error(acc, exc)
                     use_conv = ""
                     if emitted_any or exc.kind in _NON_ACCOUNT_KINDS:
                         # 已向客户端吐过内容（不能拼接另一账号），或账号本身很好、
                         # 是模型/请求级错误（换号也没用）：如实收尾不重试。
                         result_holder["finish"] = "error"
-                        result_holder["error"] = str(exc)
-                        _put("done", "")
+                        result_holder["error"] = exc
+                        _put("done", None)
                         return
                     continue
                 except Exception as exc:  # noqa: BLE001
                     log.error("doubaowork stream error: %s", exc)
                     result_holder["finish"] = "error"
-                    result_holder["error"] = f"{type(exc).__name__}: {exc}"
-                    _put("done", "")
+                    result_holder["error"] = DoubaoWorkError(f"{type(exc).__name__}: {exc}", kind="http")
+                    _put("done", None)
                     return
             result_holder["finish"] = "error"
-            result_holder["error"] = "; ".join(errors) or "no usable account"
-            _put("done", "")
+            result_holder["error"] = self._pool_error(errors)
+            _put("done", None)
 
         fut = asyncio.ensure_future(asyncio.to_thread(_worker))
-        try:
+
+        async def _events() -> AsyncIterator[Any]:
             while True:
                 kind, payload = await queue.get()
                 if kind == "done":
-                    break
+                    return
                 yield payload
-            await fut
-        except asyncio.CancelledError:
+
+        events = _events()
+        first_delta: dict[str, Any] | None = None
+        try:
+            while True:
+                try:
+                    item = await events.__anext__()
+                except StopAsyncIteration:
+                    break
+                first_delta = item
+                break
+            if first_delta is None:
+                # 没拿到任何内容 → 必须等到 worker 结束才知道是成功(空回复)还是失败
+                await fut
+                if result_holder.get("finish") == "error":
+                    err = result_holder.get("error")
+                    if isinstance(err, HTTPException):
+                        return {"error": err}
+                    if isinstance(err, DoubaoWorkError):
+                        status = 401 if err.kind == "login_required" else 502
+                        return {"error": HTTPException(status_code=status, detail=_error_summary(err))}
+                    return {"error": self._pool_error([])}
+                return {
+                    "first_deltas": [],
+                    "rest": _empty_rest(),
+                    "tool_calls": result_holder.get("tool_calls") or [],
+                    "conversation_id": result_holder.get("conversation_id") or "",
+                    "usage": result_holder.get("usage") or {},
+                    "text": result_holder.get("text") or "",
+                }
+        except BaseException:
             fut.cancel()
             raise
 
-        if result_holder.get("finish") == "error":
-            err = result_holder.get("error") or "unknown error"
-            yield f"data: {json.dumps(_chunk({'content': f'[Error: {err}]'}), ensure_ascii=False)}\n\n"
-            yield "data: [DONE]\n\n"
-            return
+        # 已经从队列取到首段内容：现在可以确定成功；把首段之后剩下的 delta 和
+        # worker 的结果做成 rest 迭代器。
+        async def _rest() -> AsyncIterator[Any]:
+            nonlocal fut
+            try:
+                async for item in events:
+                    yield item
+                await fut
+            finally:
+                if not fut.done():
+                    fut.cancel()
+            # worker 先 put 完所有 sse 再 put done（且写完 result_holder 后才 put done），
+            # 所以这里 result_holder["tool_calls"] 等字段一定已就绪。
+            if result_holder.get("finish") == "error":
+                err = result_holder.get("error")
+                if isinstance(err, HTTPException):
+                    yield err
+                else:
+                    yield DoubaoWorkError(str(err or "unknown error"), kind="http")
+                return
 
-        tool_calls = result_holder.get("tool_calls") or []
-        finish_reason = "tool_calls" if tool_calls else "stop"
-        final_delta: dict[str, Any] = {}
-        if result_holder.get("conversation_id"):
-            final_delta["conversation_id"] = result_holder["conversation_id"]
-        if tool_calls:
-            final_delta["tool_calls"] = [
-                {
-                    "index": i,
-                    "id": c.id,
-                    "type": "function",
-                    "function": {"name": c.name, "arguments": c.arguments},
-                }
-                for i, c in enumerate(tool_calls)
+        def _close() -> None:
+            if not fut.done():
+                fut.cancel()
+
+        return {
+            "first_deltas": [first_delta],
+            "rest": _rest(),
+            "close": _close,
+            "tool_calls": result_holder.get("tool_calls") or [],
+            "conversation_id": result_holder.get("conversation_id") or "",
+            "usage": result_holder.get("usage") or {},
+            "text": result_holder.get("text") or "",
+        }
+
+
+# ---------------------------------------------------------------------------
+# 工具：模型菜单解析（mode_model/menu）
+# ---------------------------------------------------------------------------
+
+
+def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """``POST /alice/slot/mode_model/menu`` 响应 → 菜单项列表（含倍率/窗口/档位）。
+
+    菜单在 ``data.menu_conf_v2.model_list.item_list``（没有 v2 时退回
+    ``data.menu_conf.model_list.item_list``）。每项提取：
+
+    - ``model_item_key`` / ``item_id`` / ``name`` / ``model_description``
+    - ``multiplier.text`` → ``ratio``（真实倍率，如 ``0.08x``）
+    - ``tag_list[].text`` → ``tag_list``（新上线/限时优惠/即将下线）
+    - ``context_length_config``：``default_key`` + 档位列表（256k/300k/1m）
+    - ``model_extra_params``（``total_window_size`` / ``memory_profile``）
+    - ``reasoning_effort_config``：``default_level`` + 合法档位列表
+    - ``default_mode``（对话时作 ``mode_id``）
+    """
+    root = payload.get("data") if isinstance(payload, dict) else payload
+    if not isinstance(root, dict):
+        return []
+    menu = root.get("menu_conf_v2") if isinstance(root.get("menu_conf_v2"), dict) else None
+    if not isinstance(menu, dict):
+        menu = root.get("menu_conf") if isinstance(root.get("menu_conf"), dict) else {}
+    item_list = (menu.get("model_list") or {}).get("item_list") or []
+    if not item_list:
+        # 某些响应把模型放在 mode_list[].model_list 里；取第一个非空 model_list
+        for mode in ((menu.get("mode_list") or {}).get("item_list") or []):
+            if isinstance(mode, dict):
+                cand = (mode.get("model_list") or {}).get("item_list") or []
+                if cand:
+                    item_list = cand
+                    break
+    items: list[dict[str, Any]] = []
+    for raw in item_list:
+        if not isinstance(raw, dict):
+            continue
+        key = raw.get("model_item_key")
+        if not key:
+            continue
+        name = str(raw.get("name") or "").strip()
+        ratio = str(((raw.get("multiplier") or {}) if isinstance(raw.get("multiplier"), dict) else {}).get("text") or "").strip()
+        tags = [
+            str(t.get("text") or "").strip()
+            for t in (raw.get("tag_list") or [])
+            if isinstance(t, dict) and t.get("text")
+        ]
+        clc = raw.get("context_length_config") if isinstance(raw.get("context_length_config"), dict) else None
+        context_opts: list[str] = []
+        context_default = ""
+        if clc:
+            context_default = str(clc.get("default_key") or "").strip()
+            context_opts = [
+                str(o.get("key") or "").strip()
+                for o in (clc.get("option_list") or [])
+                if isinstance(o, dict) and o.get("key")
             ]
-        yield f"data: {json.dumps(_chunk(final_delta, finish_reason), ensure_ascii=False)}\n\n"
-        if include_usage:
-            usage_chunk = {
-                "id": request_id,
-                "object": "chat.completion.chunk",
-                "created": int(time.time()),
-                "model": model_name,
-                "choices": [],
-                "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0},
+        eff = raw.get("reasoning_effort_config") if isinstance(raw.get("reasoning_effort_config"), dict) else None
+        effort_cfg: dict[str, Any] | None = None
+        if eff:
+            effort_cfg = {
+                "default_level": eff.get("default_level"),
+                "option_list": [
+                    o.get("level") for o in (eff.get("option_list") or [])
+                    if isinstance(o, dict) and o.get("level") is not None
+                ],
             }
-            yield f"data: {json.dumps(usage_chunk, ensure_ascii=False)}\n\n"
-        yield "data: [DONE]\n\n"
+        items.append({
+            "model_item_key": str(key),
+            "item_id": str(raw.get("item_id") or ""),
+            "name": name,
+            "model_description": str(raw.get("model_description") or "").strip(),
+            "ratio": ratio,
+            "tag_list": tags,
+            "model_extra_params": raw.get("model_extra_params"),
+            "context_length_config": {"default_key": context_default, "option_list": context_opts} if clc else None,
+            "reasoning_effort_config": effort_cfg,
+            "default_mode": str(raw.get("default_mode") or "").strip(),
+        })
+    return items
 
 
 # ---------------------------------------------------------------------------
@@ -775,6 +1136,12 @@ async def _to_anthropic_stream(gen: AsyncIterator[str], model: str) -> AsyncIter
     def _emit(event_name: str, payload: dict[str, Any]) -> str:
         return f"event: {event_name}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n"
 
+    def _error_event(message: str, code: Any = None) -> str:
+        err: dict[str, Any] = {"type": "api_error", "message": message}
+        if code is not None:
+            err["code"] = code
+        return _emit("error", {"type": "error", "error": err})
+
     try:
         async for sse in gen:
             for line in sse.splitlines():
@@ -788,13 +1155,22 @@ async def _to_anthropic_stream(gen: AsyncIterator[str], model: str) -> AsyncIter
                     chunk = json.loads(data)
                 except json.JSONDecodeError:
                     continue
-                if isinstance(chunk, dict):
-                    for name, payload in converter.feed_chunk(chunk):
-                        yield _emit(name, payload)
+                if not isinstance(chunk, dict):
+                    continue
+                if isinstance(chunk.get("error"), dict):
+                    # OpenAI 风格 error chunk（首包后上游才失败）：转成 Anthropic error 事件
+                    err = chunk["error"]
+                    yield _error_event(str(err.get("message") or "doubaowork stream error"), err.get("code"))
+                    return
+                for name, payload in converter.feed_chunk(chunk):
+                    yield _emit(name, payload)
         for name, payload in converter.finish():
             yield _emit(name, payload)
+    except HTTPException as exc:
+        # 首包前所有账号都失败：原样抛给上层（StreamingResponse 还没开始写字节）
+        raise
     except Exception as exc:  # noqa: BLE001
         log.warning("doubaowork anthropic stream aborted: %s: %s", type(exc).__name__, exc)
-        yield _emit("error", {"type": "error", "error": {"type": "api_error", "message": f"{type(exc).__name__}: {exc}"}})
+        yield _error_event(f"{type(exc).__name__}: {exc}")
         return
     yield "data: [DONE]\n\n"
