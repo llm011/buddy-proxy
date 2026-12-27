@@ -693,8 +693,10 @@ def stream_v5_events(
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:2000]
             finish_attempt(attempt_meta, outcome=f"http_{e.code}")
-            # 400 参数拒绝：两种独立触发，按顺序各试一次（总重试上限
-            # `_WORK_CHAT_MAX_ATTEMPTS` 兜底，但组合最多多打两次、不会死循环）：
+            # 400 参数拒绝：两种独立触发，按顺序各试一次——**每个分支各只能
+            # continue 一次**（`mode_type is not None` / `flipped` 两个 bool
+            # 各自保证，不依赖 `_WORK_CHAT_MAX_ATTEMPTS` 调多大；组合最多
+            # 1 初始 + 1 去 mode_type + 1 flip remote = 3 次，不会死循环）：
             #
             # 1) mode_type=2 被拒 → 去掉 mode_type（不只是 max 档，参数本身不认）。
             #    独立于下面 lite→remote 的翻转：一个管字段、一个管 agent_type。

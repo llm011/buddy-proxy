@@ -200,6 +200,9 @@ def effective_window(
     - 都不命中 → 返回 ``(None, False)``（不声明窗口、不注入；守卫跳过，让上游
       自己裁决，与改动前行为一致，不引入新故障）。
 
+    **无 discovered 与 有 discovered 是两套「上限」**：静态兜底表（
+    MAX_MODE_TABLES）是人工核过的旧表，只在目录刷新拿不到 discovered 时兜底；
+    有 discovered（目录真值）时只用它自己的 dev / max + 封顶，不再叠加静态表。
     封顶：dev 经 ``_cap_dev``（256k），max 经 ``_cap``（384k）。max 档常是目录
     写的 1M，封顶差异决定了「声明窗口 = 守卫预检窗口 = 实际请求档位」三者
     一致（见模块 docstring 的强耦合不变量）。
