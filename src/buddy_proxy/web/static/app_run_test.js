@@ -29,6 +29,7 @@ async function loadRunTestAccounts(provider, model) {
     const r = await api('/ui/api/test/accounts?' + qs.toString());
     return Array.isArray(r.accounts) ? r.accounts : [];
   } catch (e) {
+    console.warn('模型测试：读候选账号失败', e);
     return [];
   }
 }

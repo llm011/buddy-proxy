@@ -212,7 +212,7 @@ def test_ui_test_unknown_account_is_400(env, monkeypatch):
         "account_id": "uid-not-there-999",
     })
     assert r.status_code == 400
-    assert "账号不存在" in r.json()["detail"]["error"]["message"]
+    assert "不在" in r.json()["detail"]["error"]["message"]
 
 
 def test_ui_test_unsupported_provider_with_account_is_400(env):

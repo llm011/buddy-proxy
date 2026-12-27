@@ -1340,6 +1340,9 @@ async def ui_test_accounts(request: Request, provider: str = "", model: str = ""
 
 #: 各通道读本地账号快照的位置（模块路径 + 函数名）。与 /ui/api/accounts 同源：
 #: ``<channel>.failover.accounts_status(region)``，codebuddyintl/traeintl 按区过滤。
+#: **新增多账号通道的「测试弹窗指定账号」时，这里和 ``core.test_account.HOOK_POINTS``
+#: 要同步加**（前者给候选列表，后者给选号点过滤）——只加一处会被
+#: ``_test_account_pin_supported`` 判为不支持并返回 400。
 _TEST_ACCOUNT_STATUS = {
     "codebuddy": ("buddy_proxy.codebuddy_provider.failover", "accounts_status", "cn"),
     "codebuddyintl": ("buddy_proxy.codebuddy_provider.failover", "accounts_status", "global"),
@@ -1461,9 +1464,9 @@ async def ui_test(request: Request):
         status = await _test_account_status(pid)
         account_rows = test_account.pick_display_rows((status or {}).get("accounts"))
         if want_account not in {r["id"] for r in account_rows}:
+            # 不回显用户传上来的原文（可能整串贴进凭据）：只说账号不在候选里。
             raise HTTPException(status_code=400, detail={"error": {
-                "message": (f"账号不存在或不属于 {pid}："
-                            f"{test_account.mask_account(want_account)}")}})
+                "message": f"账号不在 {pid} 的候选列表里（可能已删除或不属于该通道）"}})
 
     started = time.time()
     captured = ""
