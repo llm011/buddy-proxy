@@ -123,6 +123,12 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 
 静态表 + `mode_model/menu` 刷新（模型页「↻ 重新拉取」）：
 
+- **窗口默认对齐 1M 档**：菜单 `context_length_config` 含 `1m` 选项的模型对外 `context` /
+  `context_window` 默认声明为 `1,000,000`，对话请求在 `option.model_config` 里带
+  `memory_profile_key: "1m"`（与网页版切档一致，`model_extra_params` 保持服务端默认不变）。
+  这样顺序第一顺位的 `doubaowork` 不会因默认声明 300k 而在路由严格窗口预检（`context × 0.88`）
+  中被大上下文请求跳过。未提供 `1m` 选项的模型（如 MiniMax M4、Step 5）保持原 300k 声明不虚标。
+
 - 实测 2026-12-27 豆包工作桌面端模型选择器菜单（23 项，**带倍率**）：
 
   | 友好 id | 上游 key | 倍率 | 档位（effort） | 窗口/标签 |

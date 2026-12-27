@@ -298,6 +298,7 @@ class DoubaoWorkClient:
         reasoning_effort: int = 4,
         conversation_id: str = "",
         model_extra_params: dict[str, Any] | None = None,
+        memory_profile_key: str = "",
     ) -> dict[str, Any]:
         req = CompletionRequest(
             text=text,
@@ -310,6 +311,7 @@ class DoubaoWorkClient:
             device_id=self.account.device_id,
             workspace=self.workspace,
             model_extra_params=dict(model_extra_params or {}),
+            memory_profile_key=memory_profile_key,
         )
         return build_payload(req)
 
@@ -412,12 +414,14 @@ class DoubaoWorkClient:
         reasoning_effort: int = 4,
         conversation_id: str = "",
         model_extra_params: dict[str, Any] | None = None,
+        memory_profile_key: str = "",
     ) -> dict[str, Any]:
         """非流式：发一轮并收齐正文/思考/会话 id。"""
         payload = self.build_request(
             text=text, model_item_key=model_item_key, item_id=item_id,
             mode_id=mode_id, reasoning_effort=reasoning_effort,
             conversation_id=conversation_id, model_extra_params=model_extra_params,
+            memory_profile_key=memory_profile_key,
         )
         resp = self.open_completion(payload)
         for _ev in self.iter_events(resp):

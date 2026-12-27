@@ -273,17 +273,60 @@ _KEY_TO_ID_STATIC: dict[str, str] = {
 }
 
 #: 运行时目录（``mode_model/menu`` 刷新后覆盖，见 :func:`apply_menu`）。
-_CURRENT: dict[str, dict[str, Any]] = {mid: dict(spec) for mid, spec in _STATIC.items()}
+_CURRENT: dict[str, dict[str, Any]] = {}
+
+
+def _from_static() -> dict[str, dict[str, Any]]:
+    out = {mid: dict(spec) for mid, spec in _STATIC.items()}
+    for spec in out.values():
+        _promote_1m(spec)
+    return out
 
 
 def reset() -> None:
     """测试用：把运行时目录恢复成静态表。"""
     _CURRENT.clear()
-    _CURRENT.update({mid: dict(spec) for mid, spec in _STATIC.items()})
+    _CURRENT.update(_from_static())
 
 
 def model_ids() -> list[str]:
     return list(_CURRENT.keys())
+
+
+_CTX_KEY_TOKENS = {"256k": 256000, "300k": 300000, "1m": 1_000_000}
+
+
+def _clean_context_options(raw_opts: Any) -> list[str]:
+    """``context_length_config.option_list`` 元素可能是 ``{"key":"1m",...}`` 或纯字符串。"""
+    out: list[str] = []
+    for item in raw_opts or []:
+        key = str(item.get("key") or "") if isinstance(item, dict) else str(item)
+        key = key.strip()
+        if key and key not in out:
+            out.append(key)
+    return out
+
+
+def _promote_1m(spec: dict[str, Any]) -> None:
+    """菜单带 ``1m`` 档位的模型默认对齐到 1M 窗口并带上切档参数。
+
+    原因：``model_order`` 把 doubaowork 排第一，但路由的 strict 窗口预检会按
+    ``context × 0.88`` 跳过窗口小于输入的通道。此前声明默认档 300k，35 万 token
+    的会话就会直接跳过 doubaowork 转去 codebuddy。上游确认切档只发
+    ``model_config.memory_profile_key='1m'``（不改 ``model_extra_params``），
+    因此对支持 1m 的模型直接声明 1M 并带 ``memory_profile_key``；没有 1m 选项的
+    模型保持原真实窗口不虚标。
+    """
+    opts = spec.get("context_options") or []
+    if "1m" in opts:
+        spec["context"] = 1_000_000
+        spec["memory_profile_key"] = "1m"
+    elif opts and opts[-1] in _CTX_KEY_TOKENS:
+        # 未开放 1m 的模型：若显式有默认档则对齐该档，不高于 default_key
+        spec["memory_profile_key"] = ""
+
+
+_CURRENT.update(_from_static())
 
 
 def _public_entry(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
@@ -314,6 +357,8 @@ def _public_entry(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
         entry["mode_id"] = spec["mode_id"]
     if spec.get("context_options"):
         entry["context_options"] = list(spec["context_options"])
+    if spec.get("memory_profile_key"):
+        entry["memory_profile_key"] = spec["memory_profile_key"]
     return entry
 
 
@@ -348,6 +393,9 @@ _ZH_EN = {
     "豆包": "doubao", "千问": "qwen", "高速": "highspeed", "自动档": "auto",
     "较快": "auto-fast", "均衡": "auto", "深度": "auto-ultra",
 }
+
+for _spec in _CURRENT.values():
+    _promote_1m(_spec)
 
 
 def _slug_from_name(name: str, item_key: str) -> str:
@@ -431,15 +479,16 @@ def apply_menu(items: Iterable[dict[str, Any]]) -> int:
             spec["extra"] = {str(k): str(v) for k, v in extra.items()}
         ctx = raw.get("context_length_config")
         if isinstance(ctx, dict):
-            opts = [str(o) for o in (ctx.get("option_list") or []) if str(o).strip()]
+            opts = _clean_context_options(ctx.get("option_list"))
             if opts:
                 spec["context_options"] = opts
                 default_key = str(ctx.get("default_key") or "").strip()
                 default_ctx = _ctx_from_key(default_key, ctx.get("option_list")) if default_key else None
-                if default_ctx:
+                if default_ctx and "1m" not in opts:
                     spec["context"] = default_ctx
-        if isinstance(extra, dict) and extra.get("total_window_size"):
+        if isinstance(extra, dict) and extra.get("total_window_size") and "1m" not in (spec.get("context_options") or []):
             spec["context"] = _int_context(extra.get("total_window_size"), spec.get("context") or 300000)
+        _promote_1m(spec)
         effort = raw.get("reasoning_effort_config")
         if isinstance(effort, dict):
             opts = [int(o) for o in (effort.get("option_list") or []) if str(o).isdigit()]
@@ -525,7 +574,10 @@ def restore(snapshot_items: list[dict[str, Any]]) -> bool:
         if isinstance(item.get("mode_id"), str) and item["mode_id"]:
             spec["mode_id"] = item["mode_id"]
         if item.get("context_options"):
-            spec["context_options"] = list(item["context_options"])
+            spec["context_options"] = _clean_context_options(item["context_options"])
+        if item.get("memory_profile_key"):
+            spec["memory_profile_key"] = str(item["memory_profile_key"])
+        _promote_1m(spec)
         rebuilt[mid] = spec
     if not rebuilt:
         return False
