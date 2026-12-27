@@ -862,3 +862,76 @@ def test_stream_first_segment_emits_per_delta_not_one_blob():
                 except Exception:
                     pass
     assert texts == ["你", "好"], texts
+
+
+def test_forward_nonstream_records_account_meta_for_metrics():
+    """metrics 账号归属：非流式选到账号后把 uid 写进 ACCOUNT_META 的请求级 holder dict。"""
+    from buddy_proxy.core.metrics_protocol import ACCOUNT_META
+
+    _seed_account()
+    p = DoubaoWorkProvider()
+    fake, calls = _fake_client()
+    p._pick_sync_account = lambda exclude=None: credentials.load_account("uid-1")
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = fake
+
+    holder: dict = {}
+    tok = ACCOUNT_META.set(holder)
+    try:
+        body = {"model": "doubaowork/auto", "messages": [{"role": "user", "content": "只回复一个字：好"}]}
+        resp = asyncio.run(p.forward(body, "openai"))
+        assert json.loads(resp.body)["choices"][0]["message"]["content"] == "好"
+        assert holder["account"] == "uid-1"
+    finally:
+        ACCOUNT_META.reset(tok)
+
+
+def test_forward_stream_records_account_meta_for_metrics():
+    """流式路径（worker 线程里选号）也要写入同一个 holder dict，metrics 落库才能读到。"""
+    from buddy_proxy.core.metrics_protocol import ACCOUNT_META
+
+    _seed_account()
+    p = DoubaoWorkProvider()
+    raw = [
+        _sse_bytes("CHUNK_DELTA", {"text": "好"}),
+        _sse_bytes("SSE_REPLY_END", {"end_type": 3}),
+    ]
+    lines = []
+    for chunk in raw:
+        lines.extend(chunk.encode("utf-8").splitlines(keepends=True))
+
+    class _Resp:
+        headers = {"content-type": "text/event-stream"}
+
+        def __init__(self):
+            self._it = list(lines)
+
+        def readline(self):
+            return self._it.pop(0) if self._it else b""
+
+        def close(self):
+            pass
+
+    class _Fake(client_mod.DoubaoWorkClient):
+        def __init__(self, account, **kw):
+            super().__init__(account=account, **kw)
+
+        def build_request(self, **kw):
+            return {"built": True}
+
+        def open_completion(self, payload):
+            return _Resp()
+
+    p._pick_sync_account = lambda exclude=None: credentials.load_account("uid-1")
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = _Fake
+
+    holder: dict = {}
+    tok = ACCOUNT_META.set(holder)
+    try:
+        body = {"model": "auto", "stream": True, "messages": [{"role": "user", "content": "只回复：好"}]}
+        chunks = _run_stream(p, body)
+        assert "".join(chunks)
+        assert holder["account"] == "uid-1"
+    finally:
+        ACCOUNT_META.reset(tok)

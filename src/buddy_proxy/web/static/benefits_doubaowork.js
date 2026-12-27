@@ -4,11 +4,12 @@
 // .pat-pkg / acctToolbar（✎ 改名 / ▲▼ 顺位 / 📌 置顶 / ⏸ 下线 / ✕ 删除）/
 // confirmAccountDelete / acctRenamePrompt / acctMove / acctDelete。
 // 账号接口：/ui/api/doubaowork/accounts（GET）、.../import-local（默认 {cdp:false}，
-// 不碰 CDP/9223）、.../import（手工粘贴 cookie 串）、.../delete、.../order、.../rename、
-// .../refresh-nicknames。聊天全程纯 HTTP，不需要浏览器。
+// 不碰 CDP/9223）、.../delete、.../order、.../rename、.../refresh-nicknames。
+// 聊天全程纯 HTTP，不需要浏览器。
 //
 // 积分（逐账号余额 + 扣减估算）**不做独立表格**：每个账号卡的「剩 X 积分 · 更新于 …」
-// 那一行就是它的展示位，会员/最近扣减/单次估算都并进同一张卡；面板标题栏的「刷新积分」
+// 那一行就是它的展示位，会员/最近扣减/单次估算都并进同一张卡；面板头部
+// pat-head-mid 放「剩 X 积分 · N 账号合计」跨账号胶囊（Trae 同款），标题栏的「刷新积分」
 // 小按钮逐账号重查 overview。一个 provider = 一块面板，和其它多账号渠道一致。
 
 let DBW_ACCTS = null;   // 最近一次账号池快照（不含 cookie）
@@ -354,42 +355,37 @@ async function dbwImportLocal() {
   }
 }
 
-async function dbwImportCookie() {
-  const cookie = (document.getElementById('dbw-cookie-input') || {}).value || '';
-  if (!cookie.trim()) { dbwToast('请粘贴 Cookie 串（至少含 sessionid=...）'); return; }
-  if (DBW_BUSY) return;
-  DBW_BUSY = true;
-  try {
-    const r = await api('/ui/api/doubaowork/accounts/import', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({cookie: cookie.trim()}),
-    });
-    DBW_ACCTS = (r.accounts || {}).accounts || [];
-    dbwToast(`已导入账号（尾号 ${String(r.uid || '').slice(-6)}${r.nickname ? ' · ' + r.nickname : ''}）`);
-  } catch (e) {
-    dbwToast(`导入失败：${e && e.message ? e.message : e}`);
-  } finally {
-    DBW_BUSY = false;
-    if (typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
-  }
-}
+// ---- 跨账号积分合计（面板头部 pat-head-mid 胶囊）----
 
-function dbwQuotaItems(quota) {
-  // 复用通用 quota item 渲染（quotaItemsHtml 在所有面板里都有）。
-  // 只留「没有账号归属」的说明/引导条（query_failed 之类）以及订阅月度百分比
-  // （`unit === 'percent'` 的条目后端没有逐号归属，卡里只剩一句「订阅额度按月度
-  // 已用比例计」，百分比还得在这里看）。「剩余积分」条目已在各账号卡里，这里
-  // 再画一遍就是同一页重复两处，滤掉。
-  if (!quota || !Array.isArray(quota.items) || !quota.items.length) return '';
-  const keep = quota.items.filter(it => {
-    if (!it) return false;
-    if (it.query_failed) return true;
-    if (it.unit === 'percent') return true;  // 订阅月度百分比：没有逐号归属
-    if (it.remaining == null && it.used == null && it.percent == null) return true;  // 其它说明条
-    return false;
-  });
-  if (!keep.length) return '';
-  return quotaItemsHtml(keep, 'doubaowork');
+/** 头部「剩 X 积分 · N 账号合计」的跨账号汇总（Trae 同款 quotaAccountTotal 思路）。
+ *
+ *  数据只来自 DBW_CREDITS.accounts 里**有数值 remaining** 的账号（查不到/登录
+ *  失效/已下线的账号不参与合计——它们卡里本来也没有余额数，不能凭空当 0）。
+ *  积分没有可靠的分母（活动赠送额度只有余额，没有总上限），而 `quotaAccountTotal`
+ *  只在 `total > 0` 时才写「已用 N%」——传 `total: null` 它会把账号当「没额度」
+ *  跳过，所以这里自己拼一段和 `quotaAccountTotal` 同样式的胶囊：只显示
+ *  「剩 X 积分 · N 账号合计」，**绝不显示「已用 100%」这种误导文案**。
+ *
+ *  账号名做成逐号在 title 里的明细（截图里看不出的来历，悬停可查）。
+ *  还没加载回来（DBW_CREDITS 为 null）时返回加载占位，不显示 0。 */
+function dbwCreditsSumCapsule(credits) {
+  if (!credits || !Array.isArray(credits.accounts)) {
+    return '<span class="muted" style="font-size:11px">积分汇总加载中…</span>';
+  }
+  const rows = [];
+  for (const c of credits.accounts) {
+    if (!c || c.remaining == null) continue;
+    const rem = Number(c.remaining);
+    if (!Number.isFinite(rem)) continue;
+    rows.push({name: _dbw_acct_name({id: c.uid, alias: c.alias, nickname: c.nickname, label: c.name}), rem});
+  }
+  if (!rows.length) return '';
+  const remSum = rows.reduce((a, r) => a + r.rem, 0);
+  const tip = `跨账号合计：各账号卡剩余积分相加\n`
+    + rows.map((r, i) => `${i + 1}. ${r.name}：剩 ${r.rem.toLocaleString()}`).join('\n');
+  return `<span class="mono" title="${esc(tip)}">`
+    + `<span style="color:var(--ok);font-weight:600">剩 ${remSum.toLocaleString()}</span>`
+    + `<span class="muted" style="font-size:11px"> 积分 · ${rows.length} 账号合计</span></span>`;
 }
 
 // ---- 面板渲染 ----
@@ -402,7 +398,6 @@ function renderDoubaoWorkPanel() {
   if (dw.loading || dw.load_error) return renderQuotaLoadingCard(panel, '豆包工作', '纯 HTTP 多模型', dw);
 
   const accts = DBW_ACCTS || [];
-  const quota = dw.quota || {supported: false, items: []};
   const n = Math.max(accts.length, 1);
   const multi = accts.length > 1;
 
@@ -441,7 +436,9 @@ function renderDoubaoWorkPanel() {
     <div class="pat-head">
       <span class="name">豆包工作</span>
       <span class="tag">${multi ? '多账号 · 自动切换' : '纯 HTTP 多模型'}</span>
-      <span class="pat-head-mid muted">账号 ${accts.length} 个 · 可用 ${usable} 个</span>
+      <span class="pat-head-mid">${dbwCreditsSumCapsule(DBW_CREDITS)}
+        <span class="muted" style="font-size:11px"> · 账号 ${accts.length} 个 · 可用 ${usable} 个</span>
+      </span>
       <span class="pat-head-actions">
         ${providerRefreshButton('doubaowork')}
         <button class="ghost" data-dbw-refresh-credits title="逐账号调上游 overview 刷新剩余积分（不动账号池）" onclick="dbwRefreshCredits(this)">刷新积分</button>
@@ -453,13 +450,7 @@ function renderDoubaoWorkPanel() {
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px" data-doubaowork-panel>
       ${head}
-      ${dbwQuotaItems(quota)}
-      <div class="pat-quota-grid">${rows || '<div class="empty" style="padding:12px 0">还没有账号：点「从本机导入」，或粘贴 Cookie 串导入</div>'}</div>
-      <div style="display:flex;gap:8px;align-items:center;margin-top:8px">
-        <input id="dbw-cookie-input" type="password" placeholder="粘贴 Cookie 串（sessionid=...; ttwid=...）" style="flex:1" />
-        <button class="ghost" onclick="dbwImportCookie()">导入 Cookie</button>
-      </div>
-      <div class="muted" style="font-size:11px;margin-top:6px">会话 Cookie 有效期约 60 天；账号失效/限流会自动切换下一个账号。聊天为纯 HTTP 直连，不需要开着浏览器。</div>
+      <div class="pat-quota-grid">${rows || '<div class="empty" style="padding:12px 0">还没有账号：点「从本机导入」导入</div>'}</div>
     </div>`;
   loadDoubaoWorkAccounts();
   // 积分快照按需拉一次（在飞复用 + 30s 节流）：面板 30s 重绘不会叠发。
