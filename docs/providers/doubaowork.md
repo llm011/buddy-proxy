@@ -80,6 +80,17 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
   上游 `SSE_ACK.ack_client_meta.conversation_id` 回字符串 `"0"`（无会话），解析器
   归一化成 `""`，不向客户端回传任何 `conversation_id`。`local_conversation_id`
   仍带 `cli-<hex>`（为空会报 `710020202`）。
+- **模型即所选模型**（2026-12-28 核对）：无会话 Chat 模式（`agent_mode=2`）下
+  `model_item_key` 三处一致地传给上游，上游就按该模型路由——官方扣费明细
+  `POST /alice/commerce/usage/timeline/` 的 `model_display_name` 记的就是
+  `Kimi K3.2 Flash`（0.08x 倍率），并非回退豆包 Seed；SSE 里的
+  `llm_model_type/model_type=38` 只是豆包 Agent harness（`Agent-GeneralTask`）的
+  通道/人设标识，**不代表实际模型**，不要拿它判选模型成败。第三方模型在 MOA
+  （`agent_mode=1`）下必须建会话（`message_storage_type=0` + `need_create_conversation=True`），
+  而 `message_storage_type=1` 只允许 `agent_mode=2` 的 Chat 通道，两者组合会报流内
+  `-1: moa param check failed`；因此不建会话铁律与第三方模型选择并不冲突，继续用
+  Chat 模式。菜单 `mode_list` 的 mode 层级 `agent_mode` 会继承进目录条目（仅作
+  元信息记录，不改变请求侧固定 Chat 模式）。
 - 多轮：上游没有原生 messages 数组，**每轮都是首轮**，把完整历史压成一段文本
   （`[user]/[assistant]/[tool 名]`）；assistant 的 `tool_calls` / Anthropic
   `tool_use`/`tool_result` 块渲染成 `[assistant 调用工具 名] {...}` / `[工具返回 name=...]`，
@@ -210,6 +221,17 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
   替代做法：`doubaowork/credits.py` 增量 tail `logs/metrics.jsonl`（记 byte offset，不全量读），
   把相邻两次余额差值（Δcredits）与这段时间内 `status == 200` 的 doubaowork 调用次数/模型对应，
   给出「最近变动」与「估算单次消耗」——这是估算，不是上游逐次回执。
+
+---
+
+## 日志账号归属
+
+- `logs/metrics.jsonl` 里 doubaowork 记录的 `account` 字段现在写**实际账号 uid**
+  （每次选号成功后写；流式 worker 在 `asyncio.to_thread` 里跑，ContextVar 不跨线程，
+  所以在进 to_thread 之前的主协程里拿到 `_instrument` 预置的 `ACCOUNT_META` holder
+  dict，把同一个对象交给 worker 线程写 `account`）；前端/CLI 日志页再按
+  `account_labels.account_name_map()` 把 uid 映射成昵称/备注名/尾号显示。
+- 不改 `test_account.note_account(acc.uid)`：模型测试弹窗的「所用账号」仍走它。
 
 ---
 

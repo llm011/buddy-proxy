@@ -581,18 +581,22 @@ class DoubaoWorkProvider(BaseProvider):
         return pool[0] if pool else None
 
     @staticmethod
-    def _note_acct_meta(acc: credentials.Account) -> None:
+    def _note_acct_meta(acc: credentials.Account, fallback_meta: Any = None) -> None:
         """把实际选中的账号写进请求级 metrics holder（``ACCOUNT_META``）。
 
         与 codebuddy / trae 同口径：``_instrument`` 在本请求上下文里放一个可变
         dict，metrics 落库时从同一对象读回 ``account``。流式路径的写入发生在
-        ``asyncio.to_thread`` worker 里——ContextVar 赋值不跨线程，但同一 dict
-        对象的变更全局可见（见 ``core.metrics_protocol.ACCOUNT_META`` 注释）。
+        ``asyncio.to_thread`` worker 里——ContextVar 赋值不跨线程（线程里
+        ``ACCOUNT_META.get()`` 拿到的是 None），所以调用方先在主协程里
+        ``ACCOUNT_META.get()`` 拿到 holder，再经 ``fallback_meta`` 传进来；同一
+        dict 对象的变更全局可见（见 ``core.metrics_protocol.ACCOUNT_META`` 注释）。
         直接 forward 的调用方可能没有 holder，判空跳过即可。
         """
         meta = ACCOUNT_META.get()
+        if not isinstance(meta, dict):
+            meta = fallback_meta
         if isinstance(meta, dict):
-            meta["account"] = str(acc.uid)
+            meta["account"] = str(acc.uid or "")
 
 
     # ------------------------------------------------------------------
@@ -906,6 +910,13 @@ class DoubaoWorkProvider(BaseProvider):
         """
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         loop = asyncio.get_running_loop()
+        # ContextVar 不跨线程传播：在进入 to_thread 之前的主协程上下文里取到
+        # _instrument 预置的 holder dict，把**同一个对象**交给 worker 线程写
+        # ``account``（worker 里 ACCOUNT_META.get() 是 None）；流结束后
+        # _instrument 从同一对象读回并落 metrics.jsonl。
+        # 换号重试时每次都覆盖写同一 dict → 落库的是最后一个尝试的账号 uid；
+        # 首包前全部失败/未选到账号则保持空串（不写错号）。
+        account_meta = ACCOUNT_META.get()
 
         def _put(kind: str, payload: Any) -> None:
             loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
@@ -922,7 +933,7 @@ class DoubaoWorkProvider(BaseProvider):
                     break
                 tried.add(acc.uid)
                 test_account.note_account(acc.uid)
-                self._note_acct_meta(acc)
+                self._note_acct_meta(acc, fallback_meta=account_meta)
                 client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
                 emitted_any = False
                 deltas: list[tuple[str, str]] = []
@@ -1129,6 +1140,8 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
     - ``model_extra_params``（``total_window_size`` / ``memory_profile``）
     - ``reasoning_effort_config``：``default_level`` + 合法档位列表
     - ``default_mode``（对话时作 ``mode_id``）
+    - ``agent_mode``（菜单 ``mode_list`` 的 mode 层级：Chat ``2`` / Work ``1``；
+      模型条目自己没带时从所在 mode 继承）
     """
     root = payload.get("data") if isinstance(payload, dict) else payload
     if not isinstance(root, dict):
@@ -1137,6 +1150,16 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(menu, dict):
         menu = root.get("menu_conf") if isinstance(root.get("menu_conf"), dict) else {}
     item_list = (menu.get("model_list") or {}).get("item_list") or []
+    #: mode_id → agent_mode（``mode_list.item_list[].{mode_id, agent_mode}``，
+    #: 对照官方 CLI ``mode_list=[{mode_id:"1",agent_mode:2},{mode_id:"3",agent_mode:1}]``）。
+    mode_agent: dict[str, str] = {}
+    for mode in ((menu.get("mode_list") or {}).get("item_list") or []):
+        if not isinstance(mode, dict):
+            continue
+        mid = str(mode.get("mode_id") or "").strip()
+        am = mode.get("agent_mode")
+        if mid and am is not None and str(am).strip() != "":
+            mode_agent[mid] = str(am).strip()
     if not item_list:
         # 某些响应把模型放在 mode_list[].model_list 里；取第一个非空 model_list
         for mode in ((menu.get("mode_list") or {}).get("item_list") or []):
@@ -1179,6 +1202,10 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     if isinstance(o, dict) and o.get("level") is not None
                 ],
             }
+        default_mode = str(raw.get("default_mode") or "").strip()
+        agent_mode = raw.get("agent_mode")
+        if agent_mode is None or str(agent_mode).strip() == "":
+            agent_mode = mode_agent.get(default_mode)
         items.append({
             "model_item_key": str(key),
             "item_id": str(raw.get("item_id") or ""),
@@ -1189,7 +1216,8 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
             "model_extra_params": raw.get("model_extra_params"),
             "context_length_config": {"default_key": context_default, "option_list": context_opts} if clc else None,
             "reasoning_effort_config": effort_cfg,
-            "default_mode": str(raw.get("default_mode") or "").strip(),
+            "default_mode": default_mode,
+            "agent_mode": str(agent_mode).strip() if agent_mode is not None else "",
         })
     return items
 

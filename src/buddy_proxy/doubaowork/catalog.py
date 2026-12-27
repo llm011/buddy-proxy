@@ -355,6 +355,8 @@ def _public_entry(mid: str, spec: dict[str, Any]) -> dict[str, Any]:
         entry["extra"] = dict(spec["extra"])
     if isinstance(spec.get("mode_id"), str) and spec["mode_id"]:
         entry["mode_id"] = spec["mode_id"]
+    if isinstance(spec.get("agent_mode"), str) and spec["agent_mode"]:
+        entry["agent_mode"] = spec["agent_mode"]
     if spec.get("context_options"):
         entry["context_options"] = list(spec["context_options"])
     if spec.get("memory_profile_key"):
@@ -503,6 +505,12 @@ def apply_menu(items: Iterable[dict[str, Any]]) -> int:
         spec.setdefault("tags", [])
         if raw.get("default_mode"):
             spec["mode_id"] = str(raw["default_mode"])
+        # 模式层级 agent_mode（Chat=2 / Work=1）：菜单 mode_list 继承而来，仅作
+        # 目录元信息记录；请求侧仍固定 Chat 模式（agent_mode=2），第三方模型由
+        # 上游 Chat 通道自行路由（实测官方明细按实际模型计费）。
+        agent_mode = raw.get("agent_mode")
+        if agent_mode is not None and str(agent_mode).strip() != "":
+            spec["agent_mode"] = str(agent_mode).strip()
         merged[mid] = spec
         count += 1
     if count == 0:
@@ -573,6 +581,8 @@ def restore(snapshot_items: list[dict[str, Any]]) -> bool:
             }
         if isinstance(item.get("mode_id"), str) and item["mode_id"]:
             spec["mode_id"] = item["mode_id"]
+        if isinstance(item.get("agent_mode"), str) and item["agent_mode"]:
+            spec["agent_mode"] = item["agent_mode"]
         if item.get("context_options"):
             spec["context_options"] = _clean_context_options(item["context_options"])
         if item.get("memory_profile_key"):
