@@ -116,6 +116,18 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 
 ---
 
+## 每日签到（纯 HTTP）
+
+- 状态查询：`POST /alice/ug/campaign/v3/detail/`（`campaign_item_code=daily_signin`）；
+- 领取：`POST /alice/ug/campaign/item/reward/claim/`；**成功只认复查**——领取后必须
+  看到 detail 的 `checked_in_today` 翻 `true` 才算到账；
+- 账号池里**每个号都查**（并发上限 4 线程，单次 20s 超时）：已签跳过，未签领一次；
+- 登录失效（`710012001`）在该账号条目里显示原因并标 `login_required`（该号在对话
+  failover 里也会被跳过，重新导入 Cookie 即可恢复）；个别号失败不影响其它号；
+- 纯 HTTP，不需要豆包桌面端 App 在线。
+
+---
+
 ## 管理页
 
 - **设置 → 通道**：`doubaowork`（豆包工作）/ `doubao`（豆包工作CDP）分别勾选；
@@ -133,4 +145,4 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 | 模型 | 多模型（`model_item_key`） | 多模型（App 菜单 key，另含经典管线） |
 | 工具 | 文本约定 `<tool_call>` | 不支持 |
 | 账号池 | 多账号 failover | 单 App 登录态 |
-| 签到 | 不支持（走 `doubao`） | 支持（`doubao` 签到） |
+| 签到 | 支持：纯 HTTP 逐号查询/领取（`v3/detail` + `item/reward/claim`），不依赖 CDP | 支持（同样走纯 HTTP，CDP 按钮兜底） |

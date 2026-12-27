@@ -29,7 +29,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..providers.base import BaseProvider
 from ..core import test_account
-from . import catalog, credentials, protocol
+from . import catalog, checkin, credentials, protocol
 from .client import (
     DoubaoWorkClient,
     DoubaoWorkError,
@@ -74,8 +74,8 @@ class DoubaoWorkProvider(BaseProvider):
     id = "doubaowork"
     name = DISPLAY_NAME
     description = CHANNEL_DESC
-    #: 纯 HTTP，无 CDP 签到（签到仍走 ``doubao`` CDP 通道）。
-    supports_checkin = False
+    #: 纯 HTTP 签到（不依赖 CDP，见 ``doubaowork.checkin``）。
+    supports_checkin = True
 
     def __init__(self, *, timeout: float = 120.0, workspace: str = "/tmp"):
         self._timeout = timeout
@@ -265,6 +265,34 @@ class DoubaoWorkProvider(BaseProvider):
         except Exception as exc:  # noqa: BLE001 - 面板查询不能打挂网关
             log.info("doubaowork quota failed: %s", type(exc).__name__)
             return None
+
+    # ------------------------------------------------------------------
+    # 签到（纯 HTTP，不依赖 CDP，见 ``doubaowork.checkin``）
+    # ------------------------------------------------------------------
+
+    def checkin_status(self) -> dict[str, Any] | None:
+        """所有账号的签到状态（逐个纯 HTTP 查询，含失效号的原因）。"""
+        try:
+            status = checkin.fetch_status()
+        except Exception as exc:  # noqa: BLE001 - 面板查询不能打挂网关
+            log.info("doubaowork checkin_status failed: %s", type(exc).__name__)
+            return {
+                "checked_in": False, "claimable": False,
+                "query_failed": True,
+                "message": "豆包工作签到状态查询失败（网络异常）",
+            }
+        return status
+
+    def checkin_claim(self, *, allow_launch: bool = True) -> dict[str, Any] | None:
+        """遍历账号池签到：已签跳过，未签领一次后复查 detail 确认。"""
+        try:
+            return checkin.claim()
+        except Exception as exc:  # noqa: BLE001 - 领取失败如实报原因，别 500
+            log.info("doubaowork checkin_claim failed: %s", type(exc).__name__)
+            return {
+                "checked_in": False, "claimable": False,
+                "message": f"豆包工作签到失败：{type(exc).__name__}",
+            }
 
     def _fetch_credit_overview(self, acc: credentials.Account) -> list[dict[str, Any]]:
         """订阅概览 → 剩余积分项（百分比 + 原始剩余数字）。
