@@ -1098,6 +1098,22 @@
   .pat-head .pat-head-actions { flex: 0 0 auto; display: flex; align-items: center;
                                 gap: 6px; }
   .pat-head .pat-head-actions > * { flex-shrink: 0; }
+  /* 标题行右侧按钮组边界（2026-12-27 用户实报「图2这个按钮的边界根本看不清」）：
+     .ghost 按钮透明底 + 28% 金 --line 边框在 #111 卡片上几乎不可辨，末尾的
+     .provider-quota-toggle 更是裸 <span>（无 border 无背景），▾ 像游离字符。
+     作用域只限 .pat-head-actions，不动全局 button 样式；边框用 --accent 48%
+     与 transparent 混合，深色下是清晰暗金、浅色（--accent #111827）下是深灰，
+     两套主题都读得出。 */
+  .pat-head .pat-head-actions > button { border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+    background: var(--card2); }
+  .pat-head .pat-head-actions > button:hover:not(:disabled) { border-color: var(--accent);
+    color: var(--accent); }
+  .pat-head .pat-head-actions > .provider-quota-toggle { justify-content: center;
+    min-width: 28px; height: 29px; padding: 0 6px; box-sizing: border-box;
+    border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+    background: var(--card2); cursor: pointer; transition: border-color .15s ease; }
+  .pat-head .pat-head-actions > .provider-quota-toggle:hover { border-color: var(--accent); }
+  .pat-head .pat-head-actions > .provider-quota-toggle .chev { margin-left: 0; color: var(--text); }
   .pat-head .grow { flex: 1 1 auto; min-width: 0; }
   /* 额度卡标题行可整行点击折叠/展开（quotaProviderHeaderClick）：只有带 onclick 的
      可折叠标题行才显示手型，RunningHub 等纯展示 .pat-head 不受影响。右侧小三角是
@@ -1113,18 +1129,30 @@
      开关本体是 Prism Switch（ui_controls.js 挂载；bridge 未就绪时退回同款
      class 的原生外壳）。.lb-switch-host 是 Prism 挂载容器，文字在
      .lb-toggle-label 里，二者同一行。 */
-  .lb-toggle { display: inline-flex; align-items: center; gap: 5px; cursor: pointer;
-               font-size: 11px; color: var(--muted); padding: 1px 8px;
-               border-radius: 6px; border: 1px solid var(--line);
-               background: var(--bg); white-space: nowrap; user-select: none; }
-  .lb-toggle:hover { color: var(--text); }
-  .lb-switch-host { display: inline-flex; align-items: center; flex: none; }
-  .lb-toggle-label { line-height: 1; }
-  /* 轨道 34×20 放进 11px 小胶囊里偏大：缩成 28×16，圆点 12px。
-     兜底原生外壳与 Prism 路径同构（.prism-switch__input:checked + track）。 */
-  .lb-toggle .prism-switch__track { width: 28px; height: 16px; }
-  .lb-toggle .prism-switch__thumb { width: 12px; height: 12px; }
-  .lb-toggle .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb { transform: translateX(12px); }
+  .lb-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
+               font-size: 11px; line-height: 1; color: var(--muted); padding: 4px 10px;
+               min-height: 28px; box-sizing: border-box;
+               border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+               background: var(--card2); white-space: nowrap; user-select: none; }
+  .lb-toggle:hover { color: var(--text); border-color: var(--accent); }
+  .lb-switch-host { display: inline-flex; align-items: center; flex: none; line-height: 1; }
+  .lb-toggle-label { display: inline-flex; align-items: center; line-height: 1; }
+  /* 轨道 30×18、滑块 12×12（left/top 2px，开启后右移 14px = 左右各留 2px）。
+     必须写三层选择器并显式声明 background：index.html 里 style.css 在
+     prism-ui.css 之前加载，原来 thumb 背景靠下方通用的 .prism-switch__thumb
+     { background: var(--text) }（仅 1 个类），与后加载的 Prism 基础规则同优先级，
+     被 Prism 的 --prism-surface-1（= --card #111）覆盖成深黑圆点——这就是用户
+     2026-12-27 截图里「开关看着像个小圆点、滑轨不明显」的根因。
+     关闭态轨道给中性灰 rgba(156,145,121,.38)（金调浅灰，深浅主题下都与滑块有对比）。 */
+  .lb-toggle .prism-switch { gap: 0; line-height: 1; }
+  .lb-toggle .prism-switch .prism-switch__track { width: 30px; height: 18px;
+    background: rgba(156, 145, 121, 0.38); }
+  .lb-toggle .prism-switch .prism-switch__input:checked + .prism-switch__track {
+    background: var(--prism-accent); }
+  .lb-toggle .prism-switch .prism-switch__thumb { width: 12px; height: 12px; left: 2px; top: 2px;
+    background: var(--text); }
+  .lb-toggle .prism-switch .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb {
+    transform: translateX(14px); background: var(--prism-accent-contrast); }
   /* 选中态文字变绿：Prism 的 input 被视觉隐藏但仍在，:checked 照样生效 */
   .lb-toggle:has(.prism-switch__input:checked) .lb-toggle-label { color: var(--ok); }
   /* 「已跳过 N 个」：紧跟在开关后面的小字，可点开看清单。

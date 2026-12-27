@@ -198,3 +198,48 @@ def test_account_disable_button_has_text_label():
     body = m.group(0)
     assert "下线</button>" in body, "下线态按钮要带「下线」文字"
     assert "恢复</button>" in body, "恢复态按钮要带「恢复」文字"
+
+
+# ---------------------------------------------------------------------------
+# 标题行开关与按钮组视觉对比契约（2026-12-27 用户截图实报「开关像小圆点、
+# 按钮边界根本看不清」）
+# ---------------------------------------------------------------------------
+
+def _css_rule(selector: str) -> str:
+    css = re.sub(r"/\*.*?\*/", "", (_STATIC / "style.css").read_text(encoding="utf-8"), flags=re.S)
+    m = re.search(r"(?:^|\n)\s*" + re.escape(selector) + r"\s*\{([^}]*)\}", css)
+    assert m, f"style.css 里找不到 {selector} 的声明块"
+    return m.group(1)
+
+
+def test_lb_toggle_thumb_beats_prism_stylesheet_order():
+    """style.css 在 index.html 里先于 prism-ui.css 加载：滑块规则必须自带
+    特异性足够的 background（.lb-toggle .prism-switch .prism-switch__thumb），
+    否则只靠通用 .prism-switch__thumb 的背景会被 Prism 后加载的同名规则
+    ``background: var(--prism-surface-1)``（深色 = --card #111）覆盖成深色圆点。
+    """
+    thumb_rule = _css_rule(".lb-toggle .prism-switch .prism-switch__thumb")
+    assert "background: var(--text)" in thumb_rule
+    track_rule = _css_rule(".lb-toggle .prism-switch .prism-switch__track")
+    assert "width: 30px" in track_rule and "height: 18px" in track_rule
+    checked_thumb = _css_rule(
+        ".lb-toggle .prism-switch .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb")
+    assert "translateX(14px)" in checked_thumb, "30px 轨道 - 12px 滑块 - 两侧各 2px = 右移 14px"
+
+
+def test_lb_toggle_spacing_and_label_alignment():
+    block = _css_rule(".lb-toggle")
+    assert "gap: 8px" in block, "开关滑轨与右侧文字标签至少留 8px 间距"
+    assert "align-items: center" in block
+    label_rule = _css_rule(".lb-toggle-label")
+    assert "line-height: 1" in label_rule and "align-items: center" in label_rule
+
+
+def test_pat_head_actions_buttons_and_fold_chevron_have_visible_border():
+    """图2：导入 / ↻ / ▾ 都要有清晰描边和背景（含末尾裸 span 折叠三角）。"""
+    btn = _css_rule(".pat-head .pat-head-actions > button")
+    assert "border: 1px solid" in btn and "background: var(--card2)" in btn
+    hover = _css_rule(".pat-head .pat-head-actions > button:hover:not(:disabled)")
+    assert "border-color: var(--accent)" in hover
+    fold = _css_rule(".pat-head .pat-head-actions > .provider-quota-toggle")
+    assert "border: 1px solid" in fold and "background: var(--card2)" in fold
