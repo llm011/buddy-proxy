@@ -64,7 +64,8 @@ def test_build_user_prompt_skips_history_when_conversation_exists():
         {"role": "user", "content": "新问题"},
     ]
     p = protocol.build_user_prompt(messages, has_conversation=True)
-    assert p == "新问题"
+    assert "新问题" in p and "旧问题" not in p
+    assert "严禁调用豆包自带" in p
 
 
 def test_build_user_prompt_injects_tools_schema_and_choice():
