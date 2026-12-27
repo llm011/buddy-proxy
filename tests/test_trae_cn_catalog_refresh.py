@@ -24,6 +24,11 @@ from buddy_proxy.trae import config as trae_config
 from buddy_proxy.trae import cn_catalog
 
 
+#: 真实现（import 时保存）：autouse fixture 会把模块属性换掉，测试要跑真函数
+#: 时从这儿取——否则 importlib 拿到的还是被 patch 后的 lambda。
+_REAL_READ_LOCAL_MODEL_MAP = cn_catalog.read_local_model_map
+
+
 @pytest.fixture(autouse=True)
 def _no_local_model_map(monkeypatch):
     """离线自洽：不读本机 Trae CN 客户端的 state.vscdb（否则会混入额外候选）。"""
@@ -435,3 +440,72 @@ def test_model_map_falls_back_to_context_window_size_when_tokens_missing():
     assert e is not None
     assert e["context_window"] == 350000
     assert e["max_window"] == 1000000
+
+
+def test_read_local_model_map_unions_rows_for_same_uid(tmp_path, monkeypatch):
+    """同 uid 两行 model_list_map 内容互补：必须并集，不能只挑条目多的那行。
+
+    2026-12-27 实测：``<uid>:AI.agent.model.model_list_map``（135 条）与
+    ``<uid>_AI.agent.model.model_list_map``（71 条）同时存在——solo_agent 组
+    在短行里 25 条（含 kimi-k3.2-flash），长行里 24 条（不含）。旧实现按
+    「list 总数最大」只选长行 → k3.2 丢失 → /v1/models 无窗口、守卫无窗口。
+    """
+    import sqlite3
+
+    # 本文件 autouse fixture 把模块属性 read_local_model_map 换成 lambda: []；
+    # 这里要跑真实现，fixture 执行完后再把真函数 patch 回去。
+    monkeypatch.setattr(cn_catalog, "read_local_model_map",
+                        _REAL_READ_LOCAL_MODEL_MAP)
+
+    import sqlite3
+
+    db = tmp_path / "state.vscdb"
+    con = sqlite3.connect(db)
+    con.execute("create table ItemTable (key text, value blob)")
+    long_row = {"solo_agent": [{"name": "model-a"}, {"name": "model-b"}],
+                "chat_v3": [{"name": "model-a"}], "builder": [{"name": "x"}]}
+    short_row = {"solo_agent": [{"name": "model-a"},
+                                {"name": "kimi-k3.2-flash",
+                                 "context_window_tokens": {"dev": 350000,
+                                                           "max": 1000000},
+                                 "max_mode": True}]}
+    con.execute("insert into ItemTable values (?, ?)",
+                ("111_AI.agent.model.model_list_map",
+                 json.dumps(short_row).encode()))
+    con.execute("insert into ItemTable values (?, ?)",
+                ("111:AI.agent.model.model_list_map",
+                 json.dumps(long_row).encode()))
+    con.commit()
+    con.close()
+
+    monkeypatch.setattr(cn_catalog, "_state_db_candidates", lambda: [db])
+    rows = cn_catalog.read_local_model_map("111")
+    ids = [e["id"] for e in rows]
+    assert "kimi-k3.2-flash" in ids, "短行里的 k3.2 不能被长行挤掉"
+    assert {"model-a", "model-b"} <= set(ids)
+    k32 = next(e for e in rows if e["id"] == "kimi-k3.2-flash")
+    assert k32["context_window"] == 350000
+    assert k32["max_window"] == 1000000
+    assert k32["max_mode"] is True
+    assert ids.count("model-a") == 1, "跨行同 id 只保留第一条"
+
+
+def test_read_local_model_map_uid_filter_falls_back_to_all_rows(tmp_path, monkeypatch):
+    """uid 一行都匹配不到时退回全部候选行（并集），而不是只挑最大行。"""
+    import sqlite3
+
+    monkeypatch.setattr(cn_catalog, "read_local_model_map",
+                        _REAL_READ_LOCAL_MODEL_MAP)
+
+    db = tmp_path / "state.vscdb"
+    con = sqlite3.connect(db)
+    con.execute("create table ItemTable (key text, value blob)")
+    for key, name in (("999:AI.agent.model.model_list_map", "m-long"),
+                      ("888_AI.agent.model.model_list_map", "m-short")):
+        con.execute("insert into ItemTable values (?, ?)",
+                    (key, json.dumps({"solo_agent": [{"name": name}]}).encode()))
+    con.commit()
+    con.close()
+    monkeypatch.setattr(cn_catalog, "_state_db_candidates", lambda: [db])
+    ids = [e["id"] for e in cn_catalog.read_local_model_map("111")]
+    assert ids == ["m-long", "m-short"]

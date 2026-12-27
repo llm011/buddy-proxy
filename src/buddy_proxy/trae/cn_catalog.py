@@ -243,6 +243,11 @@ def read_local_model_map(uid: str | None = None) -> list[dict[str, Any]]:
     返回与 :func:`fetch_cn_catalog` 同形的条目列表；无客户端 / 无库 / 解析失败
     返回 ``[]``（调用方把它当「无额外候选」，不影响主目录）。
 
+    同一个 uid 在 ``ItemTable`` 里通常有两行互补的 ``model_list_map``
+    （``<uid>:...`` 与 ``<uid>_...``，条目数不同、solo_agent 组内容也不完全
+    重叠），这里**把同 uid 的候选行按组并集**，不再按条目数挑最大一行（挑一行
+    会在实测里丢掉只存在于短行的 kimi-k3.2-flash）。
+
     ⚠ 前提：**只在装了 Trae CN 客户端的机器上有效**（读其
     ``~/Library/Application Support/Trae CN/User/globalStorage/state.vscdb`` 等）。
     部署到没有客户端的机器上这一步为空，新模型只剩 ``config.MODEL_IDS`` 静态底表
@@ -270,46 +275,49 @@ def read_local_model_map(uid: str | None = None) -> list[dict[str, Any]]:
         con.close()
     if not rows:
         return []
-    best: tuple[int, dict[str, Any]] | None = None
+    # 同一个 uid 在 ItemTable 里往往有两行（``<uid>:AI.agent...`` 与
+    # ``<uid>_AI.agent...``），内容互补而不是包含（2026-12-27 实测：
+    # ``<uid>`` 后缀那行的 solo_agent 24 条不含 kimi-k3.2-flash、总数 135；
+    # ``<uid>_`` 那行 solo_agent 25 条含 k3.2、总数 71）。旧实现按「list 条目
+    # 总数最大」只挑一行，于是挑中了 135 那行 → k3.2 丢失（/v1/models ctx
+    # 为 None、守卫无窗口）。**改成把所有候选行按组并集**：先 solo_agent 组
+    # （去重按 id，先到先得），再 chat_v3 兜底。
+    #
+    # uid 预过滤仍然是「优先同 uid」语义：先按 uid 挑；一行都没匹配则退回全量行。
     uid_s = str(uid or "").strip()
+    parsed: list[tuple[str, dict[str, Any]]] = []
     for key, value in rows:
         text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
-        if uid_s and not str(key).startswith(uid_s + "_"):
-            # 优先取和当前账号同 uid 的那行；找不到时退回任意一行
-            continue
         try:
             data = json.loads(text)
         except (TypeError, ValueError):
             continue
-        if not isinstance(data, dict):
-            continue
-        total = sum(len(v) for v in data.values() if isinstance(v, list))
-        if best is None or total > best[0]:
-            best = (total, data)
-    if best is None:
-        # uid 没匹配到 -> 退回任意一行
-        for key, value in rows:
-            text = value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
-            try:
-                data = json.loads(text)
-            except (TypeError, ValueError):
-                continue
-            if isinstance(data, dict):
-                total = sum(len(v) for v in data.values() if isinstance(v, list))
-                if best is None or total > best[0]:
-                    best = (total, data)
-    if best is None:
+        if isinstance(data, dict):
+            parsed.append((str(key), data))
+    if not parsed:
         return []
-    groups = best[1]
+    if uid_s:
+        # 同 uid 的行有两种 key 前缀：``<uid>_AI...`` 与 ``<uid>:AI...``（2026-12-27
+        # 实测两行并存、内容互补），两种都必须算「同 uid」，只认 ``_`` 会把长行
+        # 整行滤掉（k3.2 就只在短行里）。
+        prefixes = (uid_s + "_", uid_s + ":")
+        same_uid = [(k, d) for k, d in parsed if k.startswith(prefixes)]
+        if same_uid:
+            parsed = same_uid
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
+    # 外层组、内层行的顺序依赖：先扫完全部行的 solo_agent，再扫 chat_v3——
+    # 这样某行的 chat_v3 条目不会抢在另一行 solo_agent 的同 id 条目前面（v5
+    # 实际走 solo_agent 体系）。反过来（外层行、内层组）就会出现「长行的
+    # chat_v3 先到」的老毛病，别调换。
     for g in _V5_MODEL_GROUPS:
-        for item in groups.get(g) or []:
-            if not isinstance(item, dict):
-                continue
-            e = _model_entry_from_map(item)
-            if e is None or e["id"] in seen:
-                continue
-            seen.add(e["id"])
-            entries.append(e)
+        for _key, data in parsed:
+            for item in data.get(g) or []:
+                if not isinstance(item, dict):
+                    continue
+                e = _model_entry_from_map(item)
+                if e is None or e["id"] in seen:
+                    continue
+                seen.add(e["id"])
+                entries.append(e)
     return entries
