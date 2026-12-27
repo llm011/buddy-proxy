@@ -131,29 +131,36 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 ```
 
 - 自动探测 `.venv/bin/python`（优先项目 venv）。
-- 用 `os.setsid()` + `os.execvp()` 在**独立会话/进程组**里启动（pgid == pid、sid == pid），
-  `start` 立即返回，**终端不会被占住**；调用方 shell 被整组收掉（SIGTERM/SIGHUP）时
-  服务不受影响。
-- PID 写 `logs/proxy.pid`（是真正的 buddy_proxy 进程 pid，不是包装进程），启动输出写
-  `logs/proxy.sh.log`；应用日志按日轮转（`logs/proxy.log` + `logs/buddy-proxy.jsonl`，保留 30 天）。
-- **生命周期诊断**写 `~/.buddy-proxy/logs/lifecycle.jsonl`（状态目录在系统盘，外置 SSD 掉盘
-  也不影响落盘）。每行一条 JSON：`start`（pid / ppid + 父进程命令行 / pgid / sid / 版本 /
-  host:port）、`signal`（SIGTERM / SIGINT / SIGHUP，带 RSS 与 uptime）、`exit`（退出原因）、
-  `launcher_exit`（`start_detached` 留下的 watcher 记录子进程 `returncode`：`-9`=SIGKILL、
-  `-15`=SIGTERM —— 被 SIGKILL 的进程自己写不了日志）。`proxy.sh` 的日志行也带时间戳了，
-  一眼就能分清是人工 restart 还是异常退出。可用 `BUDDY_PROXY_LIFECYCLE_LOG` 覆盖路径。
-- 整个 `start` / `stop` / `restart` 生命周期用 Python 内核文件锁串行化（含经由
-  仓库路径别名的并发调用）—— 锁是仓库级的，因为 PID 文件跨端口共享；macOS 不需要 `flock`。
-  后台子进程不继承锁，启动失败只删自己那个 PID。
-- 优雅 `kill`，45 秒不退再 `kill -9`。
-- 兜底清理（`pattern_kill`）只杀命令行确实是 `python … -m buddy_proxy --host H --port P`
-  且 host/port 匹配本实例的进程——**不再** `pkill -f` 裸子串。`start_detached` 的 watcher 是
-  `python -c '<脚本>'` 进程，它的 argv 走 `BUDDY_DETACH_CMD_B64` base64 环境变量传递
-  （cmdline 里没有 `--host … --port …`）；服务被 SIGKILL 时只有它能补记 `launcher_exit`，
-  按子串 `pkill -f` 会把 watcher 一起杀掉。
+- **常驻 supervisor + 零停机滚动重载**（`buddy_proxy.core.supervisor` / `gatewayctl`）：
+  `start` 之后端口由常驻 supervisor 持有的监听 socket 占着，服务是它的 worker
+  子进程（继承同一个 fd）。`restart` **不再先停后启**：先拉起第二个 worker、等它
+  `/health` 返回 200 且就绪（`BUDDY_PROXY_READY_FILE` 就绪标记，uvicorn 已 accept）
+  才给旧 worker 发 SIGTERM 让它在后台慢慢排空旧连接——监听端口全程不关，
+  **重启全程 0 个 Connection refused**，在飞的长流不会被硬掐。worker 意外退出
+  （OOM/崩溃）时 supervisor 1~2s 内自动拉起（指数退避 1/2/5/15/60s）。显式
+  `stop` 才真正停（并通知 supervisor 不再自动拉起）。
+- **按端口全局互斥 + 冷却**：状态/锁/supervisor 控制 socket 放**全局共享**目录
+  `~/.buddy-proxy/instances/<port>/`（不再放各 worktree 自己的 `logs/`），
+  同一 (host, port) 的 start/stop/restart 用 `fcntl.flock` 串行化，多 worktree
+  同时 `restart` 不再互相踩踏；restart 还有最小冷却间隔（默认 1s，
+  `BUDDY_PROXY_RESTART_MIN_INTERVAL` 可调）防雪崩。状态目录可用
+  `BUDDY_PROXY_STATE_DIR` 覆盖（测试用 tmp_path 隔离，绝不碰真实状态）。
+- **彻底去掉全机 `pattern_kill`**：stop/restart 路径只定向处理「端口监听者」与
+  「本实例 pid」，每次 kill 前都核对命令行；不再 `ps` 扫全机按 host/port 批量
+  `kill -9`（那是跨 worktree 误杀正式 8787 的根因）。`pattern_kill` 仅保留函数
+  定义与它的单测，lifecycle 路径不再调用。
+- 优雅 `kill`，45 秒不退再 `kill -9`（supervisor 对旧 worker 不设 45s 强杀：
+  uvicorn 的 `timeout_graceful_shutdown=30` 自己管上限；显式 stop 最多等 300s）。
 - 源码树运行时，`lifecycle.jsonl` 的 `version`（以及 `proxy.log` / `buddy-proxy.jsonl` 的
   `app_version`）读仓库根 `pyproject.toml` 的 `project.version`（wheel 安装时回退
   `importlib.metadata`），auto-bump 版本号不用重装包就能读到最新值。
+- **一次性上线切换**（重要）：旧版本 8787（升级前跑着的那个）还占着端口、没有
+  supervisor，新的滚动重载要**等它被 supervisor 接管后**才生效。所以从旧版本切到
+  新版本需要 owner 在方便时做**唯一一次**人工切换——`buddy stop` + `buddy start`
+  （或重启一次 launchd 服务），让 8787 变成「supervisor + worker」结构（这一次
+  会有短暂中断，之后所有 `buddy restart` / `proxy.sh restart` 都是零停机滚动
+  重载，不再断流）。之后无论哪个 worktree 调 restart，都走同一套全局锁 + 滚动
+  重载，不会再断流或误杀。
 
 ---
 

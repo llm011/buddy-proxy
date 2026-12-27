@@ -107,6 +107,11 @@ evict_port_squatters() {
     # [:space:] 而非字面 tab：tab 藏在源码里，编辑器一转空格就静默失配
     job="$(launchctl print "gui/$UID/$SERVICE_LABEL" 2>/dev/null | awk '/^[[:space:]]*pid = /{print $3; exit}' || true)"
     [[ "$holder" == "$job" ]] && return 0  # 就是本 job 的进程，交给 kickstart/bootout 流转
+    # supervisor 自己持有监听 socket（launchd 装的服务就是它），不是「野实例」。
+    if ps -o command= -p "$holder" 2>/dev/null \
+        | grep -Eq -- '-m[[:space:]]+buddy_proxy\.core\.supervisor'; then
+        return 0
+    fi
     if ps -o command= -p "$holder" 2>/dev/null \
         | grep -Eq '(^|[[:space:]])-m[[:space:]]+buddy_proxy([[:space:]]|$)'; then
         log "清理占用 ${PROXY_PORT} 的野实例 pid=${holder}（非 launchd job 进程，留着必成 errno 48 死循环）"
@@ -189,14 +194,17 @@ svc_write_plist() {
     <array>
         <string>${py}</string>
         <string>-m</string>
-        <string>buddy_proxy</string>
+        <string>buddy_proxy.core.supervisor</string>
         <string>--host</string>
         <string>${PROXY_HOST}</string>
         <string>--port</string>
         <string>${PROXY_PORT}</string>
-        <string>--log-file</string>
-        <string>${BUDDY_HOME}/logs/buddy-proxy.jsonl</string>
-$(for a in $EXTRA_ARGS; do printf '        <string>%s</string>\n' "$a"; done)
+        <string>--state-dir</string>
+        <string>${BUDDY_HOME}/.buddy-proxy</string>
+        <string>--log-dir</string>
+        <string>${BUDDY_HOME}/logs</string>
+        <string>--worker-cmd</string>
+        <string>$(printf '[%s]' "$(for a in "${py}" -m buddy_proxy --host "${PROXY_HOST}" --port "${PROXY_PORT}" --log-file "${BUDDY_HOME}/logs/buddy-proxy.jsonl" $EXTRA_ARGS; do printf '"%s",' "$a"; done | sed 's/,$//')")</string>
     </array>
     <key>WorkingDirectory</key>
     <string>${BUDDY_HOME}</string>
@@ -292,6 +300,14 @@ wait_svc_gone() {
 
 cmd_restart() {
     if [[ -f "$PLIST" ]]; then
+        # 装了 launchd 服务时，restart 优先走 supervisor 滚动重载（先起新 worker、
+        # 健康后优雅退役旧 worker，端口全程不空窗）。没有 supervisor 可用时才
+        # 回落原来的 bootout→bootstrap（先停后启，有拒绝连接窗口）。
+        if supervisor_reload_ok; then
+            wait_healthy || true
+            open_ui
+            return
+        fi
         svc_stop
         wait_svc_gone || true
         svc_start
@@ -302,6 +318,17 @@ cmd_restart() {
         wait_healthy || true
         open_ui
     fi
+}
+
+#: 尝试走「supervisor 滚动重载」：成功返回 0，无 supervisor 返回 1（调用方回落）。
+supervisor_reload_ok() {
+    local rc=0
+    PYTHONPATH="$BUDDY_HOME/src${PYTHONPATH:+:$PYTHONPATH}" \
+        "$(python_bin)" -m buddy_proxy.core.gatewayctl restart \
+        --host "$PROXY_HOST" --port "$PROXY_PORT" \
+        --state-dir "${BUDDY_PROXY_STATE_DIR:-$HOME/.buddy-proxy}" \
+        --log-dir "$BUDDY_HOME/logs" >/dev/null 2>&1 || rc=$?
+    [[ "$rc" -eq 0 || "$rc" -eq 10 || "$rc" -eq 20 ]]
 }
 
 # 目标端口是否真有进程在监听（唯一事实，pid 文件可能滞后/失效）。
@@ -323,6 +350,10 @@ proxy_running() {
     while IFS= read -r line; do
         [[ -n "$line" ]] || continue
         cmd="${line#* }"
+        # supervisor（常驻守护者，持有监听 socket）也算在跑：即使 worker 还在
+        # 启动中（端口尚未被 accept，但 listening socket 已经打开）。
+        [[ "$cmd" == *"-m buddy_proxy.core.supervisor"* ]] \
+            && [[ "$cmd" == *"--port ${PROXY_PORT}"* ]] && return 0
         [[ "$cmd" =~ (^|[[:space:]])-m[[:space:]]+buddy_proxy([[:space:]]|$) ]] || continue
         [[ "$cmd" == *"--host ${PROXY_HOST} --port ${PROXY_PORT}"* ]] || continue
         [[ "$cmd" =~ python[^[:space:]]*[[:space:]]+-c[[:space:]] ]] && continue

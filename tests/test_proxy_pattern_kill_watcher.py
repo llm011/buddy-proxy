@@ -226,3 +226,32 @@ def _pyproject_version() -> str:
     m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
     assert m
     return m.group(1)
+
+
+def test_lifecycle_paths_no_longer_call_pattern_kill():
+    """start/stop/restart 路径不许再调用全机 pattern_kill（跨实例误杀根因）。
+
+    2026-12-27 晚：worktree A 的 ``proxy.sh restart`` 读自己那份过期 pid 后，
+    ``pattern_kill`` 用 ps 扫全机把正在服务所有客户端的正式 8787 ``kill -9``，
+    一晚上十来次莫名重启。修复后这是第一刀：全机 pattern 扫描不再出现在
+    lifecycle 路径里，只保留「端口监听者 + 本实例 pid」的定向处理。
+    """
+    text = PROXY_SH.read_text(encoding="utf-8")
+    # 除了函数定义那一行，其余地方不应再出现 pattern_kill 调用/引用（注释除外）。
+    code_lines = [
+        ln for ln in text.splitlines()
+        if ln.strip() and not ln.lstrip().startswith("#")
+    ]
+    call_lines = [ln for ln in code_lines if "pattern_kill" in ln]
+    assert call_lines == ["pattern_kill() {"], (
+        "pattern_kill 不应在 lifecycle 路径里被调用（只保留函数定义）：\n"
+        + "\n".join(call_lines)
+    )
+
+
+def test_cmd_stop_does_not_kill_by_global_pattern():
+    """cmd_stop / cmd_stop_legacy 里不能再有全机扫描后的批量 kill -9。"""
+    body = _proxy_sh_function("cmd_stop_legacy")
+    assert "pattern_kill" not in body
+    # 也不许出现 `ps -eo` + 循环匹配所有 pid 的模式
+    assert "ps -eo" not in body

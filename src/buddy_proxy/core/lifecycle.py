@@ -289,6 +289,32 @@ def attach_to_server(server) -> None:  # noqa: ANN001
 _SERVER_HOOK_INSTALLED = False
 
 
+def _write_ready_marker() -> None:
+    """supervisor 滚动重载的就绪信号：uvicorn 已 start 完（在 accept 连接）后写。
+
+    supervisor 的 ``/health`` 探活打的是它自己持有的 listen socket——旧 worker
+    还在时谁都能回 200，**不能**证明新 worker 已接住连接。``BUDDY_PROXY_READY_FILE``
+    （supervisor 在 spawn 时注入）写出来才说明新进程真的起来了，此时才给旧
+    worker 发 SIGTERM。写失败静默忽略（没设这个变量的路径没有副作用）。
+    """
+    path = os.environ.get("BUDDY_PROXY_READY_FILE", "").strip()
+    if not path:
+        return
+    try:
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(f"{os.getpid()}\n")
+    except OSError:
+        pass
+
+
+def _mark_startup_ready(self) -> None:  # noqa: ANN001
+    """包 ``Server.startup``：await 结束 = uvicorn 已在 accept 连接。"""
+    try:
+        _write_ready_marker()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 def install_server_hook() -> None:
     """包 ``uvicorn.Server.__init__``，让每个实例自动 attach。
 
@@ -304,6 +330,12 @@ def install_server_hook() -> None:
     except Exception:  # noqa: BLE001 - 没装 uvicorn 的测试环境跳过
         return
     original_init = uvicorn.Server.__init__
+    original_startup = uvicorn.Server.startup
+
+    async def patched_startup(self, *args, **kwargs):  # noqa: ANN001
+        result = await original_startup(self, *args, **kwargs)
+        _mark_startup_ready(self)
+        return result
 
     def patched_init(self, *args, **kwargs):  # noqa: ANN001
         original_init(self, *args, **kwargs)
@@ -311,6 +343,7 @@ def install_server_hook() -> None:
 
     try:
         uvicorn.Server.__init__ = patched_init  # type: ignore[method-assign]
+        uvicorn.Server.startup = patched_startup  # type: ignore[method-assign]
         _SERVER_HOOK_INSTALLED = True
     except Exception:  # noqa: BLE001
         pass

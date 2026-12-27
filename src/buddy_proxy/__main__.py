@@ -564,8 +564,23 @@ def main():
     # 后一并处理。Server.run(sockets=...) 是 uvicorn 官方支持的入口（gunicorn
     # worker 同款）；bind 失败（端口被占）让 OSError 原样上抛，与旧行为一致。
     # --login 走交互流程会长时间不出结果，先不占端口免得干扰诊断。
+    # 常驻 supervisor 子进程模式：监听 socket 由父进程（core/supervisor.py）
+    # bind/listen 并通过继承的 fd 传进来（BUDDY_PROXY_PASS_SOCK_FD）。这样旧
+    # worker 永远不用先关监听端口——新 worker 继承同一个 fd 后直接 accept，
+    # 整个滚动重载期间端口不空窗（见 core/supervisor.py 的说明）。
+    passed_fd: int | None = None
     server_sock = None
     if not args.login:
+        raw_fd = os.environ.get("BUDDY_PROXY_PASS_SOCK_FD", "").strip()
+        if raw_fd:
+            try:
+                fd = int(raw_fd)
+                server_sock = socket.socket(fileno=fd)
+                server_sock.setblocking(False)
+                passed_fd = fd
+            except (ValueError, OSError):
+                server_sock = None
+    if not args.login and passed_fd is None:
         server_sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         server_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         server_sock.bind((args.host, args.port))
