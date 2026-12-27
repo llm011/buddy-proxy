@@ -15,6 +15,7 @@ class ForwardMixin:
         original: dict[str, Any] | None = None,
     ) -> StreamingResponse | JSONResponse:
         from . import provider as hooks
+        from ..core import test_account
         requested_model = body.get("model", "auto")
         messages = body.get("messages", [])
         stream = bool(body.get("stream", False))
@@ -68,7 +69,9 @@ class ForwardMixin:
         # 账号时捞到海外账号（反之亦然），每轮白付一次 401。现有账号的 region
         # 已由 list_accounts 归一成 "cn"（credentials.py），过滤本身就覆盖到它们。
         # 空列表时区分「本区无账号但别区有」（401，配置问题）与「全在冷却」（429）。
-        accounts = hooks.failover.available_accounts(self._region.key)
+        # 模型测试弹窗指定账号时只留这个号（未指定 = 原列表，见 core.test_account）。
+        accounts = test_account.filter_candidates(
+            hooks.failover.available_accounts(self._region.key))
         # 剔除对本模型「套餐权益不足」(1005) 的账号（见 _mark_entitlement_skip）。
         # 至少保留一个：全被跳过时宁可重试（TTL 可能已过期 / 套餐可能已升级），
         # 也不落进下面「无可用账号」的 429/401 误报。
@@ -127,6 +130,7 @@ class ForwardMixin:
                 meta = hooks.ACCOUNT_META.get()
                 if meta is not None:
                     meta["account"] = acct.id
+                test_account.note_account(acct.id)
                 try:
                     return await self._forward_once(
                         body, protocol, original, requested_model, prompt,

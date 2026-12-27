@@ -1294,9 +1294,139 @@ async def ui_model_order_mark_clear(request: Request):
     return {"ok": True, "model": key, "marks_cleared": cleared}
 
 
+@app.get("/ui/api/test/accounts")
+async def ui_test_accounts(request: Request, provider: str = "", model: str = ""):
+    """「模型测试」弹窗的候选账号列表（该通道有账号池时才有内容）。
+
+    纯本地读账号快照（``accounts_status``，不触网、不含秘密），按该通道的 failover
+    顺位给出；单账号通道 / 不支持选号的通道返回 ``accounts: []``，前端隐藏选择器。
+    回包里的 ``id`` 是本地 uid（账号管理弹窗本来就列它），``display`` 才是给人看
+    的「昵称 · 尾号」——不把 cookie/token 带出去（快照本来也不带）。
+    """
+    _ensure_local(request)
+    state = get_state()  # 未初始化时抛 503
+    pid = (provider or "").strip()
+    # 管理页回传的 model 可能带通道前缀（``codebuddy/glm-5.3``），此时 provider 为空
+    # 也要能反推出通道——_normalize_model_ref 只剥「和 provider 同名的前缀」，
+    # 所以先按斜杠取第一段、确认是已知通道再用。
+    if not pid and "/" in (model or "").strip():
+        head = model.strip().split("/", 1)[0]
+        if head in _TEST_ACCOUNT_STATUS:
+            pid = head
+    if not pid:
+        return {"accounts": [], "supported": False}
+
+    from buddy_proxy.core import test_account
+
+    if not _test_account_pin_supported(pid):
+        return {"accounts": [], "supported": False}
+
+    try:
+        from buddy_proxy.core import account_names
+
+        row_map = account_names.account_name_map()  # id -> 展示名（各通道统一口径）
+    except Exception:  # noqa: BLE001 - 名字解析失败只影响展示，不影响列表
+        row_map = {}
+
+    status = await _test_account_status(pid)
+    rows = test_account.pick_display_rows((status or {}).get("accounts"))
+    for row in rows:
+        name = row_map.get(row["id"])
+        if name and not row.get("name"):
+            row["name"] = name
+            row["display"] = test_account.mask_account(row["id"], name=name)
+    return {"accounts": rows, "supported": True}
+
+
+#: 各通道读本地账号快照的位置（模块路径 + 函数名）。与 /ui/api/accounts 同源：
+#: ``<channel>.failover.accounts_status(region)``，codebuddyintl/traeintl 按区过滤。
+#: **新增多账号通道的「测试弹窗指定账号」时，这里和 ``core.test_account.HOOK_POINTS``
+#: 要同步加**（前者给候选列表，后者给选号点过滤）——只加一处会被
+#: ``_test_account_pin_supported`` 判为不支持并返回 400。
+_TEST_ACCOUNT_STATUS = {
+    "codebuddy": ("buddy_proxy.codebuddy_provider.failover", "accounts_status", "cn"),
+    "codebuddyintl": ("buddy_proxy.codebuddy_provider.failover", "accounts_status", "global"),
+    "trae": ("buddy_proxy.trae.failover", "accounts_status", None),
+    "traeintl": ("buddy_proxy.trae.failover", "accounts_status", None),
+    "doubaowork": ("buddy_proxy.doubaowork.credentials", "pool_summary", None),
+}
+
+#: 快照形状不是 ``{accounts: [...]}`` 的通道 → 转成统一形状的转换函数名。
+_TEST_ACCOUNT_SHAPERS = {
+    # pool_summary 的条目是 ``public_view()``（uid_tail/nickname/disabled/…），
+    # 没有 ``id``；账号管理弹窗也是按这个形状列的，这里照同一份字段转。
+    "doubaowork": "_doubaowork_test_accounts",
+}
+
+
+def _doubaowork_test_accounts(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    """``pool_summary().items`` → 统一账号条目（尾号当 id——只有尾 6 位，够选号）。"""
+    out: list[dict[str, Any]] = []
+    for i, item in enumerate(payload.get("items") or []):
+        if not isinstance(item, dict):
+            continue
+        tail = str(item.get("uid_tail") or "")
+        if not tail:
+            continue
+        out.append({
+            "id": tail,
+            "nickname": item.get("nickname") or "",
+            "index": i + 1,
+            "disabled": bool(item.get("disabled")),
+            "disabled_reason": item.get("disabled_reason") or "",
+            "expired": bool(item.get("expired")),
+            "days_left": item.get("days_left"),
+        })
+    return out
+
+
+def _test_account_pin_supported(pid: str) -> bool:
+    """该通道能不能按账号指定测试：有本地账号快照 **且** 选号点接了 pin。
+
+    ``_TEST_ACCOUNT_STATUS`` 是「谁有账号池」的清单（写在这里，跟候选列表同源）；
+    ``test_account.HOOK_POINTS`` 是「谁会在选号时过滤」的清单。两者都满足才放行
+    ——只有账号列表、没过滤点的通道（比如扩展出来的自定义通道）会报 400 而不是
+    假装选了号却悄悄用别的。
+    """
+    from buddy_proxy.core import test_account
+
+    return pid in _TEST_ACCOUNT_STATUS and test_account.supports_account_pin(pid)
+
+
+async def _test_account_status(pid: str) -> dict[str, Any] | None:
+    """读某通道的本地账号快照（不触网）。未知通道/读失败 → None。"""
+    import importlib
+
+    spec = _TEST_ACCOUNT_STATUS.get(pid)
+    if spec is None:
+        return None
+    mod_path, fn_name, region = spec
+    try:
+        mod = importlib.import_module(mod_path)
+        fn = getattr(mod, fn_name)
+        if region is not None:
+            data = await asyncio.to_thread(fn, region)
+        else:
+            data = await asyncio.to_thread(fn)
+    except Exception:  # noqa: BLE001 - 账号快照读不到 = 没有候选，不打断弹窗
+        return None
+    if not isinstance(data, dict):
+        return None
+    shaper = _TEST_ACCOUNT_SHAPERS.get(pid)
+    if shaper:
+        data = {"accounts": globals()[shaper](data)}
+    return data
+
+
 @app.post("/ui/api/test")
 async def ui_test(request: Request):
-    """一键测试：向指定 (provider, model) 发一条 "hi"，返回延迟与回复预览。"""
+    """一键测试：向指定 (provider, model) 发一条 "hi"，返回延迟与回复预览。
+
+    请求体可选 ``account_id``：给了就**只用这个账号**（找不到/该通道不支持选号
+    → 400，不悄悄换号）；不给就是原来的自动路由。回包带 ``account``（实际用了
+    哪个号的「昵称 · 尾号」）与 ``account_id``（脱敏 id，仅展示用），拿不到就
+    返回空串并把 ``account_auto`` 标 True——不猜、不编。
+    """
     _ensure_local(request)
     state = get_state()  # 未初始化时抛 503
     body = await request.json()
@@ -1305,6 +1435,9 @@ async def ui_test(request: Request):
     if not model:
         raise HTTPException(status_code=400, detail={"error": {"message": "缺少 model"}})
     prompt = (body.get("prompt") or TEST_PROMPT).strip() or TEST_PROMPT
+    want_account = (body.get("account_id") or "").strip()
+
+    from buddy_proxy.core import test_account
 
     # 管理页回传的 model 带通道前缀（codebuddyintl/gpt-5.6-luna），provider 又单独给了
     # 通道 id。直接拼就得到 codebuddyintl/codebuddyintl/gpt-5.6-luna，转发侧剥一层后仍带
@@ -1319,10 +1452,29 @@ async def ui_test(request: Request):
         "max_tokens": TEST_MAX_TOKENS,
     }
 
+    # 账号快照只读一次：指定账号时它用来校验候选，回包展示「所用账号」时复用它，
+    # 不在两次读之间被改名/删号搅出前后不一致的视图。
+    account_rows: list[dict[str, Any]] | None = None
+    if want_account:
+        # 指定账号只对该通道支持的选号方式生效；先校验它确实在候选里，
+        # 不在就直接 400——不能因为「找不到」而静默用别的号去计费。
+        if not _test_account_pin_supported(pid):
+            raise HTTPException(status_code=400, detail={"error": {
+                "message": f"{pid or '该通道'} 不支持指定账号测试（只有多账号通道可选）"}})
+        status = await _test_account_status(pid)
+        account_rows = test_account.pick_display_rows((status or {}).get("accounts"))
+        if want_account not in {r["id"] for r in account_rows}:
+            # 不回显用户传上来的原文（可能整串贴进凭据）：只说账号不在候选里。
+            raise HTTPException(status_code=400, detail={"error": {
+                "message": f"账号不在 {pid} 的候选列表里（可能已删除或不属于该通道）"}})
+
     started = time.time()
+    captured = ""
     try:
-        with request_scope("probe"):
+        with request_scope("probe"), test_account.account_scope() as cap, \
+                test_account.pin_account(want_account):
             resp = await asyncio.wait_for(forward_chat(chat_body, "openai"), timeout=TEST_TIMEOUT_S)
+            captured = cap.account()
     except asyncio.TimeoutError:
         return {"ok": False, "latency_ms": _ms(started),
                 "error": f"测试超时（>{TEST_TIMEOUT_S}s），通道可能未就绪或上游无响应"}
@@ -1350,6 +1502,7 @@ async def ui_test(request: Request):
     content = message.get("content")
     if isinstance(content, list):  # 兼容分块 content
         content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+    account = await _test_account_view(captured or want_account, pid, account_rows)
     return {
         "ok": True,
         "latency_ms": latency_ms,
@@ -1358,4 +1511,34 @@ async def ui_test(request: Request):
         "content": (content or "").strip()[:600] or "(空回复)",
         "finish_reason": (choices[0].get("finish_reason") if choices else None),
         "usage": payload.get("usage") or {},
+        "account": account["display"],
+        "account_id": account["id"],
+        # 没捕获到真实账号（单账号通道 / provider 没埋点）→ True，前端显示「自动选择」
+        "account_auto": not account["id"],
     }
+
+
+async def _test_account_view(account_id: str, pid: str,
+                             rows: list[dict[str, Any]] | None = None) -> dict[str, str]:
+    """把「实际用了哪个账号」收成前端能直接显示的脱敏视图（id 只回尾号）。
+
+    昵称按 **该通道的账号快照** 查（``/ui/api/test/accounts`` 同一份）：快照里
+    每个条目的 ``display`` 已经是「昵称 · 尾号」；查不到就只给尾号——不编名字。
+    ``rows`` 给了就用（``ui_test`` 校验账号时刚读过的那份），省掉重复读快照。
+    """
+    aid = (account_id or "").strip()
+    if not aid:
+        return {"id": "", "display": ""}
+    from buddy_proxy.core import test_account
+
+    if rows is None:
+        status = await _test_account_status(pid)
+        rows = test_account.pick_display_rows((status or {}).get("accounts"))
+    name = ""
+    for row in rows:
+        if row["id"] == aid:
+            name = row["display"]
+            break
+    # 前端不再回传 id，只展示尾号；这里也不把完整 id 暴露出去。
+    tail = aid[-test_account.TAIL_LEN:] if len(aid) > test_account.TAIL_LEN else aid
+    return {"id": tail, "display": name or test_account.mask_account(aid)}

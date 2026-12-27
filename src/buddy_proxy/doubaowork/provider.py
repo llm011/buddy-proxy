@@ -28,6 +28,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..providers.base import BaseProvider
+from ..core import test_account
 from . import catalog, credentials, protocol
 from .client import (
     DoubaoWorkClient,
@@ -393,7 +394,8 @@ class DoubaoWorkProvider(BaseProvider):
     # ------------------------------------------------------------------
 
     def _ordered_accounts(self, exclude: set[str] | None = None) -> list[credentials.Account]:
-        return candidates(self._pool, exclude)
+        # 模型测试弹窗指定账号时只留这个号（未指定 = 原列表，见 core.test_account）。
+        return test_account.filter_candidates(candidates(self._pool, exclude))
 
     def _pick_sync_account(self, exclude: set[str] | None = None) -> credentials.Account | None:
         pool = self._ordered_accounts(exclude)
@@ -436,6 +438,7 @@ class DoubaoWorkProvider(BaseProvider):
             if acc is None:
                 break
             tried.add(acc.uid)
+            test_account.note_account(acc.uid)
             client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
             try:
                 result = client.chat_collect(
@@ -575,6 +578,7 @@ class DoubaoWorkProvider(BaseProvider):
                 if acc is None:
                     break
                 tried.add(acc.uid)
+                test_account.note_account(acc.uid)
                 client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
                 emitted_any = False
                 deltas: list[tuple[str, str]] = []
