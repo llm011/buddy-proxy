@@ -75,7 +75,7 @@ model name**. Requests try them top to bottom:
 | ≥2 channels fail on the same model within 60 seconds | Treated as machine-level jitter: cooldown is only **30 seconds** and never escalates |
 | Upstream `400 + code 11128` (risk control rejected the client) | The **entire channel** cools down for 5 minutes and is skipped (the admin page shows ⛔ channel banned) |
 | A 400 "unknown model" thrown by the proxy itself | Move to the next candidate — one channel's stale catalog should not lock down the whole alias |
-| The candidate **cannot fit** this request (estimate exceeds its declared window × 0.88) | Skipped for the next candidate — **not truncated, not dispatched**; only when every candidate overflows does the proxy return `400 context_length_exceeded` |
+| Upstream **rejects for context overflow / per-message char limit** (`context_length_exceeded`, Trae `4026`, Doubao `613020001`) | Fail over to the next candidate — **not truncated, no cooldown**; only when every dispatched candidate overflows does the proxy return `400 context_length_exceeded` |
 | **The stream has already been written out** | **No failover** — upstream would bill you twice |
 | The candidate is disabled / outside its time window | Skipped; when none are available, the 502 names the reason and points at /ui |
 
@@ -91,19 +91,22 @@ Some clients (Codex, for one) manage their own history against the context windo
 never gets the "time to compact" signal (measured 2026-12-13: `gpt-6.x` on codex, declared
 272000, silently lost a few turns around the ~238k mark).
 
-So when the client unambiguously knows which window to manage against, the proxy **does not
-truncate — it reports an error**:
+For candidate routing:
 
-- **`model_order` hits or an explicit `<channel>/<model>` prefix**: if the estimate exceeds the
-  candidate's declared window × 0.88, the response is `400 context_length_exceeded`, carrying
-  the estimated token count and the budget, asking the client to compact or start a new session.
-  If another `model_order` candidate can still fit it, that one is tried first; the 400 is
-  returned only when none can. Requests overflow before any upstream call, so a 400 means
-  the upstreams were **not** charged.
+- **`model_order` sequence**: **no local window-budget pre-skip and no silent truncation**.
+  Declared windows differ across channels and some channels do not declare one; pre-skipping
+  at `window × 0.88` would skip the first-choice channel (e.g. `doubaowork`) even when it
+  could serve the request. The proxy sends the complete request to candidates in order and
+  fails over only when an upstream **actually rejects** with an overflow error (including
+  Doubao `613020001`, a per-message text limit of ~262,144 characters) before any bytes
+  reach the client. Overflow **does not cool down** the candidate. Only when all dispatched
+  candidates reject for overflow does the proxy return `400 context_length_exceeded`.
+- **Explicit `<channel>/<model>` prefix** (client pinned one channel): still checks locally
+  against the declared window × 0.88 and returns `400 context_length_exceeded` without
+  calling upstream.
 - **Overflow plus candidates skipped for another reason** (disabled / outside its time
   window / cooling down / channel banned): the 400 also names those candidates, because
-  compacting alone would not fix them. If **no** candidate could fit *and* some were
-  skipped, the skipped reason wins (502) — that is the real blocker.
+  compacting alone would not fix them.
 - **Bare-name auto match / fallback channel**: the client may not know the real window, so the
   original silent truncation stays (keep system + the newest message, drop whole middle turns).
 
@@ -111,9 +114,7 @@ The request log shows 24-hour session totals and alerts (200K per input, 5M per 
 
 Only Raccoon, CodeBuddy and Trae currently supply calibration samples. Request logs show routing decisions, raw and adjusted estimates, input budgets and reported usage. A skipped candidate has no usage. Strict checks use in-memory calibration by provider, model, protocol and size. After 30 comparable samples and 10 validation requests, the adjustment is bounded to 0.90–1.50 × the raw estimate (95th percentile of actual/estimated × 1.10). An upstream overflow or underestimate stops downward adjustment. No extra probes are sent. Restarting resets samples.
 
-The error threshold and the truncation threshold share one budget (window × 0.88), so a client
-that compacts down to the reported line will not be truncated again behind its back. A `400`
-does not cool the candidate down — the request is too big, the channel is not broken.
+Note: `input_limits` soft caps estimate input as JSON characters ÷ 3 (including tool schemas), which can differ several-fold from real prompt tokens. An overflow `400` never cools down a candidate — the request is too big, the channel is not broken.
 
 ---
 

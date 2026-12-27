@@ -54,7 +54,8 @@ _EFFORT_MAP = {
 
 
 #: 账号无关错误：换号也不会好转，直接如实返回。
-_NON_ACCOUNT_KINDS = frozenset({"risk_control", "permission_denied", "invalid_model"})
+_NON_ACCOUNT_KINDS = frozenset({"risk_control", "permission_denied", "invalid_model",
+                               "context_overflow"})
 
 
 def _effort_to_int(value: Any, default: int = 4) -> int:
@@ -105,6 +106,10 @@ def _account_tag(acc: Any) -> str:
     if nick:
         return f"{nick}(****{tail})" if tail else nick
     return f"****{tail}" if tail else "unknown"
+
+
+def _pool_err_from_err(exc: "DoubaoWorkError") -> dict[str, str]:
+    return {"kind": exc.kind or "context_overflow", "text": _error_summary(exc)}
 
 
 def _pool_err(acc: Any, exc: "DoubaoWorkError") -> dict[str, str]:
@@ -595,10 +600,14 @@ class DoubaoWorkProvider(BaseProvider):
                     memory_profile_key=str(spec.get("memory_profile_key") or ""),
                 )
             except DoubaoWorkError as exc:
+                is_ovf = exc.kind == "context_overflow" or exc.code in STREAM_OVERFLOW_CODES
+                if is_ovf:
+                    exc.kind = "context_overflow"
                 errors.append(_pool_err(acc, exc))
                 self._handle_error(acc, exc)
                 use_conv = ""  # 换号后不复用上一位账号的会话
                 if exc.kind in _NON_ACCOUNT_KINDS:
+                    # 请求级错误（含输入超上游字符上限）换号无意义，立刻止损上报
                     break
                 continue
             credentials.mark_ok(acc.uid)
@@ -622,6 +631,10 @@ class DoubaoWorkProvider(BaseProvider):
             log.warning("doubaowork: 账号 %s 登录失效，已标记失效", _account_tag(acc))
         elif exc.kind == "rate_limited":
             credentials.mark_cooldown(acc.uid, 60.0, "rate_limited")
+        elif exc.kind == "context_overflow" or exc.code in STREAM_OVERFLOW_CODES:
+            # 输入超上游单条字符上限是**本次请求**的问题，不是账号坏了：
+            # 不递增 failures、不打账号冷却，否则大请求之后正常小请求也进不来。
+            return
         else:
             st = self._pool.state(acc.uid)
             st.failures += 1
@@ -660,8 +673,18 @@ class DoubaoWorkProvider(BaseProvider):
             )
         joined = "; ".join(spots)
         all_login = bool(kinds) and all(k == "login_required" for k in kinds)
+        all_overflow = bool(errors) and all(k == "context_overflow" for k in kinds)
         if all_login:
             detail = "doubaowork 所有账号登录态失效，请重新从豆包桌面端导入 Cookie：" + joined
+        elif all_overflow:
+            detail = (
+                "doubaowork 输入文本超过豆包上游单条消息字符上限（约 262,144 字符），"
+                "上游拒绝处理：" + joined
+            )
+            return HTTPException(
+                status_code=400,
+                detail={"error": {"message": detail, "type": "context_length_exceeded"}},
+            )
         elif spots:
             detail = "doubaowork 上游调用失败：" + joined
         else:
@@ -923,6 +946,9 @@ class DoubaoWorkProvider(BaseProvider):
                     _put("done", None)
                     return
                 except DoubaoWorkError as exc:
+                    is_ovf = exc.kind == "context_overflow" or exc.code in STREAM_OVERFLOW_CODES
+                    if is_ovf:
+                        exc.kind = "context_overflow"
                     errors.append(_pool_err(acc, exc))
                     self._handle_error(acc, exc)
                     use_conv = ""
@@ -930,7 +956,9 @@ class DoubaoWorkProvider(BaseProvider):
                         # 已向客户端吐过内容（不能拼接另一账号），或账号本身很好、
                         # 是模型/请求级错误（换号也没用）：如实收尾不重试。
                         result_holder["finish"] = "error"
-                        result_holder["error"] = exc
+                        result_holder["error"] = (
+                            self._pool_error(errors) if exc.kind == "context_overflow" else exc
+                        )
                         _put("done", None)
                         return
                     continue
@@ -971,6 +999,8 @@ class DoubaoWorkProvider(BaseProvider):
                     if isinstance(err, HTTPException):
                         return {"error": err}
                     if isinstance(err, DoubaoWorkError):
+                        if err.kind == "context_overflow" or err.code in STREAM_OVERFLOW_CODES:
+                            return {"error": self._pool_error([_pool_err_from_err(err)])}
                         status = 401 if err.kind == "login_required" else 502
                         return {"error": HTTPException(status_code=status, detail=_error_summary(err))}
                     return {"error": self._pool_error([])}

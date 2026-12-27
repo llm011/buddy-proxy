@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 
 import pytest
 from fastapi import HTTPException
@@ -578,9 +579,10 @@ def test_stream_all_accounts_fail_raises_http_error_before_first_byte():
 
     with pytest.raises(HTTPException) as ei:
         asyncio.run(run())
-    assert ei.value.status_code == 502
+    assert ei.value.status_code == 400
     detail = str(ei.value.detail)
-    assert "613020001" in detail and "stream error" in detail
+    assert ei.value.detail["error"]["type"] == "context_length_exceeded"
+    assert "613020001" in detail
     # 可读账号标识（脱敏尾号），不是 "a:http" 这种
     assert ":http" not in detail
     assert "****-a" in detail or "uid-a" in detail or "****" in detail
@@ -653,8 +655,8 @@ def test_stream_login_required_only_returns_401():
     assert ei.value.status_code == 401
 
 
-def test_collect_upstream_stream_error_returns_502_with_code():
-    """非流式：上游流内 613020001 不再当成功返回，而是 502 + code。"""
+def test_collect_upstream_stream_error_returns_400_context_overflow():
+    """非流式：613020001 是请求超上游字符上限（非账号故障）→ 400 context_length_exceeded。"""
     _seed_account("uid-a", "sid-a")
     p = DoubaoWorkProvider()
 
@@ -672,10 +674,45 @@ def test_collect_upstream_stream_error_returns_502_with_code():
     pm.make_client = _Fake
     with pytest.raises(HTTPException) as ei:
         p._collect("hi", catalog.get("auto"), "", 4)
-    assert ei.value.status_code == 502
+    assert ei.value.status_code == 400
+    assert ei.value.detail["error"]["type"] == "context_length_exceeded"
     detail = str(ei.value.detail)
-    assert "613020001" in detail and "stream error" in detail
+    assert "613020001" in detail
     assert ":http" not in detail
+
+
+def test_context_overflow_does_not_cooldown_accounts_or_rotate():
+    """613020001 是请求级错误：不换 3 个号白撞，也不给账号打冷却/记失败次数。"""
+    _seed_account("uid-a", "sid-a")
+    _seed_account("uid-b", "sid-b")
+    p = DoubaoWorkProvider()
+    calls = []
+
+    class _Fake:
+        def __init__(self, account, **kw):
+            self.account = account
+
+        def chat_collect(self, **kw):
+            calls.append(self.account.uid)
+            raise client_mod.DoubaoWorkError(
+                "豆包工作流内错误 613020001: stream error",
+                kind="http", code="613020001",
+            )
+
+    import buddy_proxy.doubaowork.provider as pm
+    orig_factory = pm.make_client
+    pm.make_client = _Fake
+    try:
+        with pytest.raises(HTTPException) as ei:
+            p._collect("hi", catalog.get("auto"), "", 4)
+    finally:
+        pm.make_client = orig_factory
+    assert ei.value.status_code == 400
+    assert ei.value.detail["error"]["type"] == "context_length_exceeded"
+    assert len(calls) == 1  # 换号无意义，只试 1 个号就止损
+    st = p._pool.state(calls[0])
+    assert st.failures == 0
+    assert st.cooldown_until <= time.time()
 
 
 def _sse_bytes(event, data):
