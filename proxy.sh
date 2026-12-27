@@ -282,10 +282,20 @@ _gatewayctl_rc_to_bool() {
 # 本次管理调用是否跑在「gatewayctl 真正可用」的环境里：假 python shim
 # （测试里的 .venv/bin/python，只会处理 -m buddy_proxy）不认识 gatewayctl，
 # 回落 legacy bash 实现（锁由上面的 exec 段持有，测试的钩子才能观测到）。
+# 结果在本 shell 进程内缓存（一次 `proxy.sh` 调用只探一次，不给每条命令多
+# 加一次 python 启动开销）。
+GATEWAYCTL_AVAILABLE_CACHE=""
 gatewayctl_available() {
     [[ "${BUDDY_PROXY_LEGACY_MODE:-}" == "1" ]] && return 1
-    PYTHONPATH="$SCRIPT_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
-        $PYTHON_BIN -m buddy_proxy.core.gatewayctl --help >/dev/null 2>&1
+    if [[ -z "$GATEWAYCTL_AVAILABLE_CACHE" ]]; then
+        if PYTHONPATH="$SCRIPT_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+            $PYTHON_BIN -m buddy_proxy.core.gatewayctl --help >/dev/null 2>&1; then
+            GATEWAYCTL_AVAILABLE_CACHE="1"
+        else
+            GATEWAYCTL_AVAILABLE_CACHE="0"
+        fi
+    fi
+    [[ "$GATEWAYCTL_AVAILABLE_CACHE" == "1" ]]
 }
 
 cmd_start() {

@@ -464,9 +464,14 @@ def _terminate_legacy_worker(pid: int) -> None:
     except OSError:
         return
     deadline = time.time() + 300
+    logged_at = time.time()
     while time.time() < deadline:
         if not _pid_alive(pid):
             return
+        # 排空长流时让调用方知道还在等，而不是看起来卡死（每 10s 一条）
+        if time.time() - logged_at >= 10:
+            _log(f"still draining pid={pid} ({int(time.time() - (deadline - 300))}s)...")
+            logged_at = time.time()
         time.sleep(0.2)
     _kill_if(pid, _is_buddy_proxy_worker, sig=signal.SIGKILL)
 

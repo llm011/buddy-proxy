@@ -369,8 +369,8 @@ class GatewaySupervisor:
         - 端口 /health 返回 200；
         - **新 worker 自己的就绪标记出现**（``BUDDY_PROXY_READY_FILE``，由
           ``__main__.py`` 在 uvicorn startup 完成后写）。没标记时（轻量 worker
-          等）退化为「存活 + health 200」——但会先等一个小窗口让新 worker
-          起来，避免旧 worker 的 200 被误当成就绪。
+          /旧版 worker）退化为「存活 + health 200」——但会先等一个小窗口让
+          新 worker 起来，避免旧 worker 的 200 被误当成就绪。
         """
         deadline = time.time() + (timeout if timeout is not None else self.health_timeout)
         started = time.time()
@@ -378,16 +378,13 @@ class GatewaySupervisor:
             if worker.proc.poll() is not None:
                 return False
             ready = getattr(worker, "ready_path", None)
-            if ready is not None and pathlib.Path(ready).exists():
-                # 新 worker 已接住连接，再确认 /health 可通
+            marked = ready is not None and pathlib.Path(ready).exists()
+            # 有就绪标记（新 worker 已 accept）→ 立即确认 health；
+            # 没标记（不写 ready 文件的 worker 或还没 start 完）→ 等
+            # 1.5s 宽限后再用 health 兜底，避免把旧 worker 的 200 当新 worker 就绪。
+            if marked or time.time() - started >= 1.5:
                 if self._sock is not None and self.probe_health():
                     return True
-            elif ready is None and self._sock is not None and self.probe_health():
-                return True
-            elif time.time() - started > 1.5 and self._sock is not None and self.probe_health():
-                # 标记机制不可用（不写 ready 文件的 worker）时的兜底：等 1.5s
-                # 让新 worker 有机会起来，健康 200 就算数。
-                return True
             time.sleep(0.05)
         return False
 
