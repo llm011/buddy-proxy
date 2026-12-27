@@ -1072,7 +1072,7 @@ async def _forward_with_order(
     if last_exc is not None and last_note.endswith("context_overflow"):
         _record_rejection(state, key, protocol, trace)
         est_hint = f"请求估算 ~{overflow_est} tokens，" if overflow_est else ""
-        msg = (f"{est_hint}所有已派发的候选通道均被上游拒绝为上下文超限，请压缩/新开会话后重试。")
+        msg = (f"{est_hint}所有已派发的候选通道均因输入超出其容量被拒绝（含上下文窗口或单条消息字符上限），请压缩/新开会话后重试。")
         has_skipped = bool(gated_targets or cooled_targets or blocked_targets)
         if has_skipped and not all_skipped:
             skipped = [*gated_targets, *cooled_targets, *blocked_targets]

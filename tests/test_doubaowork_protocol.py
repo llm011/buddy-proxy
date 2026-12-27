@@ -270,3 +270,25 @@ def test_build_query_params_contains_cli_fingerprint():
     bq = protocol.build_brief_list_query("123456")
     assert "tz_name" not in bq
     assert bq["fp"] == "verify_123456"
+
+
+def test_compact_tools_fit_huge_claude_code_schema():
+    """模拟 Claude Code 大体量工具定义（>32 万字符）→ 紧凑化后仍保留参数结构。"""
+    props = {
+        f"param_{j}": {"type": "string", "description": f"参数{j}详细说明 " * 80}
+        for j in range(8)
+    }
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": f"Tool{i}",
+            "description": "很长的工具描述文字 " * 80,
+            "parameters": {"type": "object", "properties": props, "required": ["param_0"]},
+        },
+    } for i in range(55)]
+    raw_chars = len(json.dumps(tools, ensure_ascii=False))
+    prompt = protocol.build_user_prompt(
+        [{"role": "user", "content": "只回复ok"}], tools=tools, has_conversation=False)
+    assert raw_chars > 300_000
+    assert len(prompt) < protocol.MAX_INPUT_CHARS // 4
+    assert "Tool54" in prompt and "param_0" in prompt and "required" in prompt
