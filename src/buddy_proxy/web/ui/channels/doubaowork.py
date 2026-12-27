@@ -185,7 +185,11 @@ async def ui_doubaowork_accounts_delete(request: Request):
     removed = await asyncio.to_thread(credentials.delete_account, uid)
     if not removed:
         raise HTTPException(status_code=404, detail={"error": {"message": f"账号不存在: {uid[-6:]}"}})
-    return {"ok": True, "id": uid, "accounts": _accounts_payload(), "quota": await _quota_after_write()}
+    # 删号本身是本地磁盘操作，毫秒级完成；不要在这里同步 await 上游 overview
+    # 重拉（单号超时可达 20s），否则浏览器先超时、前端误报「删除失败」，随后
+    # 额度快照迟到还会触发整页 refreshAll 刷出一串 /accounts 请求。
+    # 只作废本地缓存，让下一轮常规轮询异步刷新额度即可。
+    return {"ok": True, "id": uid, "accounts": _accounts_payload()}
 
 
 async def _quota_after_write() -> dict[str, Any]:
@@ -206,3 +210,24 @@ async def _has_body(request: Request) -> bool:
     except Exception:  # noqa: BLE001
         return False
     return bool(raw and raw.strip())
+
+
+@app.get("/ui/api/doubaowork/usage-logs")
+async def ui_doubaowork_usage_logs(request: Request):
+    """拉取豆包工作官方「额度消耗明细」（``/alice/commerce/usage/timeline/``，cursor 分页）。"""
+    _ensure_local(request)
+    from buddy_proxy.doubaowork import credentials, usage_logs
+
+    aid = request.query_params.get("id", "").strip()
+    if not aid:
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id（账号 id）"}})
+    acc = credentials.load_account(aid)
+    if acc is None:
+        raise HTTPException(status_code=404, detail={"error": {"message": "账号不存在"}})
+    page_size = min(100, max(1, int(request.query_params.get("page_size") or 30)))
+    cursor = request.query_params.get("cursor", "") or ""
+    try:
+        return await asyncio.to_thread(usage_logs.fetch_usage_logs, acc,
+                                       cursor=cursor, page_size=page_size)
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail={"error": {"message": f"查询豆包官方明细失败：{type(exc).__name__}: {str(exc)[:160]}"}})

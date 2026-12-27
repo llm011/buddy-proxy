@@ -165,8 +165,13 @@ function dbwToast(msg) { if (typeof toast === 'function') toast(msg); }
 
 // ---- 账号加载 ----
 
-async function loadDoubaoWorkAccounts() {
+let DBW_ACCTS_LAST_FETCH = 0;
+function resetDbwAcctsShortCache() { DBW_ACCTS_LAST_FETCH = 0; }
+async function loadDoubaoWorkAccounts(force) {
+  if (!force && DBW_ACCTS && DBW_ACCTS.length
+      && Date.now() - DBW_ACCTS_LAST_FETCH < 3000) return;
   return acctFetch('doubaowork', () => (async function() {
+    DBW_ACCTS_LAST_FETCH = Date.now();
     try {
       const r = await api('/ui/api/doubaowork/accounts');
       if (!r.enabled) { DBW_ACCTS = []; return; }
@@ -356,8 +361,9 @@ function renderDoubaoWorkPanel() {
         const moveBtns = n > 1 ? acctMoveButtons('doubaowork', idx, n, a.id) : '';
         const disableBtn = acctDisableButton('doubaowork', a);
         const delBtn = acctDeleteButton('doubaowork', a, '登录失效/不再使用时');
+        const logsBtn = `<button class="ghost" title="查看豆包官方额度消耗明细" onclick="openUsageLogs('doubaowork','${esc(a.id)}')">📜 明细</button>`;
         const rowBtns = acctToolbar('doubaowork', {
-          acct: a, buttons: `${renameBtn}${moveBtns}${disableBtn}${delBtn}`,
+          acct: a, buttons: `${logsBtn}${renameBtn}${moveBtns}${disableBtn}${delBtn}`,
         });
         const creditText = _dbw_credit_text(dbwCreditFor(a.id));
         return `

@@ -934,8 +934,11 @@ async def _forward_with_order(
                 strict_window=True, context_trace=[*trace, check])
         except HTTPException as exc:
             overflow_exc = _exc_is_context_overflow(exc)
-            trace.append(dict(check, reason=("upstream_context_overflow" if overflow_exc
-                                             else f"http_{exc.status_code}")))
+            local_skip = bool(getattr(exc, "local_context_skip", False))
+            reason = ("local_context_precheck" if local_skip
+                      else ("upstream_context_overflow" if overflow_exc
+                            else f"http_{exc.status_code}"))
+            trace.append(dict(check, reason=reason))
             if overflow_exc:
                 # 上游明确说超窗：换下一个候选（窗口可能更大）。请求太大不是通道
                 # 故障，绝不 mark_failed 打冷却。状态码可能是 400（OpenAI/豆包 502
@@ -944,7 +947,8 @@ async def _forward_with_order(
                 last_exc = exc
                 last_note = f"HTTP {exc.status_code} upstream_context_overflow"
                 diagnostic("model_order_failover", model=key, target=target,
-                           status=exc.status_code, reason="upstream_context_overflow")
+                           status=exc.status_code,
+                           reason=("local_context_precheck" if local_skip else "upstream_context_overflow"))
                 continue
             if exc.status_code not in _RETRYABLE_STATUS:
                 # 「本通道自己用不了」（qoder 跨区、管理页停用、不在可用时段、

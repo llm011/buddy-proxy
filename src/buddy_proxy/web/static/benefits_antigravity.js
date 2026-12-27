@@ -129,6 +129,8 @@ const QREFRESH = {};  // pid -> 在飞标记：转圈期间忽略再点（整页
 let QREFRESH_SEQ = 0;
 let QREFRESH_APPLIED_SEQ = 0;
 async function refreshProviderQuota(pid, btn) {
+  if (typeof ACCT_LAST_LOAD !== 'undefined') ACCT_LAST_LOAD.delete(pid);
+  if (typeof DBW_ACCTS_LAST_FETCH !== 'undefined') DBW_ACCTS_LAST_FETCH = 0;
   if (QREFRESH[pid]) return;
   QREFRESH[pid] = true;
   const requestSeq = ++QREFRESH_SEQ;

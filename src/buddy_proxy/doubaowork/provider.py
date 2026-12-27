@@ -276,21 +276,6 @@ class DoubaoWorkProvider(BaseProvider):
         )
         if not prompt.strip():
             raise HTTPException(status_code=400, detail="no text content")
-        if len(prompt) > protocol.MAX_INPUT_CHARS:
-            # 豆包上游单条请求硬顶约 262,144 字符（与模型 1M token 窗口无关），超了必在
-            # 0.3s 内吃 613020001。本地按真实字符数拦截：不发上游、不冷却账号、不打
-            # 通道冷却，直接回标准超窗 400 让 model_order 换到 codebuddy 等宽通道。
-            raise HTTPException(
-                status_code=400,
-                detail={"error": {
-                    "message": (
-                        f"doubaowork 输入拼装后约 {len(prompt):,} 字符，超过豆包上游单次"
-                        f"请求硬上限（约 262,144 字符，模型窗口大小不影响此限制），"
-                        "请压缩会话/历史或交由其它通道处理。"),
-                    "type": "context_length_exceeded",
-                }},
-            )
-
         if body.get("stream"):
             include_usage = bool((body.get("stream_options") or {}).get("include_usage"))
             # 首包闸门：先拿到第一段内容（或全部账号失败）才建 StreamingResponse；

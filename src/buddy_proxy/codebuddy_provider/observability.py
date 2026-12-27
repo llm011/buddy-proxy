@@ -231,6 +231,10 @@ async def _instrument(
                            **_metric_kwargs(account_meta, context_trace))
         raise
     except HTTPException as exc:
+        if getattr(exc, "local_context_skip", False):
+            # model_order 本地容量预检跳过：不是真实上游调用，不单独写一条该通道的
+            # 4xx 指标污染请求日志，只由外层换档层记进 context_trace 随主请求落盘。
+            raise
         if context_trace and _overflow(exc.detail):
             context_guard.reset_calibration(context_trace[-1])
         if metrics is not None:
