@@ -259,3 +259,46 @@ def test_mask_account_trims_tail():
     assert test_account.mask_account("uid-1234567890", name="阿明") == "阿明 · 567890"
     assert test_account.mask_account("abc123", name="") == "abc123"
     assert test_account.mask_account("") == ""
+
+
+# ---------------------------------------------------------------------------
+# doubaowork：候选 id 必须是完整 uid（pin 按 Account.uid 全串比）
+# ---------------------------------------------------------------------------
+def test_doubaowork_candidate_id_is_full_uid_and_pins():
+    """``_doubaowork_test_accounts`` 的 id 要能让 ``filter_candidates`` 命中。
+
+    线上踩过：候选 id 写成 uid 尾 6 位，前端传 ``"254206"`` 后候选池被滤成空，
+    报 401「doubaowork 账号池无可用账号」。这里验证「尾号条 → 完整 uid」的回查，
+    以及拿这份 id 去 pin 后候选非空。
+    """
+    from buddy_proxy.web.ui import models_api
+
+    def _acc(uid, **kw):
+        return SimpleNamespace(uid=uid, **kw)
+
+    accounts = [
+        _acc("uid-aaaa-145003", nickname="小A"),
+        _acc("uid-bbbb-254206", nickname="小B", disabled=True, disabled_reason="login_required"),
+    ]
+    payload = {"items": [
+        {"uid_tail": "145003", "nickname": "小A", "disabled": False},
+        {"uid_tail": "254206", "nickname": "小B", "disabled": True,
+         "disabled_reason": "login_required"},
+        # 账号已删/查不到：不拿尾号冒充 id，直接丢
+        {"uid_tail": "999999", "nickname": "已删", "disabled": False},
+    ]}
+
+    import buddy_proxy.doubaowork.credentials as dw_creds
+    orig = dw_creds.list_accounts
+    dw_creds.list_accounts = lambda: list(accounts)
+    try:
+        rows = models_api._doubaowork_test_accounts(payload)
+        assert [r["id"] for r in rows] == ["uid-aaaa-145003", "uid-bbbb-254206"]
+        assert rows[1]["disabled"] is True and rows[1]["disabled_reason"] == "login_required"
+
+        # 用返回的 id 去 pin：候选必须非空（线上 bug 就是这里空掉）
+        with test_account.pin_account(rows[0]["id"]):
+            kept = test_account.filter_candidates(accounts)
+        assert [a.uid for a in kept] == ["uid-aaaa-145003"]
+    finally:
+        dw_creds.list_accounts = orig
