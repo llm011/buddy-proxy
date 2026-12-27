@@ -166,6 +166,7 @@ function dbwToast(msg) { if (typeof toast === 'function') toast(msg); }
 // ---- 账号加载 ----
 
 let DBW_ACCTS_LAST_FETCH = 0;
+function resetDbwAcctsShortCache() { DBW_ACCTS_LAST_FETCH = 0; }
 async function loadDoubaoWorkAccounts(force) {
   if (!force && DBW_ACCTS && DBW_ACCTS.length
       && Date.now() - DBW_ACCTS_LAST_FETCH < 3000) return;

@@ -30,13 +30,7 @@ def fetch_usage_logs(acc: Any, *, cursor: str = "", page_size: int = 30,
     }
     if cursor:
         body["cursor"] = cursor
-    resp = client._open(TIMELINE_PATH, body, for_chat=False, accept="application/json")
-    import json
-
-    payload = json.loads(resp.read().decode("utf-8", "replace"))
-    code = payload.get("code", 0)
-    if code not in (0, None):
-        raise RuntimeError(payload.get("msg") or payload.get("message") or f"上游错误 {code}")
+    payload = client._fetch_json(TIMELINE_PATH, body, for_chat=False, label="usage/timeline")
     data = payload.get("data") or {}
     rows: list[dict[str, Any]] = []
     for item in data.get("entries") or []:

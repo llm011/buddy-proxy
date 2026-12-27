@@ -10,14 +10,6 @@ from buddy_proxy.codebuddy_provider import forward as fwd
 from buddy_proxy.doubaowork import usage_logs as ul
 
 
-def _fake_client_resp(payload):
-    class _R:
-        def read(self):
-            import json
-            return json.dumps(payload).encode("utf-8")
-    return _R()
-
-
 def test_fetch_usage_logs_parses_entries_and_cursor(monkeypatch):
     payload = {
         "code": 0,
@@ -37,10 +29,10 @@ def test_fetch_usage_logs_parses_entries_and_cursor(monkeypatch):
         },
     }
     fake = mock.Mock()
-    fake._open.return_value = _fake_client_resp(payload)
+    fake._fetch_json.return_value = payload
     monkeypatch.setattr(ul, "make_client", lambda acc, timeout=20: fake)
     out = ul.fetch_usage_logs(SimpleNamespace(uid="1"), cursor="cur-122", page_size=30)
-    body = fake._open.call_args[0][1]
+    body = fake._fetch_json.call_args[0][1]
     assert body["cursor"] == "cur-122" and body["page_size"] == 30
     assert out["has_more"] is True and out["next_cursor"] == "cur-123"
     r = out["rows"][0]

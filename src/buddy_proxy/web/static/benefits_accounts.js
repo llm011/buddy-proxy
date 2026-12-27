@@ -737,6 +737,10 @@ function accountGroupBound(groups, prefix) {
     .map(g => g.match(re)).filter(Boolean).map(mm => Number(mm[1])), 1);
 }
 
+function resetAcctShortCache(pid) {
+  if (typeof ACCT_LAST_LOAD !== 'undefined') ACCT_LAST_LOAD.delete(pid);
+}
+
 // ---- 账号加载去重 + 静默开关（强刷签到只该刷签到，别刮一串 accounts）----
 // 同一通道的账号加载在飞时复用同一发请求：30s 轮询 + 整页重绘叠加，原来每个通道
 // 会并排发好几发一模一样的 GET。键是通道 pid，单位是「整条加载器」（不只 GET），
