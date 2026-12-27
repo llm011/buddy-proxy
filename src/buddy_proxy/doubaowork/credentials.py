@@ -85,7 +85,13 @@ class Account:
     sessionid: str
     sessionid_ss: str = ""
     device_id: str = ""
+    #: 上游 passport 接口拉到的官方昵称（只由自动拉取/刷新写入，用户不改它）。
     nickname: str = ""
+    #: 用户自定义备注名（管理页 ✎ 改名）；显示优先级 alias > nickname > 尾号。
+    #: passport 拉昵称只写 nickname，绝不清空 alias。
+    alias: str = ""
+    #: 持久化顺位键（越大越靠前）；0 = 没排过，退回 ``imported_at`` 升序。
+    order: float = 0.0
     expires_at: float = 0.0
     imported_at: float = 0.0
     source: str = ""
@@ -96,6 +102,11 @@ class Account:
     disabled_reason: str = ""
     disabled_at: float = 0.0
     cooldown_until: float = 0.0
+
+    @property
+    def display_name(self) -> str:
+        """管理页/日志统一展示名：alias > nickname > 豆包工作 #尾号。"""
+        return self.alias or self.nickname or f"豆包工作 #{self.uid[-6:] if len(self.uid) > 6 else self.uid}"
 
     @property
     def expired(self) -> bool:
@@ -125,6 +136,8 @@ class Account:
             "sessionid_ss": self.sessionid_ss or self.sessionid,
             "device_id": self.device_id,
             "nickname": self.nickname,
+            "alias": self.alias,
+            "order": self.order,
             "expires_at": self.expires_at,
             "imported_at": self.imported_at,
             "source": self.source,
@@ -150,6 +163,8 @@ class Account:
             sessionid_ss=str(raw.get("sessionid_ss") or sid),
             device_id=str(raw.get("device_id") or ""),
             nickname=str(raw.get("nickname") or ""),
+            alias=str(raw.get("alias") or ""),
+            order=_float(raw.get("order")),
             expires_at=_float(raw.get("expires_at")),
             imported_at=_float(raw.get("imported_at")),
             source=str(raw.get("source") or ""),
@@ -165,6 +180,7 @@ class Account:
         return {
             "uid_tail": self.uid[-6:] if len(self.uid) > 6 else self.uid,
             "nickname": self.nickname or "",
+            "alias": self.alias or "",
             "disabled": self.disabled,
             "disabled_reason": self.disabled_reason,
             "expired": self.expired,
@@ -186,7 +202,7 @@ def _float(value: Any) -> float:
 
 
 def list_accounts() -> list[Account]:
-    """读取账号池（按 ``imported_at`` 升序，稳定的主账号在前）。"""
+    """读取账号池（按 ``order`` 降序，其次 ``imported_at`` 升序，稳定的主账号在前）。"""
     directory = accounts_dir()
     accounts: list[Account] = []
     for path in sorted(directory.glob("*.json")):
@@ -197,7 +213,7 @@ def list_accounts() -> list[Account]:
         acc = Account.from_dict(raw)
         if acc is not None:
             accounts.append(acc)
-    accounts.sort(key=lambda a: a.imported_at or 0)
+    accounts.sort(key=lambda a: (-(a.order or 0), a.imported_at or 0, a.uid))
     return accounts
 
 
@@ -227,8 +243,13 @@ def delete_account(uid: str) -> bool:
     return False
 
 
+def _reload(uid: str) -> Account | None:
+    """重读最新落盘内容再改，避免覆盖并发写入的字段（如刚刚拉到的 nickname/alias）。"""
+    return load_account(uid)
+
+
 def mark_disabled(uid: str, reason: str = "login_required") -> None:
-    acc = load_account(uid)
+    acc = _reload(uid)
     if acc is None:
         return
     acc.disabled = True
@@ -238,7 +259,7 @@ def mark_disabled(uid: str, reason: str = "login_required") -> None:
 
 
 def mark_cooldown(uid: str, seconds: float, reason: str = "rate_limited") -> None:
-    acc = load_account(uid)
+    acc = _reload(uid)
     if acc is None:
         return
     acc.cooldown_until = time.time() + max(1.0, float(seconds))
@@ -247,7 +268,7 @@ def mark_cooldown(uid: str, seconds: float, reason: str = "rate_limited") -> Non
 
 
 def mark_ok(uid: str) -> None:
-    acc = load_account(uid)
+    acc = _reload(uid)
     if acc is None:
         return
     changed = False
@@ -261,6 +282,279 @@ def mark_ok(uid: str) -> None:
         changed = True
     if changed:
         save_account(acc)
+    # 账号恢复可用但还没昵称：后台补拉一次（1 小时内至多一次，不阻塞热路径）。
+    maybe_fill_nickname_bg(acc)
+
+
+def reorder_accounts(ids: list[str]) -> list[Account]:
+    """重写账号顺位（``ids`` = 完整顺序列表，第 1 个最优先）。
+
+    持久化到每个账号的 ``order``（越大越靠前），不依赖 ``imported_at``——
+    重命名/刷新昵称只改 alias/nickname，不会打乱顺位。缺号/多号/重复都报
+    ``ValueError``（与其它通道的 ``reorder_accounts`` 契约一致）。
+    """
+    accounts = list_accounts()
+    known = [a.uid for a in accounts]
+    want = [str(i) for i in ids or []]
+    if not want or len(want) != len(set(want)):
+        raise ValueError("ids 必须是不重复的账号 id 列表")
+    if set(want) != set(known):
+        raise ValueError("ids 必须恰好包含账号池里的全部账号（不多不少）")
+    total = len(want)
+    for rank, uid in enumerate(want):
+        acc = _reload(uid)
+        if acc is None:
+            continue
+        acc.order = float(total - rank)
+        save_account(acc)
+    return list_accounts()
+
+
+def rename_account(uid: str, alias: str) -> Account:
+    """设置用户自定义备注名（只改显示用 ``alias``；空串 = 恢复默认显示名）。"""
+    acc = _reload(uid)
+    if acc is None:
+        raise ValueError(f"账号不存在: {uid}")
+    cleaned = (alias or "").strip()
+    if len(cleaned) > 64:
+        raise ValueError("别名过长（≤64 字符）")
+    acc.alias = cleaned
+    save_account(acc)
+    return acc
+
+
+def set_nickname(uid: str, nickname: str) -> Account | None:
+    """写入 passport 拉到的官方昵称；空串不覆盖已有昵称，且永不动 ``alias``。"""
+    cleaned = (nickname or "").strip()
+    acc = _reload(uid)
+    if acc is None:
+        return None
+    if not cleaned or cleaned == acc.nickname:
+        return acc
+    acc.nickname = cleaned
+    save_account(acc)
+    return acc
+
+
+# ---------------------------------------------------------------------------
+# 昵称拉取（passport 账号信息，纯 HTTP）
+# ---------------------------------------------------------------------------
+
+PASSPORT_ACCOUNT_INFO_PATH = "/passport/account/info/"
+#: 昵称拉取超时（秒）。
+NICKNAME_TIMEOUT_S = 10.0
+#: 上一次昵称拉取尝试时间（uid → epoch 秒），仅进程内节流，不落盘。
+_NICKNAME_ATTEMPTED: dict[str, float] = {}
+#: 同一账号两次自动拉取的间隔（秒）：热路径（mark_ok）上补昵称时避免频繁打上游。
+NICKNAME_RETRY_S = 3600.0
+
+
+def parse_passport_nickname(data: Any) -> str:
+    """passport ``/passport/account/info/`` 响应 → 昵称（优先 nickname，再 screen_name）。
+
+    业务码非 0 / 没有 ``data`` 字典 / 没有昵称都返回空串，不抛异常。
+    """
+    if not isinstance(data, dict):
+        return ""
+    code = data.get("code")
+    if code not in (None, 0, "0"):
+        return ""
+    inner = data.get("data")
+    if not isinstance(inner, dict):
+        return ""
+    for key in ("nickname", "screen_name"):
+        value = inner.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def fetch_account_nickname(acc: Account, timeout: float = NICKNAME_TIMEOUT_S) -> str:
+    """用该账号自己的 Cookie 调 ``/passport/account/info/`` 拉昵称。
+
+    纯 HTTP（不碰 CDP / 浏览器）。任何网络/解析失败返回空串，不抛异常；
+    不打印 cookie。
+    """
+    import urllib.error
+    import urllib.request
+
+    from .client import make_client
+
+    client = make_client(acc, timeout=timeout)
+    url = (
+        f"{client.base_url}{PASSPORT_ACCOUNT_INFO_PATH}?"
+        + client._query(for_chat=False)
+    )
+    req = urllib.request.Request(
+        url,
+        data=b"{}",
+        headers=client.headers(accept="application/json"),
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read())
+    except (urllib.error.URLError, ValueError, OSError) as exc:
+        log.info("doubaowork nickname fetch failed uid=%s: %s", acc.uid[-6:], type(exc).__name__)
+        return ""
+    return parse_passport_nickname(data)
+
+
+def refresh_nickname(acc: Account, *, timeout: float = NICKNAME_TIMEOUT_S) -> tuple[Account | None, str]:
+    """拉一次昵称并写回（best-effort）；返回 ``(最新账号, 状态)``。
+
+    状态：``ok``（拿到昵称并写入/已是该值）、``failed``（网络错误/业务错误码/
+    上游没给昵称）。失败不覆盖旧昵称，也不动用户别名。
+    """
+    _NICKNAME_ATTEMPTED[acc.uid] = time.time()
+    nickname = fetch_account_nickname(acc, timeout=timeout)
+    if not nickname:
+        return load_account(acc.uid), "failed"
+    updated = set_nickname(acc.uid, nickname)
+    if updated is None:
+        return None, "failed"
+    return updated, "ok"
+
+
+def refresh_all_nicknames(*, include_disabled: bool = False, timeout: float = NICKNAME_TIMEOUT_S) -> dict[str, Any]:
+    """并发拉取账号池里所有账号的昵称（默认跳过已失效/已过期）。
+
+    返回 ``{updated: [uid...], failed: [{id, reason}...], accounts: pool_summary()}``；
+    单个账号失败不影响其他账号，也不覆盖已有昵称/用户别名。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    accounts = list_accounts()
+    targets = [
+        a for a in accounts
+        if include_disabled or (not a.disabled and not a.expired)
+    ]
+    updated: list[str] = []
+    failed: list[dict[str, str]] = []
+    if targets:
+        def _one(acc: Account) -> tuple[str, str]:
+            _acc, status = refresh_nickname(acc, timeout=timeout)
+            return acc.uid, status
+
+        with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+            for uid, status in pool.map(_one, targets):
+                if status == "ok":
+                    updated.append(uid)
+                else:
+                    failed.append({"id": uid, "reason": status})
+    return {
+        "ok": True,
+        "updated": updated,
+        "failed": failed,
+        "accounts": pool_summary(),
+    }
+
+
+def maybe_fill_nickname_bg(acc: Account) -> bool:
+    """账号没有昵称且距上次尝试超过 :data:`NICKNAME_RETRY_S` 时，后台补拉一次。
+
+    供 ``mark_ok`` 这类热路径用：非阻塞、进程退出即丢；返回是否真的开了线程。
+    失败保持原状（不改 nickname）。
+    """
+    uid = acc.uid if isinstance(acc, Account) else str(acc or "")
+    if not uid:
+        return False
+    existing = load_account(uid)
+    if existing is None or existing.nickname:
+        return False
+    now = time.time()
+    last = _NICKNAME_ATTEMPTED.get(uid, 0.0)
+    if now - last < NICKNAME_RETRY_S:
+        return False
+    _NICKNAME_ATTEMPTED[uid] = now
+    if existing.disabled or existing.expired:
+        return False
+
+    def _run() -> None:
+        try:
+            refresh_nickname(existing)
+        except Exception:  # noqa: BLE001
+            log.debug("doubaowork background nickname fill failed", exc_info=True)
+
+    import threading
+
+    threading.Thread(target=_run, name=f"dbw-nick-{uid[-4:]}", daemon=True).start()
+    return True
+
+
+def _fill_nicknames_best_effort(
+    accounts: list[Account],
+    *,
+    timeout: float = NICKNAME_TIMEOUT_S,
+    only_missing: bool = False,
+) -> int:
+    """导入后 best-effort 并发补昵称（返回拿到昵称的账号数）。
+
+    单个账号失败/超时直接放弃，不影响导入结果；不覆盖已有 nickname，不动 alias。
+    ``only_missing=True`` 时只拉 ``nickname`` 为空的账号（导入路径用：
+    已有昵称的旧账号不重复打接口）。
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    targets = [a for a in accounts if a is not None and not a.disabled and not a.expired]
+    if only_missing:
+        targets = [a for a in targets if not a.nickname]
+    if not targets:
+        return 0
+
+    def _one(acc: Account) -> bool:
+        try:
+            _acc, status = refresh_nickname(acc, timeout=timeout)
+            return status == "ok"
+        except Exception:  # noqa: BLE001
+            return False
+
+    filled = 0
+    with ThreadPoolExecutor(max_workers=min(8, len(targets))) as pool:
+        for ok in pool.map(_one, targets):
+            if ok:
+                filled += 1
+    return filled
+
+
+def accounts_status() -> dict[str, Any]:
+    """给 ``core/account_names``（日志显示名）用的账号状态契约。
+
+    与其它通道的 ``accounts_status()`` 同形：``{enabled, accounts: [{id, alias,
+    nickname, name, index, ...}]}``，纯本地读，不触网、不含 cookie。
+    """
+    items: list[dict[str, Any]] = []
+    for i, acc in enumerate(list_accounts(), 1):
+        items.append({
+            "id": acc.uid,
+            "index": i,
+            "alias": acc.alias or "",
+            "nickname": acc.nickname or "",
+            "name": acc.display_name,
+            "disabled": acc.disabled,
+            "disabled_reason": acc.disabled_reason,
+        })
+    return {"enabled": bool(items), "accounts": items}
+
+
+def is_manually_disabled(uid: str) -> bool:
+    """该账号是否被管理页「临时下线」（全局 ``settings.disabled_accounts``）。
+
+    键口径 ``doubaowork:<uid>``（与 ``core.load_balance.is_account_disabled`` 一致）。
+    读运行态 ``proxy_state``；未初始化/测试直连时返回 False（行为与历史一致）。
+    """
+    if not uid:
+        return False
+    try:
+        from ..core import state as _state
+
+        st = getattr(_state, "proxy_state", None)
+        disabled = getattr(st, "disabled_accounts", None) if st is not None else None
+    except Exception:  # noqa: BLE001
+        return False
+    if not disabled:
+        return False
+    return f"doubaowork:{uid}" in disabled
 
 
 def usable_accounts(now: float | None = None) -> list[Account]:
@@ -504,12 +798,16 @@ def import_from_local_state(
             save_account(acc)
             imported += 1
         uids.append(uid)
+    # 导入/更新完成后 best-effort 并发补拉昵称（失败/超时不影响导入结果）。
+    saved = [a for a in (load_account(u) for u in uids) if a is not None]
+    filled = _fill_nicknames_best_effort(saved, only_missing=True)
     return {
         "imported": imported,
         "updated": updated,
         "skipped": skipped,
         "accounts": [uid[-6:] for uid in uids],
         "device_state": discovered.get("state") or "",
+        "nicknames": filled,
     }
 
 
@@ -549,6 +847,7 @@ def import_from_cookie_header(header: str, *, uid: str = "", source: str = "manu
     now = time.time()
     existing = load_account(resolved_uid)
     extra = {k: v for k, v in cookies.items() if k not in ("sessionid", "sessionid_ss")}
+    updated_flag = False
     if existing is not None:
         existing.sessionid = sid
         existing.sessionid_ss = cookies.get("sessionid_ss") or sid
@@ -558,19 +857,33 @@ def import_from_cookie_header(header: str, *, uid: str = "", source: str = "manu
         existing.disabled_reason = ""
         existing.cooldown_until = 0.0
         save_account(existing)
-        return {"ok": True, "uid": resolved_uid, "updated": True}
-    acc = Account(
-        uid=resolved_uid,
-        sessionid=sid,
-        sessionid_ss=cookies.get("sessionid_ss") or sid,
-        device_id=_derive_device_id(resolved_uid),
-        expires_at=now + SESSION_TTL_S,
-        imported_at=now,
-        source=source,
-        extra=extra,
-    )
-    save_account(acc)
-    return {"ok": True, "uid": resolved_uid, "updated": False}
+        updated_flag = True
+        saved_acc = existing
+    else:
+        acc = Account(
+            uid=resolved_uid,
+            sessionid=sid,
+            sessionid_ss=cookies.get("sessionid_ss") or sid,
+            device_id=_derive_device_id(resolved_uid),
+            expires_at=now + SESSION_TTL_S,
+            imported_at=now,
+            source=source,
+            extra=extra,
+        )
+        save_account(acc)
+        saved_acc = acc
+    # best-effort 补昵称（网络失败/超时 10s 内放弃，不影响导入成功返回）。
+    try:
+        _fill_nicknames_best_effort([saved_acc], only_missing=True)
+    except Exception:  # noqa: BLE001
+        pass
+    latest = load_account(resolved_uid) or saved_acc
+    return {
+        "ok": True,
+        "uid": resolved_uid,
+        "updated": updated_flag,
+        "nickname": latest.nickname or "",
+    }
 
 
 def pool_summary() -> dict[str, Any]:

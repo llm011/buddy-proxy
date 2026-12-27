@@ -45,6 +45,19 @@ curl http://127.0.0.1:8787/v1/chat/completions \
 - **多账号 failover**：登录失效（401 / `710012001` 等）→ 标记失效并换下一个；
   限流（429 / `710022004` / `710012007`）→ 冷却 60s 后换号；会话 `conversation_id`
   按账号绑定，换号不复用旧会话。
+- **昵称自动拉取（2026-12）**：导入（本机批量 / 手工 Cookie）后 best-effort 调
+  `POST /passport/account/info/`（纯 HTTP，body `{}`）把官方昵称写入 `nickname`
+  （优先 `data.nickname`，再 `data.screen_name`）；失败/失效账号（业务码非 0）不覆盖
+  旧值。`mark_ok` 恢复可用且仍无昵称时会后台补拉一次（1 小时节流）。
+  管理页「刷新昵称」按钮 / `POST /ui/api/doubaowork/accounts/refresh-nicknames`
+  可对池内未失效/未过期账号并发重拉。
+- **别名（alias）与昵称分离**：管理页 ✎ 改名写 `alias`（`POST /ui/api/doubaowork/accounts/rename`
+  `{id, alias}`，空串恢复默认名），显示优先级 `alias > nickname > 豆包工作 #尾号`；
+  passport 拉昵称只写 `nickname`，绝不清空 `alias`。
+- **顺位**：`POST /ui/api/doubaowork/accounts/order` `{ids}`（完整 id 顺序，第 1 个最优先）
+  持久化到账号文件 `order` 字段；重命名/刷新昵称不打乱顺位。
+- **临时下线**：管理页标签标准组件写全局 `settings.disabled_accounts`（键
+  `doubaowork:<uid>`），对话选号（`candidates` / `usable_accounts`）自动跳过；恢复即生效。
 - 运行态**纯 Python HTTP**（stdlib `urllib`），不需要 CDP 在线、不需要开浏览器。
 
 ### 鉴权不需要签名
@@ -186,7 +199,11 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 
 - **设置 → 通道**：`doubaowork`（豆包工作）/ `doubao`（豆包工作CDP）分别勾选；
 - **模型**：列出 `doubaowork/...` 模型，支持「↻ 重新拉取」；
-- **账号/额度**：豆包工作面板块（账号池、剩余天数、从本机导入 / 粘贴 Cookie / 删除、月度百分比 / 剩余积分）；
+- **账号/额度**：豆包工作面板块复用标准多账号模板（`benefits_accounts.js`：`.pat-quota-grid` 两栏卡片、
+  卡头 ✎ 改名 / ▲▼ 顺位 / 📌 置顶 / ⏸ 临时下线 / ✕ 删除走 `confirmAccountDelete` 标准弹窗、
+  标题显示 `alias > nickname > 豆包工作 #尾号`、副标题显示可用/失效原因/冷却/剩余天数）；
+  卡头按钮：↻ 刷新额度、从本机导入（默认 `{cdp:false}`，纯 HTTP 不碰 CDP/9223）、刷新昵称；
+  卡下方粘贴 Cookie 导入；月度百分比 / 剩余积分；
 - **积分余额与扣减**：同一板块下方的表格（逐账号剩余积分 / 会员 / 额度窗口 / 最近变动 / 估算单次消耗）+「刷新积分」按钮；
 - **账号管理**弹窗：`豆包工作` 分组可删除账号。
 

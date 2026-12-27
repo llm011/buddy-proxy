@@ -575,7 +575,9 @@ def snapshot(*, refresh_upstream: bool = False) -> dict[str, Any]:
         accounts.append({
             "uid": uid,
             "id": acc.uid,
-            "name": acc.nickname or f"豆包工作 #{acc.uid[-6:]}",
+            "alias": acc.alias or "",
+            "nickname": acc.nickname or "",
+            "name": acc.display_name,
             "index": i + 1,
             "disabled": acc.disabled,
             "reason": acc.disabled_reason or "",

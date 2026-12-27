@@ -164,3 +164,117 @@ def test_settings_page_lists_doubaowork_channel(monkeypatch):
     assert rows["doubaowork"]["name"] == "豆包工作"
     assert rows["doubao"]["name"] == "豆包工作CDP"
     assert rows["doubaowork"]["can_enable"] is True
+
+
+# ---------------------------------------------------------------------------
+# 标准多账号模板契约：order / rename / refresh-nicknames / 别名显示 / 临时下线
+# ---------------------------------------------------------------------------
+
+
+def _seed_accounts():
+    import time as _t
+    credentials.save_account(credentials.Account(
+        uid="2490874153145003", sessionid="sid-a", imported_at=1.0,
+        expires_at=_t.time() + 86400, nickname="凌艺宾"))
+    credentials.save_account(credentials.Account(
+        uid="2553529766254206", sessionid="sid-b", imported_at=2.0,
+        expires_at=_t.time() + 86400, nickname="jason"))
+
+
+def test_doubaowork_accounts_shape_for_standard_template():
+    _seed_accounts()
+    body = _client().get("/ui/api/doubaowork/accounts").json()
+    accts = body["accounts"]
+    assert [a["index"] for a in accts] == [1, 2]
+    assert accts[0]["name"] == "凌艺宾" and accts[0]["label"] == "凌艺宾"
+    assert accts[0]["nickname"] == "凌艺宾" and accts[0]["alias"] == ""
+    assert accts[1]["name"] == "jason"
+    assert "sessionid" not in json.dumps(body)
+
+
+def test_doubaowork_accounts_order_persists_and_rejects_bad_ids():
+    _seed_accounts()
+    c = _client()
+    r = c.post("/ui/api/doubaowork/accounts/order",
+               json={"ids": ["2553529766254206", "2490874153145003"]})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["ok"] is True
+    assert [a["id"] for a in body["accounts"]] == ["2553529766254206", "2490874153145003"]
+    assert [a["index"] for a in body["accounts"]] == [1, 2]
+    # 持久化到磁盘，GET 重新读也是新顺位
+    got = c.get("/ui/api/doubaowork/accounts").json()
+    assert [a["id"] for a in got["accounts"]] == ["2553529766254206", "2490874153145003"]
+    # 不合法的 ids 返回 400
+    assert c.post("/ui/api/doubaowork/accounts/order", json={"ids": ["x"]}).status_code == 400
+    assert c.post("/ui/api/doubaowork/accounts/order", json={"ids": "x"}).status_code == 400
+
+
+def test_doubaowork_accounts_rename_sets_alias_over_nickname():
+    _seed_accounts()
+    c = _client()
+    r = c.post("/ui/api/doubaowork/accounts/rename",
+               json={"id": "2553529766254206", "alias": "工作号"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    acct = next(a for a in body["accounts"] if a["id"] == "2553529766254206")
+    assert acct["alias"] == "工作号"
+    assert acct["name"] == "工作号" and acct["label"] == "工作号"
+    assert acct["nickname"] == "jason", "改名只动 alias，官方昵称保留"
+    # 清空别名回退昵称
+    r = c.post("/ui/api/doubaowork/accounts/rename",
+               json={"id": "2553529766254206", "alias": ""})
+    acct = next(a for a in r.json()["accounts"] if a["id"] == "2553529766254206")
+    assert acct["alias"] == "" and acct["name"] == "jason"
+    # 缺参数/太长/不存在
+    assert c.post("/ui/api/doubaowork/accounts/rename", json={"id": "x"}).status_code == 400
+    assert c.post("/ui/api/doubaowork/accounts/rename",
+                  json={"id": "x", "alias": "a" * 65}).status_code == 400
+    assert c.post("/ui/api/doubaowork/accounts/rename",
+                  json={"id": "missing", "alias": "a"}).status_code == 404
+
+
+def test_doubaowork_refresh_nicknames_endpoint(monkeypatch):
+    _seed_accounts()
+    seen = []
+
+    def fake_fetch(acc, timeout=10.0):
+        seen.append(acc.uid)
+        return "凌艺宾2" if acc.uid == "2490874153145003" else ""
+    monkeypatch.setattr(credentials, "fetch_account_nickname", fake_fetch)
+    r = _client().post("/ui/api/doubaowork/accounts/refresh-nicknames")
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert sorted(seen) == ["2490874153145003", "2553529766254206"]
+    assert body["updated"] == ["2490874153145003"]
+    assert body["failed"] == [{"id": "2553529766254206", "reason": "failed"}]
+    accts = {a["id"]: a for a in body["accounts"]["accounts"]}
+    assert accts["2490874153145003"]["nickname"] == "凌艺宾2"
+    # 失败的号保留旧昵称
+    assert accts["2553529766254206"]["nickname"] == "jason"
+
+
+def test_doubaowork_import_local_defaults_to_no_cdp(monkeypatch, tmp_path):
+    fake_file = tmp_path / "Local State"
+    fake_file.write_text(json.dumps({
+        "saman": {"local_storage_app_for_web": json.dumps({
+            "x-tt-multi-sids": "uid-cdp%3Asid1"})},
+    }), encoding="utf-8")
+    monkeypatch.setattr(credentials, "_LOCAL_STATE_CANDIDATES", (fake_file,))
+    cdp_calls = []
+    monkeypatch.setattr(credentials, "_cdp_export_cookies",
+                        lambda *a, **k: cdp_calls.append(1) or [])
+    monkeypatch.setattr(credentials, "fetch_account_nickname", lambda acc, timeout=10.0: "")
+    r = _client().post("/ui/api/doubaowork/accounts/import-local", json={})
+    assert r.status_code == 200, r.text
+    assert cdp_calls == [], "纯 HTTP 渠道默认不应触碰 CDP/9223"
+    assert r.json()["imported"] == 1
+
+
+def test_doubaowork_candidates_respect_manual_disable(monkeypatch):
+    from buddy_proxy.doubaowork import client as dw_client
+    _seed_accounts()
+    assert [a.uid for a in dw_client.candidates()] == ["2490874153145003", "2553529766254206"]
+    monkeypatch.setattr(credentials, "is_manually_disabled",
+                        lambda uid: uid == "2490874153145003")
+    assert [a.uid for a in dw_client.candidates()] == ["2553529766254206"]
