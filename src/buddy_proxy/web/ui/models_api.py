@@ -1373,7 +1373,11 @@ def _doubaowork_test_accounts(payload: dict[str, Any]) -> list[dict[str, Any]]:
     try:
         for acc in credentials.list_accounts():
             full_by_tail[acc.uid[-6:] if len(acc.uid) > 6 else acc.uid] = acc.uid
-    except Exception:  # noqa: BLE001 - 读不到账号池 = 没有候选，不打断弹窗
+    except Exception as exc:  # noqa: BLE001 - 读不到账号池 = 没有候选，不打断弹窗
+        # 读失败会让候选列表变空、前端只剩「自动选择」——留一行日志，至少排查有据。
+        import logging
+
+        logging.getLogger(__name__).warning("doubaowork 测试候选：读账号池失败：%s", exc)
         full_by_tail = {}
 
     out: list[dict[str, Any]] = []
