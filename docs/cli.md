@@ -151,39 +151,46 @@ PROXY_PORT=9000 PROXY_EXTRA_ARGS="--desensitize --optimize-context" ./proxy.sh s
 ```
 
 - It auto-detects `.venv/bin/python`, preferring the project venv.
-- It starts through `os.setsid()` + `os.execvp()` in its **own session / process group**
-  (pgid == pid, sid == pid), so `start` returns immediately and **your terminal is not
-  held**; the service also survives the caller's shell process group being torn down
-  (SIGTERM / SIGHUP).
-- The PID goes to `logs/proxy.pid` (it is the real `buddy_proxy` process, not a wrapper)
-  and startup output to `logs/proxy.sh.log`; application logs rotate daily
-  (`logs/proxy.log` + `logs/buddy-proxy.jsonl`, kept for 30 days).
-- **Lifecycle diagnostics** live in `~/.buddy-proxy/logs/lifecycle.jsonl` (state directory
-  on the system disk, so an unmounted external SSD cannot swallow them). One JSON line per
-  `start` (pid / ppid + parent command line / pgid / sid / version / host:port),
-  `signal` (SIGTERM / SIGINT / SIGHUP with RSS and uptime), `exit` (reason), and
-  `launcher_exit` — the watcher left behind by `start_detached` records the child's
-  `returncode` (`-9` = SIGKILL, `-15` = SIGTERM), which a SIGKILLed process could never
-  write itself. `proxy.sh` log lines are timestamped too; read them to tell an operator
-  restart from a crash.
-  `BUDDY_PROXY_LIFECYCLE_LOG` overrides the path (tests).
-- The whole `start` / `stop` / `restart` lifecycle is serialized with a Python kernel file
-  lock, including concurrent calls that go through different path aliases of the same repo —
-  the lock is repo-wide because the PID file is shared across ports, and macOS does not need
-  `flock`. Background children do not inherit the lock, and a failed start only removes its
-  own PID file.
-- Graceful `kill` first, then `kill -9` if it has not exited after 45 seconds.
-- Cleanup (`pattern_kill`) only kills processes whose command line is
-  `python … -m buddy_proxy --host H --port P` for this instance's host/port — it
-  never `pkill -f`s on the bare substring. The `start_detached` watcher is a
-  `python -c '<script>'` process whose argv is passed base64'd via
-  `BUDDY_DETACH_CMD_B64` (so its cmdline carries no `--host … --port …`); it is
-  the only process that can record `launcher_exit` when the server is SIGKILLed,
-  so a `pkill -f` on the substring would kill it too.
+- **Resident supervisor + zero-downtime rolling reload** (`buddy_proxy.core.supervisor` /
+  `gatewayctl`): after `start`, the port is held by a resident supervisor's listening
+  socket and the service is its worker child (inheriting the same fd). `restart` **no
+  longer stops first and starts after**: it spawns a second worker, waits until its
+  `/health` returns 200 and it is ready (`BUDDY_PROXY_READY_FILE` marker written once
+  uvicorn has started accepting), then sends SIGTERM to the old worker so it drains
+  its in-flight connections in the background — the listening port never closes, so
+  **0 Connection refused during the whole restart** and in-flight long streams are not
+  cut. If a worker dies unexpectedly (OOM/crash), the supervisor respawns it within
+  1–2 s with exponential backoff (1/2/5/15/60 s). Only an explicit `stop` really stops
+  it (and tells the supervisor not to respawn).
+- **Per-port global mutex + cooldown**: state/lock/supervisor control socket live in a
+  **globally shared** directory `~/.buddy-proxy/instances/<port>/` (no longer each
+  worktree's own `logs/`). start/stop/restart for the same (host, port) are serialized
+  with `fcntl.flock`, so concurrent restarts from multiple worktrees no longer stomp on
+  each other; restart also has a minimum cooldown (default 1 s, tunable via
+  `BUDDY_PROXY_RESTART_MIN_INTERVAL`) to prevent a stampede. The state directory can be
+  overridden with `BUDDY_PROXY_STATE_DIR` (tests isolate with tmp_path, never touching
+  real state).
+- **Global `pattern_kill` removed**: stop/restart paths only act on the port's listener
+  and this instance's PID, checking the command line before every kill; they no longer
+  `ps`-scan the whole machine and batch `kill -9` by host/port (that was the root cause
+  of cross-worktree mis-kills of the live 8787). `pattern_kill` remains only as a
+  function definition and its unit test; the lifecycle paths no longer call it.
+- Graceful `kill` first, then `kill -9` if it has not exited after 45 seconds (the
+  supervisor does not impose the 45 s hard kill on the old worker: uvicorn's
+  `timeout_graceful_shutdown=30` bounds it; an explicit stop waits up to 300 s).
 - `lifecycle.jsonl`'s `version` (and `app_version` in `proxy.log` /
   `buddy-proxy.jsonl`) is read from the repository's `pyproject.toml` when
   running from a source tree (falls back to `importlib.metadata` in a wheel), so
   an auto-bump of `pyproject.toml` shows up without reinstalling the package.
+- **One-time cutover (important)**: the old 8787 instance (running before the upgrade)
+  still holds the port without a supervisor, and the new rolling reload only takes effect
+  **after the supervisor has taken over**. So moving from the old version to the new one
+  needs the owner to do **one** manual cutover at a convenient time — `buddy stop` +
+  `buddy start` (or restart the launchd service once) — to turn 8787 into the
+  "supervisor + worker" shape (this single cutover has a brief interruption; after that
+  every `buddy restart` / `proxy.sh restart` is a zero-downtime rolling reload and no
+  longer drops streams). From then on, whichever worktree calls restart goes through the
+  same global lock + rolling reload, with no dropped connections and no mis-kills.
 
 ---
 

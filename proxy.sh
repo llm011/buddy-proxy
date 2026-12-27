@@ -54,6 +54,19 @@ else
     PYTHON_BIN="python3"
 fi
 
+# 跨 worktree 的全局状态目录：按端口隔离（~/.buddy-proxy/instances/<port>/）。
+# 原先把 PID_FILE 放各自仓库 logs/ 下，worktree A 的 restart 读的是自己那份
+# （可能过期）的 pid，再靠全机 pattern_kill 把正式 8787 无差别 kill -9——这是
+# 2026-12-27 晚「一晚十几次莫名重启、进程只活 6~30s」的根因。现在 pid/锁/
+# supervisor 控制 socket 全部放这个共享目录，可由 BUDDY_PROXY_STATE_DIR 覆盖
+# （测试用 tmp_path 隔离，绝不碰真实状态）。
+STATE_ROOT="${BUDDY_PROXY_STATE_DIR:-$HOME/.buddy-proxy}"
+INSTANCE_DIR="$STATE_ROOT/instances/$PROXY_PORT"
+mkdir -p "$INSTANCE_DIR" 2>/dev/null || true
+
+# 共享 pid 文件（supervisor 或 legacy worker 的 pid；由 gatewayctl 写入）
+GLOBAL_PID_FILE="$INSTANCE_DIR/proxy.pid"
+
 # 状态/日志文件（均在 logs/ 下）
 PID_FILE="$LOG_DIR/proxy.pid"
 LOG_FILE="$LOG_DIR/proxy.sh.log"
@@ -237,6 +250,54 @@ parse_common() {
     done
 }
 
+# ---------------------------------------------------------------------------
+# 生命周期控制：委托给 Python 侧（buddy_proxy.core.gatewayctl）
+#
+# 四层防护都在那边实现：
+#   1) 常驻 supervisor 持有监听 socket，restart 走「先起新 worker、健康后优雅
+#      退役旧 worker」的零停机滚动重载（不再先停后启，端口不空窗）；
+#   2) worker 意外退出时 supervisor 自动拉起（指数退避）；
+#   3) 端口级全局 flock 互斥 + restart 冷却，跨 worktree 不再互踩；
+#   4) 彻底去掉全机 pattern_kill：只定向处理端口监听者/本实例 pid。
+#
+# 测试里 fake 的 python（shim）不认识 -m buddy_proxy.core.gatewayctl 时，
+# `run_gatewayctl` 返回 127，调用方回落到本脚本的 legacy 实现（只给隔离
+# 测试用；真实环境永远走 gatewayctl）。
+# ---------------------------------------------------------------------------
+run_gatewayctl() {
+    PYTHONPATH="$SCRIPT_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+        BUDDY_PROXY_STATE_DIR="$STATE_ROOT" \
+        $PYTHON_BIN -m buddy_proxy.core.gatewayctl "$@"
+}
+
+# gatewayctl 的返回码映射：10=已运行（start 幂等成功）、20=节流、其它非 0=失败
+_gatewayctl_rc_to_bool() {
+    local rc="$1"
+    case "$rc" in
+        0|10) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# 本次管理调用是否跑在「gatewayctl 真正可用」的环境里：假 python shim
+# （测试里的 .venv/bin/python，只会处理 -m buddy_proxy）不认识 gatewayctl，
+# 回落 legacy bash 实现（锁由上面的 exec 段持有，测试的钩子才能观测到）。
+# 结果在本 shell 进程内缓存（一次 `proxy.sh` 调用只探一次，不给每条命令多
+# 加一次 python 启动开销）。
+GATEWAYCTL_AVAILABLE_CACHE=""
+gatewayctl_available() {
+    [[ "${BUDDY_PROXY_LEGACY_MODE:-}" == "1" ]] && return 1
+    if [[ -z "$GATEWAYCTL_AVAILABLE_CACHE" ]]; then
+        if PYTHONPATH="$SCRIPT_DIR/src${PYTHONPATH:+:$PYTHONPATH}" \
+            $PYTHON_BIN -m buddy_proxy.core.gatewayctl --help >/dev/null 2>&1; then
+            GATEWAYCTL_AVAILABLE_CACHE="1"
+        else
+            GATEWAYCTL_AVAILABLE_CACHE="0"
+        fi
+    fi
+    [[ "$GATEWAYCTL_AVAILABLE_CACHE" == "1" ]]
+}
+
 cmd_start() {
     parse_common "$@"
     # launchd 服务（com.buddy.proxy）在管本端口时禁止 nohup 野起：nohup 实例和
@@ -250,7 +311,19 @@ cmd_start() {
         log "（proxy.sh 野起的 nohup 实例会和 KeepAlive 抢端口，见 buddy 里 evict_port_squatters 的注释）"
         return 1
     fi
-    # 以端口实况为准：真有实例在监听才算已运行
+    # 走 gatewayctl（supervisor 模式）；fake python 不认识时回落 legacy
+    if gatewayctl_available; then
+        local rc=0
+        run_gatewayctl start --host "$PROXY_HOST" --port "$PROXY_PORT" \
+            --state-dir "$STATE_ROOT" --log-dir "$LOG_DIR" -- $EXTRA_ARGS || rc=$?
+        _gatewayctl_rc_to_bool "$rc"
+        return $?
+    fi
+    cmd_start_legacy "$@"
+}
+
+# legacy 启动（无 supervisor；仅 fake-python 测试兜底与「降级」用）
+cmd_start_legacy() {
     local port_pid
     port_pid="$(find_port_pid || true)"
     if [[ -n "$port_pid" ]]; then
@@ -275,7 +348,6 @@ cmd_start() {
             log "removing stale pid file (pid=$old not running)"
         fi
     fi
-    pattern_kill
     rm -f "$PID_FILE"
 
     log "starting buddy-proxy on $PROXY_HOST:$PROXY_PORT ..."
@@ -310,6 +382,17 @@ cmd_start() {
 
 cmd_stop() {
     parse_common "$@"
+    if gatewayctl_available; then
+        local rc=0
+        run_gatewayctl stop --host "$PROXY_HOST" --port "$PROXY_PORT" \
+            --state-dir "$STATE_ROOT" --log-dir "$LOG_DIR" || rc=$?
+        [[ "$rc" -eq 0 ]] && return 0
+        return 1
+    fi
+    cmd_stop_legacy
+}
+
+cmd_stop_legacy() {
     local pid
     pid="$(read_pid)"
     local port_pid
@@ -317,7 +400,6 @@ cmd_stop() {
 
     if [[ -z "$pid" ]] && [[ -z "$port_pid" ]]; then
         log "not running"
-        pattern_kill
         rm -f "$PID_FILE"
         return 0
     fi
@@ -335,8 +417,6 @@ cmd_stop() {
     # 等进程真正退出（最多 45s）：进程已设 timeout_graceful_shutdown=30，
     # SIGTERM 后会给 in-flight 流排空 30s 才退。旧值 10s 会在流没排完时就
     # kill -9——kimi cli 正在读的流被硬掐，报 fetch failed。45 = 30 + 余量。
-    # 注意等的是「进程退出」而不是「端口释放」：graceful 期间端口还在服务
-    # 旧连接（新连接已拒），单看端口会误判「已停」然后抢跑启动。
     for _ in $(seq 1 45); do
         sleep 1
         if [[ -n "$pid" ]]; then
@@ -351,29 +431,45 @@ cmd_stop() {
     log "force killing (pid=$pid, listener=$port_pid)（45s 内未排空，放弃 graceful）"
     [[ -n "$pid" ]] && kill -9 "$pid" 2>/dev/null
     [[ -n "$port_pid" ]] && kill -9 "$port_pid" 2>/dev/null
-    pattern_kill
     rm -f "$PID_FILE"
     return 0
 }
 
 cmd_restart() {
-    cmd_stop || true
+    parse_common "$@"
+    if gatewayctl_available; then
+        local rc=0
+        run_gatewayctl restart --host "$PROXY_HOST" --port "$PROXY_PORT" \
+            --state-dir "$STATE_ROOT" --log-dir "$LOG_DIR" -- $EXTRA_ARGS || rc=$?
+        case "$rc" in
+            0|10) return 0 ;;
+            20) log "restart throttled (cooldown)"; return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    cmd_restart_legacy "$@"
+}
+
+cmd_restart_legacy() {
+    cmd_stop_legacy || true
     sleep 1
-    cmd_start "$@"
+    cmd_start_legacy "$@"
 }
 
 cmd_status() {
+    if gatewayctl_available; then
+        local rc=0
+        run_gatewayctl status --host "$PROXY_HOST" --port "$PROXY_PORT" \
+            --state-dir "$STATE_ROOT" || rc=$?
+        log "shell log: $LOG_FILE"
+        log "jsonl log: $LOG_DIR/buddy-proxy.jsonl"
+        [[ "$rc" -eq 0 ]] && return 0
+        return 1
+    fi
     local pid
     pid="$(read_pid)"
     if is_running "$pid"; then
-        # 试着从 ps 里读当前端口（best-effort，失败回退到默认）
-        local actual
-        actual=$(ps -o command= -p "$pid" 2>/dev/null | grep -oE -- '--port[[:space:]]+[0-9]+' | awk '{print $2}' | head -1)
-        local actual_host
-        actual_host=$(ps -o command= -p "$pid" 2>/dev/null | grep -oE -- '--host[[:space:]]+[^[:space:]]+' | awk '{print $2}' | head -1)
-        local host="${actual_host:-$PROXY_HOST}"
-        local port="${actual:-$PROXY_PORT}"
-        log "running (pid=$pid, $host:$port)"
+        log "running (pid=$pid, $PROXY_HOST:$PROXY_PORT)"
         log "shell log: $LOG_FILE"
         log "jsonl log: $LOG_DIR/buddy-proxy.jsonl"
         return 0
@@ -388,14 +484,10 @@ cmd_logs() {
 
 cmd_ui() {
     # 确保在跑（未跑则先启动），然后用浏览器打开管理页
-    local pid
-    pid="$(read_pid)"
-    if ! is_running "$pid"; then
+    if ! cmd_status >/dev/null 2>&1; then
         cmd_start || return 1
     fi
-    local actual
-    actual=$(ps -o command= -p "$(read_pid)" 2>/dev/null | grep -oE -- '--port[[:space:]]+[0-9]+' | awk '{print $2}' | head -1)
-    local url="http://127.0.0.1:${actual:-$PROXY_PORT}/ui"
+    local url="http://127.0.0.1:${PROXY_PORT}/ui"
     log "opening $url"
     # 与 buddy open_ui 同因：系统 opener 可能一直不退出，不能拖住 proxy.sh ui。
     local opener
@@ -461,19 +553,22 @@ cmd_login() {
 }
 
 # macOS 没有 flock 命令，借 Python 标准库持内核锁后 exec 回 shell。
-# PID 文件跨端口共享，所以锁也按仓库共享；路径别名打开的是同一 inode。
+# 锁文件按端口放全局状态目录（跨 worktree 串行化 start/stop/restart，
+# 原来按仓库共享，多 worktree 各锁各的等于没有互斥）；路径别名打开的是
+# 同一 inode（同一 worktree 两个目录别名并发调用仍串行）。
 # 不删锁文件（删除会让等待者锁住旧 inode）；FD 9 随管理 shell 退出释放，
-# nohup / UI 后台进程必须关闭它，否则服务器会永久占锁。
+# 后台进程必须关闭它，否则服务器会永久占锁。
 if [[ "${1:-}" == "--lifecycle-locked" ]]; then
     shift  # 仅供下面的 exec 重入；不是环境标记，避免子命令意外继承跳过锁。
 else
     case "${1:-}" in
         start|stop|restart|ui)
-            exec $PYTHON_BIN - "$LOG_DIR/proxy.lock" "$SCRIPT_DIR/proxy.sh" "$@" <<'PY'
+            exec $PYTHON_BIN - "$INSTANCE_DIR/proxy.lock" "$SCRIPT_DIR/proxy.sh" "$@" <<'PY'
 import fcntl
 import os
 import sys
 
+os.makedirs(os.path.dirname(sys.argv[1]), exist_ok=True)
 fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
 fcntl.flock(fd, fcntl.LOCK_EX)
 os.dup2(fd, 9, inheritable=True)

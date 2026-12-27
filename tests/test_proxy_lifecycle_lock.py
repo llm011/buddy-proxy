@@ -24,6 +24,10 @@ def sandbox(tmp_path):
     # fake「buddy_proxy」：不会真起一个服务，只是让 PID_FILE 里的 pid 保持存活
     # （sleep 被下面的 hooks 覆盖，因此这里自己 /bin/sleep），同时记录 fd9
     # 是否在后台拉起后仍然开着（关掉=没继承锁）。
+    # 这个 shim 只认 `-m buddy_proxy`，其余 `-m buddy_proxy.core.*` 一律退出 1，
+    # 让 proxy.sh 的 gatewayctl_available 判不可用、回落 legacy 实现——
+    # 本测试锁的是 legacy 互斥锁/legacy 语义；supervisor 路径在
+    # tests/test_gateway_supervisor.py 用真实 python 测。
     shim = venv / "python"
     shim.write_text(
         "#!/bin/sh\n"
@@ -35,6 +39,9 @@ def sandbox(tmp_path):
         "  fi\n"
         "  exec /bin/sleep 300\n"
         "fi\n"
+        "case \"$2\" in\n"
+        "  buddy_proxy.core.*) exit 1 ;;\n"
+        "esac\n"
         f"exec {sys.executable} \"$@\"\n",
         encoding="utf-8",
     )
@@ -93,6 +100,12 @@ def wait_file(path):
         time.sleep(0.01)
 
 
+def instance_lock(env) -> pathlib.Path:
+    """端口级全局锁文件（在全局状态目录 instances/<port>/ 下，不在仓库 logs/）。"""
+    port = env["PROXY_PORT"]
+    return pathlib.Path(env["HOME"]) / ".buddy-proxy" / "instances" / port / "proxy.lock"
+
+
 def events_text(state):
     """events 文件只在有 kill/pkill 记录时才被创建；没写过 = 空串。"""
     path = state / "events"
@@ -143,7 +156,7 @@ def test_concurrent_alias_lifecycle_is_serialized(sandbox, action, following):
         assert os.stat(work).st_ino == os.stat(alias).st_ino
         wait_file(state / "fd-closed")
         assert not (state / "fd-leaked").exists()
-        assert (work / "logs" / "proxy.lock").exists()
+        assert instance_lock(env).exists()
     finally:
         # Release blocked test shells, without ever signalling real processes.
         (state / "release").touch()
@@ -201,5 +214,5 @@ def test_failed_start_preserves_replacement_pid(sandbox):
     wait_file(state / "fd-closed")
     # Kernel lock must have been released even on failure (no stale lock dir).
     import fcntl
-    with (work / "logs" / "proxy.lock").open() as lock:
+    with instance_lock(env).open() as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
