@@ -21,6 +21,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import re
 import time
 import uuid
 from typing import Any, AsyncIterator, Sequence
@@ -153,25 +154,144 @@ def _extract_usage(parser: Any) -> dict[str, int]:
 
 
 
-def _session_fingerprint(messages: list[dict[str, Any]], body: dict[str, Any]) -> str:
-    """会话指纹：优先 body.metadata 的会话 ID，否则取首条非系统 user 文本哈希。
+_METADATA_SESSION_RE = re.compile(r"(?:^|_)session_([A-Za-z0-9._:-]+)$")
 
-    Claude Code 在同一对话内的首条用户 prompt 保持不变；compact 后若首条变了会新建会话。
+
+def _metadata_session_id(meta: Any) -> str:
+    """从 ``metadata`` 里取**会话级** id（绝不把 ``user_id`` 本身当会话 key）。
+
+    - 明确传的 ``conversation_id`` / ``session_id`` 字段直接用；
+    - Claude Code 把 ``metadata.user_id`` 塞成 ``user_<hash>_account_<uuid>_session_<uuid>``
+      （或 JSON 字符串 ``{"session_id": ...}``）：只有里面的 session 段才是会话级，
+      整串 user_id 是「用户/设备级」稳定值——不同窗口/任务共用一个 user_id，直接
+      拿来当 key 会把两个会话的上下文串在一起（线上 ``session_hash`` 连续相同的根因）。
     """
-    meta = body.get("metadata")
-    if isinstance(meta, dict):
-        for k in ("conversation_id", "session_id", "user_id"):
-            v = meta.get(k)
-            if isinstance(v, str) and v.strip():
-                return "m:" + v.strip()[:200]
-    explicit = body.get("user")
-    if isinstance(explicit, str) and explicit.strip():
-        return "u:" + explicit.strip()[:200]
+    if not isinstance(meta, dict):
+        return ""
+    for key in ("conversation_id", "session_id"):
+        v = meta.get(key)
+        if isinstance(v, str) and v.strip():
+            return v.strip()[:200]
+    raw = meta.get("user_id")
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    text = raw.strip()
+    if text.startswith("{"):
+        try:
+            parsed = json.loads(text)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            for key in ("session_id", "sessionId", "conversation_id"):
+                v = parsed.get(key)
+                if isinstance(v, str) and v.strip():
+                    return v.strip()[:200]
+        return ""
+    m = _METADATA_SESSION_RE.search(text)
+    if m:
+        return m.group(1)[:200]
+    return ""
+
+
+def _first_user_fingerprint(messages: list[dict[str, Any]]) -> str:
+    """首条 user 文本的规范化指纹（去动态注入块前缀 + 取前 500 字符哈希）。
+
+    Claude Code 的 ``messages[0]`` 常带 ``<system-reminder>`` / ``<local-command-caveat>``
+    等注入块（环境信息、提醒偶尔变化），整段哈希会让同一会话每轮换指纹。这里剥掉
+    这些标签块，再取稳定前缀做哈希。
+    """
     for m in messages:
-        if str(m.get("role") or "").lower() == "user":
-            t = protocol.extract_text(m.get("content")).strip()
-            if t:
-                return "h:" + hashlib.sha256(t.encode("utf-8")).hexdigest()[:20]
+        if not isinstance(m, dict) or str(m.get("role") or "").lower() != "user":
+            continue
+        raw = protocol.extract_text(m.get("content")).strip()
+        if not raw:
+            continue
+        norm = re.sub(r"<(system-reminder|local-command-caveat|command-name|command-message|"
+                      r"command-args|system_reminder)>.*?</\1>", " ", raw, flags=re.S)
+        norm = re.sub(r"\s+", " ", norm).strip()
+        if not norm:
+            continue
+        return hashlib.sha256(norm[:500].encode("utf-8")).hexdigest()[:20]
+    return ""
+
+
+def _last_message_hash(messages: list[dict[str, Any]]) -> str:
+    """会话末尾一条消息（通常是 user 提问或 tool 返回）的内容哈希。
+
+    用来区分「同一条请求重试」（末条不变 → 复用会话、重发同一份增量）和
+    「正常推进」（末条变了 → 发新的增量）。
+    """
+    if not messages:
+        return ""
+    last = messages[-1]
+    if not isinstance(last, dict):
+        return ""
+    role = str(last.get("role") or "")
+    body = ""
+    if role == "assistant":
+        body = _format_tool_calls_for_hash(last.get("tool_calls")) + str(last.get("content") or "")
+    else:
+        body = protocol.extract_text(last.get("content"))
+    return hashlib.sha256(f"{role}:{body}".encode("utf-8")).hexdigest()[:20]
+
+
+def _format_tool_calls_for_hash(tool_calls: Any) -> str:
+    if not isinstance(tool_calls, list):
+        return ""
+    try:
+        return json.dumps(tool_calls, ensure_ascii=False, sort_keys=True)
+    except (TypeError, ValueError):
+        return str(tool_calls)
+
+
+def _session_reuse_decision(st: dict[str, Any], messages: list[dict[str, Any]], msg_count: int) -> str:
+    """判定本次请求能否复用上次的上游 ``conversation_id``。
+
+    - ``reuse``：消息数变大（正常多轮推进/新增工具返回）→ 走增量续聊；
+    - ``retry``：消息数不变且末条消息一致（同一条请求超时重试）→ 复用同一会话，
+      重发同一份增量，不去新建空白会话浪费积分；
+    - ``new``：消息数变小（/compact 重写历史）或末条不一致（分叉）→ 新建会话，
+      由首轮压平带上完整上下文（新预算下装得下摘要 + 近期轮次）。
+    """
+    prev_count = int(st.get("count") or 0)
+    prev_tail = str(st.get("tail") or "")
+    cur_tail = _last_message_hash(messages)
+    if msg_count > prev_count:
+        return "reuse"
+    if msg_count == prev_count and (not prev_tail or prev_tail == cur_tail):
+        return "retry"
+    return "new"
+
+
+def _session_fingerprint(messages: list[dict[str, Any]], body: dict[str, Any], model: str = "") -> str:
+    """会话指纹（上游 ``conversation_id`` 的归属键）。
+
+    **模型维度必须参与**：同一会话切不同模型不能共用上游 conversation_id。
+    层级：
+    1. ``metadata`` 的会话级 id（``conversation_id`` / ``session_id`` / user_id 里的
+       session 段）——必须存在；没有 session 段的 user_id 不算；
+    2. 否则用「用户/设备级前缀（``metadata.user_id`` 原文或 ``body.user``）+ 首条
+       真实 user 文本的规范化指纹」组合——同机不同会话靠首条 user 区分，避免串话。
+    """
+    model_part = f"{model}::" if model else ""
+    meta = body.get("metadata")
+    sid = _metadata_session_id(meta)
+    if sid:
+        return f"{model_part}m:{sid}"
+    user_scope = ""
+    if isinstance(meta, dict):
+        uid = meta.get("user_id")
+        if isinstance(uid, str) and uid.strip():
+            user_scope = uid.strip()[:200]
+    if not user_scope:
+        explicit = body.get("user")
+        if isinstance(explicit, str) and explicit.strip():
+            user_scope = explicit.strip()[:200]
+    first = _first_user_fingerprint(messages)
+    if user_scope and first:
+        return f"{model_part}u:{user_scope}#{first}"
+    if first:
+        return f"{model_part}h:{first}"
     return ""
 
 
@@ -293,16 +413,20 @@ class DoubaoWorkProvider(BaseProvider):
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="no messages")
         conversation_id = str(body.get("conversation_id") or "")
-        session_key = _session_fingerprint(messages, body)
+        session_key = _session_fingerprint(messages, body, model=model_id)
+        session_tail = _last_message_hash(messages)
         prefer_uid = ""
         msg_count = len(messages)
         if not conversation_id and session_key:
             st = self._session_get(session_key)
-            # 仅当消息数比上次推进了（正常多轮工具交互）才走增量续聊；
-            # 同一条请求重试或 compact 重排时新建会话（压平精简历史），避免把同一轮重复塞进旧会话。
-            if st and msg_count > int(st.get("count") or 0):
-                conversation_id = st["conv"]
-                prefer_uid = st["uid"]
+            if st:
+                decision = _session_reuse_decision(st, messages, msg_count)
+                if decision in ("reuse", "retry"):
+                    # reuse：正常多轮推进（msg_count 变大且前缀一致）→ 只发增量；
+                    # retry：同一条请求重试（msg_count 与末条一致）→ 复用同一会话、同一份
+                    #        增量重发，避免每次重试都新建空白会话浪费积分。
+                    conversation_id = st["conv"]
+                    prefer_uid = st["uid"]
         tools = body.get("tools")
         tool_choice = body.get("tool_choice")
         effort = _effort_for_model(spec, body.get("reasoning_effort"))
@@ -322,6 +446,7 @@ class DoubaoWorkProvider(BaseProvider):
             reply = await self._open_stream(
                 prompt=prompt, spec=spec, conversation_id=conversation_id, effort=effort,
                 prefer_uid=prefer_uid, session_key=session_key, session_count=msg_count,
+                session_tail=session_tail,
             )
             if reply.get("error") is not None:
                 raise reply["error"]
@@ -337,7 +462,8 @@ class DoubaoWorkProvider(BaseProvider):
             )
 
         result = await asyncio.to_thread(
-            self._collect, prompt, spec, conversation_id, effort, prefer_uid, session_key, msg_count
+            self._collect, prompt, spec, conversation_id, effort, prefer_uid, session_key, msg_count,
+            session_tail,
         )
         payload = self._build_nonstream_response(result, model_id, spec)
         if protocol_name == "anthropic":
@@ -597,12 +723,14 @@ class DoubaoWorkProvider(BaseProvider):
             return None
         return item
 
-    def _session_put(self, key: str, conv_id: str, uid: str, count: int = 0) -> None:
+    def _session_put(self, key: str, conv_id: str, uid: str, count: int = 0, tail: str = "") -> None:
         if len(self._session_convs) > 5000:
             now = time.time()
             for k in [k for k, v in self._session_convs.items() if now - float(v.get("ts") or 0) > 3600]:
                 self._session_convs.pop(k, None)
-        self._session_convs[key] = {"conv": conv_id, "uid": uid, "ts": time.time(), "count": count}
+        self._session_convs[key] = {
+            "conv": conv_id, "uid": uid, "ts": time.time(), "count": count, "tail": tail,
+        }
 
     def _pick_prefer_sync_account(self, prefer_uid: str, *, exclude: set[str] | None = None) -> Any:
         exclude = exclude or set()
@@ -636,6 +764,7 @@ class DoubaoWorkProvider(BaseProvider):
         prefer_uid: str = "",
         session_key: str = "",
         session_count: int = 0,
+        session_tail: str = "",
     ) -> dict[str, Any]:
         """多账号 failover 的非流式收齐。
 
@@ -681,7 +810,8 @@ class DoubaoWorkProvider(BaseProvider):
             credentials.mark_ok(acc.uid)
             self._last_ok_at = time.time()
             if session_key and result.get("conversation_id"):
-                self._session_put(session_key, result["conversation_id"], acc.uid, session_count)
+                self._session_put(session_key, result["conversation_id"], acc.uid, session_count,
+                                  session_tail)
             self._last_error = ""
             self._last_used_model = {
                 "id": spec.get("id"), "item_key": spec["item_key"],
@@ -923,6 +1053,7 @@ class DoubaoWorkProvider(BaseProvider):
         prefer_uid: str = "",
         session_key: str = "",
         session_count: int = 0,
+        session_tail: str = "",
     ) -> dict[str, Any]:
         """多账号 failover 的流式开流：拿到**首段可见内容**（或全部账号失败）才返回。
 
@@ -1048,7 +1179,8 @@ class DoubaoWorkProvider(BaseProvider):
                     if result_holder.get("conversation_id"):
                         self._conversation_owner[result_holder["conversation_id"]] = acc.uid
                     if session_key and result_holder.get("conversation_id"):
-                        self._session_put(session_key, result_holder["conversation_id"], acc.uid, session_count)
+                        self._session_put(session_key, result_holder["conversation_id"], acc.uid,
+                                          session_count, session_tail)
                     result_holder["finish"] = "ok"
                     _put("done", None)
                     return

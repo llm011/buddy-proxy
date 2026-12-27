@@ -118,8 +118,124 @@ def extract_text(content: Any) -> str:
     return ""
 
 
+def _format_tool_calls(tool_calls: Any) -> str:
+    """OpenAI ``tool_calls`` / Anthropic ``tool_use`` 块 → 紧凑可读文本。
+
+    豆包首轮压平历史时，assistant 的 ``content`` 往往是 ``None``（Claude Code 调工具
+    的轮次只有 ``tool_calls``）——只取 content 会把整轮 assistant 动作丢掉，模型
+    只看到用户说话、不知道自己干过什么（多轮「失忆」的根因之一）。这里把调用
+    渲染成明确的**历史动作**标注，不用 ``<tool_call>`` 标签（避免模型误以为「现在
+    就要调工具」而立刻重复调用）。
+    """
+    if not isinstance(tool_calls, list):
+        return ""
+    out: list[str] = []
+    for tc in tool_calls:
+        if not isinstance(tc, dict):
+            continue
+        fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+        name = str(fn.get("name") or tc.get("name") or "").strip()
+        if not name:
+            continue
+        args = fn.get("arguments", tc.get("input", tc.get("arguments", "")))
+        if isinstance(args, str):
+            arg_text = args.strip()
+        elif args is None:
+            arg_text = ""
+        else:
+            try:
+                arg_text = json.dumps(args, ensure_ascii=False, separators=(",", ":"))
+            except (TypeError, ValueError):
+                arg_text = str(args)
+        if len(arg_text) > 400:
+            arg_text = arg_text[:400] + "…"
+        out.append(f"[assistant 调用工具 {name}] {arg_text}".rstrip())
+    return "\n".join(out)
+
+
+def _anthropic_block_text(blocks: list[Any]) -> tuple[str, list[str]]:
+    """Anthropic 原生 content blocks → ``(正文, 工具调用/结果摘要行)``。
+
+    直接传 Anthropic messages（``type=tool_use`` / ``type=tool_result``）时，
+    ``extract_text`` 只认得 ``text`` 块，会把工具块整段丢掉；这里补回来。
+    """
+    texts: list[str] = []
+    extras: list[str] = []
+    for b in blocks:
+        if not isinstance(b, dict):
+            if isinstance(b, str):
+                texts.append(b)
+            continue
+        btype = str(b.get("type") or "")
+        if btype == "tool_use":
+            name = str(b.get("name") or "").strip()
+            inp = b.get("input")
+            try:
+                arg = json.dumps(inp, ensure_ascii=False, separators=(",", ":")) if inp is not None else "{}"
+            except (TypeError, ValueError):
+                arg = str(inp)
+            if len(arg) > 400:
+                arg = arg[:400] + "…"
+            extras.append(f"[assistant 调用工具 {name}] {arg}")
+        elif btype == "tool_result":
+            body = b.get("content", "")
+            body_text = extract_text(body) if not isinstance(body, str) else body
+            tid = str(b.get("tool_use_id") or "")
+            extras.append(
+                f"[tool_result{f' id={tid}' if tid else ''}] {body_text.strip()}"
+            )
+        elif isinstance(b.get("text"), str):
+            texts.append(b["text"])
+    return "".join(texts), extras
+
+
+def _message_body(msg: dict[str, Any]) -> str:
+    """一条消息的完整可读正文（content + tool_calls / Anthropic 工具块）。"""
+    content = msg.get("content")
+    chunks: list[str] = []
+    if isinstance(content, list):
+        text, extras = _anthropic_block_text(content)
+        if text.strip():
+            chunks.append(text.strip())
+        chunks.extend(extras)
+    else:
+        text = extract_text(content).strip()
+        if text:
+            chunks.append(text)
+    calls = _format_tool_calls(msg.get("tool_calls"))
+    if calls:
+        chunks.append(calls)
+    return "\n".join(c for c in chunks if c)
+
+
+def _tool_name_index(messages: list[dict[str, Any]]) -> dict[str, str]:
+    """``tool_call_id`` → 工具名（从前面 assistant 的 ``tool_calls`` 查）。
+
+    Anthropic 协议转换后的 ``role="tool"`` 消息只有 ``tool_call_id``、没有 ``name``；
+    工具返回头里带上工具名，模型才认得出这是哪个工具的返回。
+    """
+    index: dict[str, str] = {}
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "assistant":
+            continue
+        for tc in msg.get("tool_calls") or []:
+            if not isinstance(tc, dict):
+                continue
+            fn = tc.get("function") if isinstance(tc.get("function"), dict) else tc
+            name = str(fn.get("name") or tc.get("name") or "").strip()
+            tid = str(tc.get("id") or "").strip()
+            if name and tid:
+                index[tid] = name
+    return index
+
+
 def _flatten_history(messages: list[dict[str, Any]], *, include_system: bool = True) -> str:
-    """把 OpenAI messages 压成一段文本（首轮/无会话时携带全部历史）。"""
+    """把 OpenAI messages 压成一段文本（首轮/无会话时携带全部历史）。
+
+    与 :func:`_message_body` 同口径：assistant 的 ``tool_calls``（以及 Anthropic
+    原生 ``tool_use``/``tool_result`` 块）都要渲染出来，不能只取 content。
+    """
+    names = _tool_name_index(messages)
     lines: list[str] = []
     for msg in messages:
         if not isinstance(msg, dict):
@@ -127,18 +243,18 @@ def _flatten_history(messages: list[dict[str, Any]], *, include_system: bool = T
         role = str(msg.get("role") or "user")
         if role == "system" and not include_system:
             continue
-        content = extract_text(msg.get("content"))
-        if not content.strip():
+        body = _message_body(msg)
+        if not body.strip():
             continue
         if role == "system":
-            lines.append(f"[system]: {content}")
+            lines.append(f"[system]: {body}")
         elif role == "assistant":
-            lines.append(f"[assistant]: {content}")
+            lines.append(f"[assistant]: {body}")
         elif role == "tool":
-            name = msg.get("name") or ""
-            lines.append(f"[tool:{name}]: {content}" if name else f"[tool]: {content}")
+            name = _resolve_tool_name(msg, names)
+            lines.append(f"[tool:{name}]: {body}" if name else f"[tool]: {body}")
         else:
-            lines.append(f"[user]: {content}")
+            lines.append(f"[user]: {body}")
     return "\n".join(lines)
 
 
@@ -234,11 +350,18 @@ def _format_tools_for_prompt(tools: Any, tool_choice: Any, desc_max: int = 200) 
     return TOOL_CALL_SYSTEM_PROMPT + hint + "\n可用工具：\n" + payload
 
 
-#: 首轮（或换号新开会话）压平历史时，历史部分的字符预算。
-#: 上游 /chat/completion 对单次请求文本量有硬限制（实测超约 26 万字符 0.3s 秒拒 613020001）；
-#: 把首轮历史控制在 2.4 万字符内（与 doubao2api DefaultMaxHistoryRunes=24000 对齐），
-#: 后续轮次复用 conversation_id 只发新增内容，由豆包服务端保存上下文，才能真正用上 1M 窗口。
-FIRST_TURN_HIST_CHARS = 24_000
+#: 首轮（或换号/新开会话）压平时**总**字符预算：上游 ``/chat/completion`` 对单次
+#: 请求体文本量有硬上限（实测超约 26 万字符 0.3s 秒拒 613020001）。取 18 万留足余量；
+#: system prompt / 工具定义各自有独立额度，不再挤占历史预算——否则 Claude Code 那种
+#: 2~4 万字的 system + 上万的当前输入会把历史挤到 2000 字符兜底，几千轮历史只剩一条。
+PROMPT_TOTAL_CHARS = 180_000
+
+#: 历史部分的最小保底预算（即使 system/当前输入很长也要给最近的对话留这么多）。
+FIRST_TURN_HIST_CHARS = 24_000  # 旧名保留兼容；实际历史预算见 _history_budget()
+
+#: system prompt 的独立额度：头 2 万字 + 尾 5 千字（超长时保留头尾，中间省略标注）。
+SYSTEM_KEEP_HEAD = 20_000
+SYSTEM_KEEP_TAIL = 5_000
 
 #: 续聊时每轮末尾附带的外部工具约束：防止模型去调豆包自己的云端/本地沙箱工具。
 TOOL_REMINDER = (
@@ -249,8 +372,8 @@ TOOL_REMINDER = (
 )
 
 
-def last_turn_start(messages: list[dict[str, Any]]) -> int:
-    """末尾连续 ``user``/``tool`` 消息的起始下标（本轮新增的用户提问或工具返回）。"""
+def _tail_start_raw(messages: list[dict[str, Any]]) -> int:
+    """末尾连续 ``user``/``tool`` 消息的起始下标（未做 user 去重）。"""
     idx = len(messages)
     for i in range(len(messages) - 1, -1, -1):
         role = str(messages[i].get("role") or "").strip().lower()
@@ -258,39 +381,90 @@ def last_turn_start(messages: list[dict[str, Any]]) -> int:
             idx = i
         else:
             break
-    # 若末尾连续 user/tool 里有多条 user（纯文本多 user 或无 assistant 分隔的旧历史），
-    # 只保留最后一条 user 及其后面的 tool；否则「旧问题\n\n新问题」会把旧问题重复发进会话。
-    roles_tail = [str(m.get("role") or "").strip().lower() for m in messages[idx:]]
-    last_user_in_tail = max((j for j, r in enumerate(roles_tail) if r == "user"), default=-1)
-    if last_user_in_tail > 0:
-        idx = idx + last_user_in_tail
-    if idx >= len(messages):
-        for i in range(len(messages) - 1, -1, -1):
-            role = str(messages[i].get("role") or "").strip().lower()
-            if role in ("user", "tool"):
-                return i
     return idx
 
 
-def format_delta_messages(msgs: list[dict[str, Any]]) -> str:
-    """把本轮新增的 user/tool 消息格式化为一段增量文本。"""
+def last_turn_start(messages: list[dict[str, Any]]) -> int:
+    """本轮新增 tail 的起始下标（本轮的用户提问 + 工具返回）。
+
+    - 末尾连续 ``user``/``tool`` 里有多条 ``user``（纯文本多 user 或无 assistant
+      分隔的旧历史，或 Claude Code 的 tool_result + 插话 user）时：**工具返回
+      （``role="tool"``）一条都不能丢**——它们是模型刚调工具的输出；只跳过
+      「在第一条 tool 之前」的那些旧 user。
+    - 纯 user 连发（无 tool）→ 只保留最后一条 user（避免「旧问题\\n\\n新问题」重复发）。
+    """
+    raw = _tail_start_raw(messages)
+    tail = messages[raw:]
+    if not tail:
+        return raw
+    roles = [str(m.get("role") or "").strip().lower() for m in tail]
+    if "tool" not in roles:
+        # 纯 user 连发：只留最后一条
+        last_user = max((j for j, r in enumerate(roles) if r == "user"), default=-1)
+        if last_user > 0:
+            return raw + last_user
+        return raw
+    # 有 tool：从第一条 tool 往前，跳过在它之前的多余 user（只保留最后一条 user 前缀）
+    first_tool = roles.index("tool")
+    before = roles[:first_tool]
+    if before.count("user") > 1:
+        last_user_before = max(j for j, r in enumerate(before) if r == "user")
+        return raw + last_user_before
+    return raw
+
+
+def _resolve_tool_name(msg: dict[str, Any], names: dict[str, str]) -> str:
+    """tool 消息的工具名：原 ``name`` 字段优先，缺失时用 ``tool_call_id`` 查回。"""
+    name = str(msg.get("name") or "").strip()
+    if name:
+        return name
+    tid = str(msg.get("tool_call_id") or "").strip()
+    if tid:
+        return names.get(tid, "")
+    return ""
+
+
+def format_delta_messages(msgs: list[dict[str, Any]], *, names: dict[str, str] | None = None) -> str:
+    """把本轮新增的 user/tool 消息格式化为一段增量文本。
+
+    ``names`` 是 ``tool_call_id → 工具名`` 索引（见 :func:`_tool_name_index`）：
+    Anthropic 转换后的 tool 消息只有 id 没有 name，用它补上工具名，模型才认得出
+    这是哪个工具的返回。tool 返回是模型刚发起调用的结果，**一条都不丢**。
+    """
+    names = names or {}
     parts: list[str] = []
     for m in msgs:
         role = str(m.get("role") or "user").strip().lower()
         text = extract_text(m.get("content")).strip()
-        # OpenAI assistant.tool_calls 的 arguments 一般不需要重发（模型自己刚输出过），
-        # 但 tool 消息带上 tool_call_id 便于模型对齐多个并行调用。
+        calls = _format_tool_calls(m.get("tool_calls"))
+        if calls:
+            # 同一轮里 assistant 又产出新动作（少见）也保留
+            parts.append(calls)
         if role == "tool":
-            name = m.get("name") or ""
+            name = _resolve_tool_name(m, names)
             hdr = f"[工具返回{f' name={name}' if name else ''}]"
             tid = m.get("tool_call_id")
             if tid and not name:
                 hdr = f"[工具返回 id={tid}]"
             if text:
                 parts.append(hdr + "\n" + text)
+        elif role == "assistant":
+            if text:
+                parts.append(text)
         elif text:
             parts.append(text)
     return "\n\n".join(parts)
+
+
+def _cap_system(block: str) -> str:
+    """system prompt 独立额度：超长时保留头 2 万字 + 尾 5 千字。"""
+    limit = SYSTEM_KEEP_HEAD + SYSTEM_KEEP_TAIL
+    if len(block) <= limit:
+        return block
+    head = block[:SYSTEM_KEEP_HEAD]
+    tail = block[-SYSTEM_KEEP_TAIL:]
+    omitted = len(block) - len(head) - len(tail)
+    return f"{head}\n…（system prompt 中间 {omitted} 字符已省略）…\n{tail}"
 
 
 def build_user_prompt(
@@ -304,13 +478,15 @@ def build_user_prompt(
 
     - **续聊**（``has_conversation=True``，上游已有该会话历史）：只发本轮新增的
       user/tool 消息 + 外部工具约束，绝不重复发送全量历史。
-    - **首轮/新会话**：压平历史但**按 FIRST_TURN_HIST_CHARS（2.4 万字符）预算**截取
-      系统提示与最近轮次，绝不把几十万字历史一次性塞给上游。
+    - **首轮/新会话**：压平历史，总预算 ``PROMPT_TOTAL_CHARS``（18 万字符，上游硬上限
+      约 26 万）。system prompt 有独立额度（不挤占历史），剩余全部留给最近历史
+      （从最新往最旧装，保证最近的工具结果与 assistant 动作完整）。
     """
+    names = _tool_name_index(messages)
     if has_conversation:
         start = last_turn_start(messages)
         tail = messages[start:]
-        delta = format_delta_messages(tail)
+        delta = format_delta_messages(tail, names=names)
         if not delta.strip():
             delta = _last_user_text(messages).strip() or "请继续。"
         # 带上简短工具清单提示（工具名），让模型记住可用外部工具名
@@ -326,40 +502,55 @@ def build_user_prompt(
         return delta + reminder
 
     start = last_turn_start(messages)
-    last_user = format_delta_messages(messages[start:]).strip() or _last_user_text(messages).strip()
+    last_user = format_delta_messages(messages[start:], names=names).strip() or _last_user_text(messages).strip()
     system_texts = [
         extract_text(m.get("content")).strip() for m in messages
         if str(m.get("role") or "").lower() in ("system", "developer")
         and extract_text(m.get("content")).strip()
     ]
-    system_block = "\n\n".join(f"[system]: {t}" for t in system_texts)
-    # 历史部分（不含本轮）按预算从后往前装，优先保留最近的对话
-    hist_budget = max(2000, FIRST_TURN_HIST_CHARS - len(system_block) - len(last_user) - 100)
-    history_lines: list[str] = []
-    used = 0
-    for m in reversed(messages[:start]):
-        role = str(m.get("role") or "user").lower()
-        if role in ("system", "developer"):
-            continue
-        content = extract_text(m.get("content")).strip()
-        if not content:
-            continue
-        label = "assistant" if role == "assistant" else ("tool" if role == "tool" else "user")
-        line = f"[{label}]: {content}"
-        if used + len(line) > hist_budget:
-            # 当前这条太长也允许截断保留尾部信息，避免单条超大工具输出撑爆首轮
-            remaining = max(0, hist_budget - used)
-            if remaining > 200:
-                history_lines.append(line[:remaining] + "\n…（早期内容已省略）")
-            break
-        history_lines.append(line)
-        used += len(line)
-    history_lines.reverse()
+    system_raw = "\n\n".join(f"[system]: {t}" for t in system_texts)
+    system_block = _cap_system(system_raw)
+
+    def _history_budget(tools_prompt_len: int) -> int:
+        """历史预算 = 总预算 - system(独立额度) - 当前轮 delta - 工具定义 - 固定开销。"""
+        reserved = len(system_block) + len(last_user) + tools_prompt_len + 600
+        return max(4_000, PROMPT_TOTAL_CHARS - reserved)
+
+    def _harvest(budget: int) -> tuple[list[str], int]:
+        """从最新往最旧装历史，返回 (适合正序拼接的行列表, 实际用掉字符数)。"""
+        lines: list[str] = []
+        used = 0
+        for m in reversed(messages[:start]):
+            role = str(m.get("role") or "").lower()
+            if role in ("system", "developer"):
+                continue
+            body = _message_body(m)
+            if not body:
+                continue
+            if role == "assistant":
+                label = "assistant"
+            elif role == "tool":
+                tname = _resolve_tool_name(m, names)
+                label = f"tool:{tname}" if tname else "tool"
+            else:
+                label = "user"
+            line = f"[{label}]: {body}"
+            if used + len(line) > budget:
+                # 当前这条太长也允许截断保留尾部信息，避免单条超大工具输出撑爆首轮
+                remaining = max(0, budget - used)
+                if remaining > 200:
+                    lines.append(line[:remaining] + "\n…（早期内容已省略）")
+                break
+            lines.append(line)
+            used += len(line)
+        lines.reverse()
+        return lines, used
 
     chosen = ""
     for desc_max in _DESC_BUDGETS:
-        parts: list[str] = []
         tools_prompt = _format_tools_for_prompt(tools, tool_choice, desc_max=desc_max)
+        history_lines, _used = _harvest(_history_budget(len(tools_prompt)))
+        parts: list[str] = []
         if tools_prompt:
             parts.append(tools_prompt)
         if system_block:
@@ -371,7 +562,7 @@ def build_user_prompt(
             parts.append(TOOL_REMINDER)
         candidate = "\n\n".join(p for p in parts if p)
         chosen = candidate
-        if len(candidate) <= FIRST_TURN_HIST_CHARS + 40_000:
+        if len(candidate) <= PROMPT_TOTAL_CHARS:
             break
     return chosen
 

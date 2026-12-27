@@ -75,7 +75,21 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
   `model_item_key` 在 `option.model_config`、`option.aggregate_params`、
   `option.conversation_init_ext` **三处一致**；
 - 多轮：上游没有原生 messages 数组，首轮把历史压成一段文本（`[role]: content`），
-  带 `conversation_id` 续聊时不重复压历史；
+  带 `conversation_id` 续聊时不重复压历史。**上下文完整性（2026-12-28 修复）**：
+  - assistant 的 `tool_calls`（Claude Code 历史里 assistant 轮次常常 `content=None`）
+    会渲染成 `[assistant 调用工具 <名>] {args}` 历史动作，不再被 `extract_text`
+    滤空丢掉；Anthropic 原生 `tool_use`/`tool_result` 块同样保留；
+  - 首轮总预算 `PROMPT_TOTAL_CHARS = 180_000`（上游硬上限约 26 万字符）；system
+    prompt 独立额度（头 2 万字 + 尾 5 千字，`SYSTEM_KEEP_HEAD/TAIL`），不再挤占历史；
+    剩余预算从最新往最旧装最近历史；
+  - 续聊增量（`last_turn_start`）里 `role=tool` 的工具返回一条都不丢（即使后面还跟
+    一条 user 插话），`tool_call_id` 用前面的 assistant `tool_calls` 查回工具名，
+    增量头写 `[工具返回 name=<工具>]`；
+  - 会话复用按「消息数推进」判断：重试（同末条消息）复用同一会话、compact/分叉
+    （消息数变少或末条变了）新建会话并由首轮压平带完整上下文；会话指纹绑定
+    **模型维度**，且不把 `metadata.user_id`（用户级稳定值）当会话 key——只认
+    `conversation_id`/`session_id` 或 `user_id` 里的 session 段，否则用
+    「user 作用域 + 首条 user 文本规范化哈希（剥掉 `<system-reminder>` 等动态块）」；
 - SSE：正文增量优先 `CHUNK_DELTA` 的 `{"text"}`，否则退回 `STREAM_CHUNK` 的
   `block_type=10000` 的 `text_block.text`；思考是 `block_type=10040` 的
   `thinking_block`（`streaming_title`/`finish_title`，同一 `block_id` 去重）；

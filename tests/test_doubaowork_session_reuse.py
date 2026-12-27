@@ -64,7 +64,10 @@ def test_first_turn_history_is_bounded(monkeypatch):
         {"role": "user", "content": "最新提问"},
     ]
     p = protocol.build_user_prompt(msgs, has_conversation=False)
-    assert len(p) < 80_000  # 首轮历史有预算封顶，不会 60 万字符塞爆上游
+    # 首轮历史有总预算封顶（PROMPT_TOTAL_CHARS 18 万，上游硬上限约 26 万），
+    # 不会把 60 万字符塞爆上游；同时比旧的 2.4 万兜底宽得多，能装下真实历史。
+    assert len(p) <= protocol.PROMPT_TOTAL_CHARS + 200
+    assert len(p) < 200_000
 
 
 def test_provider_reuses_conversation_for_second_turn(monkeypatch, tmp_path):
@@ -167,3 +170,172 @@ def test_stream_leading_whitespace_json_tool_call_not_leaked_as_text(monkeypatch
     assert '"finish_reason": "tool_calls"' in out
     # 不允许把 JSON 工具调用片段当正文吐出去
     assert '"content": "name"' not in out and '"content": "{"' not in out
+
+
+# ---------------------------------------------------------------------------
+# 多轮上下文丢失修复（2026-12-28）
+# ---------------------------------------------------------------------------
+
+
+def _assistant_call(name: str, args: dict, cid: str) -> dict:
+    return {
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": cid,
+            "type": "function",
+            "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)},
+        }],
+    }
+
+
+def test_first_turn_prompt_keeps_assistant_tool_calls_history():
+    """带 tool_calls 的 assistant 历史不能被滤空（content 为 None 也要渲染动作）。"""
+    msgs = [
+        {"role": "user", "content": "第一问"},
+        _assistant_call("Bash", {"command": "ls -la /tmp"}, "call_1"),
+        {"role": "tool", "tool_call_id": "call_1", "content": "total 0"},
+        {"role": "assistant", "content": "目录是空的"},
+        {"role": "user", "content": "现在呢"},
+    ]
+    p = protocol.build_user_prompt(msgs, has_conversation=False)
+    assert "调用工具 Bash" in p and "ls -la /tmp" in p
+    assert "[tool:Bash]" in p and "total 0" in p
+    assert "第一问" in p
+
+
+def test_first_turn_prompt_keeps_anthropic_tool_blocks():
+    """直接传 Anthropic 原生 tool_use/tool_result 块时不能丢。"""
+    msgs = [
+        {"role": "user", "content": [
+            {"type": "text", "text": "帮我看看文件"},
+            {"type": "tool_result", "tool_use_id": "tu_1", "content": "hello file"},
+        ]},
+        {"role": "assistant", "content": [
+            {"type": "text", "text": "我先查一下"},
+            {"type": "tool_use", "id": "tu_2", "name": "Read", "input": {"path": "/etc/hosts"}},
+        ]},
+        {"role": "user", "content": "继续"},
+    ]
+    p = protocol.build_user_prompt(msgs, has_conversation=False)
+    assert "tool_result" in p and "hello file" in p
+    assert "Read" in p and "/etc/hosts" in p
+
+
+def test_first_turn_big_system_and_long_input_keeps_history_budget():
+    """3 万字 system + 5 万字当前输入时，历史仍有 10 万字符级额度，总长不超安全上限。"""
+    system_text = "S" * 30_000
+    current_input = "U" * 50_000
+    history = []
+    for i in range(60):
+        history.append({"role": "user", "content": f"第{i}轮提问 " + "q" * 1_500})
+        history.append({"role": "assistant", "content": f"第{i}轮回复 " + "a" * 1_500})
+    msgs = [
+        {"role": "system", "content": system_text},
+        *history,
+        {"role": "user", "content": current_input},
+    ]
+    p = protocol.build_user_prompt(msgs, has_conversation=False)
+    assert len(p) <= protocol.PROMPT_TOTAL_CHARS + 500
+    assert len(p) < 260_000  # 上游硬上限约 26 万
+    # 历史实际发货量：至少 10 万字符（旧实现会掉到 2000 兜底）
+    hist_marker = "（以下为会话历史，仅供上下文参考）"
+    assert hist_marker in p
+    hist_part = p.split(hist_marker, 1)[1].split("\n\n用户：", 1)[0]
+    assert len(hist_part) >= 100_000
+
+
+def test_tail_tool_messages_all_kept_when_user_follows_in_delta_mode():
+    """tail 里 tool 消息 + 后续 user 同时存在时，所有 tool 都不丢，且工具名正确关联。"""
+    msgs = [
+        {"role": "user", "content": "旧问题"},
+        _assistant_call("Bash", {"command": "cat a.txt"}, "call_a"),
+        _assistant_call("Read", {"path": "b.txt"}, "call_b"),
+        {"role": "tool", "tool_call_id": "call_a", "content": "AAA"},
+        {"role": "tool", "tool_call_id": "call_b", "content": "BBB"},
+        {"role": "user", "content": "请根据上面输出继续"},
+    ]
+    p = protocol.build_user_prompt(msgs, has_conversation=True)
+    assert "AAA" in p and "BBB" in p
+    assert "name=Bash" in p and "name=Read" in p
+    assert "旧问题" not in p
+    # 两条 tool 都在，且 user 追问也在
+    assert "请根据上面输出继续" in p
+
+
+def test_tail_pure_users_still_deduped_in_delta_mode():
+    msgs = [
+        {"role": "user", "content": "旧问题"},
+        {"role": "assistant", "content": "旧回复"},
+        {"role": "user", "content": "新问题"},
+    ]
+    p = protocol.build_user_prompt(msgs, has_conversation=True)
+    assert "新问题" in p and "旧问题" not in p
+
+
+def test_session_fingerprint_never_uses_raw_metadata_user_id():
+    """metadata.user_id 是用户级稳定值：不能当会话 key（不同会话会串话）。"""
+    from buddy_proxy.doubaowork.provider import _session_fingerprint
+
+    msgs_a = [{"role": "user", "content": "任务 A"}]
+    msgs_b = [{"role": "user", "content": "任务 B"}]
+    body = {"metadata": {"user_id": "user_abc_account_11111111-2222"}}
+    fa = _session_fingerprint(msgs_a, body, model="doubaowork")
+    fb = _session_fingerprint(msgs_b, body, model="doubaowork")
+    assert fa and fb and fa != fb  # 同 user_id 不同首条 user → 不同会话
+
+
+def test_session_fingerprint_extracts_session_segment_from_claude_user_id():
+    from buddy_proxy.doubaowork.provider import _session_fingerprint
+
+    uid = "user_abc123_account_1111-2222_session_9999-aaaa"
+    body = {"metadata": {"user_id": uid}}
+    f = _session_fingerprint([{"role": "user", "content": "hi"}], body, model="doubaowork")
+    assert "9999-aaaa" in f and "user_abc123" not in f
+
+
+def test_session_fingerprint_binds_model_dimension():
+    from buddy_proxy.doubaowork.provider import _session_fingerprint
+
+    msgs = [{"role": "user", "content": "hi"}]
+    body = {"metadata": {"user_id": "user_x_account_y_session_s1"}}
+    f1 = _session_fingerprint(msgs, body, model="doubaowork")
+    f2 = _session_fingerprint(msgs, body, model="deepseek-v4-flash")
+    assert f1 != f2
+
+
+def test_session_fingerprint_normalizes_system_reminder():
+    """首条 user 带 <system-reminder> 动态块时，指纹不因其变化而改变。"""
+    from buddy_proxy.doubaowork.provider import _session_fingerprint
+
+    body = {}
+    a = [{"role": "user", "content": "<system-reminder>env: 1</system-reminder> 真正的任务"}]
+    b = [{"role": "user", "content": "<system-reminder>env: 2</system-reminder> 真正的任务"}]
+    assert _session_fingerprint(a, body, model="m") == _session_fingerprint(b, body, model="m")
+
+
+def test_session_reuse_decision_distinguishes_retry_and_compact():
+    from buddy_proxy.doubaowork.provider import _session_reuse_decision, _last_message_hash
+
+    msgs = [{"role": "user", "content": "a"}, {"role": "user", "content": "b"}]
+    tail = _last_message_hash(msgs)
+    st = {"count": 2, "tail": tail}
+    # 同一条请求重试 → retry（复用会话，不新建）
+    assert _session_reuse_decision(st, msgs, 2) == "retry"
+    # 正常推进 → reuse
+    assert _session_reuse_decision(st, msgs + [{"role": "assistant", "content": "x"}], 3) == "reuse"
+    # compact 后消息数变少 → new
+    assert _session_reuse_decision(st, [{"role": "user", "content": "压缩摘要"}], 1) == "new"
+    # 同消息数但末条变了（分叉）→ new
+    assert _session_reuse_decision(
+        st, [{"role": "user", "content": "a"}, {"role": "user", "content": "另一个"}], 2) == "new"
+
+
+def test_session_fingerprint_same_user_id_different_first_user_not_shared():
+    """线上 session_hash 连续相同的根因：metadata.user_id 是用户级稳定值，不能当会话 key。"""
+    from buddy_proxy.doubaowork.provider import _session_fingerprint
+
+    body = {"metadata": {"user_id": "user_h_account_a"}}  # 无 session 段
+    a = [{"role": "user", "content": "重构 A 模块"}]
+    b = [{"role": "user", "content": "排查 B 线上问题"}]
+    assert _session_fingerprint(a, body, "doubaowork") != _session_fingerprint(b, body, "doubaowork")
