@@ -899,6 +899,8 @@ class DoubaoWorkProvider(BaseProvider):
         # ContextVar 不跨线程传播：在进入 to_thread 之前的主协程上下文里取到
         # _instrument 预置的 holder dict，把**同一个对象**交给 worker 线程写
         # ``account``；流结束后 _instrument 从同一对象读回并落 metrics.jsonl。
+        # 换号重试时每次都覆盖写同一 dict → 落库的是最后一个尝试的账号 uid；
+        # 首包前全部失败/未选到账号则保持空串（不写错号）。
         account_meta = ACCOUNT_META.get()
 
         def _put(kind: str, payload: Any) -> None:
