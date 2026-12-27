@@ -263,7 +263,8 @@ console.log(JSON.stringify({{
   updated: html.includes('更新于 '),
   member: html.includes('加强套餐'),
   refreshBtn: html.includes('dbwRefreshCredits(this)'),
-  creditLinePerAcct: (html.match(/data-dbw-credit/g) || []).length,
+  creditLinePerAcct: (html.match(/data-dbw-credit>/g) || []).length,
+  unknownHint: html.includes('积分未获取'),
 }}));
 """)
     data = json.loads(out)
@@ -275,8 +276,10 @@ console.log(JSON.stringify({{
     assert data["updated"] is True
     assert data["member"] is True, "会员标签应并进账号卡"
     assert data["refreshBtn"] is True, "刷新积分入口应仍在面板工具条里"
-    # 3 个账号：一个有余额（出积分行）、一个登录失效（出原因）、一个啥都没有（不出行）
-    assert data["creditLinePerAcct"] == 2, data
+    # 3 个账号：一个有余额（出积分行）、一个查过但没数（一句「积分未获取」）、
+    # 一个登录失效（出原因）
+    assert data["creditLinePerAcct"] == 3, data
+    assert data["unknownHint"] is True
 
 
 def test_doubaowork_refresh_credits_hits_endpoint_once_and_rerenders():
@@ -295,7 +298,7 @@ globalThis.api = async (path, opts) => {{
 globalThis.toast = () => {{}};
 renderDoubaoWorkPanel();
 await new Promise(r => setTimeout(r, 10));
-const btn = {{innerHTML: '刷新积分', disabled: false,
+const btn = {{innerHTML: '刷新积分', disabled: false, isConnected: true,
              classList: {{add() {{}}, remove() {{}}}}}};
 const before = calls.filter(c => c.path.endsWith('/credits/refresh')).length;
 const a = dbwRefreshCredits(btn);
