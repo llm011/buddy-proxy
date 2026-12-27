@@ -146,7 +146,7 @@ def _listener_info(port: int) -> dict[str, Any]:
     """lsof 查端口监听者：pid/comm/args。"""
     try:
         out = subprocess.run(
-            ["lsof", "-nP", "-iTCP", str(port), "-sTCP:LISTEN", "-F", "pcn"],
+            ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-F", "pcn"],
             capture_output=True, text=True, timeout=5,
         ).stdout
     except (OSError, subprocess.SubprocessError):
