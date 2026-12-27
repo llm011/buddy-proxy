@@ -598,6 +598,25 @@ def build_user_prompt(
         chosen = candidate
         if len(candidate) <= PROMPT_TOTAL_CHARS + 500:
             break
+    # 总长硬校验：system（独立额度）+ 当前输入 + 工具定义 叠加时，_history_budget 已经把
+    # 总预算扣到 18 万；这里再做最后一道兜底，绝不让总长顶到上游 26 万硬上限。
+    hard_cap = int(PROMPT_TOTAL_CHARS * 1.2)
+    if len(chosen) > hard_cap:
+        over = len(chosen) - PROMPT_TOTAL_CHARS
+        # 优先砍历史段（"（以下为会话历史…" 到 "用户：" 之前）
+        hdr = _HISTORY_HDR
+        i = chosen.find(hdr)
+        if i >= 0:
+            tail_marker = "\n\n用户：" if "\n\n用户：" in chosen else "\n\n"
+            j = chosen.rfind(tail_marker)
+            if j > i:
+                keep_head = chosen[:i + len(hdr) + max(0, 2000)]
+                keep_tail = chosen[max(j, i + len(hdr)):]
+                cut = len(keep_head) + len(keep_tail)
+                if cut < len(chosen):
+                    chosen = (keep_head + "\n…（历史中段已省略）…" + keep_tail)[:hard_cap]
+        if len(chosen) > hard_cap:
+            chosen = chosen[:hard_cap]
     return chosen
 
 
@@ -1069,6 +1088,16 @@ def _coerce_args(raw: Any) -> str:
         return json.dumps(raw, ensure_ascii=False)
     except (TypeError, ValueError):
         return "{}"
+
+
+def estimate_tokens(text: str) -> int:
+    """字符估算 token（参照 dz ``internal_server_handler.go`` 的 ``estimateTokens``：
+    rune 数 / 1.7，向上取整）。上游 SSE 不返回 usage 时的统一口径。"""
+    import math
+
+    if not text:
+        return 0
+    return max(1, int(math.ceil(len(text) / 1.7)))
 
 
 def _tool_name_set(tools: Any) -> set[str] | None:

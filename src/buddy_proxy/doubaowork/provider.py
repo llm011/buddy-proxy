@@ -20,7 +20,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import time
 import uuid
 from typing import Any, AsyncIterator, Sequence
@@ -139,11 +138,8 @@ def _empty_rest() -> AsyncIterator[Any]:
 
 
 def _estimate_tokens(text: str) -> int:
-    """字符估算 token（参照 dz ``internal_server_handler.go`` 的 ``estimateTokens``：
-    字符 rune 数 / 1.7，向上取整）。上游 SSE 不返回 usage 时的兜底口径。"""
-    if not text:
-        return 0
-    return max(1, int(math.ceil(len(text) / 1.7)))
+    """字符估算 token 的统一入口（实现见 :func:`protocol.estimate_tokens`）。"""
+    return protocol.estimate_tokens(text)
 
 
 def _usage_from_parser(parser: Any, *, prompt_text: str = "") -> dict[str, int]:
@@ -764,6 +760,9 @@ class DoubaoWorkProvider(BaseProvider):
         # 无会话模式：不回传任何上游 conversation_id
         usage = result.get("usage")
         if isinstance(usage, dict) and any(usage.get(k) for k in ("prompt_tokens", "completion_tokens", "total_tokens")):
+            resp["usage"] = usage
+        elif isinstance(usage, dict):
+            # 兜底：上游没给 usage 也没估算到（空回复）→ 至少不要用 0 覆盖已估算的值
             resp["usage"] = usage
         return resp
 

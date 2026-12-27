@@ -32,6 +32,7 @@ from .protocol import (
     build_brief_list_query,
     build_payload,
     build_query_params,
+    estimate_tokens as protocol_estimate_tokens,
 )
 from ..doubaowork import credentials as _creds  # noqa: F401  (re-export for tests)
 
@@ -56,17 +57,15 @@ _RISK_PATTERN = ("验证码", "风控", "verify", "captcha", "too many", "shark_
 _RATE_PATTERN = ("访问频繁", "请求频繁", "操作频繁", "过于频繁", "稍后重试", "rate limit", "too many")
 
 
-def _usage_estimate(prompt_text: str, parser: Any) -> dict[str, int]:
-    """本地估算 token 用量（上游 SSE 不返回 usage）：字符 rune 数 / 1.7，向上取整。"""
-    import math as _math
+def usage_estimate(prompt_text: str, parser: Any) -> dict[str, int]:
+    """本地估算 token 用量（上游 SSE 不返回 usage）：字符 rune 数 / 1.7。
 
-    def _t(s: str) -> int:
-        return max(1, int(_math.ceil(len(s) / 1.7))) if s else 0
-
+    统一走 :func:`protocol.estimate_tokens`，与 provider 层同一口径（避免两边公式漂移）。
+    """
     content = getattr(parser, "content", "") or ""
     reasoning = getattr(parser, "reasoning_content", "") or ""
-    prompt_tokens = _t(prompt_text)
-    completion_tokens = _t(content + reasoning)
+    prompt_tokens = protocol_estimate_tokens(prompt_text)
+    completion_tokens = protocol_estimate_tokens(content + reasoning)
     return {
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
@@ -460,7 +459,7 @@ class DoubaoWorkClient:
             # 无会话模式：上游 ack 回的 "0" 已被 parser 归一化成 ""，这里再兜一层
             "conversation_id": "" if parser.conversation_id in ("", "0") else parser.conversation_id,
             "end_type": parser.end_type,
-            "usage": _usage_estimate(text, parser),
+            "usage": usage_estimate(text, parser),
         }
 
 
