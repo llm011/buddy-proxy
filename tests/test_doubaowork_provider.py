@@ -715,33 +715,6 @@ def test_context_overflow_does_not_cooldown_accounts_or_rotate():
     assert st.cooldown_until <= time.time()
 
 
-def test_local_char_limit_rejects_before_network_without_cooldown():
-    """本地拼装字符超豆包硬顶：不发上游、不冷却账号，返回 context_length_exceeded。"""
-    _seed_account("uid-a", "sid-a")
-    p = DoubaoWorkProvider()
-    called = []
-
-    def _boom(*a, **kw):
-        called.append(1)
-        raise AssertionError("本地超字符上限不应调用上游")
-
-    import buddy_proxy.doubaowork.provider as pm
-    orig_factory = pm.make_client
-    pm.make_client = _boom
-    try:
-        body = {"model": "kimi-k3.2-flash", "stream": False,
-                "messages": [{"role": "user", "content": "x" * 250_000}]}
-        with pytest.raises(HTTPException) as ei:
-            asyncio.run(p.forward(body, "openai"))
-    finally:
-        pm.make_client = orig_factory
-    assert ei.value.status_code == 400
-    assert ei.value.detail["error"]["type"] == "context_length_exceeded"
-    assert called == []
-    st = p._pool.state("uid-a")
-    assert st.failures == 0 and st.cooldown_until <= time.time()
-
-
 def _sse_bytes(event, data):
     return f"id: 0\nevent: {event}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
 

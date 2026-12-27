@@ -45,6 +45,18 @@ const USAGE_LOGS_CFG = {
       {label: '对话预览', cls: 'trae-log-preview-wrap', render: r => _ulPreview(r.preview)},
     ],
   },
+  doubaowork: {
+    title: '豆包工作官方消耗明细',
+    paging: 'cursor',
+    path: '/ui/api/doubaowork/usage-logs',
+    cols: [
+      {label: '时间', cls: 'mono muted', tip: 'time', render: r => _ulTime(r.ts)},
+      {label: '模型', cls: 'mono', render: r => esc(r.model || '—')},
+      {label: '来源', cls: 'muted', render: r => esc(r.mode || '—')},
+      {label: '消耗(占月额度)', cls: 'num mono ok', render: r => esc(r.cost_text || '—')},
+      {label: '对话预览', cls: 'trae-log-preview-wrap', render: r => _ulPreview(r.preview)},
+    ],
+  },
   raccoon: {
     title: '小浣熊官方消耗明细',
     paging: 'cursor',

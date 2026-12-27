@@ -763,9 +763,13 @@ function acctFetch(pid, fn) {
  *  会早早落定，接着调用的加载器这时自己再发起）——别把 acctFetch 包在 async
  *  里再 await，那样返回的 promise 要等下一个微任务才存在，复用不了。
  *  静默重绘期间首份快照也只就地回填。 */
-function acctLoad(cfg, state) {
+const ACCT_LAST_LOAD = new Map();  // pid -> ts（3 秒内重复触发直接复用上次结果）
+function acctLoad(cfg, state, force) {
+  if (!force && state.accts && ACCT_LAST_LOAD.has(cfg.pid)
+      && Date.now() - ACCT_LAST_LOAD.get(cfg.pid) < 3000) return Promise.resolve();
   return acctFetch(cfg.pid, () => (async function() {
     try {
+      ACCT_LAST_LOAD.set(cfg.pid, Date.now());
       const r = await api(`/ui/api/${cfg.pid}/accounts`);
       if (!r.enabled) { state.accts = []; return; }
       const list = r.accounts || [];
