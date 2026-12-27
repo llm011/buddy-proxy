@@ -854,7 +854,7 @@ def _raccoon_keepalive_response(
 
 def _record_order_terminal_failure(state: Any, model: str, protocol: str,
                                    exc: HTTPException | None, trace: list[dict[str, Any]],
-                                   last_target: str) -> None:
+                                   last_target: str, duration_ms: int = 0) -> None:
     """顺序链**全部失败**时只落**一条**终端失败指标（中间尝试只进 context_trace）。"""
     metrics = getattr(state, "metrics", None)
     if metrics is None or not hasattr(metrics, "record"):
@@ -870,7 +870,7 @@ def _record_order_terminal_failure(state: Any, model: str, protocol: str,
     try:
         metrics.record(
             provider=pid, model=mid, protocol=protocol, status=status,
-            duration_ms=0, error=msg[:400] or f"HTTP {status}",
+            duration_ms=max(0, int(duration_ms)), error=msg[:400] or f"HTTP {status}",
             context_trace=trace,
         )
     except Exception:
@@ -912,6 +912,7 @@ async def _forward_with_order(
     # 客户端。同一个目标若因多种原因命中，只记第一次（循环里 skip 即 continue）。
     skipped_by_reason: dict[str, list[str]] = {}
     trace: list[dict[str, Any]] = []
+    order_started = time.monotonic()
     for target in targets:
         provider_id, model = _split_target(target)
         candidate = {"provider": provider_id, "model": model, "stage": "order"}
@@ -1013,7 +1014,7 @@ async def _forward_with_order(
                 # 都先 400，model_order 里配的另外 5 档一次都没试过）。
                 if not _exc_is_channel_block(exc):
                     trace.append(dict(check, reason=f"http_{exc.status_code}"))
-                    _record_order_terminal_failure(state, key, protocol, exc, trace, target)
+                    _record_order_terminal_failure(state, key, protocol, exc, trace, target, int((time.monotonic() - order_started) * 1000))
                     raise  # 确定性错误（参数/模型不存在等）：换谁都没用，原样上抛
                 last_exc = exc
                 last_note = f"HTTP {exc.status_code} channel_block"
@@ -1126,14 +1127,14 @@ async def _forward_with_order(
             _record_order_terminal_failure(
                 state, key, protocol,
                 ContextWindowExceeded(status_code=400, detail={"error": {"message": msg, "type": "context_length_exceeded"}}),
-                trace, last_dispatched_target)
+                trace, last_dispatched_target, int((time.monotonic() - order_started) * 1000))
         raise ContextWindowExceeded(
             status_code=400,
             detail={"error": {"message": msg, "type": "context_length_exceeded"}},
         )
     if last_exc is not None:
         if failed_dispatched:
-            _record_order_terminal_failure(state, key, protocol, last_exc, trace, last_dispatched_target)
+            _record_order_terminal_failure(state, key, protocol, last_exc, trace, last_dispatched_target, int((time.monotonic() - order_started) * 1000))
         raise last_exc
     if blocked_targets:
         # 不落回被挡的通道硬撞（那只会再吃一次 400），直接把这个事实报出来。
