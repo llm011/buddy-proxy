@@ -1449,6 +1449,9 @@ async def ui_test(request: Request):
         "max_tokens": TEST_MAX_TOKENS,
     }
 
+    # 账号快照只读一次：指定账号时它用来校验候选，回包展示「所用账号」时复用它，
+    # 不在两次读之间被改名/删号搅出前后不一致的视图。
+    account_rows: list[dict[str, Any]] | None = None
     if want_account:
         # 指定账号只对该通道支持的选号方式生效；先校验它确实在候选里，
         # 不在就直接 400——不能因为「找不到」而静默用别的号去计费。
@@ -1456,9 +1459,8 @@ async def ui_test(request: Request):
             raise HTTPException(status_code=400, detail={"error": {
                 "message": f"{pid or '该通道'} 不支持指定账号测试（只有多账号通道可选）"}})
         status = await _test_account_status(pid)
-        known = {r["id"] for r in test_account.pick_display_rows(
-            (status or {}).get("accounts"))}
-        if want_account not in known:
+        account_rows = test_account.pick_display_rows((status or {}).get("accounts"))
+        if want_account not in {r["id"] for r in account_rows}:
             raise HTTPException(status_code=400, detail={"error": {
                 "message": (f"账号不存在或不属于 {pid}："
                             f"{test_account.mask_account(want_account)}")}})
@@ -1497,7 +1499,7 @@ async def ui_test(request: Request):
     content = message.get("content")
     if isinstance(content, list):  # 兼容分块 content
         content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
-    account = await _test_account_view(captured or want_account, pid)
+    account = await _test_account_view(captured or want_account, pid, account_rows)
     return {
         "ok": True,
         "latency_ms": latency_ms,
@@ -1513,20 +1515,24 @@ async def ui_test(request: Request):
     }
 
 
-async def _test_account_view(account_id: str, pid: str) -> dict[str, str]:
+async def _test_account_view(account_id: str, pid: str,
+                             rows: list[dict[str, Any]] | None = None) -> dict[str, str]:
     """把「实际用了哪个账号」收成前端能直接显示的脱敏视图（id 只回尾号）。
 
     昵称按 **该通道的账号快照** 查（``/ui/api/test/accounts`` 同一份）：快照里
     每个条目的 ``display`` 已经是「昵称 · 尾号」；查不到就只给尾号——不编名字。
+    ``rows`` 给了就用（``ui_test`` 校验账号时刚读过的那份），省掉重复读快照。
     """
     aid = (account_id or "").strip()
     if not aid:
         return {"id": "", "display": ""}
     from buddy_proxy.core import test_account
 
-    status = await _test_account_status(pid)
+    if rows is None:
+        status = await _test_account_status(pid)
+        rows = test_account.pick_display_rows((status or {}).get("accounts"))
     name = ""
-    for row in test_account.pick_display_rows((status or {}).get("accounts")):
+    for row in rows:
         if row["id"] == aid:
             name = row["display"]
             break
