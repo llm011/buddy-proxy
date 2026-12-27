@@ -195,9 +195,7 @@ def claim_account(acc: credentials.Account, index: int, *,
     item = checkin_account(acc, index, timeout=timeout)
     if item.outcome in (OUTCOME_ALREADY, OUTCOME_INACTIVE, OUTCOME_LOGIN_REQUIRED):
         return item
-    if item.outcome == OUTCOME_ERROR:
-        return item
-    if not item.claimable:
+    if not item.claimable:  # 查询失败 / 今日无可领：不发起领取
         return item
     # 可领：调新领取接口。
     try:
@@ -316,7 +314,7 @@ def _aggregate(results: list[AccountCheckin]) -> dict[str, Any]:
     elif signed:
         status["message"] = f"账号 {'、'.join(signed)} 已签"
     if failed:
-        status["message"] = (status["message"] + "；" if status["message"] else "") + \
+        status["message"] = (status["message"] + " " if status["message"] else "") + \
             f"（{failed}/{len(results)} 个账号查询失败）"
     if total_credit:
         status["daily_credit"] = total_credit

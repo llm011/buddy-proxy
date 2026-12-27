@@ -283,7 +283,7 @@ class DoubaoWorkProvider(BaseProvider):
             }
         return status
 
-    def checkin_claim(self, *, allow_launch: bool = True) -> dict[str, Any] | None:
+    def checkin_claim(self) -> dict[str, Any] | None:
         """遍历账号池签到：已签跳过，未签领一次后复查 detail 确认。"""
         try:
             return checkin.claim()
