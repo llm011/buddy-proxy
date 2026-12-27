@@ -18,6 +18,7 @@ function calling / 原生 messages 历史；多轮按文本压平，工具靠约
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import time
@@ -151,6 +152,29 @@ def _extract_usage(parser: Any) -> dict[str, int]:
     return usage
 
 
+
+def _session_fingerprint(messages: list[dict[str, Any]], body: dict[str, Any]) -> str:
+    """会话指纹：优先 body.metadata 的会话 ID，否则取首条非系统 user 文本哈希。
+
+    Claude Code 在同一对话内的首条用户 prompt 保持不变；compact 后若首条变了会新建会话。
+    """
+    meta = body.get("metadata")
+    if isinstance(meta, dict):
+        for k in ("conversation_id", "session_id", "user_id"):
+            v = meta.get(k)
+            if isinstance(v, str) and v.strip():
+                return "m:" + v.strip()[:200]
+    explicit = body.get("user")
+    if isinstance(explicit, str) and explicit.strip():
+        return "u:" + explicit.strip()[:200]
+    for m in messages:
+        if str(m.get("role") or "").lower() == "user":
+            t = protocol.extract_text(m.get("content")).strip()
+            if t:
+                return "h:" + hashlib.sha256(t.encode("utf-8")).hexdigest()[:20]
+    return ""
+
+
 class DoubaoWorkProvider(BaseProvider):
     id = "doubaowork"
     name = DISPLAY_NAME
@@ -169,6 +193,10 @@ class DoubaoWorkProvider(BaseProvider):
         self._last_refresh_error: str = ""
         #: 会话 → 账号 uid 的绑定（多账号之间不串 conversation_id）。
         self._conversation_owner: dict[str, str] = {}
+        # 会话指纹 -> {"conv": 上游 conversation_id, "uid": 创建它的账号 uid, "ts": 最后活跃时间}
+        # Claude Code 不会传 conversation_id，但同一会话首条 user 文本稳定：据此复用上游会话，
+        # 后续轮次只发增量（避免每次都把全量历史压进一条新会话触发单次字符墙）。
+        self._session_convs: dict[str, dict[str, Any]] = {}
         #: 本次进程里最后一次成功响应用的模型/参数（测试与排障用）。
         self._last_used_model: dict[str, Any] = {}
 
@@ -265,6 +293,16 @@ class DoubaoWorkProvider(BaseProvider):
         if not isinstance(messages, list) or not messages:
             raise HTTPException(status_code=400, detail="no messages")
         conversation_id = str(body.get("conversation_id") or "")
+        session_key = _session_fingerprint(messages, body)
+        prefer_uid = ""
+        msg_count = len(messages)
+        if not conversation_id and session_key:
+            st = self._session_get(session_key)
+            # 仅当消息数比上次推进了（正常多轮工具交互）才走增量续聊；
+            # 同一条请求重试或 compact 重排时新建会话（压平精简历史），避免把同一轮重复塞进旧会话。
+            if st and msg_count > int(st.get("count") or 0):
+                conversation_id = st["conv"]
+                prefer_uid = st["uid"]
         tools = body.get("tools")
         tool_choice = body.get("tool_choice")
         effort = _effort_for_model(spec, body.get("reasoning_effort"))
@@ -283,6 +321,7 @@ class DoubaoWorkProvider(BaseProvider):
             # 看到真实非 200 状态码，而不是 HTTP 200 + 一段 [Error: ...] 文本。
             reply = await self._open_stream(
                 prompt=prompt, spec=spec, conversation_id=conversation_id, effort=effort,
+                prefer_uid=prefer_uid, session_key=session_key, session_count=msg_count,
             )
             if reply.get("error") is not None:
                 raise reply["error"]
@@ -298,7 +337,7 @@ class DoubaoWorkProvider(BaseProvider):
             )
 
         result = await asyncio.to_thread(
-            self._collect, prompt, spec, conversation_id, effort
+            self._collect, prompt, spec, conversation_id, effort, prefer_uid, session_key, msg_count
         )
         payload = self._build_nonstream_response(result, model_id, spec)
         if protocol_name == "anthropic":
@@ -548,6 +587,31 @@ class DoubaoWorkProvider(BaseProvider):
         pool = self._ordered_accounts(exclude)
         return pool[0] if pool else None
 
+
+    def _session_get(self, key: str) -> dict[str, Any] | None:
+        item = self._session_convs.get(key)
+        if not item:
+            return None
+        if time.time() - float(item.get("ts") or 0) > 3600:
+            self._session_convs.pop(key, None)
+            return None
+        return item
+
+    def _session_put(self, key: str, conv_id: str, uid: str, count: int = 0) -> None:
+        if len(self._session_convs) > 5000:
+            now = time.time()
+            for k in [k for k, v in self._session_convs.items() if now - float(v.get("ts") or 0) > 3600]:
+                self._session_convs.pop(k, None)
+        self._session_convs[key] = {"conv": conv_id, "uid": uid, "ts": time.time(), "count": count}
+
+    def _pick_prefer_sync_account(self, prefer_uid: str, *, exclude: set[str] | None = None) -> Any:
+        exclude = exclude or set()
+        if prefer_uid and prefer_uid not in exclude:
+            acc = credentials.load_account(prefer_uid)
+            if acc is not None and not acc.disabled and not acc.expired:
+                return acc
+        return self._pick_sync_account(exclude=exclude)
+
     def _account_for(self, conversation_id: str) -> tuple[credentials.Account | None, bool]:
         """按会话尽量固定账号（返回 (账号, 是否需要新建会话)）。"""
         owner = self._conversation_owner.get(conversation_id) if conversation_id else None
@@ -569,6 +633,9 @@ class DoubaoWorkProvider(BaseProvider):
         spec: dict[str, Any],
         conversation_id: str,
         effort: int,
+        prefer_uid: str = "",
+        session_key: str = "",
+        session_count: int = 0,
     ) -> dict[str, Any]:
         """多账号 failover 的非流式收齐。
 
@@ -581,9 +648,11 @@ class DoubaoWorkProvider(BaseProvider):
         # 每个账号最多试一次（tried 防重复）；_pick_sync_account 本身已过滤
         # 失效/冷却账号——这里再加一层上限，防止账号池异常时死循环。
         for _ in range(max(1, len(credentials.list_accounts()) + 1)):
-            acc = self._pick_sync_account(exclude=tried)
+            acc = self._pick_prefer_sync_account(prefer_uid if use_conv else "", exclude=tried)
             if acc is None:
                 break
+            if use_conv and prefer_uid and acc.uid != prefer_uid:
+                use_conv = ""
             tried.add(acc.uid)
             test_account.note_account(acc.uid)
             client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
@@ -611,6 +680,8 @@ class DoubaoWorkProvider(BaseProvider):
                 continue
             credentials.mark_ok(acc.uid)
             self._last_ok_at = time.time()
+            if session_key and result.get("conversation_id"):
+                self._session_put(session_key, result["conversation_id"], acc.uid, session_count)
             self._last_error = ""
             self._last_used_model = {
                 "id": spec.get("id"), "item_key": spec["item_key"],
@@ -812,11 +883,13 @@ class DoubaoWorkProvider(BaseProvider):
             yield "data: [DONE]\n\n"
             return
 
-        tool_calls = reply.get("tool_calls") or []
+        holder = reply.get("_result_holder") or {}
+        tool_calls = holder.get("tool_calls") or reply.get("tool_calls") or []
         finish_reason = "tool_calls" if tool_calls else "stop"
         final_delta: dict[str, Any] = {}
-        if reply.get("conversation_id"):
-            final_delta["conversation_id"] = reply["conversation_id"]
+        conv_id = holder.get("conversation_id") or reply.get("conversation_id")
+        if conv_id:
+            final_delta["conversation_id"] = conv_id
         if tool_calls:
             final_delta["tool_calls"] = [
                 {
@@ -847,6 +920,9 @@ class DoubaoWorkProvider(BaseProvider):
         spec: dict[str, Any],
         conversation_id: str,
         effort: int,
+        prefer_uid: str = "",
+        session_key: str = "",
+        session_count: int = 0,
     ) -> dict[str, Any]:
         """多账号 failover 的流式开流：拿到**首段可见内容**（或全部账号失败）才返回。
 
@@ -871,9 +947,11 @@ class DoubaoWorkProvider(BaseProvider):
             use_conv = conversation_id
             # 同 _collect：每个账号最多试一次，外加循环上限防呆
             for _ in range(max(1, len(credentials.list_accounts()) + 1)):
-                acc = self._pick_sync_account(exclude=tried)
+                acc = self._pick_prefer_sync_account(prefer_uid if use_conv else "", exclude=tried)
                 if acc is None:
                     break
+                if use_conv and prefer_uid and acc.uid != prefer_uid:
+                    use_conv = ""
                 tried.add(acc.uid)
                 test_account.note_account(acc.uid)
                 client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
@@ -896,40 +974,68 @@ class DoubaoWorkProvider(BaseProvider):
                     # "<tool_call>" 前缀泄给客户端。一旦开始吐正文就逐 delta 直通。
                     streaming_started = False
                     in_tool_block = False
+                    text_buf = ""  # 未确认非工具调用前暂存的 text delta
+
+                    def _flush_text_buf() -> None:
+                        nonlocal text_buf, emitted_any
+                        if text_buf:
+                            emitted_any = True
+                            _put("sse", {"role": "assistant", "content": text_buf})
+                            text_buf = ""
+
                     for ev in client.iter_events(resp):
                         deltas.extend(getattr(ev, "deltas", []) or [])
+                        # reasoning 思考块可以直接实时透传，不影响工具标签判断
+                        for kind, delta in getattr(ev, "deltas", []) or []:
+                            if kind == "reasoning" and delta:
+                                emitted_any = True
+                                _put("sse", {"reasoning_content": delta})
                         if in_tool_block:
                             continue
                         if not streaming_started:
-                            # 还没向客户端吐过正文：先看累积文本是否进入工具块
-                            acc_text = "".join(t for _, t in deltas)
-                            if "<tool_call>" in acc_text:
-                                in_tool_block = True
-                                continue
+                            for kind, delta in getattr(ev, "deltas", []) or []:
+                                if kind == "text" and delta:
+                                    text_buf += delta
+                            acc_text = text_buf.lstrip()
                             if not acc_text:
                                 continue
-                            streaming_started = True
-                            # 逐 delta 发出（首段也逐条，不让多个 delta 攒成一大块）
-                            for kind, delta in getattr(ev, "deltas", []) or []:
-                                if kind == "reasoning":
-                                    emitted_any = True
-                                    _put("sse", {"reasoning_content": delta})
-                                elif delta:
-                                    emitted_any = True
-                                    _put("sse", {"role": "assistant", "content": delta})
-                            continue
-                        # 已开始吐正文：逐 delta 直通（跳过工具块标签）
-                        for kind, delta in getattr(ev, "deltas", []) or []:
-                            if kind == "reasoning":
-                                emitted_any = True
-                                _put("sse", {"reasoning_content": delta})
+                            # 前缀仍可能是 <tool_call> 或 {"name":...}：继续攒（最多攒 128 字符）
+                            # JSON 起始后允许换行/空白，只要仍处于 '{"name"' / '{"arguments"' 的前缀就继续缓冲
+                            compact_head = acc_text[:32].replace("\n", "").replace(" ", "")
+                            is_json_tool_prefix = (
+                                compact_head.startswith("{")
+                                and len(compact_head) <= 18
+                                and (compact_head == "{"
+                                     or '{"name"'.startswith(compact_head)
+                                     or '{"arguments"'.startswith(compact_head))
+                            )
+                            is_prefix = (
+                                (len(acc_text) < 11 and "<tool_call>".startswith(acc_text))
+                                or is_json_tool_prefix
+                            )
+                            if "<tool_call>" in acc_text or ('"name"' in acc_text[:32] and acc_text.startswith("{")):
+                                in_tool_block = True
+                                text_buf = ""
                                 continue
-                            if "<tool_call>" in delta:
+                            if is_prefix and len(acc_text) < 128:
+                                continue
+                            # 确认是普通正文，放出缓冲并进入直通模式
+                            streaming_started = True
+                            _flush_text_buf()
+                            continue
+                        # 已开始吐普通正文：若中途出现 <tool_call> 起始则停发后续内容，留到最后统一补 tool_calls
+                        for kind, delta in getattr(ev, "deltas", []) or []:
+                            if kind != "text" or not delta:
+                                continue
+                            if "<tool_call>" in delta or (len(delta) <= 11 and "<tool_call>".startswith(delta)):
                                 in_tool_block = True
                                 break
-                            if delta:
-                                emitted_any = True
-                                _put("sse", {"role": "assistant", "content": delta})
+                            emitted_any = True
+                            _put("sse", {"role": "assistant", "content": delta})
+
+                    # 流结束后清理残余缓冲（非工具块时放出）
+                    if text_buf and not in_tool_block:
+                        _flush_text_buf()
                     full_text = "".join(t for _, t in deltas)
                     visible, calls = protocol.extract_tool_calls(full_text)
                     result_holder["conversation_id"] = getattr(client, "conversation_id", "")
@@ -941,6 +1047,8 @@ class DoubaoWorkProvider(BaseProvider):
                     self._last_error = ""
                     if result_holder.get("conversation_id"):
                         self._conversation_owner[result_holder["conversation_id"]] = acc.uid
+                    if session_key and result_holder.get("conversation_id"):
+                        self._session_put(session_key, result_holder["conversation_id"], acc.uid, session_count)
                     result_holder["finish"] = "ok"
                     _put("done", None)
                     return
@@ -1006,6 +1114,7 @@ class DoubaoWorkProvider(BaseProvider):
                 return {
                     "first_deltas": [],
                     "rest": _empty_rest(),
+                    "_result_holder": result_holder,
                     "tool_calls": result_holder.get("tool_calls") or [],
                     "conversation_id": result_holder.get("conversation_id") or "",
                     "usage": result_holder.get("usage") or {},
@@ -1044,6 +1153,7 @@ class DoubaoWorkProvider(BaseProvider):
             "first_deltas": [first_delta],
             "rest": _rest(),
             "close": _close,
+            "_result_holder": result_holder,
             "tool_calls": result_holder.get("tool_calls") or [],
             "conversation_id": result_holder.get("conversation_id") or "",
             "usage": result_holder.get("usage") or {},

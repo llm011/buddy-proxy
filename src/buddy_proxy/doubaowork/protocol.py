@@ -234,6 +234,65 @@ def _format_tools_for_prompt(tools: Any, tool_choice: Any, desc_max: int = 200) 
     return TOOL_CALL_SYSTEM_PROMPT + hint + "\n可用工具：\n" + payload
 
 
+#: 首轮（或换号新开会话）压平历史时，历史部分的字符预算。
+#: 上游 /chat/completion 对单次请求文本量有硬限制（实测超约 26 万字符 0.3s 秒拒 613020001）；
+#: 把首轮历史控制在 2.4 万字符内（与 doubao2api DefaultMaxHistoryRunes=24000 对齐），
+#: 后续轮次复用 conversation_id 只发新增内容，由豆包服务端保存上下文，才能真正用上 1M 窗口。
+FIRST_TURN_HIST_CHARS = 24_000
+
+#: 续聊时每轮末尾附带的外部工具约束：防止模型去调豆包自己的云端/本地沙箱工具。
+TOOL_REMINDER = (
+    "\n\n[重要执行约束] 严禁调用豆包自带的 bash/终端/文件/云沙箱/skill 工具"
+    "（那是豆包隔离容器，不是用户的机器）。如需执行命令或操作文件，必须且只能输出 "
+    '<tool_call>{"name":"工具名","arguments":{...}}</tool_call>'
+    " 调用外部工具；无需工具时直接输出纯文本答案。"
+)
+
+
+def last_turn_start(messages: list[dict[str, Any]]) -> int:
+    """末尾连续 ``user``/``tool`` 消息的起始下标（本轮新增的用户提问或工具返回）。"""
+    idx = len(messages)
+    for i in range(len(messages) - 1, -1, -1):
+        role = str(messages[i].get("role") or "").strip().lower()
+        if role in ("user", "tool"):
+            idx = i
+        else:
+            break
+    # 若末尾连续 user/tool 里有多条 user（纯文本多 user 或无 assistant 分隔的旧历史），
+    # 只保留最后一条 user 及其后面的 tool；否则「旧问题\n\n新问题」会把旧问题重复发进会话。
+    roles_tail = [str(m.get("role") or "").strip().lower() for m in messages[idx:]]
+    last_user_in_tail = max((j for j, r in enumerate(roles_tail) if r == "user"), default=-1)
+    if last_user_in_tail > 0:
+        idx = idx + last_user_in_tail
+    if idx >= len(messages):
+        for i in range(len(messages) - 1, -1, -1):
+            role = str(messages[i].get("role") or "").strip().lower()
+            if role in ("user", "tool"):
+                return i
+    return idx
+
+
+def format_delta_messages(msgs: list[dict[str, Any]]) -> str:
+    """把本轮新增的 user/tool 消息格式化为一段增量文本。"""
+    parts: list[str] = []
+    for m in msgs:
+        role = str(m.get("role") or "user").strip().lower()
+        text = extract_text(m.get("content")).strip()
+        # OpenAI assistant.tool_calls 的 arguments 一般不需要重发（模型自己刚输出过），
+        # 但 tool 消息带上 tool_call_id 便于模型对齐多个并行调用。
+        if role == "tool":
+            name = m.get("name") or ""
+            hdr = f"[工具返回{f' name={name}' if name else ''}]"
+            tid = m.get("tool_call_id")
+            if tid and not name:
+                hdr = f"[工具返回 id={tid}]"
+            if text:
+                parts.append(hdr + "\n" + text)
+        elif text:
+            parts.append(text)
+    return "\n\n".join(parts)
+
+
 def build_user_prompt(
     messages: list[dict[str, Any]],
     *,
@@ -241,32 +300,78 @@ def build_user_prompt(
     tool_choice: Any = None,
     has_conversation: bool = False,
 ) -> str:
-    """把 messages + tools 组装成发给豆包的单段文本。"""
-    body = _last_user_text(messages)
-    if not body.strip():
-        # 没有 user 消息（如只有 system）→ 用最后一条非空消息兜底
-        for msg in reversed(messages):
-            text = extract_text(msg.get("content")) if isinstance(msg, dict) else ""
-            if text.strip():
-                body = text
-                break
-    # 逐级收紧工具描述预算，尽量把总 prompt 压进豆包上游单条 26.2 万字符硬上限。
+    """组装发给豆包的文本。
+
+    - **续聊**（``has_conversation=True``，上游已有该会话历史）：只发本轮新增的
+      user/tool 消息 + 外部工具约束，绝不重复发送全量历史。
+    - **首轮/新会话**：压平历史但**按 FIRST_TURN_HIST_CHARS（2.4 万字符）预算**截取
+      系统提示与最近轮次，绝不把几十万字历史一次性塞给上游。
+    """
+    if has_conversation:
+        start = last_turn_start(messages)
+        tail = messages[start:]
+        delta = format_delta_messages(tail)
+        if not delta.strip():
+            delta = _last_user_text(messages).strip() or "请继续。"
+        # 带上简短工具清单提示（工具名），让模型记住可用外部工具名
+        tool_names = []
+        if isinstance(tools, list):
+            for t in tools[:20]:
+                fn = t.get("function") if isinstance(t, dict) and isinstance(t.get("function"), dict) else t
+                if isinstance(fn, dict) and fn.get("name"):
+                    tool_names.append(str(fn["name"]))
+        reminder = TOOL_REMINDER
+        if tool_names:
+            reminder += "（可用外部工具：" + "、".join(tool_names) + "）"
+        return delta + reminder
+
+    start = last_turn_start(messages)
+    last_user = format_delta_messages(messages[start:]).strip() or _last_user_text(messages).strip()
+    system_texts = [
+        extract_text(m.get("content")).strip() for m in messages
+        if str(m.get("role") or "").lower() in ("system", "developer")
+        and extract_text(m.get("content")).strip()
+    ]
+    system_block = "\n\n".join(f"[system]: {t}" for t in system_texts)
+    # 历史部分（不含本轮）按预算从后往前装，优先保留最近的对话
+    hist_budget = max(2000, FIRST_TURN_HIST_CHARS - len(system_block) - len(last_user) - 100)
+    history_lines: list[str] = []
+    used = 0
+    for m in reversed(messages[:start]):
+        role = str(m.get("role") or "user").lower()
+        if role in ("system", "developer"):
+            continue
+        content = extract_text(m.get("content")).strip()
+        if not content:
+            continue
+        label = "assistant" if role == "assistant" else ("tool" if role == "tool" else "user")
+        line = f"[{label}]: {content}"
+        if used + len(line) > hist_budget:
+            # 当前这条太长也允许截断保留尾部信息，避免单条超大工具输出撑爆首轮
+            remaining = max(0, hist_budget - used)
+            if remaining > 200:
+                history_lines.append(line[:remaining] + "\n…（早期内容已省略）")
+            break
+        history_lines.append(line)
+        used += len(line)
+    history_lines.reverse()
+
     chosen = ""
     for desc_max in _DESC_BUDGETS:
         parts: list[str] = []
         tools_prompt = _format_tools_for_prompt(tools, tool_choice, desc_max=desc_max)
         if tools_prompt:
             parts.append(tools_prompt)
-        # 历史：会话已有 conversation_id 时不再重复压历史（上游自带上下文），
-        # 只在首轮/无会话时 flatten，避免双份上下文。
-        if not has_conversation and len(messages) > 1:
-            hist = _flatten_history(messages[:-1])
-            if hist.strip():
-                parts.append(hist)
-        parts.append(body)
+        if system_block:
+            parts.append(system_block)
+        if history_lines:
+            parts.append("（以下为会话历史，仅供上下文参考）\n" + "\n".join(history_lines))
+        parts.append("用户：" + last_user if tools_prompt else last_user)
+        if tools_prompt or tools:
+            parts.append(TOOL_REMINDER)
         candidate = "\n\n".join(p for p in parts if p)
         chosen = candidate
-        if len(candidate) <= MAX_INPUT_CHARS:
+        if len(candidate) <= FIRST_TURN_HIST_CHARS + 40_000:
             break
     return chosen
 
@@ -489,6 +594,7 @@ class SseParser:
         self.text: list[str] = []
         self.reasoning: list[str] = []
         self.error: str = ""
+        self.brief: str = ""
         self.error_code: str = ""
         self.finished = False
         self.end_type: int = 0
@@ -565,6 +671,16 @@ class SseParser:
     def _apply(self, ev: SseEvent) -> None:
         name = ev.name
         data = ev.data
+        if name == "STREAM_MSG_NOTIFY":
+            # 正文首段通过该事件下发（如 "<tool"），随后 STREAM_CHUNK 给第二段（"_call"），
+            # 再之后才是 CHUNK_DELTA 增量。漏掉这一帧会丢开头，工具标签变成 "_call>" 无法识别。
+            if isinstance(data, dict):
+                content = data.get("content") or {}
+                blocks = content.get("content_block") if isinstance(content, dict) else None
+                if isinstance(blocks, list) and not self.saw_chunk_delta and not self.text:
+                    for block in blocks:
+                        self._apply_block(block)
+            return
         if name == "CHUNK_DELTA":
             if isinstance(data, dict) and isinstance(data.get("text"), str) and data["text"]:
                 self.saw_chunk_delta = True
@@ -600,13 +716,15 @@ class SseParser:
                 # end_type 3 = ReplyFinish（整个回复结束）；2 = AnswerFinish 也收尾
                 if self.end_type >= 2:
                     self.finished = True
-                # brief 是完整答案的兜底（当增量没拿到文本时）
+                # brief 是官方完整回复文本（end_type==1 时下发）。
+                # 若增量拼接结果与 brief 不一致（如开头/中间漏段），以 brief 为准对齐。
                 brief = (data.get("msg_finish_attr") or {}).get("brief")
-                if (
-                    isinstance(brief, str) and brief and not self.text
-                    and not self.saw_chunk_delta
-                ):
+                if isinstance(brief, str) and brief and not self.content.strip():
+                    self.saw_chunk_delta = True
                     self._emit_text(brief)
+                # 另存一份官方 brief 供工具调用解析兜底（豆包 brief 常把 <tool_call> 剥成纯 JSON）
+                if isinstance(brief, str) and brief:
+                    self.brief = brief
             return
         if name == "STREAM_ERROR":
             if isinstance(data, dict):
@@ -735,7 +853,12 @@ def extract_tool_calls(text: str) -> tuple[str, list[ParsedToolCall]]:
             arguments=_coerce_args(args),
         )
 
-    for m in _TOOL_CALL_RE.finditer(text):
+    matches = list(_TOOL_CALL_RE.finditer(text))
+    if not matches and "</tool_call>" in text:
+        # 防御性兼容：若流中首段仍丢失导致变成 _call>{...}</tool_call>，也能识别出工具调用
+        for m in re.finditer(r"(?:<tool_call>|_call>\s*)(\{.*?\})\s*</tool_call>", text, re.S):
+            matches.append(m)
+    for m in matches:
         try:
             obj = json.loads(m.group(1))
         except (TypeError, ValueError):
@@ -760,6 +883,24 @@ def extract_tool_calls(text: str) -> tuple[str, list[ParsedToolCall]]:
             if call is not None:
                 calls.append(call)
                 consumed.append((m.start(), m.end()))
+
+    if not calls:
+        # 兜底：豆包官方 brief / 纯 JSON 输出会把标签去掉，直接输出 {"name":..., "arguments":...}
+        stripped = text.strip()
+        candidates = [stripped]
+        m_open = stripped.find('{"name"')
+        if m_open > 0:
+            candidates.append(stripped[m_open:])
+        for cand in candidates:
+            try:
+                obj = json.loads(cand)
+            except (TypeError, ValueError):
+                continue
+            call = _try_parse(obj)
+            if call is not None:
+                calls.append(call)
+                consumed.append((text.index(cand), text.index(cand) + len(cand)))
+                break
 
     if not consumed:
         return text, []
