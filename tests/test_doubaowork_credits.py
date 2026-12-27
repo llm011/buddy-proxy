@@ -264,4 +264,9 @@ def test_frontend_has_credit_panel_contract():
     assert "/ui/api/doubaowork/credits" in js
     assert "/ui/api/doubaowork/credits/refresh" in js
     assert "刷新积分" in js
-    assert "dbwCreditTable" in js
+    # 积分不再画成独立的「积分余额与扣减」表格：信息并进账号卡片那一行，
+    # 刷新入口并进面板标题栏的工具条。
+    assert "积分余额与扣减" not in js
+    assert "dbwCreditTable" not in js
+    assert "dbwRefreshCredits" in js
+    assert "onclick=\"dbwRefreshCredits(this)\"" in js

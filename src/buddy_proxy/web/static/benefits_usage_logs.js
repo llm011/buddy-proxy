@@ -53,7 +53,7 @@ const USAGE_LOGS_CFG = {
       {label: '时间', cls: 'mono muted', tip: 'time', render: r => _ulTime(r.ts)},
       {label: '模型', cls: 'mono', render: r => esc(r.model || '—')},
       {label: '来源', cls: 'muted', render: r => esc(r.mode || '—')},
-      {label: '消耗(占月额度)', cls: 'num mono ok', render: r => esc(r.cost_text || '—')},
+      {label: '消耗', cls: 'num mono ok', render: r => _ulDoubaoworkCost(r)},
       {label: '对话预览', cls: 'trae-log-preview-wrap', render: r => _ulPreview(r.preview)},
     ],
   },
@@ -87,6 +87,27 @@ function _ulTimeTip(r) {
   const d = new Date(r.ts * 1000);
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
     `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+function _ulDoubaoworkCost(r) {
+  // 豆包工作上游按额度来源区分口径：
+  //   - 订阅月额度池（如 personal_vip）返回百分比文本，如 25.04% / <0.01%；
+  //   - 活动赠送等积分池返回扣减的积分数值，如 0.83（纯数字，不带 %）。
+  // 行级 cost_kind 优先，兼容旧后端行级 currency='percent_text' 兜底；
+  // 混合分页时（顶层 currency='mixed'）也能逐行正确展示。
+  const kindRaw = r.cost_kind || r.currency || '';
+  if (kindRaw === 'percent' || kindRaw === 'percent_text') {
+    const txt = String(r.cost_text || '—');
+    return `<span title="${esc('占' + (r.mode || '订阅') + '月额度')}">${esc(txt)}</span>`;
+  }
+  // 积分：只信任数字串（上游给 0.83 这类原始值，保留原精度、不补齐 0）；
+  // 非数字（含 <0.01% 之类被误标成积分的旧数据）原样展示，不硬凑。
+  const raw = (typeof r.cost_text === 'string') ? r.cost_text.trim() : '';
+  if (/^\d+(\.\d+)?$/.test(raw)) return esc('-' + raw + ' 积分');
+  if (kindRaw === 'credits' && r.credits != null && isFinite(Number(r.credits))) {
+    return esc('-' + String(Number(r.credits)) + ' 积分');
+  }
+  return esc(raw || '—');
 }
 
 function _ulCredit(r) {
@@ -213,8 +234,9 @@ async function usageLogsFetch() {
     UL.hasMore = !!r.has_more;
     UL.nextCursor = r.next_cursor || null;
     UL.currency = r.currency || 'credits';
-    // 把 currency 挂到每行（渲染函数按行读）
-    const rows = (r.rows || []).map(x => Object.assign({currency: UL.currency}, x));
+    // 把 currency 挂到每行（渲染函数按行读）；行级自带 currency/cost_kind 时优先保留
+    // （豆包工作分页可能混有积分/百分比两种口径，顶层 currency='mixed' 不能覆盖行级）
+    const rows = (r.rows || []).map(x => Object.assign({currency: UL.currency}, x, x.currency ? {currency: x.currency} : {}));
     _ulRender(rows);
     _ulPager();
   } catch (e) {
