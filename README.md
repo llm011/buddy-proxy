@@ -68,7 +68,7 @@ Every channel has a reason it could not be written any other way — click throu
 | **[Kiro](docs/providers/kiro.md)** | The only channel whose upstream replies with **AWS EventStream binary frames**, not SSE |
 | **[Raccoon](docs/providers/raccoon.md)** | **The heaviest anti-ban engineering**: concurrency gate, token budget, device ledger — all three were forced by real bans Password changes are saved locally in encrypted form before signing back in. 200109 stops this request and cools down only the affected account. This is not a confirmed upstream unlock time. |
 | **[Doubao (CDP)](docs/providers/doubao.md)** | Drives the app's built-in Chromium over **pure-stdlib CDP, zero dependencies**; no tool use. Daily check-in now prefers **pure HTTP** with multi-account iteration — display name **豆包工作CDP** |
-| **[DoubaoWork](docs/providers/doubaowork.md)** | **Pure HTTP multi-model** (DeepSeek / Kimi / GLM / Doubao) with a Cookie account pool, no CDP/browser needed; tool calls via text convention — display name **豆包工作** |
+| **[DoubaoWork](docs/providers/doubaowork.md)** | **Pure HTTP multi-model** (DeepSeek / Kimi / GLM / Doubao) with a Cookie account pool, no CDP/browser needed; tool calls via text convention — display name **豆包工作**; **per-account** credit balance + per-chat deduction estimate (`/ui/api/doubaowork/credits`) |
 | **[DuMate](docs/providers/dumate.md)** | Talks to the desktop app's own local OpenAI-compatible proxy — **no cloud token at all** |
 | **[JoyCode](docs/providers/joycode.md)** | Reuses the local sidecar the desktop app already launches (Responses API) |
 | **[QwenPC](docs/providers/qwenpc.md)** | Native dual protocol, zero conversion; the credential architecture took three attempts |

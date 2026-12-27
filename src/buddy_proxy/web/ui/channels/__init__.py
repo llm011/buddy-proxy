@@ -43,6 +43,7 @@ from . import (  # noqa: F401
     codebuddy,
     codex,
     doubaowork,
+    doubaowork_credits,
     comate,
     copilot,
     dumate,

@@ -103,8 +103,16 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 - 月度已用百分比：`POST /alice/commerce/sale/subscription/quota/summary/`（纯 HTTP）；
 - 剩余积分：`POST /alice/commerce/sale/subscription/overview/` 的
   `data.quota_balance_overview.total_remaining_amount`（部分账号才有，没有就只显示月度百分比）；
+- **逐账号积分（2026-12-27 起）**：每个账号用自己的 Cookie 单独查 overview，
+  `GET /ui/api/doubaowork/credits` 返回逐 uid 的剩余积分、会员/额度窗口、最近余额变动；
+  `POST /ui/api/doubaowork/credits/refresh` 强制刷新。实测**积分是账号自有的，不是共享池**
+  （uid `…254206` 有 `total_remaining_amount = 2,826`；uid `…145003` 是订阅版，该字段为 null，
+  权益走月度百分比）。余额历史落 `~/.buddy-proxy/doubaowork/credit_history.jsonl`（只存 uid/时间戳/数字）；
 - **单次请求扣减的积分**：上游 SSE 里 `commerce_usage_data_v1.summary.value` 实测为空字符串，
   **拿不到**每次扣减数值（与老 `doubao` CDP 通道同源限制），不硬编、不估算展示。
+  替代做法：`doubaowork/credits.py` 增量 tail `logs/metrics.jsonl`（记 byte offset，不全量读），
+  把相邻两次余额差值（Δcredits）与这段时间内 `status == 200` 的 doubaowork 调用次数/模型对应，
+  给出「最近变动」与「估算单次消耗」——这是估算，不是上游逐次回执。
 
 ---
 
@@ -113,6 +121,7 @@ HTTP 401、响应头 `x-tt-flow-login: 0` / `x-tt-agw-login: 0`、业务码 `710
 - **设置 → 通道**：`doubaowork`（豆包工作）/ `doubao`（豆包工作CDP）分别勾选；
 - **模型**：列出 `doubaowork/...` 模型，支持「↻ 重新拉取」；
 - **账号/额度**：豆包工作面板块（账号池、剩余天数、从本机导入 / 粘贴 Cookie / 删除、月度百分比 / 剩余积分）；
+- **积分余额与扣减**：同一板块下方的表格（逐账号剩余积分 / 会员 / 额度窗口 / 最近变动 / 估算单次消耗）+「刷新积分」按钮；
 - **账号管理**弹窗：`豆包工作` 分组可删除账号。
 
 ## 与「豆包工作CDP」的区别
