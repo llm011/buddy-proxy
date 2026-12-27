@@ -60,6 +60,12 @@ V5_VERSION_CODE = "20261216"
 V5_UA = f"Trae/{V5_IDE_VERSION}"
 V5_GENERATE_PATH = "/api/agent/v5/generate"
 
+#: run_context.agent.mode_type（Max 档 = 2；0=Manual / 1=Auto / 2=Max，枚举见
+#: Trae 客户端 bundle 的 ``VY`` 枚举）。2026-12-27 实测：目录里 kimi-k3.2-flash
+#: 的 ``context_window_tokens.max``（1M）与 ``max_mode=true`` 只有在
+#: ``mode_type=2`` 下才真正走 max 档（官方客户端发的是 2）。
+V5_MODE_TYPE_MAX = 2
+
 #: 需要走 ``agent_type=solo_agent_remote`` 的模型（其余走 ``solo_agent_lite``）。
 #: 来源：trae2api-hub trae_v5.py 的 ``_V5_REMOTE_AGENT_MODELS`` + 实测补充
 #: （``deepseek-v4.1-flash-1214`` / ``doubao-seed-2.2-turbo`` 走 lite 直接
@@ -398,11 +404,16 @@ def build_v5_body(
     tools: list[dict[str, Any]] | None = None,
     *,
     agent_type: str | None = None,
+    mode_type: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, str]]:
     """组装 v5/generate 请求体；返回 ``(body, full_to_orig)``。
 
     ``native_msgs`` 是 buddy-proxy 的「原生消息」（role/content block 数组，
     assistant 带 tool_calls，tool 带 tool_call_id）。
+
+    ``mode_type``：仅 Max 档（``max_mode=True`` 且 ``effective_window`` 判定
+    注入）时传 ``V5_MODE_TYPE_MAX``，其余传 None——**不传 mode_type 字段**
+    （官方客户端非 Max 请求里也没有这个字段；传 0 会被当成 Manual 显式档位）。
     """
     sys_prompt, turns = _split_system_and_turns(native_msgs)
     user_txt = _user_text_for_turns(turns)
@@ -420,6 +431,10 @@ def build_v5_body(
         "config_name": model_key,
         "model_name": _display_name_for(model_key),
     }
+    if mode_type is not None:
+        # Max 模式：与 is_max_mode 同一决策点（effective_window），窗口声明与
+        # 实际请求档位必须一致（见 max_mode.py 强耦合不变量）。
+        agent_cfg["mode_type"] = int(mode_type)
     run_context: dict[str, Any] = {"agent": agent_cfg}
     if raw_rules:
         run_context["base_render_context"] = {"raw_rules": raw_rules}
@@ -658,8 +673,11 @@ def stream_v5_events(
         raise HTTPException(status_code=502, detail="v5/generate 仅支持 CN 区域")
     trae_model = map_model_for(region_key, model)
     agent_type = v5_agent_type(trae_model)
+    # Max 模式与 max_mode.effective_window 同一决策点：max_mode=True 时注入
+    # run_context.agent.mode_type=2（官方客户端 Max 档的枚举值），否则不传该字段。
+    mode_type = V5_MODE_TYPE_MAX if max_mode else None
     body, full_to_orig = build_v5_body(native_msgs, trae_model, tools,
-                                       agent_type=agent_type)
+                                       agent_type=agent_type, mode_type=mode_type)
     request = _v5_request(body, work, region_key, stream=True)
 
     read_timeout = max(float(TRAE_SEMANTIC_TIMEOUT) + 5.0, 30.0)
@@ -675,9 +693,26 @@ def stream_v5_events(
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", "replace")[:2000]
             finish_attempt(attempt_meta, outcome=f"http_{e.code}")
-            # 500 ``V5 request failed`` / 400 参数拒绝：某些模型（deepseek-v4.1-flash-1214、
-            # doubao-seed-2.2-turbo）在 solo_agent_lite 下必 500，翻 solo_agent_remote 即通。
-            # 只在还没翻过、且当前是 lite 时翻一次并记住胜出者。
+            # 400 参数拒绝：两种独立触发，按顺序各试一次——**每个分支各只能
+            # continue 一次**（`mode_type is not None` / `flipped` 两个 bool
+            # 各自保证，不依赖 `_WORK_CHAT_MAX_ATTEMPTS` 调多大；组合最多
+            # 1 初始 + 1 去 mode_type + 1 flip remote = 3 次，不会死循环）：
+            #
+            # 1) mode_type=2 被拒 → 去掉 mode_type（不只是 max 档，参数本身不认）。
+            #    独立于下面 lite→remote 的翻转：一个管字段、一个管 agent_type。
+            # 2) 500 V5 request failed / 400 参数拒绝：某些模型
+            #    （deepseek-v4.1-flash-1214、doubao-seed-2.2-turbo）在
+            #    solo_agent_lite 下必 500，翻 solo_agent_remote 即通；只在还没翻
+            #    过、且当前是 lite 时翻一次并记住胜出者。
+            if e.code == 400 and mode_type is not None:
+                log.info("Trae v5 %s rejected mode_type=%s (HTTP 400), retry without it",
+                         trae_model, mode_type)
+                mode_type = None
+                body, full_to_orig = build_v5_body(native_msgs, trae_model, tools,
+                                                   agent_type=agent_type,
+                                                   mode_type=mode_type)
+                request = _v5_request(body, work, region_key, stream=True)
+                continue
             can_flip = (
                 not flipped and agent_type == "solo_agent_lite"
                 and e.code in (400, 500)
@@ -689,7 +724,8 @@ def stream_v5_events(
                          trae_model, agent_type, e.code, alt)
                 agent_type = alt
                 body, full_to_orig = build_v5_body(native_msgs, trae_model, tools,
-                                                   agent_type=alt)
+                                                   agent_type=alt,
+                                                   mode_type=mode_type)
                 request = _v5_request(body, work, region_key, stream=True)
                 continue
             if e.code in (401, 403, 429):

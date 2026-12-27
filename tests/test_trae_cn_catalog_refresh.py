@@ -348,3 +348,90 @@ def test_static_catalog_2026_11_23_update(trae_env):
     listed = {m["id"]: m for m in TraeProvider().models()}
     assert mid in listed, "目录里可见的模型没进 /v1/models"
     assert listed[mid]["credits"] == "x1.91"
+
+
+# --- 本机 state.vscdb model_list_map（v5 模型窗口来源） -----------------------
+
+
+def test_model_map_solo_agent_wins_over_chat_v3():
+    """读 model_list_map 时 solo_agent 优先于 chat_v3（v5 实际 agent_type 体系）。
+
+    2026-12-27 本机实测：同一模型两组的 context_window_tokens.dev 不一样——
+    kimi-k3.2-flash 在 chat_v3 是 200k、在 solo_agent 是 350k。去重是「先到
+    先得」：顺序反过来（chat_v3 优先）会把 dev 档声明成 200k，而 v5 实际按
+    solo_agent 体系放行 350k → 声明与实际上限不一致（guard 也会按 200k 截）。
+    """
+    assert cn_catalog._V5_MODEL_GROUPS.index("solo_agent") < \
+        cn_catalog._V5_MODEL_GROUPS.index("chat_v3")
+
+    # 直接构造两份同 id 的 state 数据：solo_agent dev=350000 / chat_v3 dev=200000
+    groups = {
+        "chat_v3": [{
+            "name": "kimi-k3.2-flash",
+            "display_name": "Kimi-K3.2-Flash",
+            "context_window_tokens": {"dev": 200000, "max": 1000000},
+            "context_window_size": {"max": [1000000], "default": 1000000},
+            "max_mode": True,
+            "multimodal": True,
+        }],
+        "solo_agent": [{
+            "name": "kimi-k3.2-flash",
+            "display_name": "Kimi-K3.2-Flash",
+            "context_window_tokens": {"dev": 350000, "max": 1000000},
+            "context_window_size": {"max": [1000000], "default": 1000000},
+            "max_mode": True,
+            "multimodal": True,
+        }],
+    }
+    # 剥开 read_local_model_map 的 SQLite 读盘，只测分组顺序/去重逻辑：
+    # 用 monkeypatch 替掉 _state_db_candidates 不如直接复刻「按 _V5_MODEL_GROUPS
+    # 遍历 + 先去重」这段，避免动 sqlite 文件。
+    seen: set[str] = set()
+    picked: list[dict] = []
+    for g in cn_catalog._V5_MODEL_GROUPS:
+        for item in groups.get(g) or []:
+            e = cn_catalog._model_entry_from_map(item)
+            if e is None or e["id"] in seen:
+                continue
+            seen.add(e["id"])
+            picked.append(e)
+    assert len(picked) == 1, "同 id 两组只留第一条"
+    assert picked[0]["context_window"] == 350000, \
+        "solo_agent 的 dev（350k）必须胜出，chat_v3 的 200k 不能抢先"
+    assert picked[0]["max_window"] == 1000000
+    assert picked[0]["max_mode"] is True
+
+
+def test_model_entry_reads_max_mode_from_top_level():
+    """model_list_map 的 max_mode 在条目**顶层**（display_config 恒 null）——
+    读 display_config 会永远 False，导致 k3.2 等 v5 模型的 Max 被静默关闭。
+    """
+    item = {
+        "name": "kimi-k3.2-flash",
+        "display_name": "Kimi-K3.2-Flash",
+        "context_window_tokens": {"dev": 350000, "max": 1000000},
+        "max_mode": True,
+        "multimodal": True,
+        "display_config": None,
+    }
+    e = cn_catalog._model_entry_from_map(item)
+    assert e is not None
+    assert e["max_mode"] is True
+    assert e["context_window"] == 350000
+    assert e["max_window"] == 1000000
+    # 不带 max_mode 的条目 → False，不要因为读错字段而误判
+    off = cn_catalog._model_entry_from_map({"name": "x-model"})
+    assert off is not None and off["max_mode"] is False
+
+
+def test_model_map_falls_back_to_context_window_size_when_tokens_missing():
+    """context_window_tokens 缺 dev 时退回 context_window_size.default。"""
+    item = {
+        "name": "fallback-model",
+        "context_window_size": {"max": [1000000], "default": 350000},
+        "max_mode": True,
+    }
+    e = cn_catalog._model_entry_from_map(item)
+    assert e is not None
+    assert e["context_window"] == 350000
+    assert e["max_window"] == 1000000

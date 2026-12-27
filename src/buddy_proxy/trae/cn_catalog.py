@@ -169,8 +169,16 @@ def fetch_cn_catalog(cred: dict[str, Any]) -> list[dict[str, Any]]:
 # 找不到客户端/库文件（如部署在无 Trae 客户端的机器上）时返回空列表——调用方
 # 按「没有额外候选」处理，不报错。
 _STATE_DB_KEY_SUFFIX = "_AI.agent.model.model_list_map"
-#: v5 目录分组（按优先级；chat_v3 是普通对话面板，solo_agent 是 Agent 面板）。
-_V5_MODEL_GROUPS = ("chat_v3", "solo_agent")
+#: v5 目录分组（按优先级；solo_agent 是 Agent 面板——v5/generate 实际发的
+#: ``agent_type`` 是 solo_agent_lite / solo_agent_remote（都是它的降级/变体，
+#: 本机目录里被列在 solo_agent 组下），chat_v3 是普通对话面板。
+#:
+#: ⚠ 顺序必须是 solo_agent 在前（2026-12-27 实测）：同一模型两个分组的
+#: ``context_window_tokens.dev`` 不一样——kimi-k3.2-flash 在 chat_v3 是 200k、
+#: 在 solo_agent 是 350k。去重是「先到先得」，反过来（chat_v3 优先）会把
+#: dev 档声明成 200k，而 v5 实际按 solo_agent 体系的 350k 放行 → 声明与
+#: 实际窗口不一致（见 max_mode.py 的强耦合不变量）。
+_V5_MODEL_GROUPS = ("solo_agent", "chat_v3")
 
 
 def _state_db_candidates() -> list[Path]:
@@ -221,6 +229,9 @@ def _model_entry_from_map(item: dict[str, Any]) -> dict[str, Any] | None:
         "rate": rate,
         "context_window": dev_ctx if isinstance(dev_ctx, int) else None,
         "max_window": max_ctx if isinstance(max_ctx, int) else None,
+        # 注意：fetch_cn_catalog 的同名字段从 ``display_config.max_mode`` 取，
+        # 但实测 model_list_map 的 max_mode 在**条目顶层**、display_config 恒为
+        # null——这里必须读顶层（读 display_config 会永远拿到 False）。
         "max_mode": bool(item.get("max_mode")),
         "multimodal": bool(item.get("multimodal")),
     }
