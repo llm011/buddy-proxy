@@ -331,6 +331,12 @@ deliberately placed **last**.
 
 ## Request log
 
+- The list is **one compact table**: 时间 / 通道 / 模型 / 客户端 / TTFT / 总耗时 / Tokens / 积分 / 状态
+  (time / provider / model / client / TTFT / duration / Tokens / credits / status) — one request
+  per row, columns aligned, row height ~45px (about 20 rows per screen). Narrow viewports
+  (≤1100px) **stay on the same table** instead of switching to a card list: columns shrink
+  proportionally and long text (model / account / client names) is ellipsized inside the cell
+  (hover for the full value), with no horizontal page scroll. The header stays sticky.
 - There is no separate 「最近请求」 (Recent requests) heading row; the 「↻ 刷新」(↻ Refresh) in
   the date / filter toolbar refreshes **all dashboard data**, and is no longer an isolated
   button in the global top bar.

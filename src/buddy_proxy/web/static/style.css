@@ -653,62 +653,54 @@
   .token-line { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
   .token-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .log-tokens .tag { flex: 0 0 auto; }
-   /* 窄屏不做横向滚动：9 列压成卡片，每个字段用 data-label 标出列名。
-     固定列宽合计约 940px，再给模型列留至少 ~100px，断点取 1100px；
-     1024px 才切卡片会让 1025px 附近的模型列只剩几十像素。
-     不能给 table 包 overflow-x:auto——祖先一旦成为滚动容器，桌面表头的
+  /* 窄屏（≤1100px）**仍然是同一张表**，不再把 9 列压成纵向卡片：
+     每条请求一行、列对齐，一屏能看到 20+ 条，和桌面表格结构一致。
+     窄屏下按比例收窄短列（用百分比，表格始终 100% 宽、不产生横向滚动）；
+     行高收紧到 4px 上下边距 / 行高 1.3（原 8px + 两行通道 56px 一屏只剩十几条）。
+     长文本统一在单元格内省略（hover title 看完整值）。模型列吃掉剩余空间。
+     桌面宽度（>1100px）的行高保持原来的 8px 不变。
+     不能给 table 包 overflow-x:auto——祖先一旦成为滚动容器，表头的
      position:sticky 会改挂到这个 wrapper 上，吸顶行为就变了。 */
   @media (max-width: 1100px) {
-    .log-table-card thead { display: none; }
-    .log-table-card > table,
-    .log-table-card tbody,
-    .log-table-card tr { display: block; }
-    .log-table-card tbody#recent tr {
-      margin: 10px 12px;
-      border: 1px solid var(--line);
-      border-radius: 12px;
-      background: var(--card);
-      overflow: hidden;
-    }
-    .log-table-card tbody#recent td {
-      display: grid;
-      grid-template-columns: 70px minmax(0, 1fr);
-      align-items: center;
-      gap: 10px;
-      padding: 7px 12px;
-      border-bottom: 1px solid var(--line);
-      text-align: left;
-    }
-    .log-table-card tbody#recent td::before {
-      content: attr(data-label);
-      color: var(--muted);
-      font-size: 12px;
-      font-weight: 600;
-    }
-    .log-table-card tbody#recent td:last-child { border-bottom: 0; }
-    .log-table-card tbody#recent td[colspan="9"] {
-      display: block;
-      padding: 24px 16px;
-      border-bottom: 0;
-      text-align: center;
-    }
-    .log-table-card tbody#recent td[colspan="9"]::before { content: none; }
-    .log-table-card .log-status .tag { justify-self: start; }
-    .log-table-card .token-line { justify-content: flex-start; }
-    /* 客户端名换行时，详情按钮贴第一行而不是在整块多行文本中垂直居中。 */
-    .log-table-card .client-cell { align-items: flex-start; }
-    /* 卡片有纵向空间，长模型/账号/客户端名直接换行比在手机上省略更可读；
-       桌面端的 nowrap+ellipsis 仍由前面的通用规则保留。 */
+    .log-table-card thead th:nth-child(1) { width: 12%; }
+    .log-table-card thead th:nth-child(2) { width: 16%; }
+    .log-table-card thead th:nth-child(4) { width: 13%; }
+    .log-table-card thead th:nth-child(5) { width: 6%; }
+    .log-table-card thead th:nth-child(6) { width: 6%; }
+    .log-table-card thead th:nth-child(7) { width: 15%; }
+    .log-table-card thead th:nth-child(8) { width: 9%; }
+    .log-table-card thead th:nth-child(9) { width: 8%; }
+    .log-table-card thead th:first-child,
+    .log-table-card tbody td:first-child { padding-left: 12px; }
+    .log-table-card thead th:last-child,
+    .log-table-card tbody td:last-child { padding-right: 12px; }
+    .log-table-card thead th { padding: 8px 5px; }
+    .log-table-card tbody td { padding: 4px 5px; }
+    .log-table-card tbody tr { line-height: 1.3; }
+    .log-table-card .provider-cell { gap: 0; line-height: 1.25; }
+    /* 手机宽度下模型名等长文本继续省略，不换行撑高行。 */
     .log-table-card .log-model,
     .log-table-card .provider-name,
     .log-table-card .acct-name,
-    .log-table-card .client-name {
-      min-width: 0;
-      white-space: normal;
-      overflow: visible;
-      text-overflow: clip;
-      overflow-wrap: anywhere;
+    .log-table-card .client-name { white-space: nowrap; }
+    /* 单元格内容超宽时一律裁剪省略：nowrap 的文字（时间/耗时/状态等）
+       不能画进隔壁列、也不能把表格撑得比卡片宽。 */
+    .log-table-card tbody td {
+      overflow: hidden;
+      text-overflow: ellipsis;
     }
+    /* 表头文字（「时间」「总耗时」「Tokens」…）也比单元格宽时同样省略，
+       不能让 nowrap 的表头把表格撑得比卡片宽。 */
+    .log-table-card thead th {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+  /* 手机宽度（≤560px）9 列太挤：状态徽标缩小内边距、状态列多留一点，至少「OK」能完整露出来。 */
+  @media (max-width: 560px) {
+    .log-table-card thead th:nth-child(9) { width: 10%; }
+    .log-table-card tbody td:last-child { padding-right: 6px; }
+    .log-table-card .log-status .tag { padding: 1px 3px; }
   }
   /* 模型行双击高亮：只加浅金底色，不改变文字/标签颜色，也不持久化。 */
   #groups tbody tr.highlighted td { background: rgba(216,182,100,.13); }
