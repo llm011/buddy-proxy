@@ -45,8 +45,8 @@ STATE_NAME = "credit_metrics_state.json"
 
 #: 保留最近多少条余额记录（约几十 KB，不会无限长）。
 HISTORY_LIMIT = 5000
-#: 首次（无 offset）回扫 metrics 的最大字节数：只读尾部，避免全量读 11MB。
-TAIL_SCAN_BYTES = 1024 * 1024
+#: 首次（无 offset）回扫 metrics 的最大字节数：只读尾部约 300 行，避免全量读 11MB。
+TAIL_SCAN_BYTES = 64 * 1024
 #: metrics.jsonl 里每条 doubaowork 记录保留的字段（account 常为空，照留）。
 _REQ_FIELDS = ("ts", "model", "account", "status", "log_id")
 
@@ -487,6 +487,8 @@ def summarize(history: list[dict[str, Any]], reqs: list[dict[str, Any]]) -> dict
         "deltas": deltas[:50],
         "recent_requests": recent_requests,
         "request_count": len(reqs),
+        # 「估算单次消耗」不是上游逐次回执：并发/失败/刷新间隔不一致时会有偏差。
+        "estimate_note": "估算口径：余额差值 ÷ 区间内 status==200 的 doubaowork 调用次数；非上游逐次账单",
     }
 
 
@@ -597,6 +599,7 @@ def snapshot(*, refresh_upstream: bool = False) -> dict[str, Any]:
         "recent_requests": stats["recent_requests"],
         "request_count": stats["request_count"],
         "history_count": len(history),
+        "estimate_note": stats.get("estimate_note") or "",
         "refreshed": bool(refresh_upstream),
         "fetched_at": time.time(),
     }

@@ -21,6 +21,15 @@ function dbwFmtTime(ts) {
   } catch (e) { return ''; }
 }
 
+function dbwFmtDate(ms) {
+  if (!ms) return '';
+  try {
+    const d = new Date(ms);
+    const p = n => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  } catch (e) { return ''; }
+}
+
 function _dbw_credit_text(c) {
   // 单账号卡片里的积分摘要：剩多少、最近变化、单次均耗。
   if (!c) return '';
@@ -48,7 +57,8 @@ function dbwCreditTable() {
   const rows = cs.map(c => {
     const sub = c.subscription || {};
     const win = c.window || {};
-    const mem = sub.short_name || sub.product_name || '—';
+    // 会员列带上到期时间（订阅版 …145003 有 end_time；免费体验没有）。
+    const mem = ((sub.short_name || sub.product_name) || '—') + (sub.end_time ? ` · 至 ${dbwFmtDate(sub.end_time)}` : '');
     const winText = win.total_amount != null
       ? `${win.feature_group || '活动赠送额度'} ${win.used_amount || 0}/${win.total_amount}（${win.used_percent != null ? win.used_percent : '?'}%）`
       : '—';
@@ -79,7 +89,9 @@ function dbwCreditTable() {
       <thead><tr><th>账号</th><th>剩余积分</th><th>会员</th><th>额度窗口</th><th>最近变动</th><th>近几次变动（调用数）</th><th>更新时间</th></tr></thead>
       <tbody>${rows}</tbody>
     </table>
-    <div class="muted" style="font-size:11px;margin-top:6px">积分是各账号自有的（不是共享池）；每次「刷新积分」会把当前余额追加进本地历史，相邻两次余额差值与这段时间内的成功对话次数对应，得出「最近变动」与「估算单次消耗」。${
+    <div class="muted" style="font-size:11px;margin-top:6px">积分是各账号自有的（不是共享池）；每次「刷新积分」会把当前余额追加进本地历史，相邻两次余额差值与这段时间内的成功对话次数对应，得出「最近变动」与「估算单次消耗」（${
+      esc((DBW_CREDITS && DBW_CREDITS.estimate_note) || '估算值，非上游逐次账单')
+    }）。${
       reqs.length ? `最近对话：${esc(reqs.slice(0, 3).map(r => (r.model || '?') + '@' + dbwFmtTime(r.ts)).join('、'))}` : ''
     }</div>
   </div>`;
