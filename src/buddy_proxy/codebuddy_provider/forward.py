@@ -878,6 +878,7 @@ async def _forward_with_order(
     last_exc: HTTPException | None = None
     last_note = ""
     overflow_est = 0
+    measurement = None
     # 按原因记下被跳过的候选：``cooldown``（冷却中）/ ``gated``（管理页停用或不在
     # 可用时段）/ ``channel_blocked``（整条通道被上游风控拦截）。全部候选都被跳过、
     # last_exc 仍是 None 时，末尾按原因如实报（见下方三个分支）：只说「均处于冷却或
@@ -923,8 +924,9 @@ async def _forward_with_order(
         if channel is None and provider_id == "codebuddy":
             channel = _default_codebuddy
         window = context_guard.window_from_models(channel, model)
-        check = context_guard.preflight(context_guard.measure_body(body), provider_id,
-                                        model, protocol, window)
+        if measurement is None:
+            measurement = context_guard.measure_body(body)
+        check = context_guard.preflight(measurement, provider_id, model, protocol, window)
         check["stage"] = "order"
         try:
             resp = await _dispatch_once(

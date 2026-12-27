@@ -196,7 +196,9 @@ def _compact_schema(schema: Any, desc_max: int, depth: int = 0) -> Any:
                 out[key] = val
         desc = schema.get("description")
         if isinstance(desc, str) and desc.strip() and desc_max > 0:
-            out["description"] = desc.strip()[:desc_max]
+            # 带 enum 的字段描述常解释枚举取值含义，多给一倍字符预算避免截断枚举说明
+            limit = max(desc_max, 160) if schema.get("enum") else desc_max
+            out["description"] = desc.strip()[:limit]
         return out
     return None
 
