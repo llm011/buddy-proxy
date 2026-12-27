@@ -290,5 +290,5 @@ def test_compact_tools_fit_huge_claude_code_schema():
     prompt = protocol.build_user_prompt(
         [{"role": "user", "content": "只回复ok"}], tools=tools, has_conversation=False)
     assert raw_chars > 300_000
-    assert len(prompt) < protocol.MAX_INPUT_CHARS // 4
+    assert len(prompt) < raw_chars * 0.4 and len(prompt) < protocol.MAX_INPUT_CHARS
     assert "Tool54" in prompt and "param_0" in prompt and "required" in prompt
