@@ -40,6 +40,11 @@ log = logging.getLogger(__name__)
 BASE_URL = "https://www.doubao.com"
 COMPLETION_PATH = "/chat/completion"
 BRIEF_LIST_PATH = "/alice/slot/action_bar_v3/brief_list"
+#: 完整模型菜单（豆包工作桌面端模型选择器实际调用的接口）。
+MODE_MODEL_MENU_PATH = "/alice/slot/mode_model/menu"
+#: 桌面端菜单的 ``aid``：官方 CLI 默认的 ``1072024`` 只返回 11~12 项精简菜单且
+#: **没有** ``multiplier``（倍率）；``1044603`` 才返回完整 23 项带倍率菜单。
+MODE_MODEL_MENU_AID = "1044603"
 
 #: 登录失效错误码（十进制，官方 CLI 同款集合）。
 LOGIN_REQUIRED_CODES = {
@@ -172,8 +177,10 @@ class DoubaoWorkClient:
         *,
         for_chat: bool = True,
         accept: str = "text/event-stream",
+        query: str | None = None,
     ) -> Any:
-        url = f"{self.base_url}{path}?{self._query(for_chat=for_chat)}"
+        query = self._query(for_chat=for_chat) if query is None else query
+        url = f"{self.base_url}{path}?{query}"
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             url, data=body, headers=self.headers(accept=accept), method="POST"
@@ -211,11 +218,48 @@ class DoubaoWorkClient:
 
     def fetch_brief_list(self) -> dict[str, Any]:
         """拉模型菜单（``brief_list``）。失败抛 :class:`DoubaoWorkError`。"""
-        resp = self._open(
+        return self._fetch_json(
             BRIEF_LIST_PATH,
             {"bot_id": self.bot_id, "language_code": "en"},
             for_chat=False,
-            accept="application/json, text/plain, */*",
+            label="brief_list",
+        )
+
+    def fetch_model_menu(self) -> dict[str, Any]:
+        """拉豆包工作**完整模型菜单**（``POST /alice/slot/mode_model/menu``）。
+
+        与桌面端模型选择器同款请求：body ``{"page_scene":"web_conversation"}``，
+        query 的 ``aid`` 用 :data:`MODE_MODEL_MENU_AID`（``1044603``）——只有它
+        才返回完整 23 项带 ``multiplier``（倍率）/ ``tag_list`` / ``reasoning_effort_config``
+        的菜单；用官方 CLI 默认的 ``aid=1072024`` 只返回 11~12 项精简菜单。
+        纯 HTTP（带登录 Cookie）即可，不需要 ``a_bogus`` / ``msToken``。
+        """
+        params = build_brief_list_query(
+            self.account.device_id,
+            os_name=self.os_name,
+            os_version=self.os_version,
+            os_arch=self.os_arch,
+        )
+        params["aid"] = MODE_MODEL_MENU_AID
+        return self._fetch_json(
+            MODE_MODEL_MENU_PATH,
+            {"page_scene": "web_conversation"},
+            query=self._encode(params),
+            label="mode_model/menu",
+        )
+
+    def _fetch_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        for_chat: bool = True,
+        query: str | None = None,
+        label: str = "",
+    ) -> dict[str, Any]:
+        """POST 一个 JSON 接口：登录态判定 + 业务码分类（``brief_list`` / 菜单共用）。"""
+        resp = self._open(
+            path, payload, for_chat=for_chat, accept="application/json, text/plain, */*", query=query,
         )
         try:
             raw = resp.read()
@@ -226,14 +270,19 @@ class DoubaoWorkClient:
         try:
             data = json.loads(raw)
         except ValueError as exc:
-            raise DoubaoWorkError("brief_list 返回非 JSON", kind="http") from exc
+            raise DoubaoWorkError(f"{label or path} 返回非 JSON", kind="http") from exc
         code = str(data.get("code") or "")
         if code and code != "0":
             kind, retryable = _classify_error(200, code, str(data.get("msg") or ""))
             raise DoubaoWorkError(
-                f"brief_list 业务错误 {code}: {data.get('msg')}", kind=kind, code=code, retryable=retryable
+                f"{label or path} 业务错误 {code}: {data.get('msg')}",
+                kind=kind, code=code, retryable=retryable,
             )
         return data
+
+    @staticmethod
+    def _encode(params: dict[str, Any]) -> str:
+        return urllib.parse.urlencode({k: v for k, v in params.items() if v is not None})
 
     # ------------------------------------------------------------------
     # 对话

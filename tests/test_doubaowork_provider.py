@@ -13,7 +13,12 @@ from fastapi import HTTPException
 
 from buddy_proxy.doubaowork import catalog, credentials, protocol
 from buddy_proxy.doubaowork import client as client_mod
-from buddy_proxy.doubaowork.provider import DoubaoWorkProvider, parse_brief_list_menu
+from buddy_proxy.doubaowork.provider import (
+    DoubaoWorkProvider,
+    _effort_for_model,
+    parse_brief_list_menu,
+    parse_model_menu,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -118,10 +123,32 @@ def test_forward_nonstream_plain_answer():
     assert choice["finish_reason"] == "stop"
     assert choice["message"]["content"] == "好"
     assert data["conversation_id"] == "3846"
-    # model_item_key 走的是 auto → 9
+    # model_item_key 走的是 auto → auto_tier_balance（均衡档，真实菜单）
     collect = next(c["collect"] for c in calls if "collect" in c)
-    assert collect["model_item_key"] == "9"
+    assert collect["model_item_key"] == "auto_tier_balance"
     assert collect["conversation_id"] == ""
+    assert collect["model_extra_params"] is None or isinstance(collect["model_extra_params"], dict)
+
+
+def test_forward_reasoning_effort_uses_model_valid_options():
+    """客户端传 effort=4 但 Kimi K3.2 Flash 合法档位只有 3/5/7 → 用菜单默认 5。"""
+    _seed_account()
+    p = DoubaoWorkProvider()
+    fake, calls = _fake_client()
+    p._pick_sync_account = lambda exclude=None: credentials.load_account("uid-1")
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = fake
+    body = {"model": "kimi-k3.2-flash", "reasoning_effort": "medium",
+            "messages": [{"role": "user", "content": "hi"}]}
+    asyncio.run(p.forward(body, "openai"))
+    collect = next(c["collect"] for c in calls if "collect" in c)
+    assert collect["reasoning_effort"] == 5
+    assert collect["model_item_key"] == "person-kimi-k3-2-flash"
+    assert collect["model_extra_params"] == {"memory_profile": "300k_230", "total_window_size": "300000"}
+    # 合法档位照用
+    assert _effort_for_model(catalog.get("kimi-k3.2-flash"), 7) == 7
+    assert _effort_for_model(catalog.get("kimi-k3.2-flash"), None) == 5
+    assert _effort_for_model(catalog.get("doubao-2.1-lite"), None) == 8
 
 
 def test_forward_nonstream_tool_calls():
@@ -286,25 +313,30 @@ def test_quota_parses_month_percent_and_remaining_credits(monkeypatch):
     assert any("月度额度" in lab for lab in labels)
 
 
-def test_refresh_models_applies_brief_list_menu(monkeypatch):
+def test_refresh_models_applies_mode_model_menu(monkeypatch):
+    """刷新走 mode_model/menu：带倍率/窗口/effort 的完整菜单覆盖目录。"""
     _seed_account()
     p = DoubaoWorkProvider()
-    menu_payload = {"data": {"entry_list": [{
-        "action_type": 11,
-        "active_switch_conf": {
-            "use_menu_conf_v2": True,
-            "menu_conf_v2": {"model_list": {"item_list": [
-                {"model_item_key": "9", "item_id": "9", "name": "Auto"},
-                {"model_item_key": "ap/new-model-x", "item_id": "10001", "name": "New Model X"},
-            ]}},
-        },
-    }]}}
+    menu_payload = {"data": {"menu_conf_v2": {"model_list": {"item_list": [
+        {"model_item_key": "auto_tier_balance", "item_id": 10002, "name": "均衡",
+         "model_description": "兼顾效果与速度", "multiplier": {"text": "0.25x"},
+         "default_mode": "3"},
+        {"model_item_key": "person-new-model-x", "item_id": 10001, "name": "New Model X",
+         "model_description": "新模型", "multiplier": {"text": "0.12x"},
+         "tag_list": [{"text": "新上线"}],
+         "model_extra_params": {"memory_profile": "300k_230", "total_window_size": "300000"},
+         "reasoning_effort_config": {"default_level": 5, "option_list": [{"level": 3}, {"level": 5}]},
+         "context_length_config": {"default_key": "300k",
+                                    "option_list": [{"key": "256k", "name": "256K"},
+                                                    {"key": "300k", "name": "300K"}]},
+         "default_mode": "3"},
+    ]}}}}
 
     class _Fake:
         def __init__(self, account, **kw):
             self.account = account
 
-        def fetch_brief_list(self):
+        def fetch_model_menu(self):
             return menu_payload
 
     import buddy_proxy.doubaowork.provider as pm
@@ -313,7 +345,73 @@ def test_refresh_models_applies_brief_list_menu(monkeypatch):
     ids = [m["id"] for m in models]
     assert "new-model-x" in ids
     assert "auto" in ids
+    assert len(ids) == 2  # 菜单外的旧条目不再保留
     assert p._last_refresh_error == ""
+    x = catalog.get("new-model-x")
+    assert x["ratio"] == "0.12x" and x["context"] == 300000
+    assert x["tags"] == ["新上线"]
+    assert x["effort"] == {"default": 5, "options": [3, 5]}
+    assert x["context_options"] == ["256k", "300k"]
+
+
+def test_refresh_models_prefers_menu_with_multiplier():
+    """老账号返回无倍率精简菜单、新账号返回带倍率菜单时选带倍率的那个。"""
+    _seed_account("uid-old", "sid-old")
+    credentials.save_account(credentials.Account(
+        uid="uid-new", sessionid="sid-new", sessionid_ss="sid-new",
+        device_id="1234567890123456", expires_at=1e12, imported_at=2.0,
+    ))
+    p = DoubaoWorkProvider()
+
+    class _Fake:
+        def __init__(self, account, **kw):
+            self.account = account
+
+        def fetch_model_menu(self):
+            if self.account.uid == "uid-old":
+                return {"data": {"menu_conf_v2": {"model_list": {"item_list": [
+                    {"model_item_key": "9", "item_id": "9", "name": "自动"},
+                ]}}}}
+            return {"data": {"menu_conf_v2": {"model_list": {"item_list": [
+                {"model_item_key": "auto_tier_balance", "item_id": "10002", "name": "均衡",
+                 "multiplier": {"text": "0.25x"}},
+            ]}}}}
+
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = _Fake
+    items = p._fetch_menu_items()
+    assert items[0]["ratio"] == "0.25x"
+    assert items[0]["model_item_key"] == "auto_tier_balance"
+
+
+def test_snapshot_models_restore_snapshot_roundtrip_and_models_shape():
+    """snapshot_models / restore_snapshot 写盘往返：models() 形状含 item_id/ratio/tags/extra。"""
+    _seed_account()
+    p = DoubaoWorkProvider()
+    snap = p.snapshot_models()
+    assert len(snap) == len(catalog.model_ids())
+    k = next(m for m in snap if m["id"] == "kimi-k3.2-flash")
+    assert k["item_key"] == "person-kimi-k3-2-flash"
+    assert k["item_id"] == "10001"
+    assert k["ratio"] == "0.08x"
+    assert k["tags"] == ["新上线"]
+    assert k["reasoning_effort_default"] == 5
+    assert k["reasoning_effort_options"] == [3, 5, 7]
+    assert k["extra"] == {"memory_profile": "300k_230", "total_window_size": "300000"}
+
+    p2 = DoubaoWorkProvider()
+    p2.restore_snapshot([])  # 空快照 → False，保留静态表
+    assert len(catalog.model_ids()) == len(snap)
+    catalog.apply_menu([{"model_item_key": "x-only", "name": "Only"}])
+    assert catalog.model_ids() == ["only"]
+    assert p2.restore_snapshot(snap) is True
+    assert len(catalog.model_ids()) == len(snap)
+    assert catalog.get("kimi-k3.2-flash")["extra"]["total_window_size"] == "300000"
+    assert catalog.get("kimi-k3.2-flash")["effort"] == {"default": 5, "options": [3, 5, 7]}
+    # provider.models() 透传倍率到 credits（模型页 tag 位）与 tags
+    m = next(x for x in p2.models() if x["id"] == "kimi-k3.2-flash")
+    assert m["credits"] == "0.08x"
+    assert m["tags"] == ["新上线"]
 
 
 def test_parse_brief_list_menu_extracts_items():
@@ -332,6 +430,45 @@ def test_parse_brief_list_menu_extracts_items():
     assert len(items) == 1
     assert items[0]["model_item_key"] == "5"
     assert items[0]["model_extra_params"] == {"total_window_size": "256000"}
+
+
+def test_parse_model_menu_extracts_multiplier_tags_window_effort():
+    payload = {"data": {"menu_conf_v2": {"model_list": {"item_list": [
+        {"model_item_key": "person-kimi-k3-2-flash", "item_id": 10001, "name": "Kimi K3.2 Flash",
+         "model_description": "Kimi 高效 Flash 模型", "multiplier": {"text": "0.08x"},
+         "tag_list": [{"text": "新上线"}, {"type": 1}],
+         "model_extra_params": {"memory_profile": "300k_230", "total_window_size": "300000"},
+         "context_length_config": {"default_key": "300k",
+                                    "option_list": [{"key": "256k", "name": "256K"},
+                                                    {"key": "300k", "name": "300K"}]},
+         "reasoning_effort_config": {"default_level": 5,
+                                      "option_list": [{"level": 3, "name": "低"},
+                                                      {"level": 5, "name": "高"}]},
+         "default_mode": "3"},
+        {"item_id": 9, "name": "no-key-skip"},
+    ]}}}}
+    items = parse_model_menu(payload)
+    assert len(items) == 1
+    it = items[0]
+    assert it["model_item_key"] == "person-kimi-k3-2-flash"
+    assert it["item_id"] == "10001"
+    assert it["ratio"] == "0.08x"
+    assert it["tag_list"] == ["新上线"]
+    assert it["model_description"] == "Kimi 高效 Flash 模型"
+    assert it["context_length_config"] == {"default_key": "300k", "option_list": ["256k", "300k"]}
+    assert it["reasoning_effort_config"] == {"default_level": 5, "option_list": [3, 5]}
+    assert it["default_mode"] == "3"
+
+
+def test_parse_model_menu_falls_back_to_v1_menu_conf_and_returns_empty_on_garbage():
+    v1 = {"data": {"menu_conf": {"model_list": {"item_list": [
+        {"model_item_key": "seed-pro-60b", "item_id": 10001, "name": "豆包 2.1 Pro"},
+    ]}}}}
+    items = parse_model_menu(v1)
+    assert len(items) == 1 and items[0]["model_item_key"] == "seed-pro-60b"
+    assert parse_model_menu({}) == []
+    assert parse_model_menu({"data": None}) == []
+    assert parse_model_menu("garbage") == []
 
 
 def test_parse_brief_list_menu_ignores_other_action_types():
@@ -398,6 +535,147 @@ def test_stream_tool_call_suppresses_tag_and_emits_tool_calls():
     assert "<tool_call>" not in joined
     assert "查一下" in joined
     assert '"finish_reason": "tool_calls"' in joined
+
+
+def _run_stream(p, body, protocol="openai"):
+    async def run():
+        resp = await p.forward(body, protocol)
+        chunks = []
+        async for line in resp.body_iterator:
+            chunks.append(line if isinstance(line, str) else line.decode())
+        return chunks
+
+    return asyncio.run(run())
+
+
+def test_stream_all_accounts_fail_raises_http_error_before_first_byte():
+    """首包前全部账号失败 → 抛 HTTPException(502)，不再是 HTTP 200 + [Error: ...] 文本。"""
+    _seed_account("uid-a", "sid-a")
+    p = DoubaoWorkProvider()
+
+    class _Fake:
+        conversation_id = ""
+
+        def __init__(self, account, **kw):
+            self.account = account
+
+        def build_request(self, **kw):
+            return {"built": True}
+
+        def open_completion(self, payload):
+            raise client_mod.DoubaoWorkError(
+                "豆包工作流内错误 613020001: stream error",
+                kind="http", code="613020001", status=200,
+            )
+
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = _Fake
+    body = {"model": "kimi-k3.2-flash", "stream": True,
+            "messages": [{"role": "user", "content": "只回复 ok"}]}
+
+    async def run():
+        return await p.forward(body, "openai")
+
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(run())
+    assert ei.value.status_code == 502
+    detail = str(ei.value.detail)
+    assert "613020001" in detail and "stream error" in detail
+    # 可读账号标识（脱敏尾号），不是 "a:http" 这种
+    assert ":http" not in detail
+    assert "****-a" in detail or "uid-a" in detail or "****" in detail
+    # 失败后状态：last_error 带 code，不含把账号尾号拼成 "4206:http" 的旧格式
+    assert "613020001" in p._last_error
+    assert ":http:" not in p._last_error
+
+
+def test_stream_midstream_error_emits_error_chunk_not_assistant_text():
+    """首包后（已吐过内容）上游再报错 → 发 error chunk 收尾，不伪装成 assistant 文本。"""
+    _seed_account("uid-a", "sid-a")
+    p = DoubaoWorkProvider()
+
+    class _Resp:
+        headers = {"content-type": "text/event-stream"}
+
+        def __init__(self):
+            self._it = [
+                _sse_bytes("CHUNK_DELTA", {"text": "好"}).encode("utf-8"),
+                _sse_bytes("STREAM_ERROR", {"error_code": 613020001, "error_msg": "stream error"}).encode("utf-8"),
+            ]
+
+        def readline(self):
+            return self._it.pop(0) if self._it else b""
+
+        def close(self):
+            pass
+
+    class _Fake(client_mod.DoubaoWorkClient):
+        def build_request(self, **kw):
+            return {"built": True}
+
+        def open_completion(self, payload):
+            return _Resp()
+
+    p._pick_sync_account = lambda exclude=None: credentials.load_account("uid-a")
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = _Fake
+    body = {"model": "auto", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+    chunks = _run_stream(p, body)
+    joined = "".join(chunks)
+    assert "好" in joined
+    assert '"error"' in joined and "613020001" in joined
+    assert "[Error:" not in joined
+    # 没有 finish_reason=stop 的正常收尾
+    assert '"finish_reason": "stop"' not in joined
+
+
+def test_stream_login_required_only_returns_401():
+    _seed_account("uid-a", "sid-a")
+    p = DoubaoWorkProvider()
+
+    class _Fake:
+        conversation_id = ""
+
+        def __init__(self, account, **kw):
+            self.account = account
+
+        def build_request(self, **kw):
+            return {"built": True}
+
+        def open_completion(self, payload):
+            raise client_mod.DoubaoWorkError("登录已过期", kind="login_required")
+
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = _Fake
+    body = {"model": "auto", "stream": True, "messages": [{"role": "user", "content": "hi"}]}
+    with pytest.raises(HTTPException) as ei:
+        asyncio.run(p.forward(body, "openai"))
+    assert ei.value.status_code == 401
+
+
+def test_collect_upstream_stream_error_returns_502_with_code():
+    """非流式：上游流内 613020001 不再当成功返回，而是 502 + code。"""
+    _seed_account("uid-a", "sid-a")
+    p = DoubaoWorkProvider()
+
+    class _Fake:
+        def __init__(self, account, **kw):
+            self.account = account
+
+        def chat_collect(self, **kw):
+            raise client_mod.DoubaoWorkError(
+                "豆包工作流内错误 613020001: stream error",
+                kind="http", code="613020001",
+            )
+
+    import buddy_proxy.doubaowork.provider as pm
+    pm.make_client = _Fake
+    with pytest.raises(HTTPException) as ei:
+        p._collect("hi", catalog.get("auto"), "", 4)
+    assert ei.value.status_code == 502
+    detail = str(ei.value.detail)
+    assert "613020001" in detail and "stream error" in detail
+    assert ":http" not in detail
 
 
 def _sse_bytes(event, data):
