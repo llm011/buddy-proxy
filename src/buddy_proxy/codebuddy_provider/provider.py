@@ -36,6 +36,7 @@ from buddy_proxy.core.checkin import (
     next_daily_reset,
     parse_upstream_datetime,
 )
+from buddy_proxy.core import test_account
 from buddy_proxy.core.metrics import ACCOUNT_META
 from buddy_proxy.core.state import diagnostic
 
@@ -878,8 +879,8 @@ class CodeBuddyProvider(BaseProvider):
         # ---- 多账号 failover：按顺位试可用账号，账号级错误冷却换号 ----
         # 带上 model：单模型限流（code 6004）的账号不该再被选中，但账号本身
         # 仍可用于其它模型（见 failover.mark_model_cooldown）。
-        accounts = failover.available_accounts(
-            self._region, model=str(upstream_body.get("model") or "") or None)
+        accounts = test_account.filter_candidates(failover.available_accounts(
+            self._region, model=str(upstream_body.get("model") or "") or None))
         # 负载均衡（额度页开关，用户 2026-11-10 需求）：开启后不再固定从顺位
         # 第一开始，而是在**已通过过滤的**这批账号里按剩余积分加权抽一次排列。
         # 过滤（冷却/区/单模型限流）与关掉时完全一致——本步只改顺序。
@@ -1019,6 +1020,7 @@ class CodeBuddyProvider(BaseProvider):
         meta = ACCOUNT_META.get()
         if isinstance(meta, dict):
             meta["account"] = account_id
+        test_account.note_account(account_id)
 
         headers = {
             "User-Agent": "Mozilla/5.0 (compatible; Genie-IDE/1.0)",

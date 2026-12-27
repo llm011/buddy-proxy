@@ -1,39 +1,122 @@
-
 async function runTest(provider, model) {
   const overlay = document.getElementById('overlay');
   document.getElementById('modal-title').textContent = `测试 ${provider ? provider + '/' : ''}${model}`;
-  document.getElementById('modal-body').innerHTML = '<span class="spin"></span>发送 "hi" 到上游，等待回复…（最长 120s）';
+  // 测试弹窗自己带「账号下拉 + 重新测试」：初态是等待（拉账号列表 + 发第一次请求），
+  // 拿到结果后改画结果卡片，底部放账号选择和重测按钮。状态都收在 RUN_TEST 里。
   setModalFoot('');  // 这个弹窗只有固定的「关闭」；不清空会残留上一个弹窗的按钮
   overlay.classList.add('show', 'modal-no-dismiss');  // 误碰遮罩不关：测试请求在飞，关掉会丢结果
+  RUN_TEST = { provider: provider || '', model: model || '', accountId: '', accounts: [], busy: true, pending: true };
+  renderRunTestWait('发送 "hi" 到上游，等待回复…（最长 120s）');
+  const accounts = await loadRunTestAccounts(provider, model);
+  // 账号列表回来时弹窗已被关掉/重开成别的模型：这条迟到的结果作废，
+  // 别拿旧列表去画新弹窗的底部。
+  if (!RUN_TEST.pending) return;
+  RUN_TEST.accounts = accounts;
+  RUN_TEST.pending = false;
+  await doRunTest();
+}
+
+// 弹窗的当前上下文：provider/model + 账号下拉的当前值 + 候选账号。
+// 仅「模型测试」弹窗用；关掉/重开时整体重置，不会串到别的弹窗。
+let RUN_TEST = { provider: '', model: '', accountId: '', accounts: [], busy: false, pending: false };
+
+async function loadRunTestAccounts(provider, model) {
+  // 候选账号只读本地快照，失败不影响测试本身：没有列表就只剩「自动选择」。
   try {
-    const r = await api('/ui/api/test', {
-      method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({ provider, model })});
-    const u = r.usage || {};
-    const replyProvider = String(r.provider || provider || '');
-    const replyModel = String(r.model || model || '');
-    const replyTarget = replyProvider && !replyModel.startsWith(replyProvider + '/')
-      ? `${replyProvider}/${replyModel}` : replyModel;
-    document.getElementById('modal-body').innerHTML = r.ok ? `
-      <div class="kv">
-        <span class="k">结果</span><span style="color:var(--ok)">✓ 成功</span>
-        <span class="k">耗时</span><span class="mono">${fmtMs(r.latency_ms)}</span>
-        <span class="k">回复模型</span><span class="mono">${esc(replyTarget)}</span>
-        <span class="k">Tokens</span><span class="mono">${u.prompt_tokens ?? '—'} + ${u.completion_tokens ?? '—'}</span>
-        <span class="k">finish</span><span class="mono">${esc(r.finish_reason || '—')}</span>
-      </div>
-      <pre class="view">${esc(r.content)}</pre>` : `
-      <div class="kv">
-        <span class="k">结果</span><span style="color:var(--err)">✗ 失败</span>
-        <span class="k">耗时</span><span class="mono">${fmtMs(r.latency_ms)}</span>
-        <span class="k">状态</span><span class="mono">${r.status || '—'}</span>
-      </div>
-      <pre class="view" style="color:#ffb3b3">${esc(r.error || '未知错误')}</pre>`;
-    refreshAll();
+    const qs = new URLSearchParams();
+    if (provider) qs.set('provider', provider);
+    if (model) qs.set('model', model);
+    const r = await api('/ui/api/test/accounts?' + qs.toString());
+    return Array.isArray(r.accounts) ? r.accounts : [];
   } catch (e) {
+    return [];
+  }
+}
+
+// 等待态：只有一句提示，底部留「账号下拉 + 重新测试」——下拉在账号列表回来后才画。
+function renderRunTestWait(text) {
+  document.getElementById('modal-body').innerHTML =
+    `<span class="spin"></span>${esc(text)}`;
+  renderRunTestFoot();
+}
+
+// 底部：左「账号」下拉，右「重新测试」。测试在飞时两者都禁用，
+// 防重复点击（每次都真发上游、真计费）。
+function renderRunTestFoot() {
+  const cur = RUN_TEST.accountId;
+  const opts = ['<option value="">自动选择</option>'].concat((RUN_TEST.accounts || []).map(a => {
+    const label = a.disabled ? `${a.display}（${a.reason || '不可用'}）` : a.display;
+    const sel = String(a.id) === String(cur) ? ' selected' : '';
+    return `<option value="${esc(a.id)}"${sel}${a.disabled ? ' disabled' : ''}>${esc(label)}</option>`;
+  }));
+  // 候选列表为空（单账号通道/接口失败）时仍给一个「自动选择」，但置灰下拉——
+  // 不画一个点了没反应的假控件。
+  const hasList = RUN_TEST.accounts && RUN_TEST.accounts.length;
+  const select = hasList
+    ? `<select id="run-test-account" onchange="onRunTestAccountChange(this.value)"${RUN_TEST.busy ? ' disabled' : ''}>${opts.join('')}</select>`
+    : '<select id="run-test-account" disabled title="该通道没有可选账号"><option value="">自动选择</option></select>';
+  // 账号选择放在底部最左（flex 靠右的那些按钮才不会把它挤到换行），
+  // 样式全靠既有表单控件规则（style.css 的 select），不加新 class。
+  setModalFoot(
+    `<span style="margin-right:auto;display:inline-flex;align-items:center;gap:6px">
+       <label for="run-test-account" style="color:var(--muted);font-size:12.5px">账号</label>${select}
+     </span>` +
+    `<button class="primary" id="run-test-again" onclick="doRunTest()"${RUN_TEST.busy ? ' disabled' : ''}>重新测试</button>`
+  );
+}
+
+function onRunTestAccountChange(value) {
+  RUN_TEST.accountId = value || '';
+  renderRunTestFoot();
+}
+
+async function doRunTest() {
+  if (!RUN_TEST || RUN_TEST.busy) return;
+  const { provider, model } = RUN_TEST;
+  RUN_TEST.busy = true;
+  renderRunTestWait('发送 "hi" 到上游，等待回复…（最长 120s）');
+  let r;
+  try {
+    const payload = { provider, model };
+    if (RUN_TEST.accountId) payload.account_id = RUN_TEST.accountId;
+    r = await api('/ui/api/test', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(payload)});
+  } catch (e) {
+    RUN_TEST.busy = false;
     document.getElementById('modal-body').innerHTML =
       `<pre class="view" style="color:#ffb3b3">${esc(e.message)}</pre>`;
+    renderRunTestFoot();
+    return;
   }
+  RUN_TEST.busy = false;
+  const u = r.usage || {};
+  const replyProvider = String(r.provider || provider || '');
+  const replyModel = String(r.model || model || '');
+  const replyTarget = replyProvider && !replyModel.startsWith(replyProvider + '/')
+    ? `${replyProvider}/${replyModel}` : replyModel;
+  // 「所用账号」：后端给了实际用了哪个号（脱敏：昵称 · 尾号）就显示；
+  // 拿不到（单账号通道/没埋点）就直接说「自动选择」，不猜、不编。
+  const accountText = r.account || (r.account_auto ? '自动选择' : '—');
+  document.getElementById('modal-body').innerHTML = r.ok ? `
+    <div class="kv">
+      <span class="k">结果</span><span style="color:var(--ok)">✓ 成功</span>
+      <span class="k">耗时</span><span class="mono">${fmtMs(r.latency_ms)}</span>
+      <span class="k">回复模型</span><span class="mono">${esc(replyTarget)}</span>
+      <span class="k">所用账号</span><span class="mono">${esc(accountText)}</span>
+      <span class="k">Tokens</span><span class="mono">${u.prompt_tokens ?? '—'} + ${u.completion_tokens ?? '—'}</span>
+      <span class="k">finish</span><span class="mono">${esc(r.finish_reason || '—')}</span>
+    </div>
+    <pre class="view">${esc(r.content)}</pre>` : `
+    <div class="kv">
+      <span class="k">结果</span><span style="color:var(--err)">✗ 失败</span>
+      <span class="k">耗时</span><span class="mono">${fmtMs(r.latency_ms)}</span>
+      <span class="k">状态</span><span class="mono">${r.status || '—'}</span>
+      <span class="k">所用账号</span><span class="mono">${esc(accountText)}</span>
+    </div>
+    <pre class="view" style="color:#ffb3b3">${esc(r.error || '未知错误')}</pre>`;
+  renderRunTestFoot();
+  refreshAll();
 }
 
 // 弹窗底部按钮槽。各弹窗自己带「取消/保存」，写进这里而不是 body 末尾，
@@ -44,6 +127,7 @@ function setModalFoot(html) {
 }
 
 function closeModal() {
+  RUN_TEST = { provider: '', model: '', accountId: '', accounts: [], busy: false, pending: false };
   if (typeof resetUsageLogs === 'function') resetUsageLogs();
   if (typeof resetLoomyUsageLogs === 'function') resetLoomyUsageLogs();
   // modal-no-dismiss 必须一起清：忘了清的话，关掉明细弹窗后下一个普通弹窗
