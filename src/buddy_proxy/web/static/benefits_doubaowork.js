@@ -36,6 +36,7 @@ function _dbw_credit_text(c) {
   const bits = [];
   if (c.remaining != null) bits.push(`剩 ${Number(c.remaining).toLocaleString()} 积分`);
   else if (c.status === 'login_required') bits.push('登录失效，查不到积分');
+  else if (c.subscription) bits.push('订阅额度按月度已用比例计，无绝对积分');
   if (c.last_delta != null) {
     const s = c.last_delta > 0 ? '+ ' + c.last_delta : String(c.last_delta);
     bits.push(`最近变动 ${s}`);
@@ -219,14 +220,14 @@ function renderDoubaoWorkPanel() {
       <span class="pat-pkg-name">${esc(a.name || ('豆包工作 #' + a.index))}</span>
       <div class="muted" style="font-size:11px;margin:1px 0 6px">${esc(_dbw_status_text(a))}</div>
       <div style="font-size:12px">${esc(_dbw_credit_text(dbwCreditFor(a.id)))}</div>
-      <button class="ghost danger" title="删除该账号" onclick="dbwDeleteAccount('${esc(a.id)}')">✕</button>
+      <div style="margin-top:6px"><button class="ghost danger" style="font-size:11px;padding:2px 8px" title="从本地池删除该账号 Cookie" onclick="dbwDeleteAccount('${esc(a.id)}')">删除</button></div>
     </div>`).join('');
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
       <div class="pat-head">
         <span class="name">豆包工作</span>
         <span class="tag">纯 HTTP 多模型</span>
-        <span class="pat-head-mid muted">账号 ${accts.length} 个 · 可用 ${(dw.health && dw.health.accounts && dw.health.accounts.usable) || 0} 个</span>
+        <span class="pat-head-mid muted">账号 ${accts.length} 个 · 可用 ${DBW_ACCTS ? accts.filter(a => !a.disabled && !a.expired && a.status !== 'cooling').length : '…'} 个</span>
         <span class="pat-head-actions">
           ${providerRefreshButton('doubaowork')}
           <button class="ghost" title="从本机豆包工作 App 一次性导入全部已登录账号的 Cookie" onclick="dbwImportLocal()">从本机导入</button>
