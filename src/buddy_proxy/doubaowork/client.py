@@ -449,7 +449,11 @@ class PoolState:
 
 
 def candidates(pool: PoolState | None = None, exclude: set[str] | None = None) -> list[cred_mod.Account]:
-    """可用账号候选（优先未冷却、未失效；含账号文件里的 disabled/cooldown）。"""
+    """可用账号候选（优先未冷却、未失效；含账号文件里的 disabled/cooldown）。
+
+    同时尊重管理页「临时下线」（全局 ``settings.disabled_accounts``，键
+    ``doubaowork:<uid>``）：下线的账号不参与转发选号。
+    """
     exclude = exclude or set()
     now = time.time()
     out: list[cred_mod.Account] = []
@@ -461,6 +465,8 @@ def candidates(pool: PoolState | None = None, exclude: set[str] | None = None) -
         if acc.cooldown_until and acc.cooldown_until > now:
             continue
         if pool is not None and pool.state(acc.uid).cooldown_until > now:
+            continue
+        if cred_mod.is_manually_disabled(acc.uid):
             continue
         out.append(acc)
     return out

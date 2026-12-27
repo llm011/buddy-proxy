@@ -39,6 +39,7 @@ _SOURCES = (
     "copilot.failover",
     "raccoon.failover",
     "inkstone.credentials",
+    "doubaowork.credentials",
 )
 
 #: 名字解析结果的缓存时长。各通道的 ``accounts_status`` 都是本地文件读取，

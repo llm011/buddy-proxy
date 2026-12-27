@@ -103,6 +103,9 @@ from .copilot import ui_copilot_models_refresh  # noqa: F401
 from .doubaowork import (  # noqa: F401
     ui_doubaowork_accounts,
     ui_doubaowork_accounts_delete,
+    ui_doubaowork_accounts_order,
+    ui_doubaowork_accounts_refresh_nicknames,
+    ui_doubaowork_accounts_rename,
     ui_doubaowork_import,
     ui_doubaowork_import_local,
 )

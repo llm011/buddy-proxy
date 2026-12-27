@@ -122,6 +122,7 @@ function acctDisplayName(id) {
     (typeof KIRO_ACCTS !== 'undefined' ? KIRO_ACCTS : []) || [],
     (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : []) || [],
     (typeof RACCOON_ACCTS !== 'undefined' ? RACCOON_ACCTS : []) || [],
+    (typeof DBW_ACCTS !== 'undefined' ? DBW_ACCTS : []) || [],
     (typeof LOOMY_ACCTS !== 'undefined' ? LOOMY_ACCTS : []) || [],
     (typeof BENEFITS !== 'undefined' && BENEFITS.providers
       ? BENEFITS.providers.flatMap(p => (p.checkin && p.checkin.accounts) || []) : []));
@@ -190,6 +191,7 @@ async function acctRenameSubmit(pid, id) {
       (typeof INKSTONE_STATE !== 'undefined' && INKSTONE_STATE ? INKSTONE_STATE.accts : null),
       // raccoon 卡片标题同样走 alias 优先，改名后要就地更新，否则要等 30s 轮询。
       (typeof RACCOON_ACCTS !== 'undefined' ? RACCOON_ACCTS : null),
+      (typeof DBW_ACCTS !== 'undefined' ? DBW_ACCTS : null),
     ];
     for (const arr of snaps) {
       const a = (arr || []).find(x => x.id === id);
@@ -223,6 +225,7 @@ async function acctRenameSubmit(pid, id) {
     if (typeof renderDumatePanel === 'function') renderDumatePanel();
     if (typeof renderKiroPanel === 'function') renderKiroPanel();
     if (typeof renderRaccoonPanel === 'function') renderRaccoonPanel();
+    if (typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
     if (typeof renderBenefits === 'function') renderBenefits();
     closeModal();
     toast(alias ? `已重命名为「${alias}」` : '已恢复默认名');
@@ -806,7 +809,7 @@ const ACCT_MOVE_PREFIX = {
   antigravity: 'ag', kimi: 'kimi', codex: 'codex', copilot: 'copilot',
   qoder: 'qoder', trae: 'trae', codebuddy: 'codebuddy', kiro: 'kiro',
   raccoon: 'raccoon', codearts: 'codearts', inkstone: 'inkstone',
-  traepat: 'traepat', comate: 'comate',
+  traepat: 'traepat', comate: 'comate', doubaowork: 'doubaowork',
 };
 
 function acctMove(pid, idx, delta, id, pin) {
