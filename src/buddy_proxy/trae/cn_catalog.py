@@ -306,6 +306,10 @@ def read_local_model_map(uid: str | None = None) -> list[dict[str, Any]]:
             parsed = same_uid
     entries: list[dict[str, Any]] = []
     seen: set[str] = set()
+    # 外层组、内层行的顺序依赖：先扫完全部行的 solo_agent，再扫 chat_v3——
+    # 这样某行的 chat_v3 条目不会抢在另一行 solo_agent 的同 id 条目前面（v5
+    # 实际走 solo_agent 体系）。反过来（外层行、内层组）就会出现「长行的
+    # chat_v3 先到」的老毛病，别调换。
     for g in _V5_MODEL_GROUPS:
         for _key, data in parsed:
             for item in data.get(g) or []:
