@@ -29,6 +29,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from ..providers.base import BaseProvider
 from ..core import test_account
+from ..core.metrics import ACCOUNT_META
 from . import catalog, checkin, credentials, protocol
 from .client import (
     DoubaoWorkClient,
@@ -606,6 +607,11 @@ class DoubaoWorkProvider(BaseProvider):
                 break
             tried.add(acc.uid)
             test_account.note_account(acc.uid)
+            # metrics 账号归属：_instrument 预置的 holder dict（非流式由在本协程内
+            # 直接写；流式在下面的 worker 线程里写同一个 dict，见 _open_stream）。
+            meta = ACCOUNT_META.get()
+            if isinstance(meta, dict):
+                meta["account"] = str(acc.uid or "")
             client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
             try:
                 result = client.chat_collect(
@@ -890,6 +896,10 @@ class DoubaoWorkProvider(BaseProvider):
         """
         queue: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
         loop = asyncio.get_running_loop()
+        # ContextVar 不跨线程传播：在进入 to_thread 之前的主协程上下文里取到
+        # _instrument 预置的 holder dict，把**同一个对象**交给 worker 线程写
+        # ``account``；流结束后 _instrument 从同一对象读回并落 metrics.jsonl。
+        account_meta = ACCOUNT_META.get()
 
         def _put(kind: str, payload: Any) -> None:
             loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
@@ -906,6 +916,8 @@ class DoubaoWorkProvider(BaseProvider):
                     break
                 tried.add(acc.uid)
                 test_account.note_account(acc.uid)
+                if isinstance(account_meta, dict):
+                    account_meta["account"] = str(acc.uid or "")
                 client = make_client(acc, timeout=self._timeout, workspace=self._workspace)
                 emitted_any = False
                 deltas: list[tuple[str, str]] = []
@@ -1112,6 +1124,8 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
     - ``model_extra_params``（``total_window_size`` / ``memory_profile``）
     - ``reasoning_effort_config``：``default_level`` + 合法档位列表
     - ``default_mode``（对话时作 ``mode_id``）
+    - ``agent_mode``（菜单 ``mode_list`` 的 mode 层级：Chat ``2`` / Work ``1``；
+      模型条目自己没带时从所在 mode 继承）
     """
     root = payload.get("data") if isinstance(payload, dict) else payload
     if not isinstance(root, dict):
@@ -1120,6 +1134,16 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(menu, dict):
         menu = root.get("menu_conf") if isinstance(root.get("menu_conf"), dict) else {}
     item_list = (menu.get("model_list") or {}).get("item_list") or []
+    #: mode_id → agent_mode（``mode_list.item_list[].{mode_id, agent_mode}``，
+    #: 对照官方 CLI ``mode_list=[{mode_id:"1",agent_mode:2},{mode_id:"3",agent_mode:1}]``）。
+    mode_agent: dict[str, str] = {}
+    for mode in ((menu.get("mode_list") or {}).get("item_list") or []):
+        if not isinstance(mode, dict):
+            continue
+        mid = str(mode.get("mode_id") or "").strip()
+        am = mode.get("agent_mode")
+        if mid and am is not None and str(am).strip() != "":
+            mode_agent[mid] = str(am).strip()
     if not item_list:
         # 某些响应把模型放在 mode_list[].model_list 里；取第一个非空 model_list
         for mode in ((menu.get("mode_list") or {}).get("item_list") or []):
@@ -1162,6 +1186,10 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
                     if isinstance(o, dict) and o.get("level") is not None
                 ],
             }
+        default_mode = str(raw.get("default_mode") or "").strip()
+        agent_mode = raw.get("agent_mode")
+        if agent_mode is None or str(agent_mode).strip() == "":
+            agent_mode = mode_agent.get(default_mode)
         items.append({
             "model_item_key": str(key),
             "item_id": str(raw.get("item_id") or ""),
@@ -1172,7 +1200,8 @@ def parse_model_menu(payload: dict[str, Any]) -> list[dict[str, Any]]:
             "model_extra_params": raw.get("model_extra_params"),
             "context_length_config": {"default_key": context_default, "option_list": context_opts} if clc else None,
             "reasoning_effort_config": effort_cfg,
-            "default_mode": str(raw.get("default_mode") or "").strip(),
+            "default_mode": default_mode,
+            "agent_mode": str(agent_mode).strip() if agent_mode is not None else "",
         })
     return items
 
