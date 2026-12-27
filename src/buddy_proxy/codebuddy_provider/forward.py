@@ -31,6 +31,7 @@ import functools
 import json
 import logging
 import pathlib
+import re
 import time
 from typing import Any
 
@@ -584,7 +585,8 @@ async def _dispatch_once(
     ``strict_window``：客户端是按这条通道**声明的**窗口管理上下文（命中
     ``model_order`` / 显式 ``<provider>/`` 前缀）。超预算直接回 400，让客户端
     compact，而不是在下面静默截断历史（见 :class:`ContextWindowExceeded`）。
-    ``context_trace``：顺序路由已经检查过的快照，末项是本次派发，前面是跳过的目标。
+    ``context_trace``：顺序路由传入的观测快照（非 None 即不做本地窗口预检/截断），
+    末项是本次派发，前面是此前尝试的目标。
 
     ``body`` / ``model`` 必须是**已剥前缀**的：前缀剥离、trae/traepat 交叉校验、
     ``_resolved_model_id`` 都属于**解析**，留在 ``forward_chat`` 里。
@@ -697,6 +699,10 @@ def _retryable_failure(resp: StreamingResponse | JSONResponse) -> int | None:
     # trae 连续 8 次 403、每次都返回给客户端，codebuddy 排在后面一次都没试。
     if 400 <= status < 500 and _response_is_channel_unavailable(resp):
         return status
+    # 上游明确回「超窗」的 JSON 错误（如 400 context_length_exceeded）：字节尚未
+    # 流向客户端，换窗口更大的候选完全安全。
+    if 400 <= status < 500 and _response_is_context_overflow(resp):
+        return status
     return None
 
 
@@ -727,6 +733,76 @@ def _response_is_channel_unavailable(resp: JSONResponse) -> bool:
     if not isinstance(err, dict):
         return False
     return str(err.get("type") or "") in _CHANNEL_UNAVAILABLE_TYPES
+
+
+#: 上游明确报「上下文超窗」的特征（只匹配错误对象，绝不匹配用户正文）。
+#: 覆盖：OpenAI ``context_length_exceeded`` / ``maximum context length``、Claude
+#: ``prompt is too long``、Trae 4026（部分接口映射为 403）、
+#: 豆包工作流内 ``613020001``、以及中文「上下文超限/超过窗口」等文案。
+_UPSTREAM_OVERFLOW_RE = re.compile(
+    r"context_(?:length|window)_exceeded"
+    r"|model_context_window_exceeded"
+    r"|maximum context length"
+    r"|context length (?:has been )?exceeded"
+    r"|context window (?:exceeded|overflow|too (?:small|large))"
+    r"|prompt is too long"
+    r"|too many (?:input )?tokens"
+    r"|request too large for"
+    r"|613020001"
+    r"|(?:^|[^0-9])4026(?:[^0-9]|$)"
+    r"|上下文(?:长度)?(?:超限|超出|过长|溢出)"
+    r"|超出上下文"
+    r"|超过.{0,12}(?:上下文|窗口|token)",
+    re.IGNORECASE,
+)
+
+
+def _is_overflow_payload(obj: Any) -> bool:
+    """在错误对象里找超窗特征：``error.type`` 精确命中或 ``code``/``message``/``detail`` 匹配。
+
+    不扫 ``repr(obj)`` 全串，避免把普通请求回显里的正文误判成超窗。
+    """
+    if isinstance(obj, str):
+        return bool(_UPSTREAM_OVERFLOW_RE.search(obj))
+    if isinstance(obj, dict):
+        err = obj.get("error")
+        if isinstance(err, dict):
+            if str(err.get("type") or "") in (
+                    "context_length_exceeded", "model_context_window_exceeded"):
+                return True
+            if _is_overflow_payload(err):
+                return True
+        elif isinstance(err, str) and _UPSTREAM_OVERFLOW_RE.search(err):
+            return True
+        channel_type = obj.get("channel_error_type")
+        if str(channel_type or "") in ("context_length_exceeded",):
+            return True
+        for key in ("code", "error_code", "type", "message", "detail", "error_msg"):
+            val = obj.get(key)
+            if isinstance(val, (str, int)) and not isinstance(val, bool) \
+                    and _UPSTREAM_OVERFLOW_RE.search(str(val)):
+                return True
+        return False
+    return False
+
+
+def _exc_is_context_overflow(exc: HTTPException) -> bool:
+    """上游（或 Trae 内部窗口短路）超窗拒绝：换窗口更大的候选有意义，且**不该打冷却**。
+
+    ``exc.trae_sse_code == 4026`` 单独判：Trae 4026 映射成 403，且消息可能只写
+    「请压缩上下文后重试」而没写「超限」字样，靠原始码最稳。
+    """
+    if getattr(exc, "trae_sse_code", None) == 4026:
+        return True
+    return _is_overflow_payload(exc.detail)
+
+
+def _response_is_context_overflow(resp: JSONResponse) -> bool:
+    try:
+        body = json.loads(bytes(resp.body).decode("utf-8", "replace"))
+    except (ValueError, TypeError, AttributeError):
+        return False
+    return _is_overflow_payload(body)
 
 
 _RACCOON_KEEPALIVE_INTERVAL_S = 5.0
@@ -792,14 +868,17 @@ async def _forward_with_order(
     全部候选都不可用/都失败时抛**最后一个**可换档失败（保留最有信息量的错误），而不是
     笼统报 502——客户端要能看到上游真因。
 
-    每个候选都按 **strict 窗口**派发（``model_order`` 本身就是「客户端按声明的窗口
-    管理上下文」的那条路，见 :class:`ContextWindowExceeded`）：超窗的候选直接
-    跳过、换下一档（它的窗口可能更大）。只要还有候选因**别的原因**失败，最后
-    报的是那个失败；只有超窗和被跳过时，才在末尾把超窗 400 报给客户端——否则
-    用户看到「上游全部冷却」却不知道真正该做的是 compact。
+    每个候选都**原样透传完整请求**（不在本地按声明窗口 × 0.88 提前跳过、也不静默
+    截断历史）——各通道声明窗口口径不一、部分通道不声明窗口，本地预算线会导致
+    顺序第一的候选被无故跳过。只有上游**实际拒绝**（超窗/失败）且尚未向客户端
+    输出字节时才自动 failover：超窗拒绝换下一档但**不打冷却**；只要还有候选因
+    超窗以外的失败而没成功，优先报那个失败；全是超窗和被跳过时，才在末尾报 400
+    ``context_length_exceeded`` 提示客户端 compact。
     """
     last_exc: HTTPException | None = None
     last_note = ""
+    overflow_est = 0
+    measurement = None
     # 按原因记下被跳过的候选：``cooldown``（冷却中）/ ``gated``（管理页停用或不在
     # 可用时段）/ ``channel_blocked``（整条通道被上游风控拦截）。全部候选都被跳过、
     # last_exc 仍是 None 时，末尾按原因如实报（见下方三个分支）：只说「均处于冷却或
@@ -807,7 +886,6 @@ async def _forward_with_order(
     # 客户端。同一个目标若因多种原因命中，只记第一次（循环里 skip 即 continue）。
     skipped_by_reason: dict[str, list[str]] = {}
     trace: list[dict[str, Any]] = []
-    measurement = None
     for target in targets:
         provider_id, model = _split_target(target)
         candidate = {"provider": provider_id, "model": model, "stage": "order"}
@@ -839,10 +917,9 @@ async def _forward_with_order(
             skipped_by_reason.setdefault("channel_blocked", []).append(target)
             trace.append(dict(candidate, reason="channel_blocked"))
             continue
-        # 每条候选都按 strict 窗口派发（见本函数 docstring）。先在这里判超窗：只有
-        # 通道**同步声明了**窗口且确实装不下时才触发，代价就是一次 models() 扫描。
-        # 放在冷却/风控跳过之后：那些候选本轮根本不会派发，不该抢着报「超窗」。
-        # 查到的窗口一并传进派发与截断，避免同一条候选扫两遍 / 触发重复 refresh。
+        # 不在本地按声明窗口预检跳过（见 docstring）：只取窗口作观测快照传给
+        # metrics，不做预算判定；strict_window=True + context_trace 非 None 同时
+        # 保证 _dispatch_once 不会静默截断历史，body 原样发给上游。
         channel = state.providers.get(provider_id)
         if channel is None and provider_id == "codebuddy":
             channel = _default_codebuddy
@@ -851,23 +928,24 @@ async def _forward_with_order(
             measurement = context_guard.measure_body(body)
         check = context_guard.preflight(measurement, provider_id, model, protocol, window)
         check["stage"] = "order"
-        overflow = _declared_window_overflow(check)
-        if overflow is not None:
-            if last_exc is None or isinstance(last_exc, ContextWindowExceeded):
-                # 只记第一份超窗报错；别的可换档失败已记下就保留它。
-                last_exc = overflow
-            last_note = f"HTTP {overflow.status_code} context_window_exceeded"
-            check["reason"] = "context_window_exceeded"
-            trace.append(check)
-            diagnostic("model_order_failover", model=key, target=target,
-                       status=overflow.status_code, **{k: v for k, v in check.items() if k != "model"})
-            continue
         try:
             resp = await _dispatch_once(
                 state, provider_id, model, body, protocol, original,
                 strict_window=True, context_trace=[*trace, check])
         except HTTPException as exc:
-            trace.append(dict(check, reason=f"http_{exc.status_code}"))
+            overflow_exc = _exc_is_context_overflow(exc)
+            trace.append(dict(check, reason=("upstream_context_overflow" if overflow_exc
+                                             else f"http_{exc.status_code}")))
+            if overflow_exc:
+                # 上游明确说超窗：换下一个候选（窗口可能更大）。请求太大不是通道
+                # 故障，绝不 mark_failed 打冷却。状态码可能是 400（OpenAI/豆包 502
+                # 包 613020001）、403（Trae 4026）或 413。
+                overflow_est = max(overflow_est, int(check.get("estimated_tokens") or 0))
+                last_exc = exc
+                last_note = f"HTTP {exc.status_code} upstream_context_overflow"
+                diagnostic("model_order_failover", model=key, target=target,
+                           status=exc.status_code, reason="upstream_context_overflow")
+                continue
             if exc.status_code not in _RETRYABLE_STATUS:
                 # 「本通道自己用不了」（qoder 跨区、管理页停用、不在可用时段、
                 # trae 1005 无权益）：换下一个候选**正是解法**。
@@ -962,12 +1040,17 @@ async def _forward_with_order(
             # 一次」不被算成连续三次而误进退避档（见 cooldown.note_success）。
             cooldown_mod.note_success(provider_id, model)
             return resp  # 成功，或已提交语义的流（不换档）
-        trace.append(dict(check, reason=f"http_{status}"))
-        last_note = f"HTTP {status}"
-        # 「本通道自己用不了」（跨区/无权益/停用）**不打冷却**：通道没坏，是配置
-        # 或权益问题，冷却只会让它在窗口过后还要多等一轮，而换档已经解决了这次
-        # 请求。真正需要冷却的是上游过载/限流那类（429/5xx）。
-        channel_unavailable = _response_is_channel_unavailable(resp)
+        resp_overflow = _response_is_context_overflow(resp)
+        trace.append(dict(check, reason=("upstream_context_overflow" if resp_overflow
+                                         else f"http_{status}")))
+        last_note = f"HTTP {status}" + (" upstream_context_overflow" if resp_overflow else "")
+        if resp_overflow:
+            overflow_est = max(overflow_est, int(check.get("estimated_tokens") or 0))
+            last_exc = HTTPException(status_code=status, detail={"error": {
+                "message": f"上游返回 {status} 上下文超限", "type": "context_length_exceeded"}})
+        # 「本通道自己用不了」（跨区/无权益/停用）与「上游超窗」**都不打冷却**：
+        # 前者通道没坏，后者是请求本身装不下，冷却只会让窗口期过后还要多等一轮。
+        channel_unavailable = _response_is_channel_unavailable(resp) or resp_overflow
         pool_skip = False
         if not channel_unavailable:
             if _should_mark_target_failed(
@@ -985,30 +1068,24 @@ async def _forward_with_order(
     cooled_targets = skipped_by_reason.get("cooldown", [])
     all_skipped = len(cooled_targets) + len(gated_targets) \
         + len(blocked_targets) == len(targets)
-    if isinstance(last_exc, ContextWindowExceeded):
+    # 上游报的超窗可能是 403（Trae 4026）/ 502（豆包 613020001）等任意状态码；
+    # 当它是本轮最后且唯一的失败（last_note 以 context_overflow 结尾）时，
+    # 统一包装成客户端认得的 400 context_length_exceeded。
+    if last_exc is not None and last_note.endswith("context_overflow"):
         _record_rejection(state, key, protocol, trace)
-    if last_exc is not None:
-        # 超窗和「被停用/冷却」可能同时出现（本轮真的超窗了，另一些候选被跳过）。
-        # 两者该修的东西不同：超窗要客户端 compact，停用/冷却要去 /ui 或等。单报
-        # 任何一个都会把另一半藏起来——compact 完还是 502，或等完冷却还是 400。
-        # 所以只要还有被跳过的候选，就在超窗 400 后面补一句点名它们；全被跳过时
-        # 才把超窗藏在后面（这正是「全部不可用」的真相）。状态码沿用超窗的 400：
-        # 请求本身确实装不下，属于客户端可修正的错误。
+        est_hint = f"请求估算 ~{overflow_est} tokens，" if overflow_est else ""
+        msg = (f"{est_hint}所有已派发的候选通道均因输入超出其容量被拒绝（含上下文窗口或单条消息字符上限），请压缩/新开会话后重试。")
         has_skipped = bool(gated_targets or cooled_targets or blocked_targets)
-        if isinstance(last_exc, ContextWindowExceeded) and has_skipped \
-                and not all_skipped:
+        if has_skipped and not all_skipped:
             skipped = [*gated_targets, *cooled_targets, *blocked_targets]
-            reason = last_exc.detail.get("error", {}).get("message", "") \
-                if isinstance(last_exc.detail, dict) else ""
-            raise ContextWindowExceeded(
-                status_code=400,
-                detail={"error": {
-                    "message": (f"{reason} 另外，候选 {('、'.join(skipped))} 被停用、"
-                                "不在可用时段、处于冷却或被上游风控拦截，本轮未派发"
-                                "——compact 之后若仍失败，请到管理页 /ui 检查这些候选。"),
-                    "type": "context_length_exceeded",
-                }},
-            )
+            msg += (f"另外，候选 {('、'.join(skipped))} 被停用、不在可用时段、处于冷却"
+                    "或被上游风控拦截，本轮未派发——compact 之后若仍失败，"
+                    "请到管理页 /ui 检查这些候选。")
+        raise ContextWindowExceeded(
+            status_code=400,
+            detail={"error": {"message": msg, "type": "context_length_exceeded"}},
+        )
+    if last_exc is not None:
         raise last_exc
     if blocked_targets:
         # 不落回被挡的通道硬撞（那只会再吃一次 400），直接把这个事实报出来。

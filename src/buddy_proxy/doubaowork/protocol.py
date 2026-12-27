@@ -149,8 +149,62 @@ def _last_user_text(messages: list[dict[str, Any]]) -> str:
     return ""
 
 
-def _format_tools_for_prompt(tools: Any, tool_choice: Any) -> str:
-    """把 OpenAI ``tools`` 数组压成提示词（JSON Schema 原样透传）。"""
+#: 豆包上游单次请求的**总文本字符数**硬上限实测约 262,144（与模型 token 窗口无关，
+#: 见 2026-12-27 对照实验：260k 字符 6.85s 通过，280k 字符 0.31s 秒拒 613020001）。
+#: 本地留 ~22k 余量给角色标签、提示词模板与协议开销，超过即判定「豆包装不下」。
+MAX_INPUT_CHARS = 240_000
+
+#: 工具描述长度分档（字符）：逐级收紧，直到总 prompt 塞进 MAX_INPUT_CHARS。
+_DESC_BUDGETS = (600, 200, 60)
+
+
+def _compact_schema(schema: Any, desc_max: int, depth: int = 0) -> Any:
+    """递归精简 JSON Schema：只保留类型/结构/必填/枚举与短描述，去掉深层嵌套的冗余说明。
+
+    保留全部工具名、参数名、类型、required、enum，模型仍能正确发起工具调用；
+    只砍长散文描述与空白（实测 Claude Code 32 万字符 tools 可压到约 1.6 万字符）。
+    """
+    if depth > 6:
+        return None
+    if isinstance(schema, dict):
+        out: dict[str, Any] = {}
+        for key in ("type", "required", "enum", "properties", "items",
+                    "anyOf", "oneOf", "allOf", "additionalProperties"):
+            val = schema.get(key)
+            if val is None:
+                continue
+            if key == "additionalProperties":
+                cp = _compact_schema(val, desc_max, depth + 1)
+                if cp is not None:
+                    out[key] = cp
+                elif isinstance(val, bool):
+                    out[key] = val
+            elif key in ("anyOf", "oneOf", "allOf") and isinstance(val, list):
+                out[key] = [c for c in (_compact_schema(x, desc_max, depth + 1) for x in val) if c is not None]
+            elif key == "properties" and isinstance(val, dict):
+                props: dict[str, Any] = {}
+                for pk, pv in val.items():
+                    cp = _compact_schema(pv, desc_max, depth + 1)
+                    if cp is not None:
+                        props[pk] = cp
+                out["properties"] = props
+            elif key == "items":
+                cp = _compact_schema(val, desc_max, depth + 1)
+                if cp is not None:
+                    out["items"] = cp
+            else:
+                out[key] = val
+        desc = schema.get("description")
+        if isinstance(desc, str) and desc.strip() and desc_max > 0:
+            # 带 enum 的字段描述常解释枚举取值含义，多给一倍字符预算避免截断枚举说明
+            limit = max(desc_max, 160) if schema.get("enum") else desc_max
+            out["description"] = desc.strip()[:limit]
+        return out
+    return None
+
+
+def _format_tools_for_prompt(tools: Any, tool_choice: Any, desc_max: int = 200) -> str:
+    """把 OpenAI ``tools`` 数组压成紧凑提示词（保留全部参数结构，压缩散文描述）。"""
     if not isinstance(tools, list) or not tools:
         return ""
     compact: list[dict[str, Any]] = []
@@ -163,9 +217,9 @@ def _format_tools_for_prompt(tools: Any, tool_choice: Any) -> str:
             continue
         params = fn.get("parameters") if isinstance(fn.get("parameters"), dict) else {}
         compact.append({
-            "name": name,
-            "description": fn.get("description") or "",
-            "parameters": params,
+            "name": str(name),
+            "desc": str(fn.get("description") or "")[:desc_max],
+            "params": _compact_schema(params, desc_max),
         })
     if not compact:
         return ""
@@ -176,7 +230,8 @@ def _format_tools_for_prompt(tools: Any, tool_choice: Any) -> str:
             hint = f"（本次必须调用工具：{fn['name']}）"
     elif tool_choice == "required":
         hint = "（本次必须调用至少一个工具）"
-    return TOOL_CALL_SYSTEM_PROMPT + hint + "\n可用工具：\n" + json.dumps(compact, ensure_ascii=False)
+    payload = json.dumps(compact, ensure_ascii=False, separators=(",", ":"))
+    return TOOL_CALL_SYSTEM_PROMPT + hint + "\n可用工具：\n" + payload
 
 
 def build_user_prompt(
@@ -195,18 +250,25 @@ def build_user_prompt(
             if text.strip():
                 body = text
                 break
-    parts: list[str] = []
-    tools_prompt = _format_tools_for_prompt(tools, tool_choice)
-    if tools_prompt:
-        parts.append(tools_prompt)
-    # 历史：会话已有 conversation_id 时不再重复压历史（上游自带上下文），
-    # 只在首轮/无会话时 flatten，避免双份上下文。
-    if not has_conversation and len(messages) > 1:
-        hist = _flatten_history(messages[:-1])
-        if hist.strip():
-            parts.append(hist)
-    parts.append(body)
-    return "\n\n".join(p for p in parts if p)
+    # 逐级收紧工具描述预算，尽量把总 prompt 压进豆包上游单条 26.2 万字符硬上限。
+    chosen = ""
+    for desc_max in _DESC_BUDGETS:
+        parts: list[str] = []
+        tools_prompt = _format_tools_for_prompt(tools, tool_choice, desc_max=desc_max)
+        if tools_prompt:
+            parts.append(tools_prompt)
+        # 历史：会话已有 conversation_id 时不再重复压历史（上游自带上下文），
+        # 只在首轮/无会话时 flatten，避免双份上下文。
+        if not has_conversation and len(messages) > 1:
+            hist = _flatten_history(messages[:-1])
+            if hist.strip():
+                parts.append(hist)
+        parts.append(body)
+        candidate = "\n\n".join(p for p in parts if p)
+        chosen = candidate
+        if len(candidate) <= MAX_INPUT_CHARS:
+            break
+    return chosen
 
 
 @dataclass

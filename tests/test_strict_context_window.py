@@ -1,12 +1,10 @@
-"""strict 窗口：客户端按通道声明的窗口管理上下文时，超窗必须明确报 400。
+"""窗口处理：model_order 原样派发由上游判定超窗；显式前缀走本地预检报 400。
 
-背景（2026-12-13 实测日志）：codex ``gpt-6.3-astra`` 声明窗口 272000，guard 按
-272000×0.88≈239360 静默截断历史——客户端撑到 ~23.8 万 token 时，对话被网关悄悄
-砍掉几轮，客户端那边只看到回复莫名断掉，永远等不到一个「该 compact 了」的信号。
-
-修法：命中 ``model_order`` / 显式 ``<provider>/`` 前缀（这两条路客户端看得到声明
-窗口、会自己 compact）时不再截断，超预算直接回 400 ``context_length_exceeded``；
-自动匹配 / 兜底维持原静默截断。报错线和截断线必须是同一个预算（窗口 × 0.88）。
+2026-12-27 起 ``model_order`` 不再按本地声明窗口 × 0.88 提前跳过候选——各通道声明
+口径不一、部分通道不声明窗口（如 codebuddy），本地预算线会让顺序第一的候选
+（如 doubaowork）被无故跳过。现在顺序链把完整未截断的请求发给候选，只有上游实际
+拒绝超窗（且首包未出）才换下一档且不打冷却；所有派发候选都超窗才回 400
+``context_length_exceeded``。显式 ``<provider>/`` 前缀仍保留本地严格预检。
 """
 
 from __future__ import annotations
@@ -212,50 +210,83 @@ def _real_dispatch(monkeypatch, windows: dict[str, int | None], calls: list,
     return _state(providers=providers)
 
 
-def test_order_skips_overflow_and_tries_next_wider_candidate(
+def _overflow_exc(provider_id: str) -> HTTPException:
+    """模拟各通道真实风格的上游超窗报错。"""
+    if provider_id == "trae":
+        exc = HTTPException(status_code=403, detail={"error": {
+            "message": "Trae 错误: 本模型近期所有账号均上下文超限（4026），请压缩上下文后重试",
+            "type": "context_length_exceeded"}})
+        exc.trae_sse_code = 4026
+        return exc
+    if provider_id == "doubaowork":
+        return HTTPException(status_code=502, detail=(
+            "doubaowork 上游调用失败：****5003 豆包工作流内错误 613020001: stream error"))
+    return HTTPException(status_code=400, detail={"error": {
+        "message": "This model's maximum context length is 256000 tokens.",
+        "type": "invalid_request_error"}})
+
+
+def test_order_dispatches_first_candidate_even_over_declared_budget(
         monkeypatch, _quiet):
+    """声明窗口小的候选即使估算超 0.88 预算，本地也照常原样派发，不提前跳过。"""
     _patch_order(monkeypatch)
     calls: list = []
-    state = _real_dispatch(
-        monkeypatch, {"codex": 1000, "trae": None, "codebuddy": 50000}, calls)
-    body = _body(_chars_for(_BUDGET + 1))  # codex 预算 880，装不下
-    resp = _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"], body)
+    state = _real_dispatch(monkeypatch, {"doubaowork": 1000, "zcode": 1_000_000}, calls)
+    body = _body(_chars_for(_BUDGET + 1))
+    resp = _run_order(state, ["doubaowork/gpt-6.3-astra", "zcode/gpt-6.3-astra"], body)
     assert resp.status_code == 200
-    # codex 在换档层就被判超窗跳过，根本没进派发；trae 没声明窗口 → 原样放行
-    assert [c[0] for c in calls] == ["trae"]
+    assert [c[0] for c in calls] == ["doubaowork"]
+    assert state.providers["doubaowork"].forward.call_args[0][0] == body  # 完整未截断
+
+
+def test_order_upstream_overflow_fails_over_to_next_candidate(monkeypatch, _quiet):
+    _patch_order(monkeypatch)
+    marked: list = []
+    monkeypatch.setattr(fwd.cooldown_mod, "mark_failed", lambda *a, **k: marked.append(a))
+    calls: list = []
+    state = _real_dispatch(
+        monkeypatch, {"doubaowork": 1_000_000, "trae": 1_000_000, "zcode": 1_000_000}, calls,
+        fail={
+            "doubaowork": _overflow_exc("doubaowork"),
+            "trae": _overflow_exc("trae"),
+        })
+    body = _body(_chars_for(_BUDGET + 1))
+    resp = _run_order(
+        state,
+        ["doubaowork/gpt-6.3-astra", "trae/gpt-6.3-astra", "zcode/gpt-6.3-astra"],
+        body,
+    )
+    assert resp.status_code == 200
+    # 前两个上游拒绝超窗，第三个成功；本地没有预判跳过任何一个
+    assert [c[0] for c in calls] == ["doubaowork", "trae", "zcode"]
+    assert marked == []  # 超窗不给候选打冷却
     reasons = [kw.get("reason") for ev, kw in _quiet if ev == "model_order_failover"]
-    assert "context_window_exceeded" in reasons
-    skip = next(kw for ev, kw in _quiet if ev == "model_order_failover")
-    assert skip["window"] == 1000 and skip["input_budget"] == 880
-    assert skip["estimated_tokens"] == skip["raw_tokens"] > 880
-    assert skip["stage"] == "order"
+    assert reasons.count("upstream_context_overflow") == 2
 
 
 def test_order_all_overflow_reports_400_to_client(monkeypatch, _quiet):
     _patch_order(monkeypatch)
+    marked: list = []
+    monkeypatch.setattr(fwd.cooldown_mod, "mark_failed", lambda *a, **k: marked.append(a))
     calls: list = []
-    state = _real_dispatch(monkeypatch, {"codex": 1000, "trae": 2000}, calls)
-    # 两条候选都超：codex 预算 880、trae 预算 1760
+    state = _real_dispatch(
+        monkeypatch, {"codex": 1000, "trae": 2000}, calls,
+        fail={"codex": _overflow_exc("codex"), "trae": _overflow_exc("trae")})
     body = _body(_chars_for(context_guard.window_budget(2000) + 1))
     with pytest.raises(HTTPException) as ei:
         _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"], body)
     assert ei.value.status_code == 400
-    assert isinstance(ei.value, fwd.ContextWindowExceeded)
     assert ei.value.detail["error"]["type"] == "context_length_exceeded"
-    assert calls == []  # 都装不下，一次都没发上游
+    assert [c[0] for c in calls] == ["codex", "trae"]  # 两个候选都真正派发过
+    assert marked == []
 
 
 def test_order_overflow_plus_gated_reports_both(monkeypatch, _quiet):
-    """超窗 + 另一个候选被管理页停用：400 里必须点名被停用的候选。
-
-    只报超窗会让用户 compact 完还是 502；只报「全部停用」又会把真正要做的
-    compact 藏起来。两边都要说。
-    """
+    """上游超窗 + 另一个候选被管理页停用：400 里同时点名被停用的候选。"""
     _patch_order(monkeypatch)
     calls: list = []
-    state = _real_dispatch(monkeypatch, {"codex": 1000}, calls)
-    # 直接打桩到 ``_target_gated_out``：本用例只关心「跳过原因怎么汇总成最终报错」，
-    # 不在这里重复测停用判定本身（_target_gated_out 有自己的覆盖）。
+    state = _real_dispatch(
+        monkeypatch, {"codex": 1000}, calls, fail={"codex": _overflow_exc("codex")})
     monkeypatch.setattr(
         fwd, "_target_gated_out",
         lambda st, pid, m: pid == "trae")
@@ -263,79 +294,90 @@ def test_order_overflow_plus_gated_reports_both(monkeypatch, _quiet):
         _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"],
                    _body(_chars_for(_BUDGET + 1)))
     exc = ei.value
-    assert isinstance(exc, fwd.ContextWindowExceeded)
     assert exc.status_code == 400
     assert exc.detail["error"]["type"] == "context_length_exceeded"
-    assert str(_BUDGET) in exc.detail["error"]["message"]
     assert "trae/gpt-6.3-astra" in exc.detail["error"]["message"]
-    assert calls == []
+    assert [c[0] for c in calls] == ["codex"]
 
 
 def test_order_overflow_plus_cooldown_reports_both(monkeypatch, _quiet):
-    """超窗 + 另一个候选在冷却：400 里也点名冷却中的候选。"""
     _patch_order(monkeypatch)
     monkeypatch.setattr(fwd.cooldown_mod, "is_marked", lambda p, m: p == "trae")
     calls: list = []
-    state = _real_dispatch(monkeypatch, {"codex": 1000}, calls)
+    state = _real_dispatch(
+        monkeypatch, {"codex": 1000}, calls, fail={"codex": _overflow_exc("codex")})
     with pytest.raises(HTTPException) as ei:
         _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"],
                    _body(_chars_for(_BUDGET + 1)))
     exc = ei.value
-    assert isinstance(exc, fwd.ContextWindowExceeded)
     assert exc.status_code == 400
     assert "trae/gpt-6.3-astra" in exc.detail["error"]["message"]
-    assert calls == []
+    assert [c[0] for c in calls] == ["codex"]
 
 
-def test_order_checks_overflow_after_cooldown_skip(monkeypatch, _quiet):
-    """冷却中的候选先被跳过，不会被算成「超窗」；下面能装下的候选照常派发。"""
+def test_order_skips_cooldown_candidate_then_dispatches_next(monkeypatch, _quiet):
     _patch_order(monkeypatch)
     monkeypatch.setattr(fwd.cooldown_mod, "is_marked",
                         lambda p, m: p == "codex")
     calls: list = []
     state = _real_dispatch(monkeypatch, {"codex": 1000, "trae": 10000}, calls)
-    body = _body(_chars_for(_BUDGET + 1))  # codex 880 装不下，trae 8800 装得下
-    resp = _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"], body)
+    resp = _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"],
+                      _body(_chars_for(_BUDGET + 1)))
     assert resp.status_code == 200
     assert [c[0] for c in calls] == ["trae"]
     reasons = [kw.get("reason") for ev, kw in _quiet if ev == "model_order_skip"]
     assert "cooldown" in reasons
 
 
-def test_order_tight_window_clamped_by_upstream_500(monkeypatch, _quiet):
-    """窄窗候选超窗被跳过、宽窗候选上游 500 → 最终报 500（不会被改成 400）。"""
+def test_order_non_overflow_failure_wins_over_overflow(monkeypatch, _quiet):
+    """窄窗候选上游超窗 400、宽窗候选上游 500 → 最终报 500（盖过超窗）。"""
     _patch_order(monkeypatch)
     calls: list = []
     state = _real_dispatch(
         monkeypatch, {"codex": 1000, "trae": None}, calls,
-        fail={"trae": HTTPException(status_code=500, detail="boom")})
-    body = _body(_chars_for(_BUDGET + 1))
+        fail={"codex": _overflow_exc("codex"),
+              "trae": HTTPException(status_code=500, detail="boom")})
     with pytest.raises(HTTPException) as ei:
-        _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"], body)
+        _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"],
+                   _body(_chars_for(_BUDGET + 1)))
     assert ei.value.status_code == 500
-    assert [c[0] for c in calls] == ["trae"]
+    assert [c[0] for c in calls] == ["codex", "trae"]
 
 
-def test_order_tight_window_skipped_even_if_upstream_would_truncate(
-        monkeypatch, _quiet):
-    """窄窗候选：换档层就判超窗跳过，绝不会被 guard 悄悄截断后发上去。
-
-    「窗口」本身是确定的（渠道静态声明），换档层用 ``models()`` 同步判即可；
-    ``_declared_window_overflow`` 与 ``truncate_body_for_window`` 共用同一个预算
-    （``window_budget``），所以这里能直接断言「不截断、不派发」。
-    """
+def test_order_never_silently_truncates_body(monkeypatch, _quiet):
+    """model_order 下即便候选窗口很小，本地也绝不截断用户历史再发。"""
     _patch_order(monkeypatch)
 
     async def fake_truncate(p, pid, m, body):
-        return {**body, "messages": body["messages"][-1:]}
+        raise AssertionError("model_order 不应该调用窗口截断")
 
     monkeypatch.setattr(fwd, "_maybe_truncate_for_window", fake_truncate)
     calls: list = []
     state = _real_dispatch(monkeypatch, {"codex": 1000}, calls)
-    with pytest.raises(HTTPException) as ei:
-        _run_order(state, ["codex/gpt-6.3-astra"], _body(_chars_for(_BUDGET + 1)))
-    assert isinstance(ei.value, fwd.ContextWindowExceeded)
-    assert calls == []
+    body = _body(_chars_for(_BUDGET * 5))
+    resp = _run_order(state, ["codex/gpt-6.3-astra"], body)
+    assert resp.status_code == 200
+    assert [c[0] for c in calls] == ["codex"]
+    assert state.providers["codex"].forward.call_args[0][0] == body
+
+
+def test_order_nonstream_json_overflow_response_fails_over(monkeypatch, _quiet):
+    """候选返回非流式 JSON 错误响应（400 context_length_exceeded）也换档且不冷却。"""
+    _patch_order(monkeypatch)
+    marked: list = []
+    monkeypatch.setattr(fwd.cooldown_mod, "mark_failed", lambda *a, **k: marked.append(a))
+    providers = {"codex": _provider("codex"), "trae": _provider("trae")}
+    providers["codex"].forward = mock.Mock(side_effect=lambda *a, **k: _json_overflow())
+    state = _state(providers=providers)
+    resp = _run_order(state, ["codex/gpt-6.3-astra", "trae/gpt-6.3-astra"], _body(3000))
+    assert resp.status_code == 200
+    assert marked == []
+
+
+async def _json_overflow():
+    return JSONResponse(
+        status_code=400,
+        content={"error": {"type": "context_length_exceeded", "message": "prompt is too long"}})
 
 
 # ---------------------------------------------------------------------------

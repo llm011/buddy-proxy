@@ -270,3 +270,57 @@ def test_build_query_params_contains_cli_fingerprint():
     bq = protocol.build_brief_list_query("123456")
     assert "tz_name" not in bq
     assert bq["fp"] == "verify_123456"
+
+
+def test_compact_tools_fit_huge_claude_code_schema():
+    """模拟 Claude Code 大体量工具定义（>32 万字符）→ 紧凑化后仍保留参数结构。"""
+    props = {
+        f"param_{j}": {"type": "string", "description": f"参数{j}详细说明 " * 80}
+        for j in range(8)
+    }
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": f"Tool{i}",
+            "description": "很长的工具描述文字 " * 80,
+            "parameters": {"type": "object", "properties": props, "required": ["param_0"]},
+        },
+    } for i in range(55)]
+    raw_chars = len(json.dumps(tools, ensure_ascii=False))
+    prompt = protocol.build_user_prompt(
+        [{"role": "user", "content": "只回复ok"}], tools=tools, has_conversation=False)
+    assert raw_chars > 300_000
+    assert len(prompt) < raw_chars * 0.4 and len(prompt) < protocol.MAX_INPUT_CHARS
+    assert "Tool54" in prompt and "param_0" in prompt and "required" in prompt
+
+
+
+def test_compact_tools_min_budget_keeps_required_and_enum():
+    """最小 60 字符描述档位下：必填参数、嵌套参数与 enum 枚举定义一个都不少。"""
+    tools = [{
+        "type": "function",
+        "function": {
+            "name": "set_mode",
+            "description": "设置运行模式。可选 mode: normal 日常 / turbo 加速 / eco 节能。" * 10,
+            "parameters": {
+                "type": "object",
+                "required": ["mode", "value"],
+                "properties": {
+                    "mode": {
+                        "type": "string",
+                        "enum": ["normal", "turbo", "eco"],
+                        "description": "normal=日常默认; turbo=高并发加速; eco=省电模式。" * 5,
+                    },
+                    "value": {"type": "integer"},
+                    "nested": {
+                        "type": "object",
+                        "properties": {"deep": {"type": "string"}},
+                        "required": ["deep"],
+                    },
+                },
+            },
+        },
+    }]
+    text = protocol._format_tools_for_prompt(tools, None, desc_max=60)
+    assert "set_mode" in text and '"mode"' in text and '"value"' in text and '"deep"' in text
+    assert "eco" in text and "turbo" in text and "高并发加速" in text

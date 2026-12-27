@@ -399,8 +399,13 @@ class DoubaoWorkClient:
     def _raise_for_stream_error(self, parser: SseParser, ev: Any) -> None:
         if parser.error:
             kind, retryable = _classify_error(200, parser.error_code, parser.error)
+            if parser.error_code in ("613020001",):
+                # 实测（2026-12-27）：单条文本超过豆包上游约 262,144 字符硬上限时，
+                # 上游 0.3s 秒回该码——与模型 token 窗口无关，换账号也不会成功。
+                kind, retryable = "context_overflow", False
             raise DoubaoWorkError(
-                f"豆包工作流内错误 {parser.error_code}: {parser.error}",
+                f"豆包工作流内错误 {parser.error_code}: {parser.error}"
+                + ("（输入超过上游单条消息字符上限）" if kind == "context_overflow" else ""),
                 kind=kind, code=parser.error_code, retryable=retryable,
             )
 
