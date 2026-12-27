@@ -6,11 +6,17 @@
 // 账号接口：/ui/api/doubaowork/accounts（GET）、.../import-local（默认 {cdp:false}，
 // 不碰 CDP/9223）、.../import（手工粘贴 cookie 串）、.../delete、.../order、.../rename、
 // .../refresh-nicknames。聊天全程纯 HTTP，不需要浏览器。
+//
+// 积分（逐账号余额 + 扣减估算）**不做独立表格**：每个账号卡的「剩 X 积分 · 更新于 …」
+// 那一行就是它的展示位，会员/最近扣减/单次估算都并进同一张卡；面板标题栏的「刷新积分」
+// 小按钮逐账号重查 overview。一个 provider = 一块面板，和其它多账号渠道一致。
 
 let DBW_ACCTS = null;   // 最近一次账号池快照（不含 cookie）
 let DBW_BUSY = false;   // 账号操作在途锁
 let DBW_MOVING = false; // 顺位调整在途锁
 let DBW_CREDITS = null; // 最近一次逐账号积分快照（/ui/api/doubaowork/credits）
+let DBW_CREDITS_INFLIGHT = null;  // 在飞的那一发积分拉取（去重：轮询/重绘不叠发）
+let DBW_CREDITS_AT = 0;           // 上次拉积分的时间（30s 内不重拉，用户点刷新除外）
 
 // 积分快照里每个 uid 的余额/变动按 uid 索引（列表接口返回数组）。
 function dbwCreditFor(uid) {
@@ -25,6 +31,14 @@ function dbwFmtTime(ts) {
     const p = n => String(n).padStart(2, '0');
     return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
   } catch (e) { return ''; }
+}
+
+/** 会员标签：订阅返回 short_name / product_name 时才显示（免费体验没有就空着）。 */
+function _dbw_member_text(c) {
+  const sub = (c && c.subscription) || {};
+  const name = sub.short_name || sub.product_name || '';
+  if (!name) return '';
+  return sub.end_time ? `${name} · 至 ${dbwFmtDate(sub.end_time)}` : name;
 }
 
 function dbwFmtDate(ms) {
@@ -71,94 +85,123 @@ function _dbw_sub_html(a) {
     + bits.join(' · ') + `</div>`;
 }
 
+/** 账号卡片里的积分行：剩多少 · 会员 · 最近变动 · 估算单次 · 更新于。
+ *
+ *  没有值时**不写占位**（不显示「0」也不显示「—」）：查不到余额就不出这一行，
+ *  卡片保持和其它多账号渠道一样的简洁；有余额但还没有扣减记录，就只写余额。
+ *  但「查过/查不到」仍要能分开：`status === 'unknown'` 是**查过但拿不到数**
+ *  （overview 没给 remaining），给一句浅灰「积分未获取」，别让它和「0 积分」
+ *  混成同一个空白。会员只在 credits 返回了 subscription 时出小标签（和标题同
+ *  一行，不另占位置）。 */
 function _dbw_credit_text(c) {
-  // 单账号卡片里的积分摘要：剩多少、最近变化、单次均耗。
   if (!c) return '';
   const bits = [];
-  if (c.remaining != null) bits.push(`剩 ${Number(c.remaining).toLocaleString()} 积分`);
-  else if (c.status === 'login_required') bits.push('登录失效，查不到积分');
-  else if (c.subscription) bits.push('订阅额度按月度已用比例计，无绝对积分');
-  if (c.last_delta != null) {
+  if (c.remaining != null) {
+    bits.push(`剩 ${Number(c.remaining).toLocaleString()} 积分`);
+  } else if (c.status === 'login_required') {
+    bits.push('登录失效，查不到积分');
+  } else if (c.subscription && !c.subscription.skipped) {
+    bits.push('订阅额度按月度已用比例计，无绝对积分');
+  } else if (c.status === 'unknown') {
+    bits.push('积分未获取');  // 查过但没有余额（不是 0 积分），给个准话
+  } else if (c.status === 'disabled') {
+    return '';  // 已下线：账号卡已有下线状态，不再补一句
+  } else {
+    return '';  // 没余额也没订阅：不写一句「—」占地方
+  }
+  if (c.last_delta) {
     const s = c.last_delta > 0 ? '+ ' + c.last_delta : String(c.last_delta);
     bits.push(`最近变动 ${s}`);
   }
-  if (c.avg_per_call != null) bits.push(`估算单次约 ${c.avg_per_call}`);
+  if (c.avg_per_call != null) bits.push(`单次约 ${c.avg_per_call}`);
   if (c.updated_at) bits.push(`更新于 ${dbwFmtTime(c.updated_at)}`);
   return bits.join(' · ');
 }
 
-function dbwCreditTable() {
-  const cs = (DBW_CREDITS && DBW_CREDITS.accounts) || [];
-  if (!cs.length) return '';
-  const reqs = (DBW_CREDITS && DBW_CREDITS.recent_requests) || [];
-  const deltaMap = new Map();
-  for (const d of ((DBW_CREDITS && DBW_CREDITS.deltas) || [])) {
-    if (!deltaMap.has(d.uid)) deltaMap.set(d.uid, []);
-    if (deltaMap.get(d.uid).length < 5) deltaMap.get(d.uid).push(d);
-  }
-  const rows = cs.map(c => {
-    const sub = c.subscription || {};
-    const win = c.window || {};
-    // 会员列带上到期时间（订阅版 …145003 有 end_time；免费体验没有）。
-    const mem = ((sub.short_name || sub.product_name) || '—') + (sub.end_time ? ` · 至 ${dbwFmtDate(sub.end_time)}` : '');
-    const winText = win.total_amount != null
-      ? `${win.feature_group || '活动赠送额度'} ${win.used_amount || 0}/${win.total_amount}（${win.used_percent != null ? win.used_percent : '?'}%）`
-      : '—';
-    const ds = (deltaMap.get(c.uid) || []).map(d =>
-      `<span class="mono" title="${esc(new Date(d.from_ts * 1000).toLocaleString())} → ${esc(new Date(d.to_ts * 1000).toLocaleString())}">${d.delta > 0 ? '+' : ''}${d.delta}</span>` +
-      (d.calls ? ` <span class="muted">(${d.calls} 次调用)</span>` : '')).join('　');
-    const shown = c.alias || c.nickname || c.name || ('豆包工作 #' + c.index);
-    return `<tr>
-      <td>${esc(shown)}<span class="muted"> #${esc(c.index)}</span></td>
-      <td class="mono">${c.remaining != null ? `<b>${esc(Number(c.remaining).toLocaleString())}</b>` : '<span class="muted">—</span>'}</td>
-      <td>${esc(mem)}</td>
-      <td style="font-size:12px">${esc(winText)}</td>
-      <td class="mono">${c.last_delta != null ? `<b>${c.last_delta > 0 ? '+' : ''}${esc(c.last_delta)}</b>` : '<span class="muted">—</span>'}</td>
-      <td style="font-size:12px">${ds || '<span class="muted">—</span>'}</td>
-      <td style="font-size:12px">${esc(dbwFmtTime(c.updated_at))}</td>
-    </tr>`;
-  }).join('');
-  return `<div class="chart-card" style="margin-top:14px">
-    <div class="pat-head">
-      <span class="name">积分余额与扣减</span>
-      <span class="pat-head-mid muted">按账号独立统计（每个账号用自己的 Cookie 查 overview） · 本次共 ${
-        (DBW_CREDITS && DBW_CREDITS.total_remaining != null) ? esc(Number(DBW_CREDITS.total_remaining).toLocaleString()) : '—'
-      } 积分 · 已记录 ${(DBW_CREDITS && DBW_CREDITS.request_count) || 0} 次对话</span>
-      <span class="pat-head-actions">
-        <button class="ghost" title="逐账号调上游 overview 刷新剩余积分" onclick="dbwRefreshCredits()">刷新积分</button>
-      </span>
-    </div>
-    <table class="tbl" style="width:100%;font-size:13px">
-      <thead><tr><th>账号</th><th>剩余积分</th><th>会员</th><th>额度窗口</th><th>最近变动</th><th>近几次变动（调用数）</th><th>更新时间</th></tr></thead>
-      <tbody>${rows}</tbody>
-    </table>
-    <div class="muted" style="font-size:11px;margin-top:6px">积分是各账号自有的（不是共享池）；每次「刷新积分」会把当前余额追加进本地历史，相邻两次余额差值与这段时间内的成功对话次数对应，得出「最近变动」与「估算单次消耗」（${
-      esc((DBW_CREDITS && DBW_CREDITS.estimate_note) || '估算值，非上游逐次账单')
-    }）。${
-      reqs.length ? `最近对话：${esc(reqs.slice(0, 3).map(r => (r.model || '?') + '@' + dbwFmtTime(r.ts)).join('、'))}` : ''
-    }</div>
-  </div>`;
+/** 会员小标签（卡片标题行右侧）：只有 credits 给出订阅信息才渲染。 */
+function _dbw_member_tag(c) {
+  const text = _dbw_member_text(c);
+  if (!text) return '';
+  return `<span class="tag" style="font-size:10px;padding:0 5px;line-height:1.6" title="${esc(text)}">${esc(text)}</span>`;
 }
 
-async function dbwRefreshCredits() {
-  try {
-    const r = await api('/ui/api/doubaowork/credits/refresh', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'});
-    DBW_CREDITS = r;
-    dbwToast('已刷新积分');
-  } catch (e) {
-    dbwToast(`刷新积分失败：${e && e.message ? e.message : e}`);
-  } finally {
-    if (typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
-  }
+// ---- 积分拉取 / 刷新（面板标题栏「刷新积分」按钮）----
+
+// 积分接口连续失败时的退避：失败后不立刻再打，每失败一次就往后拖，封顶 5 分钟
+// （面板 30s 重绘会触发 dbwLoadCredits，不能让它变成「每 30s 打一通失败请求」）。
+let DBW_CREDITS_FAILS = 0;
+
+/** 拉一次积分快照（GET，不打上游）。在飞复用；30s 内不重拉，除非 force。
+ *  失败走退避：首次失败后等 1 分钟再试，之后每次翻倍、封顶 5 分钟，成功清零
+ *  （面板 30s 重绘会反复调这里，不能让失败变成「每 30s 打一通」）。 */
+function dbwLoadCredits(force) {
+  if (DBW_CREDITS_INFLIGHT) return DBW_CREDITS_INFLIGHT;
+  const backoff = DBW_CREDITS_FAILS ? Math.min(30000 * Math.pow(2, DBW_CREDITS_FAILS), 300000) : 30000;
+  if (!force && Date.now() - DBW_CREDITS_AT < backoff) return Promise.resolve();
+  DBW_CREDITS_AT = Date.now();
+  const p = Promise.resolve().then(() => api('/ui/api/doubaowork/credits'))
+    .then(r => {
+      DBW_CREDITS_FAILS = 0;
+      const changed = JSON.stringify(r) !== JSON.stringify(DBW_CREDITS);
+      DBW_CREDITS = r;
+      if (changed && typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
+      return r;
+    })
+    .catch(() => {
+      DBW_CREDITS_FAILS += 1;
+      DBW_CREDITS_AT = Date.now();  // 失败重新起算退避窗口
+      return null;
+    })
+    .finally(() => {
+      if (DBW_CREDITS_INFLIGHT === p) DBW_CREDITS_INFLIGHT = null;
+    });
+  DBW_CREDITS_INFLIGHT = p;
+  return p;
 }
 
-async function dbwLoadCredits() {
-  try {
-    DBW_CREDITS = await api('/ui/api/doubaowork/credits');
-  } catch (e) {
-    DBW_CREDITS = null;
-  }
-  if (typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
+/** 「刷新积分」：逐账号调上游 overview（POST 强制刷新），成功后局部更新卡片。
+ *
+ *  注意：成功后 `renderDoubaoWorkPanel()` 会把整个面板的 innerHTML 重写，
+ *  `btn` 那个节点随之失效——所以转圈态要在**重绘之前**就复位，别指望 finally
+ *  里改旧节点（那已经不是页面上的按钮了）。另外万一重绘时序不同，兜底用
+ *  data 属性找回**当前**的按钮复位，避免出现「一直转圈」的僵尸按钮。 */
+async function dbwRefreshCredits(btn) {
+  if (DBW_CREDITS_INFLIGHT) return DBW_CREDITS_INFLIGHT;
+  const prev = btn ? btn.innerHTML : '';
+  if (btn) { btn.disabled = true; btn.innerHTML = '⟳'; btn.classList.add('spinning'); }
+  DBW_CREDITS_AT = Date.now();
+  const resetBtn = () => {
+    if (btn && btn.isConnected) {
+      btn.disabled = false; btn.innerHTML = prev; btn.classList.remove('spinning');
+    }
+    // 面板可能已经整块重绘过：按 data 属性找当前那颗按钮复位（它本来就是
+    // 正常态，只是 id 变了，这里顺手保证它没被卡在禁用）。
+    const cur = document.querySelector('#doubaowork-panel [data-dbw-refresh-credits]');
+    if (cur && cur.isConnected) {
+      cur.disabled = false; cur.innerHTML = '刷新积分'; cur.classList.remove('spinning');
+    }
+  };
+  const p = Promise.resolve()
+    .then(() => api('/ui/api/doubaowork/credits/refresh',
+      {method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}'}))
+    .then(r => {
+      DBW_CREDITS_FAILS = 0;
+      DBW_CREDITS = r;
+      dbwToast('已刷新积分');
+      resetBtn();  // 先复位按钮，再整块重绘（重绘会把 btn 换掉）
+      if (typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
+      return r;
+    })
+    .catch(e => {
+      dbwToast(`刷新积分失败：${e && e.message ? e.message : e}`);
+      resetBtn();
+      return null;
+    })
+    .finally(() => {
+      if (DBW_CREDITS_INFLIGHT === p) DBW_CREDITS_INFLIGHT = null;
+    });
+  DBW_CREDITS_INFLIGHT = p;
+  return p;
 }
 
 function dbwToast(msg) { if (typeof toast === 'function') toast(msg); }
@@ -332,9 +375,21 @@ async function dbwImportCookie() {
 }
 
 function dbwQuotaItems(quota) {
-  // 复用通用 quota item 渲染（quotaItemsHtml 在所有面板里都有）
+  // 复用通用 quota item 渲染（quotaItemsHtml 在所有面板里都有）。
+  // 只留「没有账号归属」的说明/引导条（query_failed 之类）以及订阅月度百分比
+  // （`unit === 'percent'` 的条目后端没有逐号归属，卡里只剩一句「订阅额度按月度
+  // 已用比例计」，百分比还得在这里看）。「剩余积分」条目已在各账号卡里，这里
+  // 再画一遍就是同一页重复两处，滤掉。
   if (!quota || !Array.isArray(quota.items) || !quota.items.length) return '';
-  return quotaItemsHtml(quota.items, 'doubaowork');
+  const keep = quota.items.filter(it => {
+    if (!it) return false;
+    if (it.query_failed) return true;
+    if (it.unit === 'percent') return true;  // 订阅月度百分比：没有逐号归属
+    if (it.remaining == null && it.used == null && it.percent == null) return true;  // 其它说明条
+    return false;
+  });
+  if (!keep.length) return '';
+  return quotaItemsHtml(keep, 'doubaowork');
 }
 
 // ---- 面板渲染 ----
@@ -365,12 +420,17 @@ function renderDoubaoWorkPanel() {
         const rowBtns = acctToolbar('doubaowork', {
           acct: a, buttons: `${logsBtn}${renameBtn}${moveBtns}${disableBtn}${delBtn}`,
         });
-        const creditText = _dbw_credit_text(dbwCreditFor(a.id));
+        const c = dbwCreditFor(a.id);
+        const creditText = _dbw_credit_text(c);
+        const memTag = _dbw_member_tag(c);
+        const creditLine = creditText
+          ? `<div class="muted" style="font-size:12px" data-dbw-credit>${esc(creditText)}</div>` : '';
         return `
         <div class="pat-pkg" data-dbw-uid="${esc(a.id)}">
           <span class="pat-pkg-name" data-dbw-idx="${esc(idx)}">${esc(_dbw_acct_name(a, '豆包工作 #' + idx))}</span>
+          ${memTag}
           ${_dbw_sub_html(a)}
-          ${creditText ? `<div style="font-size:12px">${esc(creditText)}</div>` : ''}
+          ${creditLine}
           ${rowBtns}
         </div>`;
       }).join('')
@@ -384,6 +444,7 @@ function renderDoubaoWorkPanel() {
       <span class="pat-head-mid muted">账号 ${accts.length} 个 · 可用 ${usable} 个</span>
       <span class="pat-head-actions">
         ${providerRefreshButton('doubaowork')}
+        <button class="ghost" data-dbw-refresh-credits title="逐账号调上游 overview 刷新剩余积分（不动账号池）" onclick="dbwRefreshCredits(this)">刷新积分</button>
         <button class="ghost" title="从本机豆包工作 App 一次性导入全部已登录账号的 Cookie（纯 HTTP，不碰 CDP）" onclick="dbwImportLocal()">从本机导入</button>
         <button class="ghost" title="重拉 passport 昵称（失效/过期账号跳过）" onclick="doubaoworkRefreshNicknames()">刷新昵称</button>
       </span>
@@ -399,8 +460,8 @@ function renderDoubaoWorkPanel() {
         <button class="ghost" onclick="dbwImportCookie()">导入 Cookie</button>
       </div>
       <div class="muted" style="font-size:11px;margin-top:6px">会话 Cookie 有效期约 60 天；账号失效/限流会自动切换下一个账号。聊天为纯 HTTP 直连，不需要开着浏览器。</div>
-    </div>
-    ${dbwCreditTable()}`;
+    </div>`;
   loadDoubaoWorkAccounts();
+  // 积分快照按需拉一次（在飞复用 + 30s 节流）：面板 30s 重绘不会叠发。
   if (!DBW_CREDITS) dbwLoadCredits();
 }

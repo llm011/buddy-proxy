@@ -215,3 +215,132 @@ console.log(JSON.stringify(calls));
     imp = [c for c in calls if c["path"] == "/ui/api/doubaowork/accounts/import-local"]
     assert imp
     assert json.loads(imp[0]["body"]) == {"cdp": False}, "纯 HTTP 渠道不能默认拉 CDP cookie"
+
+
+_CREDITS = {
+    "total_remaining": 2826.0,
+    "request_count": 4,
+    "estimate_note": "估算口径：余额差值 ÷ 区间内 status==200 的 doubaowork 调用次数",
+    "accounts": [
+        {"uid": "2553529766254206", "remaining": 2826.0, "status": "ok",
+         "updated_at": 1798377438.99, "last_delta": -25.0, "avg_per_call": 12.5,
+         "subscription": {"short_name": "加强套餐", "product_name": "豆包订阅",
+                          "end_time": 1800334681566, "active": True},
+         "window": {"feature_group": "活动赠送额度", "total_amount": 2850.0,
+                    "used_amount": 24.0, "used_percent": 0}},
+        # 没余额也没订阅：卡片里不该出现任何占位符「—」或「0」
+        {"uid": "2490874153145003", "remaining": None, "status": "unknown",
+         "updated_at": None, "last_delta": None, "avg_per_call": None,
+         "subscription": None, "window": None},
+        {"uid": "340166084946715", "remaining": None, "status": "login_required",
+         "updated_at": None, "last_delta": None, "avg_per_call": None,
+         "subscription": None, "window": None},
+    ],
+}
+
+
+def test_doubaowork_credits_are_inline_in_account_cards_not_a_separate_table():
+    """积分并进账号卡那一行：没有独立表格、没有「积分余额与扣减」大标题。"""
+    out = _run_js(f"""
+globalThis.BENEFITS = {{providers: [{{
+  id: 'doubaowork', name: '豆包工作', quota: {{supported: true, items: []}},
+}}]}};
+DBW_ACCTS = {json.dumps(_ACCTS, ensure_ascii=False)};
+DBW_CREDITS = {json.dumps(_CREDITS, ensure_ascii=False)};
+globalThis.DISABLED_ACCOUNTS = [];
+globalThis.api = async () => ({{enabled: true, accounts: {json.dumps(_ACCTS, ensure_ascii=False)}}});
+globalThis.toast = () => {{}};
+renderDoubaoWorkPanel();
+const html = PANEL.innerHTML;
+console.log(JSON.stringify({{
+  hasStandaloneTitle: html.includes('积分余额与扣减'),
+  hasTable: html.includes('<table'),
+  noDashNoise: !html.includes('—'),
+  hasCreditLine: html.includes('data-dbw-credit'),
+  remaining: html.includes('剩 2,826 积分'),
+  lastDelta: html.includes('最近变动 -25'),
+  avg: html.includes('单次约 12.5'),
+  updated: html.includes('更新于 '),
+  member: html.includes('加强套餐'),
+  refreshBtn: html.includes('dbwRefreshCredits(this)'),
+  creditLinePerAcct: (html.match(/data-dbw-credit>/g) || []).length,
+  unknownHint: html.includes('积分未获取'),
+}}));
+""")
+    data = json.loads(out)
+    assert data["hasStandaloneTitle"] is False, data
+    assert data["hasTable"] is False, "不该再有独立积分表格"
+    assert data["noDashNoise"] is True, "非 jason 账号不该出现一堆 — 占位"
+    assert data["hasCreditLine"] is True and data["remaining"] is True
+    assert data["lastDelta"] is True and data["avg"] is True, data
+    assert data["updated"] is True
+    assert data["member"] is True, "会员标签应并进账号卡"
+    assert data["refreshBtn"] is True, "刷新积分入口应仍在面板工具条里"
+    # 3 个账号：一个有余额（出积分行）、一个查过但没数（一句「积分未获取」）、
+    # 一个登录失效（出原因）
+    assert data["creditLinePerAcct"] == 3, data
+    assert data["unknownHint"] is True
+
+
+def test_doubaowork_refresh_credits_hits_endpoint_once_and_rerenders():
+    out = _run_js(f"""
+const calls = [];
+globalThis.BENEFITS = {{providers: [{{
+  id: 'doubaowork', name: '豆包工作', quota: {{supported: true, items: []}},
+}}]}};
+DBW_ACCTS = {json.dumps(_ACCTS, ensure_ascii=False)};
+globalThis.DISABLED_ACCOUNTS = [];
+globalThis.api = async (path, opts) => {{
+  calls.push({{path, method: (opts && opts.method) || 'GET'}});
+  if (path === '/ui/api/doubaowork/credits/refresh') return {json.dumps(_CREDITS, ensure_ascii=False)};
+  return {{enabled: true, accounts: {json.dumps(_ACCTS, ensure_ascii=False)}}};
+}};
+globalThis.toast = () => {{}};
+renderDoubaoWorkPanel();
+await new Promise(r => setTimeout(r, 10));
+const btn = {{innerHTML: '刷新积分', disabled: false, isConnected: true,
+             classList: {{add() {{}}, remove() {{}}}}}};
+const before = calls.filter(c => c.path.endsWith('/credits/refresh')).length;
+const a = dbwRefreshCredits(btn);
+const b = dbwRefreshCredits(btn);   // 连点：在飞复用，不叠发
+await Promise.all([a, b]);
+await new Promise(r => setTimeout(r, 10));
+console.log(JSON.stringify({{
+  refreshCount: calls.filter(c => c.path.endsWith('/credits/refresh')).length - before,
+  method: (calls.find(c => c.path.endsWith('/credits/refresh')) || {{}}).method,
+  creditShown: PANEL.innerHTML.includes('剩 2,826 积分'),
+  btnRestored: btn.innerHTML === '刷新积分' && btn.disabled === false,
+}}));
+""")
+    data = json.loads(out)
+    assert data["refreshCount"] == 1, f"连点只该打一发刷新: {data}"
+    assert data["method"] == "POST"
+    assert data["creditShown"] is True, "刷新完成后卡片上的积分应更新"
+    assert data["btnRestored"] is True
+
+
+def test_doubaowork_credit_fetch_is_deduped_and_throttled():
+    """面板 30s 重绘 + 首屏：积分 GET 只发一发，节流窗口内不重复拉。"""
+    out = _run_js(f"""
+const calls = [];
+globalThis.BENEFITS = {{providers: [{{
+  id: 'doubaowork', name: '豆包工作', quota: {{supported: true, items: []}},
+}}]}};
+DBW_ACCTS = {json.dumps(_ACCTS, ensure_ascii=False)};
+globalThis.DISABLED_ACCOUNTS = [];
+globalThis.api = async path => {{
+  calls.push(String(path));
+  if (path === '/ui/api/doubaowork/credits') return {json.dumps(_CREDITS, ensure_ascii=False)};
+  return {{enabled: true, accounts: {json.dumps(_ACCTS, ensure_ascii=False)}}};
+}};
+globalThis.toast = () => {{}};
+renderDoubaoWorkPanel();
+renderDoubaoWorkPanel();
+renderDoubaoWorkPanel();
+await new Promise(r => setTimeout(r, 20));
+renderDoubaoWorkPanel();
+await new Promise(r => setTimeout(r, 20));
+console.log(JSON.stringify(calls.filter(c => c === '/ui/api/doubaowork/credits')));
+""")
+    credit_gets = json.loads(out)
+    assert credit_gets == ["/ui/api/doubaowork/credits"], credit_gets
