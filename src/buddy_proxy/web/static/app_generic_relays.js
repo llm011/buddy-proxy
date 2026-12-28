@@ -236,14 +236,14 @@ async function openGenericRelayForm(relayId) {
       <div class="gr-grid2">
         <label class="gr-field">
           <span>API 协议</span>
-          <select id="gr-api" class="gr-input">
+          <select id="gr-api" class="gr-input" data-prism-select>
             <option value="anthropic-messages" ${relay?.api === 'anthropic-messages' ? 'selected' : ''}>Anthropic Messages</option>
             <option value="openai-chat" ${relay?.api === 'openai-chat' ? 'selected' : ''}>OpenAI Chat Completions</option>
           </select>
         </label>
         <label class="gr-field">
           <span>鉴权方式</span>
-          <select id="gr-auth" class="gr-input">
+          <select id="gr-auth" class="gr-input" data-prism-select>
             <option value="bearer" ${(relay?.auth || 'bearer') === 'bearer' ? 'selected' : ''}>Authorization: Bearer</option>
             <option value="x-api-key" ${relay?.auth === 'x-api-key' ? 'selected' : ''}>x-api-key</option>
           </select>
@@ -312,6 +312,10 @@ async function openGenericRelayForm(relayId) {
   apiSel.addEventListener('change', applyRecommendedAuth);
   baseInput.addEventListener('change', applyRecommendedAuth);
   syncAuthHint();
+  // Prism UI 下拉皮肤（可选依赖）：失败保留原生 select，读写路径不变。
+  if (window.prismUI && typeof window.prismUI.enhanceSelect === 'function') {
+    [apiSel, authSel].forEach((el) => { try { window.prismUI.enhanceSelect(el); } catch (e) {} });
+  }
 }
 
 function recommendedGenericAuth(api, baseUrl) {

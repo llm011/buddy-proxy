@@ -1,0 +1,1 @@
+import{c as e}from"./prism-chunk-23NTFT6Z.js";import{a}from"./prism-chunk-LSM4MVIK.js";import{c as n}from"./prism-chunk-EUODWJ4B.js";var o=n(a(),1),s=o.createContext(void 0);function c(r){let t=o.useContext(s);if(t===void 0&&!r)throw new Error(e(69));return t}export{c as a};

@@ -310,8 +310,10 @@ Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请�
 
 ## 组件库（Prism UI）
 
-控制台里**语音页的下拉**（音色 / 模型 / 情绪 / 格式 / 语言 / 识别格式）和**日志页的「每页条数」**
-换成了 [Prism UI](../README.md) 的选择器皮肤。
+控制台里**语音页的下拉**（音色 / 模型 / 情绪 / 格式 / 语言 / 识别格式）、**日志页的「每页条数」**、
+**通用渠道表单的协议 / 鉴权**、**RunningHub 工作流计费的 billing 与 LIST 字段**、**媒体生成表单
+（图片 / 视频）的下拉**都换成了 [Prism UI](../README.md) 的选择器皮肤。模型测试弹窗的账号下拉
+（`#run-test-account`）留待独立的「测试弹窗修复」合入后再接，避免两边的 patch 冲突。
 
 - 产物是预打包的 ESM（`static/prism-*.js`，React / Base UI 运行时都内联了，零构建、零 CDN），
   由 `static/prism_bridge.js` 用动态 `import()` 加载；模块 404 / 加载失败时**原地保留原生 `<select>`**，
@@ -321,7 +323,13 @@ Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请�
   `MutationObserver` 会自动重挂 Prism 组件。
 - `static/prism-bridge.css` 把 Prism 的语义 token 映射到本页的金黑主题（`data-theme="dark|light"`
   都对齐），所以组件不会冒出一套蓝色；`static/prism-ui.css` 是组件库原样产物，不手工改。
-- 其余原生控件（模型 / 渠道 / 格式筛选等）后续会按同一套 `prismUI.enhanceSelect()` 接入。
+- 产物版本随 `@llm011/prism-ui@0.3.0` 同步（含 `prism-lazy.js` 懒加载入口与 `prism-light` token）；
+  `static/prism-*.js` 全部是发布产物，不手工改。`prism_bridge.js` 的 `enhanceSelect()` 仍是
+  唯一接入点；通用渠道的 `#gr-discover-select` 是 `size=5` 的列表框（不是下拉）保持原生。
+- 主题**跟随页面**的 `data-theme`（不是 OS）：本页没有「系统跟随」选项，`data-theme` 由外观开关
+  写成 `light` 或 `dark`，`prism-bridge.css` 的变量映射让 Prism 控件（含 portal 弹层）在两种
+  OS 配色下都跟着页面走；实测 OS 深色 + 页面浅色 → 弹层 `rgb(255,255,255)`，OS 浅色 + 页面深色
+  → 弹层跟随深色 `--card`。
 
 ### Switch / Checkbox（`ui_controls.js`）
 

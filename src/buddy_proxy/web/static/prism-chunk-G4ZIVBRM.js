@@ -1,0 +1,1 @@
+import{j as r}from"./prism-chunk-XYFLNIEN.js";import{a as i}from"./prism-chunk-LSM4MVIK.js";import{c as s}from"./prism-chunk-EUODWJ4B.js";var o=s(i(),1);var N=o.forwardRef(function(e,a){let{className:c,render:l,orientation:t="horizontal",style:m,...n}=e;return r("div",e,{state:{orientation:t},ref:a,props:[{role:"separator","aria-orientation":t},n]})});export{N as a};
