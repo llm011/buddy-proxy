@@ -55,6 +55,8 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.model_defaults import Effort
+
 from buddy_proxy.core.send_trace import note_send
 from .base import BaseProvider
 from .zcode import _load_secret_file_impl
@@ -301,6 +303,16 @@ class DeepSeekProvider(BaseProvider):
 
     def models(self) -> Sequence[dict[str, Any]]:
         return list(self._models)
+
+    def defaults_model_id(self, model: str) -> str:
+        return self.resolve_model(super().defaults_model_id(model))
+
+    def effort_defaults(self, model: str) -> Effort:
+        row = next((m for m in self._models if m.get("id") == model), {})
+        levels = tuple(level for level in ("low", "high", "max")
+                       if level in (row.get("reasoning_levels") or ()))
+        return Effort(levels, row.get("default_reasoning_level") or ("high" if "high" in levels else None),
+                      wire="deepseek")
 
     def resolve_model(self, model: str) -> str:
         """别名归一（停用/时段键与转发口径共用，见 forward_chat 的说明）。"""
@@ -601,6 +613,8 @@ def _normalize_entry(entry: Any) -> dict[str, Any] | None:
     effort = entry.get("effort")
     if isinstance(effort, dict) and effort.get("supported_levels"):
         model["reasoning_levels"] = list(effort["supported_levels"])
+        if isinstance(effort.get("default_level"), str):
+            model["default_reasoning_level"] = effort["default_level"]
     return model
 
 

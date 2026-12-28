@@ -92,6 +92,7 @@ class ProxyState:
         benefits: Optional[Any] = None,
         interactive_login: bool = True,
         input_limits: Optional[dict[str, int]] = None,
+        model_defaults: Optional[dict[str, dict[str, Any]]] = None,
     ):
         self.client = client
         # 启动参数 --no-browser：为 False 时任何隐式补认证都不得拉起浏览器、
@@ -142,6 +143,11 @@ class ProxyState:
         # 的目标由 core/cooldown.py 打短期标记，后续请求自动跳过。空 dict = 不启用
         # 排序，路由行为与历史完全一致。settings.py 持久化，/ui 可改。
         self.input_limits = dict(input_limits or {})
+        # 按模型的「思考强度 / 上下文窗口」默认值：键 "provider/model"，值
+        # {"effort": ..., "window": token数}（缺项 = 该项不配置）。客户端请求显式
+        # 带了推理参数时**不**注入——客户端的档位永远优先。settings.json 持久化，
+        # /ui 模型页可改，热更新运行态。空 dict = 全部保持原有行为。
+        self.model_defaults: dict[str, dict[str, Any]] = dict(model_defaults or {})
         self.model_order: dict[str, list[str]] = dict(model_order or {})
         # 请求指标收集器（metrics.MetricsCollector，供 /ui 图表聚合）
         self.metrics = metrics

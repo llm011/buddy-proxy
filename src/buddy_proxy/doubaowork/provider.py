@@ -30,6 +30,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from ..providers.base import BaseProvider
 from ..core import test_account
 from ..core.metrics import ACCOUNT_META
+from ..core.model_defaults import EFFORT_LEVELS, Effort, explicit_window
 from . import catalog, checkin, credentials, protocol
 from .client import (
     DoubaoWorkClient,
@@ -48,6 +49,9 @@ CHANNEL_DESC = "多模型纯 HTTP 直连，支持 Kimi / DeepSeek / GLM / 豆包
 
 #: 推理强度：OpenAI reasoning_effort 文本 → 豆包 1..8 档（none..max；8 是豆包 2.1
 #: Lite 的「自动」档）。各模型合法档位见菜单 ``reasoning_effort_config``。
+# Menu profile keys, not inferred from context size or from max_tokens.
+_MODEL_WINDOWS = {"256k": 256_000, "300k": 300_000, "1m": 1_000_000}
+
 _EFFORT_MAP = {
     "none": 1, "minimal": 2, "low": 3, "medium": 4, "high": 5,
     "xhigh": 6, "max": 7, "auto": 8,
@@ -207,6 +211,32 @@ class DoubaoWorkProvider(BaseProvider):
     # BaseProvider 接口
     # ------------------------------------------------------------------
 
+    def defaults_model_id(self, model: str) -> str:
+        return catalog.canonical_id(super().defaults_model_id(model))
+
+    def effort_defaults(self, model: str) -> Effort:
+        cfg = (catalog.get(model) or {}).get("effort") or {}
+        levels = tuple(level for level in EFFORT_LEVELS
+                       if _EFFORT_MAP[level] in (cfg.get("options") or ()))
+        inherited = next((k for k, v in _EFFORT_MAP.items() if v == cfg.get("default")), None)
+        return Effort(levels, inherited, protocols=("openai", "anthropic"))
+
+    def window_defaults(self, model: str) -> tuple[tuple[int, ...], int | None]:
+        spec = catalog.get(model) or {}
+        return tuple(sorted(_MODEL_WINDOWS[k] for k in (spec.get("context_options") or ())
+                            if k in _MODEL_WINDOWS)), spec.get("context")
+
+    def request_window(self, model, body, original, configured):
+        windows, _ = self.window_defaults(model)
+        source = original or body
+        raw = source.get("memory_profile_key", body.get("memory_profile_key"))
+        if isinstance(raw, str) and _MODEL_WINDOWS.get(raw) in windows:
+            return {**body, "memory_profile_key": raw}, _MODEL_WINDOWS[raw]
+        if (explicit_window(body, original) or configured not in windows):
+            return body, None
+        profile = next(k for k, v in _MODEL_WINDOWS.items() if v == configured)
+        return {**body, "memory_profile_key": profile}, configured
+
     def models(self) -> Sequence[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         for m in catalog.models():
@@ -293,6 +323,9 @@ class DoubaoWorkProvider(BaseProvider):
         spec = self.resolve_model(requested_model)
         if spec is None:
             raise HTTPException(status_code=400, detail=f"unknown doubaowork model '{requested_model}'")
+        profile = body.get("memory_profile_key")
+        if isinstance(profile, str) and profile in _MODEL_WINDOWS and profile in (spec.get("context_options") or ()):
+            spec = {**spec, "memory_profile_key": profile}
         model_id = str(requested_model)
         prefix = f"{self.id}/"
         if model_id.startswith(prefix):

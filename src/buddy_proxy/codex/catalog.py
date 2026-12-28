@@ -148,6 +148,11 @@ def build_model_entries(
             entry["input_modalities"] = list(item["input_modalities"])
         elif old.get("input_modalities"):
             entry["input_modalities"] = list(old["input_modalities"])
+        levels = item.get("supported_reasoning_levels")
+        if isinstance(levels, list):
+            entry["reasoning_levels"] = [v.get("effort") for v in levels if isinstance(v, dict)]
+        if isinstance(item.get("default_reasoning_level"), str):
+            entry["default_reasoning_level"] = item["default_reasoning_level"]
         for key in _LOCAL_FLAGS:
             if key in old:
                 entry[key] = old[key]

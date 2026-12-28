@@ -406,6 +406,52 @@ function setRunningHubVisible(visible) {
   syncRunningHubVisibility();
 }
 
+// ---- 媒体页签（视频生成 / 图片生成）：各自独立开关，默认显示 ----
+//
+// 与上面两个页签的默认值**相反**：语音 / RunningHub 是「新功能，默认收起」，
+// 而媒体页签在加这个开关之前一直显示，老用户升级后不能突然少两个页签。
+// 所以这里「没存过」= 显示，只有用户显式关掉才隐藏（存 '0'）。
+//
+// 两个开关互不影响：关掉视频不影响图片，反之亦然。它们只管控制台顶栏的
+// 页签显隐，不碰 /v1/images/* 、/v1/video_generations 等接口、鉴权和通道
+// 设置——接口照常可用，只是控制台里没有入口。
+//
+// 为什么不做成一个「显示媒体页签」：用户可能只想留图片生成、把视频收起来
+// （视频页会轮询任务状态），合并成一个开关就没法只关一半。
+const MEDIA_TAB_PREFS = [
+  {tab: 'video', key: 'bp-show-video'},
+  {tab: 'image', key: 'bp-show-image'},
+];
+const mediaTabVisible = {};
+
+function _readMediaTabPrefs() {
+  for (const p of MEDIA_TAB_PREFS) {
+    let stored = null;
+    try { stored = localStorage.getItem(p.key); } catch (e) {}
+    // 只有显式的 '0' 才算关；null（没存过）、'1'、以及任何脏值都按显示处理，
+    // 保证「未配置 = 升级前行为」。
+    mediaTabVisible[p.tab] = stored !== '0';
+  }
+}
+
+function syncMediaTabVisibility() {
+  for (const p of MEDIA_TAB_PREFS) {
+    const tab = document.querySelector(`.tab[data-tab="${p.tab}"]`);
+    if (tab) tab.hidden = !mediaTabVisible[p.tab];
+    // 正停在被隐藏的页签上（或 hash / 记忆值直接指向它）时退回总览，
+    // 否则用户会停在一个「没有对应页签的页面」上。
+    if (!mediaTabVisible[p.tab] && currentTab() === p.tab) switchTab('overview');
+  }
+}
+
+function setMediaTabVisible(tabName, visible) {
+  const p = MEDIA_TAB_PREFS.find(x => x.tab === tabName);
+  if (!p) return;
+  mediaTabVisible[tabName] = !!visible;
+  try { localStorage.setItem(p.key, visible ? '1' : '0'); } catch (e) {}
+  syncMediaTabVisibility();
+}
+
 // ---- 语音页签（默认隐藏，且要求 MiniMax 通道已启用）----
 //
 // 两道门都要过：用户勾了「显示语音页签」**且** MiniMax 通道启用。只勾不看
@@ -467,27 +513,32 @@ function mountUiSettingControl(kind, host, opts) {
   return ctl;
 }
 
+// 语音页签 ? 图标里的说明。通道可用与否只差最后一句「怎么开」，所以放在一个
+// 函数里按状态拼：弹窗首次渲染（openUiSettings）和通道状态变化后的重算
+// （refreshSpeechAvailability）都读这里，改文案只改一处，不会两边不一致。
+function speechHelpText(available) {
+  const base = '语音页签依赖 MiniMax 语音接口（/v1/audio/speech · /v1/audio/transcriptions）。';
+  return available ? base
+    : base + '先在上面的通道里勾选 MiniMax 官方 API 并配置 key，再回来打开这个页签。';
+}
+
 // 通道开关变化后重算语音前置条件：用户在弹窗里把 MiniMax 勾上（或关掉），
 // 那个复选框应立刻能勾、或立刻变灰，而不是等下次打开弹窗才更新。
 async function refreshSpeechAvailability() {
   await loadSpeechAvailability();
   const row = document.getElementById('show-speech-row');
-  const host = document.getElementById('show-speech-host');
   const ctl = row && row._speechCtl;
   const pending = document.getElementById('show-speech-pending');
-  const hint = document.getElementById('show-speech-hint');
+  const helpEl = document.getElementById('show-speech-help');
   if (ctl) {
     ctl.setDisabled(!speechAvailable);
     if (!speechAvailable) ctl.setChecked(false);
     else ctl.setChecked(showSpeech);
   }
   if (pending) pending.hidden = speechAvailable;
-  if (hint) hint.hidden = speechAvailable;
-  if (row) {
-    row.classList.toggle('disabled', !speechAvailable);
-    row.title = speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道';
-  }
-  if (host) host.title = speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道';
+  if (row) row.classList.toggle('disabled', !speechAvailable);
+  // 说明文案跟着通道状态变：通道刚被勾上时，? 里不能再写着「需先启用」。
+  if (helpEl) helpEl.setAttribute('data-tip', speechHelpText(speechAvailable));
 }
 
 async function openUiSettings() {
@@ -510,6 +561,12 @@ async function openUiSettings() {
   // MiniMax，或者刚保存完重启过，这里以服务端最新状态为准。
   speechAvailable = !!cfg.speech_available;
   syncSpeechVisibility();
+  // 设置页的长说明不铺在行间（会把弹窗撑得很长），收进 ? 图标的 tooltip。
+  // 图标用 tabindex=0 而不是只靠 hover：键盘 Tab 到它、读屏器都能拿到说明。
+  // 关键：图标**不放在被禁用的控件里**——禁用的 checkbox 聚不了焦，把原因
+  // 挂在它上面，键盘和读屏用户就永远看不到「为什么点不动」。
+  const help = (id, text) =>
+    `<span class="prov-help ui-help" id="${id}" tabindex="0" role="img" aria-label="说明" data-tip="${esc(text)}" data-tip-wrap="1">?</span>`;
   document.getElementById('modal-body').innerHTML = `
     ${/* 外观只有两个值，下拉框要点两下才知道有哪些选项，用开关一步到位。
         开关是 Prism Switch（`#ui-theme-host` 里挂载），标签和开关挨着放
@@ -523,26 +580,36 @@ async function openUiSettings() {
       <span class="ui-ctl-host" id="show-runninghub-host"></span>
       <span class="ui-ctrl-label">显示 RunningHub 页签</span>
     </div>
-    ${/* 语音页签要靠 MiniMax 通道：没启用时不让勾（disabled），并在旁边给一句
-        可操作的说明。用 disabled 而不是「勾了再弹错」，是因为这里只是控制台
-        显隐，没必要先接受一次无效操作。恢复勾选状态也守住这道门：残留的
-        localStorage=1 在通道未启用时不会把页签放出来。 */ ''}
+    ${/* 语音页签要靠 MiniMax 通道：没启用时不让勾（disabled）。用 disabled 而不是
+        「勾了再弹错」，是因为这里只是控制台显隐，没必要先接受一次无效操作。
+        恢复勾选状态也守住这道门：残留的 localStorage=1 在通道未启用时不会把
+        页签放出来。不可用的原因放在行尾的 ? 图标里（始终可聚焦），不挂在
+        禁用的控件上。 */ ''}
     <div class="ui-ctl-row${speechAvailable ? '' : ' disabled'}" id="show-speech-row"
-         style="margin-top:14px"
-         title="${speechAvailable ? '显示语音页签' : '需先启用 MiniMax 通道'}">
+         style="margin-top:14px">
       <span class="ui-ctl-host" id="show-speech-host"></span>
       <span class="ui-ctrl-label">显示语音页签</span>
-      <span class="muted prov-pending" id="show-speech-pending"
-            ${speechAvailable ? 'hidden' : ''}>（需先启用 MiniMax 通道）</span>
+      ${speechAvailable ? '' : '<span class="muted prov-pending" id="show-speech-pending">（需先启用 MiniMax 通道）</span>'}
+      ${help('show-speech-help', speechHelpText(speechAvailable))}
     </div>
-    <div class="muted" id="show-speech-hint"
-         style="margin-top:6px;font-size:12px" ${speechAvailable ? 'hidden' : ''}>
-      语音页签依赖 MiniMax 语音接口（/v1/audio/speech · /v1/audio/transcriptions）。
-      先在上面的通道里勾选 <b>MiniMax 官方 API</b> 并配置 key，再回来打开这个页签。
+    ${/* 媒体页签两个独立开关，默认显示（没存过 = 显示，见 MEDIA_TAB_PREFS 上方说明）。 */ ''}
+    <div class="ui-ctl-row" style="margin-top:14px">
+      <span class="ui-ctl-host" id="show-video-host"></span>
+      <span class="ui-ctrl-label">显示视频生成页签</span>
     </div>
-    <div class="muted" style="margin-top:8px;font-size:12px">页签设置仅控制控制台展示，不影响 RunningHub / 语音接口和账号数据。</div>
-    <div style="margin-top:24px;font-weight:600">通道</div>
-    <div class="muted" style="margin:6px 0 12px;font-size:12px">关闭后禁止该通道调用，并隐藏其额度与签到；账号和模型配置都会保留。</div>
+    <div class="ui-ctl-row" style="margin-top:14px">
+      <span class="ui-ctl-host" id="show-image-host"></span>
+      <span class="ui-ctrl-label">显示图片生成页签</span>
+    </div>
+    <div class="ui-ctl-row ui-ctl-note" style="margin-top:8px">
+      <span class="muted" style="font-size:12px">页签设置仅控制控制台展示</span>
+      ${help('ui-tabs-help', '页签设置仅控制控制台展示，不影响 RunningHub / 语音 / 图片 / 视频接口和账号数据。'
+        + '关掉页签后接口照常可用，只是控制台里没有入口。')}
+    </div>
+    <div class="ui-ctl-row ui-group-head" style="margin-top:24px">
+      <div style="font-weight:600">通道</div>
+      ${help('ui-providers-help', '关闭后禁止该通道调用，并隐藏其额度与签到；账号和模型配置都会保留。')}
+    </div>
     ${/* 两列固定（用户 2026-11-30：「通道要不就分两列放就好，要不大多折行很丑」）。
         原来 auto-fill minmax(180px,1fr) 在 620px 弹窗里出 3 列、每列 180px，
         而通道名中位宽 200px+，27 个里 18 个折行（headless Chrome 实测）。
@@ -618,6 +685,14 @@ function mountUiSettingsControls(providers) {
   });
   const speechRow = document.getElementById('show-speech-row');
   if (speechRow) speechRow._speechCtl = speechCtl;
+  // 媒体页签两个开关各自独立：一个的 onChange 只写自己的 localStorage 键。
+  for (const p of MEDIA_TAB_PREFS) {
+    mountUiSettingControl('checkbox', document.getElementById('show-' + p.tab + '-host'), {
+      checked: mediaTabVisible[p.tab],
+      ariaLabel: p.tab === 'video' ? '显示视频生成页签' : '显示图片生成页签',
+      onChange: (on) => setMediaTabVisible(p.tab, on),
+    });
+  }
   for (const p of providers) {
     if (p.registered === false && !p.can_enable) continue;
     const host = document.getElementById(`prov-check-${p.id}`);
@@ -656,6 +731,10 @@ function setupUiSettingsDelegation() {
 }
 
 syncRunningHubVisibility();
+// 媒体页签：index.html 里不带 hidden（默认显示），这里读偏好后立刻同步一次。
+// 偏好是同步读 localStorage，首帧之前就完成，不会先闪一下再消失。
+_readMediaTabPrefs();
+syncMediaTabVisibility();
 // 语音页签默认按「隐藏」渲染，拿到通道状态后再决定是否显示；这样通道没开时
 // 不会先闪一下再消失。
 syncSpeechVisibility();
@@ -756,6 +835,25 @@ setupUiSettingsDelegation();
       syncTip();
     }
   });
+  // Esc 收起提示。键盘用户 Tab 到 ? 图标后，提示会一直挂着（焦点还在），
+  // 没有别的办法让它消失；Esc 是这类浮层的通用退出键。
+  // 只在「提示正因焦点而显示」时处理：鼠标悬停态移开即消失，不需要 Esc。
+  //
+  // 这里要 stopImmediatePropagation（不是 stopPropagation）：本监听器和
+  // app_run_test.js 里「Esc 关弹窗」的那个**都挂在 document 上**，是同一节点的
+  // 两个监听器。stopPropagation 只拦「传到别的节点」，拦不住同一节点上的后续
+  // 监听器——实测过用 stopPropagation 时弹窗照样被关。本监听器注册在 app.js，
+  // 早于 app_run_test.js，所以能拦在它前面。拦下之后 Esc 分层生效：第一次关
+  // 提示，第二次才关弹窗；否则用户只想关掉挡字的提示，却把整个设置弹窗弄没了。
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !focusedTarget) return;
+    const target = focusedTarget;
+    focusedTarget = null;
+    syncTip();
+    // 焦点留在图标上的话，下一次 Tab 回来或读屏器重新聚焦都会让提示再弹出。
+    try { target.blur(); } catch (err) {}
+    e.stopImmediatePropagation();
+  });
 })();
 // 范围选择器仅在总览/请求日志页有意义
 const RANGE_TABS = new Set(['overview', 'log']);
@@ -764,7 +862,9 @@ function switchTab(name) {
   // 一个「没有对应页签的页面」。语音要两道门都过才算可用。
   if (!TABS.includes(name)
       || (name === 'runninghub' && !showRunningHub)
-      || (name === 'speech' && !(showSpeech && speechAvailable))) name = 'overview';
+      || (name === 'speech' && !(showSpeech && speechAvailable))
+      // 媒体页签被用户关掉时同样切不进去（mediaTabVisible 在脚本加载时已填好）
+      || (mediaTabVisible[name] === false)) name = 'overview';
   for (const b of document.querySelectorAll('.tab'))
     b.classList.toggle('active', b.dataset.tab === name);
   for (const s of document.querySelectorAll('.page'))

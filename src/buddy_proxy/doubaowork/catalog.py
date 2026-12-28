@@ -369,24 +369,20 @@ def models() -> list[dict[str, Any]]:
     return [_public_entry(mid, spec) for mid, spec in _CURRENT.items()]
 
 
+def canonical_id(model: str, *, allow_alias: bool = True) -> str:
+    name = model.strip()
+    if name in _CURRENT:
+        return name
+    for friendly in (LEGACY_IDS.get(name), ALIASES.get(name) if allow_alias else None):
+        if friendly in _CURRENT:
+            return friendly
+    return next((mid for mid, spec in _CURRENT.items() if spec.get("item_key") == name), name)
+
+
 def get(model: str, *, allow_alias: bool = True) -> dict[str, Any] | None:
     """按友好 id / 别名 / 旧友好 id / 上游 key 找到目录项（返回副本）。"""
-    name = (model or "").strip()
-    if not name:
-        return None
-    if name in _CURRENT:
-        return dict(_CURRENT[name])
-    legacy = LEGACY_IDS.get(name)
-    if legacy and legacy in _CURRENT:
-        return dict(_CURRENT[legacy])
-    alias = ALIASES.get(name)
-    if allow_alias and alias and alias in _CURRENT:
-        return dict(_CURRENT[alias])
-    # 上游 key 直传（允许客户端把 model_item_key 当模型名）
-    for mid, spec in _CURRENT.items():
-        if spec.get("item_key") == name:
-            return dict(spec)
-    return None
+    spec = _CURRENT.get(canonical_id(model or "", allow_alias=allow_alias))
+    return dict(spec) if spec is not None else None
 
 
 #: 中文 → 英文族名（名称 slug 兜底：上游菜单出现纯中文新名字时用 key 的

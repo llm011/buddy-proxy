@@ -67,7 +67,7 @@ def test_menu_items_carry_no_native_tooltip():
     menu = re.search(r'<div class="row-more-menu">(.*?)</div>', inside, re.S)
     assert menu and " title=" not in menu.group(1)
     assert inside.count(" title=") == 1, "只有「…」自己带一条说明"
-    assert 'title="设为默认 · 时段 · 置顶 · 加入顺序 · 隐藏"' in _CHART_LOG
+    assert 'title="模型设置 · 设为默认 · 时段 · 置顶 · 加入顺序 · 隐藏"' in _CHART_LOG
 
 
 def test_menu_closes_on_outside_click_item_click_and_escape():

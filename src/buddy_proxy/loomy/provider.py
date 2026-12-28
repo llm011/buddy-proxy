@@ -76,6 +76,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 
 from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
+from ..core.model_defaults import Effort, effort_levels
 from ..core.errors import describe_exception
 from ..protocols.anthropic_adapter import (
     AnthropicStreamConverter,
@@ -215,6 +216,13 @@ class LoomyProvider(BaseProvider):
             if cached:
                 return cached
             raise
+
+    def effort_defaults(self, model: str) -> Effort:
+        row = next((m for m in self._catalog.models if m.id == model and not m.is_image), None)
+        if row is None:
+            return Effort()
+        return Effort(effort_levels(row.raw.get("reasoning_efforts")),
+                      row.default_reasoning_effort, protocols=("openai", "anthropic"))
 
     def models(self) -> Sequence[dict[str, Any]]:
         """``/v1/models`` 的元素列表。

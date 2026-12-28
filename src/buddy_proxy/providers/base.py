@@ -21,6 +21,8 @@ from typing import Any, Sequence
 
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.model_defaults import Effort
+
 
 class BaseProvider(abc.ABC):
     """上游模型源的统一抽象。"""
@@ -82,6 +84,19 @@ class BaseProvider(abc.ABC):
         真实故障误判成「还有账号」。
         """
         return None
+
+    def defaults_model_id(self, model: str) -> str:
+        return model.removeprefix(f"{self.id}/")
+
+    def effort_defaults(self, model: str) -> Effort:
+        return Effort()
+
+    def window_defaults(self, model: str) -> tuple[tuple[int, ...], int | None]:
+        return (), None
+
+    def request_window(self, model: str, body: dict, original: dict | None,
+                       configured: int | None) -> tuple[dict, int | None]:
+        return body, None
 
     def accepts_model(self, model: str, aliases: bool = True) -> bool:
         """客户端传来的 ``model`` 是否属于本通道（用于自动路由）。

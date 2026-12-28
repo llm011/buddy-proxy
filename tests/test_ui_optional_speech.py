@@ -151,8 +151,13 @@ async function run() {
   const html = elements['modal-body'].innerHTML;
   // 语音勾选位是 Prism Checkbox 的挂载 host；不可用时行带 disabled 类。
   const checkboxDisabled = /id="show-speech-row"[^>]*class="ui-ctl-row disabled"|class="ui-ctl-row disabled"[^>]*id="show-speech-row"/.test(html);
+  // 不可用的原因要摆在眼前：行尾一句短标签 + ? 图标里完整的可操作说明。
+  // 图标必须 tabindex="0"——禁用的 checkbox 聚不了焦，原因只挂在它上面的话
+  // 键盘和读屏用户永远看不到「为什么点不动」。
   const pendingHintShown = html.includes('需先启用 MiniMax 通道')
-    && /id="show-speech-hint"(?![^>]*hidden)/.test(html);
+    && /id="show-speech-pending"(?![^>]*hidden)/.test(html);
+  const helpIconFocusable = /id="show-speech-help"[^>]*tabindex="0"|tabindex="0"[^>]*id="show-speech-help"/.test(html)
+    && /id="show-speech-help"[^>]*data-tip="[^"]*MiniMax/.test(html);
 
   // 通道可用时：勾上 → 页签出现、可切过去；取消 → 页签消失、退回总览
   if (process.env.SPEECH_AVAILABLE === '1') {
@@ -168,6 +173,7 @@ async function run() {
     blockedWhenUnavailable,
     checkboxDisabled,
     pendingHintShown,
+    helpIconFocusable,
     shownAfterCheck: typeof shownAfterCheck === 'undefined' ? null : shownAfterCheck,
     hiddenAfterUncheck: typeof hiddenAfterUncheck === 'undefined' ? null : hiddenAfterUncheck,
     savedFlag: storage.get('bp-show-speech') || null,
@@ -198,6 +204,8 @@ def test_speech_tab_hidden_by_default_and_blocked_when_minimax_disabled():
         # 未启用时勾选框必须是 disabled，并给出可操作提示
         "checkboxDisabled": True,
         "pendingHintShown": True,
+        # 原因挂在可聚焦的 ? 图标上，而不是只挂在禁用的控件上
+        "helpIconFocusable": True,
         "shownAfterCheck": None,
         "hiddenAfterUncheck": None,
         "savedFlag": None,
@@ -220,6 +228,8 @@ def test_speech_tab_shows_after_user_checks_with_minimax_enabled():
         "blockedWhenUnavailable": True,
         "checkboxDisabled": False,
         "pendingHintShown": False,
+        # 通道可用时 ? 图标仍在（说明依赖关系），只是文案不再是「需先启用」
+        "helpIconFocusable": True,
         "shownAfterCheck": True,
         "hiddenAfterUncheck": True,
         "savedFlag": "0",

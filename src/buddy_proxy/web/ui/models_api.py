@@ -14,13 +14,14 @@ from typing import Any
 from fastapi import HTTPException, Request
 
 from buddy_proxy.core import cooldown as cooldown_mod
+from buddy_proxy.core import model_defaults as defaults_mod
 from buddy_proxy.core import model_snapshot as snapshot_mod
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core.state import app, get_state
 from buddy_proxy.core.send_trace import request_scope
 from buddy_proxy.web.model_list import load_models_from_local_config
 from buddy_proxy.codebuddy_provider import forward_chat
-from buddy_proxy.codebuddy_provider.forward import _resolve_auto, _resolved_model_id
+from buddy_proxy.codebuddy_provider.forward import _default_codebuddy, _resolve_auto, _resolved_model_id
 from buddy_proxy.codebuddy_provider.health import account_health as codebuddy_account_health
 from buddy_proxy.codebuddy_provider.provider import _channel_block_remaining
 
@@ -361,6 +362,74 @@ def _owner_provider(model: str, state: Any) -> str:
 # ---------------------------------------------------------------------------
 # API
 # ---------------------------------------------------------------------------
+
+def _model_defaults_view(state, provider, row):
+    channel = _default_codebuddy if provider == "codebuddy" else state.providers.get(provider)
+    bare = _bare_model_id(row["id"], provider)
+    canonical_id = getattr(channel, "defaults_model_id", None)
+    canonical = canonical_id(bare) if callable(canonical_id) else bare
+    key = settings_mod.model_key(provider, canonical)
+    effort_fn = getattr(channel, "effort_defaults", None)
+    window_fn = getattr(channel, "window_defaults", None)
+    effort = effort_fn(canonical) if callable(effort_fn) else defaults_mod.Effort()
+    windows, inherited_window = window_fn(canonical) if callable(window_fn) else ((), None)
+    return key, {
+        "configured": defaults_mod.configured(state, provider, canonical),
+        "effort": {"options": effort.levels, "inherited": effort.inherited,
+                   "protocols": effort.protocols if effort.levels else (),
+                   "reason": None if effort.levels else "未确认该通道对此模型支持可调思考档位。"},
+        "window": {"options": windows, "inherited": inherited_window or row.get("context_window"),
+                   "effect": "upstream" if provider == "doubaowork" else "local",
+                   "reason": None if windows else "未确认可切换的窗口档位；不改上游窗口或输出上限。"},
+    }
+
+
+@app.get("/ui/api/model-defaults")
+async def ui_get_model_defaults(request: Request, provider: str, model: str):
+    _ensure_local(request)
+    state = get_state()
+    row = _find_model(provider, model, state)
+    if row is None:
+        raise HTTPException(404, detail="模型不在当前通道目录中")
+    return _model_defaults_view(state, provider, row)[1]
+
+
+@app.post("/ui/api/model-defaults")
+async def ui_save_model_defaults(request: Request):
+    _ensure_local(request)
+    state = get_state()
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    if (not isinstance(body, dict) or not isinstance(body.get("provider"), str)
+            or not isinstance(body.get("model"), str) or not ({"effort", "window"} & body.keys())):
+        raise HTTPException(400, detail="请提供通道、模型和要修改的档位")
+    provider, model = body["provider"], body["model"]
+    row = _find_model(provider, model, state)
+    if row is None:
+        raise HTTPException(404, detail="模型不在当前通道目录中")
+    key, view = _model_defaults_view(state, provider, row)
+    values = dict(view["configured"])
+    for field, kind in (("effort", str), ("window", int)):
+        if field not in body:
+            continue
+        value = body[field]
+        if value is None:
+            values.pop(field, None)
+        elif type(value) is kind and value in view[field]["options"]:
+            values[field] = value
+        else:
+            raise HTTPException(400, detail=f"该模型不支持所选档位：{field}")
+    updated = dict(getattr(state, "model_defaults", None) or {})
+    if values:
+        updated[key] = values
+    else:
+        updated.pop(key, None)
+    settings_mod.save_settings({defaults_mod.SETTING_KEY: updated})
+    state.model_defaults = updated
+    return {**view, "configured": values}
+
 
 @app.get("/ui/api/models")
 async def ui_models(request: Request):

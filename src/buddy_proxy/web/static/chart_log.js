@@ -271,8 +271,9 @@ function renderGroups() {
                      - 置顶：一次性排到列表最前，下次取列表恢复原顺序
                      - 加入顺序：追加到名字最匹配的「顺序」卡片末位；没有就新建一张
                      - 隐藏：只从模型列表和选择器隐藏；直接点名仍可调用 -->
-              <summary class="ghost" title="设为默认 · 时段 · 置顶 · 加入顺序 · 隐藏" aria-label="更多操作：设为默认、时段、置顶、加入顺序、隐藏">…</summary>
+              <summary class="ghost" title="模型设置 · 设为默认 · 时段 · 置顶 · 加入顺序 · 隐藏" aria-label="更多操作：模型设置、设为默认、时段、置顶、加入顺序、隐藏">…</summary>
               <div class="row-more-menu">
+                <button class="ghost" onclick='openModelDefaults(${jsq(g.id)},${jsq(m.id)})'>模型设置</button>
                 ${(m.is_default || dis) ? '' : `<button class="ghost" onclick='setDefault(${jsq(g.id)},${jsq(m.id)})'>设为默认</button>`}
                 <button class="ghost" onclick='openScheduleModal(${jsq(g.id)},${jsq(m.id)},${schWinsAttr})'>${sch ? '时段·' + sch.windows.length : '时段'}</button>
                 <button class="ghost" onclick='modelMoveToTopFromRow(${jsq(g.id)},${jsq(m.id)})'>置顶</button>

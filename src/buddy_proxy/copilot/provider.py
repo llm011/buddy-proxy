@@ -41,6 +41,7 @@ from ..core.account_store import quota_epoch_from
 from ..core.errors import describe_exception
 from ..core.metrics_protocol import ACCOUNT_META
 from ..providers.base import BaseProvider
+from ..core.model_defaults import Effort, effort_levels
 from . import failover
 from .catalog import ModelEntry, ModelIndex, load_fallback_catalog, parse_catalog
 from .credentials import AuthError, ensure_account_token, list_accounts
@@ -160,6 +161,17 @@ class CopilotProvider(BaseProvider):
         ``route_priority``：撞车时别的通道先认领。
         """
         return self._index.resolve(model) is not None
+
+    def defaults_model_id(self, model: str) -> str:
+        entry = self._index.resolve(model)
+        return entry.id if entry else super().defaults_model_id(model)
+
+    def effort_defaults(self, model: str) -> Effort:
+        entry = self._index.resolve(model)
+        if not entry or entry.upstream == "anthropic":
+            # Native Messages passes original; its catalog does not establish output_config support.
+            return Effort()
+        return Effort(effort_levels(entry.reasoning_effort))
 
     def _entry_for(self, model: str) -> ModelEntry:
         entry = self._index.resolve(model)

@@ -36,6 +36,7 @@ from ..core.account_store import quota_epoch_from
 from ..core import load_balance as lb_mod
 from ..core import net as core_net
 from ..core.metrics import ACCOUNT_META
+from ..core.model_defaults import Effort, effort_levels
 
 from ..gemini.convert import gemini_response_to_chat
 from . import empty_health, failover
@@ -195,6 +196,11 @@ class AntigravityProvider(BaseProvider):
         # （按 账号|池键），每次收尾现算池键，不缓存——少一份会和面板口径漂移的副本。
 
     # ---- BaseProvider 接口 ----
+
+    def effort_defaults(self, model: str) -> Effort:
+        row = self._model_by_id.get(model, {})
+        levels = effort_levels(row.get("efforts"))
+        return Effort(levels, row.get("default_effort"), protocols=("openai", "anthropic"))
 
     def models(self) -> Sequence[dict[str, Any]]:
         # context_window 必须暴露：聚合层 /v1/models 的窗口声明取 failover 链
