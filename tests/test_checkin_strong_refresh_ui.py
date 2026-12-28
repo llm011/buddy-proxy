@@ -175,26 +175,28 @@ globalThis.api = async path => {
   globalThis.__CALLS.push(String(path));
   return String(path).endsWith('/accounts') ? {enabled: false, accounts: []} : {ready: false};
 };
+let now = 10000;
+Date.now = () => now;
 (async () => {
-  document.getElementById('dumate-panel').innerHTML = '已渲染';
-  renderDumatePanel();                 // 面板尾部直接调加载器
+  renderDumatePanel();                // 面板尾部直接调加载器
   await new Promise(r => setTimeout(r, 0));
-  const first = globalThis.__CALLS.length;
-  await loadAllAccounts();            // 强刷签到后的静默账号对账
-  // 口径：这一轮 renderDumatePanel**触发**的那一发 status（首渲时 status 还是
-  // null，拿到后按「状态变了」自重建一次，会再补一发），之后才是 accounts 对账。
-  // 钉住「status 最多两发 + 只对账号发请求」，别把阈值写死成恰好 N 发——以后给
-  // status 加字段不该让这条用例红。
-  console.log(JSON.stringify({calls: globalThis.__CALLS, afterRender: first,
+  const afterRender = globalThis.__CALLS.length;
+  now += 2999;
+  await loadAllAccounts();            // 短缓存内合并，不重复拉取
+  const beforeExpiry = globalThis.__CALLS.length;
+  now += 1;
+  await loadAllAccounts();            // 缓存到期，登记表必须真正调用账号加载器
+  console.log(JSON.stringify({calls: globalThis.__CALLS, afterRender, beforeExpiry,
                               quiet: ACCT_NO_RERENDER}));
 })();
 """
     result = _run(script)
-    statuses = [c for c in result["calls"] if c.endswith("/dumate/status")]
-    accounts = [c for c in result["calls"] if c.endswith("/dumate/accounts")]
+    render_calls = result["calls"][:result["afterRender"]]
+    statuses = [c for c in render_calls if c.endswith("/dumate/status")]
     assert 1 <= len(statuses) <= 2, result
-    assert accounts == ["/ui/api/dumate/accounts"] * 2, result
-    assert result["calls"][:2] == ["/ui/api/dumate/status"] * 2, result
+    assert render_calls.count("/ui/api/dumate/accounts") == 1, result
+    assert result["beforeExpiry"] == result["afterRender"], result
+    assert result["calls"][result["beforeExpiry"]:] == ["/ui/api/dumate/accounts"], result
     assert result["quiet"] is False, result
     assert "loadDumateAccounts" in loader_registry, "登记表要覆盖 Dumate"
 

@@ -426,7 +426,11 @@ const cfg = {pid: 'dumate', nameOf: a => a.displayName || a.id,
 globalThis.load = () => acctLoad(cfg, state);
 let RESP = {enabled: true, accounts: [
   {index: 1, id: 'u1', displayName: '旧名', pts: 100}]};
-globalThis.api = async () => RESP;
+// 用假时钟验证 3 秒内合并请求，期限一到再走真实的就地回填路径。
+let now = 10000;
+let requests = 0;
+Date.now = () => now;
+globalThis.api = async () => { requests++; return RESP; };
 // 首份快照整卡重渲（render 桩把快照写进 state）
 await acctLoad(cfg, state);
 const afterFirst = {rendered: RENDERED, sync: globalThis.__SYNC_CALLS,
@@ -439,22 +443,30 @@ nameEl.nextElementSibling = {hasAttribute: t => t === 'data-dumate-sub', remove(
 // 多账号才按 [data-<pid>-idx="N"] 对应
 QS['#dumate-panel .pat-pkg-name'] = nameEl;
 globalThis.__SYNC_CALLS = 0;
+now += 2999;
 await load();
-const afterUpdate = {rendered: RENDERED, sync: globalThis.__SYNC_CALLS,
+const cached = {name: nameEl.textContent, requests, filled: FILLED};
+now += 1;
+await load();
+const afterUpdate = {rendered: RENDERED, sync: globalThis.__SYNC_CALLS, requests,
                      name: nameEl.textContent, sub: nameEl.inserted.join(''),
                      removedOld: !!nameEl.nextElementSibling.removed};
-// 第三拍：数据没变 → 不动 DOM（名字元素换成哨兵，被重写就露馅）
+// 确认真发请求后收到相同数据也不动 DOM，避免被短缓存掩盖。
 const untouched = el('哨兵');
 QS['#dumate-panel .pat-pkg-name'] = untouched;
 globalThis.__SYNC_CALLS = 0;
+now += 3000;
 await load();
-const afterSame = {rendered: RENDERED, sync: globalThis.__SYNC_CALLS,
+const afterSame = {rendered: RENDERED, sync: globalThis.__SYNC_CALLS, requests,
                    name: untouched.textContent};
-console.log(JSON.stringify({afterFirst, afterUpdate, afterSame}));
+console.log(JSON.stringify({afterFirst, cached, afterUpdate, afterSame}));
 """)
     data = json.loads(out.strip().splitlines()[-1])
     assert data["afterFirst"]["rendered"] == 1, "首份快照触发整卡重渲"
     assert data["afterFirst"]["sync"] == 1, "重渲后校准折叠"
+    assert data["cached"] == {"name": "旧名", "requests": 1, "filled": 0}
+    assert data["afterUpdate"]["requests"] == 2
+    assert data["afterSame"]["requests"] == 3
     assert data["afterUpdate"]["name"] == "新名", "就地回填换组名"
     assert "累计签到 200 分" in data["afterUpdate"]["sub"], "通道特有 bit 进副标题"
     assert data["afterUpdate"]["removedOld"], "旧副标题先移除再插新的（不堆叠）"
