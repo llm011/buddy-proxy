@@ -644,7 +644,7 @@
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .provider-cell { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+  .provider-cell { display: flex; flex-direction: row; align-items: center; gap: 4px; min-width: 0; }
   .provider-line { display: flex; align-items: center; min-width: 0; }
   .provider-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .client-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
@@ -715,7 +715,8 @@
      不限宽会把整行撑开，把后面的模型/客户端列挤出视口；完整原始值已在
      hover title 里，所以这里在固定列宽内省略。margin-left 对齐色点后的通道名
      （色点 8px + 右间距 6px）。 */
-  .acct-name { display: block; max-width: none; margin-left: 14px;
+  .provider-name { flex: 0 1 auto; }
+  .acct-name { flex: 0 1 auto; min-width: 0; max-width: 60%; margin-left: 0;
                overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
   .muted { color: var(--muted); }
