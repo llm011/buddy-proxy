@@ -41,6 +41,7 @@ function renderCodeArtsPanel() {
       <button class="ghost" ${CODEARTS_STATE.busy ? 'disabled' : ''} onclick="codeartsImportAccount()">从客户端导入</button>${fold.toggle}</span></div>
     ${fold.bodyStart}${CODEARTS_STATE.busy ? '<div class="muted" style="padding:8px 0">请在新打开的浏览器页面完成授权，或在钥匙串弹窗中允许读取登录态。</div>' : ''}
     ${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号。重复登录或切换桌面账号后导入，可添加多个账号。</div>'}${fold.bodyEnd}</div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadCodeArtsAccounts();
 }
 

@@ -197,7 +197,8 @@
     if (routingBox) {
       // 网页账号不能调用 OpenAPI；只按脱敏视图里有 API key 的未封禁账号计数。
       const apiCount = (accounts || []).filter(acc => acc.masked_key && !acc.banned).length;
-      setHtmlIfChanged(routingBox, providerSessionRotationToggle('runninghub', apiCount > 1));
+      if (setHtmlIfChanged(routingBox, providerSessionRotationToggle('runninghub', apiCount > 1))
+          && typeof mountProviderToggles === 'function') mountProviderToggles(routingBox);
     }
     const bodyEl = panel.querySelector('#rh-accounts-body');
     if (!bodyEl) return;

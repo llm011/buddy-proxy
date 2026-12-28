@@ -28,10 +28,11 @@ async function copyModelName(btn, full) {
     if (btn) {
       // 复原文案必须是**模板里的初始常量**，不能读当前 textContent：连点两次时
       // 第二次读到的已经是「已复制」，两个 timer 一前一后会把它写回去再等 1.2s，
-      // 看起来像卡住。各按钮初始文案不同（「复制」/「复制键名」），由模板用
-      // data-label 声明，缺省回退「复制」。
+      // 看起来像卡住。各按钮初始文案不同（「复制」/「复制键名」/图标），由模板用
+      // data-label 声明，缺省回退「复制」；纯图标按钮用 data-copied-label="✓"
+      // 让短暂的复制反馈也留在图标语汇里。
       const label = btn.dataset.label || '复制';
-      btn.textContent = '已复制';
+      btn.textContent = btn.dataset.copiedLabel || '已复制';
       clearTimeout(btn._copyT);
       btn._copyT = setTimeout(() => { btn.textContent = label; }, 1200);
     }

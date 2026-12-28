@@ -63,7 +63,7 @@ To reach them explicitly, write the full prefix: `deepseek/deepseek-v4-pro`.
 
 ## Model order (candidate failover)
 
-Use 改名 (Rename) on an order card to set a browser-local label. Clear it to reset. Requests and copying still use the original model key.
+Use the ✎ icon on an order card to set a browser-local label; clear it to reset. The card header's `⧉` copies the key and `🧪` tests the candidate channels — pin / rename / copy / test are one consistent icon-button set. Requests and copying still use the original model key.
 
 The "Model order" page in the admin UI lets you attach a list of candidate channels to **one bare
 model name**. Requests try them top to bottom:

@@ -354,6 +354,15 @@ Trae / 小浣熊的账本是会话 / 任务级的，**刻意不摊到单个请�
 - 旧的手写 `.ui-switch` 样式已删除（选中态圆点右移到 `translateX(16px)` 时右/上沿
   被 38×22 的轨道盒裁掉一截，owner 截图实报）；圆点改用 `--text` / 选中态
   `--prism-accent-contrast`，深浅主题都有对比。
+- **额度卡的「负载均衡 / 会话轮转」开关（`providerLoadBalanceToggle`）是唯一入口、
+  自挂载**：`benefits_accounts.js` 用 document 级 `MutationObserver` 监听新的
+  `[data-lb-switch]` 空壳（含 codebuddy / dumate / traepat 等各自 `innerHTML` 重绘的
+  面板），`mountProviderToggles(root)` 幂等，各面板渲染尾部也显式补调一次；Prism
+  bridge 未就绪时登记待挂并有界重试（不轮询、不静默留空壳）。`.lb-toggle` 只负责
+  「Prism Switch + 文字」的横向排布，不画自己的胶囊底色/边框/尺寸覆盖——所有
+  provider 面板的开关外观与设置弹窗、模型页、签到页上的 Prism Switch 完全一致。
+  `.prism-switch__thumb` 的颜色覆盖提到全局两级类选择器，避免被后加载的
+  `prism-ui.css` 盖成深色圆点。
 
 
 ## 媒体生成（图片 / 视频）

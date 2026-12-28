@@ -374,6 +374,7 @@ function renderCodebuddyPanel() {
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${gridHtml}${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadCodebuddyAccounts();
 }
 
@@ -496,6 +497,7 @@ function renderCodebuddyIntlPanel() {
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${gridHtml}${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadCodebuddyIntlAccounts();
 }
 

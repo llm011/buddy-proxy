@@ -150,3 +150,30 @@ def test_order_label_is_local_escaped_and_resettable():
     assert '&lt;主力&gt;' in result['html'] and 'data-key="alpha"' in result['html']
     assert 'copyModelName(this,&quot;alpha&quot;)' in result['html']
     assert not result['requests']
+
+
+def test_order_card_head_and_row_actions_are_icons_only():
+    """顺序卡头与候选行右侧的动作统一为纯图标按钮：📌 置顶 / ✎ 改名 / ⧉ 复制 /
+    🧪 测试（卡片头）与 ⧉ 复制 / ▲▼ / ✕（候选行）。某个按钮单独用文字会在一排
+    同尺寸 28px 按钮里显得突兀（用户 2026-12-28 实报「置顶是 icon、改名是文字、
+    复制又是 icon、测试又是文字，好奇怪」）。文案留在 title 里，由全局 tooltip 接管。"""
+    out = _run_js(r"""
+renderOrderPage();
+const headHtml = elements['order-list'].innerHTML;
+console.log(JSON.stringify({headHtml}));
+""")
+    html = out["headHtml"]
+    import re as _re
+    head = html.split('<div class="order-body">')[0]
+    assert '>📌</button>' in head, "置顶保持纯图标 📌"
+    assert 'class="ghost order-rename"' in head and '>✎</button>' in head, "改名是纯图标 ✎"
+    assert '>改名</button>' not in html, "改名按钮不能残留文字标签"
+    assert '>⧉</button>' in head, "复制键名是纯图标 ⧉"
+    assert 'data-label="⧉"' in head and 'data-copied-label="✓"' in head
+    assert '>🧪</button>' in head, "测试是纯图标 🧪"
+    assert '>测试</button>' not in html, "测试按钮不能残留文字标签"
+    # 候选行：复制是同一套图标
+    assert 'data-label="⧉" data-copied-label="✓"' in (_STATIC / "app_order_rows.js").read_text(encoding="utf-8")
+    # 按钮都带 title（或 aria-label 语义）供可访问名称与 tooltip
+    for needle in ("修改显示名，不改变调用键", "测试这个模型键的候选通道", "复制 "):
+        assert needle in head, f"图标按钮丢了可访问名称：{needle!r}"

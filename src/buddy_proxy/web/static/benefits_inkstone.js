@@ -42,6 +42,7 @@ function renderInkstonePanel() {
     <span class="pat-head-actions">${providerLoadBalanceToggle('inkstone', count > 1)}
       ${providerRefreshButton('inkstone')}<button class="ghost" ${INKSTONE_STATE.logging ? 'disabled' : ''} onclick="inkstoneBrowserLogin()">${INKSTONE_STATE.logging ? '等待浏览器登录…' : '浏览器登录'}</button><button class="ghost" onclick="inkstoneImportAccounts()">从客户端导入</button>${fold.toggle}</span>
     </div>${fold.bodyStart}${INKSTONE_STATE.logging ? '<div class="muted" style="padding:8px 0">请在 Chrome 官方页面完成登录和验证码，最长等待 10 分钟。</div>' : ''}${cards ? `<div class="pat-quota-grid">${cards}</div>` : '<div class="empty">还没有账号，请点击“浏览器登录”</div>'}${fold.bodyEnd}</div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadInkstoneAccounts();
 }
 

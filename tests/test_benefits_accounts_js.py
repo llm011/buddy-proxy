@@ -721,3 +721,281 @@ console.log(JSON.stringify({inQuiet: {rendered: RENDERED, filled: FILLED}, quiet
     assert data["quiet"] is False, "开关只在 loadAllAccounts 期间打开"
     # 第一拍静默：filled=1 rendered=0；第二拍非静默：rendered=1 filled 仍是 1
     assert data["inQuiet"] == {"rendered": 1, "filled": 1}
+
+
+# ---------------------------------------------------------------------------
+# 负载均衡 / 会话轮转开关的自挂载
+# ---------------------------------------------------------------------------
+
+def _run_toggle_js(body: str) -> dict:
+    """跑 benefits_accounts.js 的开关挂载路径，用一个可观察的假 Prism render。
+
+    与 `_run_js` 的区别：这里的 `document` 是一个**真能观察窗口插入**的简化模型
+    （`querySelectorAll` 支持 `[data-lb-switch]`），并且提供可控的 `window.uiControls`
+    以便测「Prism 未就绪 → 就绪后补挂」。不读真实 DOM，只验证挂载逻辑。
+    """
+    stub = r"""
+let MOUNTED = [];
+let RENDER_FN = null;              // 由用例决定是否已就绪
+let QSA = [];                      // 当前应被 querySelectorAll 命中的 host 列表
+const PENDING_CALLS = [];
+function makeHost(pid, kind, checked) {
+  const attrs = {'data-lb-switch': pid, 'data-lb-kind': kind, 'data-lb-checked': checked ? '1' : '0'};
+  const host = {
+    _uiCtl: null, isConnected: true,
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    matches(sel) { return sel === '[data-lb-switch]'; },
+    querySelector() { return null; },
+  };
+  return host;
+}
+globalThis.makeHost = makeHost;
+globalThis.__setHosts = list => { QSA = list; };
+globalThis.__setRender = fn => { RENDER_FN = fn; };
+globalThis.__mounted = () => MOUNTED;
+const listeners = {};
+globalThis.document = {
+  body: {}, documentElement: {},
+  readyState: 'complete',
+  _lbAutoMountBound: false,
+  _listeners: listeners,
+  addEventListener(type, fn) { (listeners[type] = listeners[type] || []).push(fn); },
+  querySelectorAll(sel) {
+    if (sel === '[data-lb-switch]') return QSA;
+    return [];
+  },
+};
+globalThis.window = globalThis;
+globalThis.window.addEventListener = (type, fn) => { (listeners['win:' + type] = listeners['win:' + type] || []).push(fn); };
+globalThis.window.uiControls = {
+  renderPrismSwitch(host, opts) {
+    // 复刻 ui_controls.js 的可观察行为：挂载后写 host._uiCtl 并记录入参
+    const ctl = {
+      host, checked: !!opts.checked, opts,
+      setChecked(v) { this.checked = !!v; },
+      setDisabled() {},
+    };
+    host._uiCtl = ctl;
+    MOUNTED.push({host, pid: host.getAttribute('data-lb-switch'), kind: host.getAttribute('data-lb-kind'),
+                  checked: !!opts.checked, ariaLabel: opts.ariaLabel});
+    return ctl;
+  },
+};
+globalThis.window.uiControls.renderPrismSwitch = globalThis.window.uiControls.renderPrismSwitch;
+globalThis.esc = s => String(s);
+globalThis.toast = () => {};
+globalThis.api = async () => ({settings: {}, load_balance_excluded: {}});
+globalThis.refreshAll = () => {};
+globalThis.syncQuotaFold = () => {};
+globalThis.closeModal = () => {};
+globalThis.setModalFoot = () => {};
+globalThis.modalEl = () => ({classList: {add() {}, remove() {}}});
+"""
+    script = (
+        stub + HELPERS_JS.read_text(encoding="utf-8")
+        + "\n(async () => {\n" + body
+        + "\n})().catch(e => { console.error(e); process.exit(1); });\n"
+    )
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, f"node 执行失败:\n{proc.stderr}"
+    return json.loads(proc.stdout.strip().splitlines()[-1])
+
+
+def test_provider_toggle_mounts_prism_switch_with_state_and_labels():
+    """空壳 → Prism Switch：pid/kind/checked/ariaLabel 都从 data 属性来，
+    onChange 走各自 setter（用临时替身抓回调）。"""
+    data = _run_toggle_js("""
+let calls = [];
+globalThis.setProviderLoadBalance = (pid, next, ctl) => calls.push(['lb', pid, next]);
+globalThis.setProviderSessionRotation = (pid, next, ctl) => calls.push(['sr', pid, next]);
+const hosts = [makeHost('codebuddy', 'balance', true), makeHost('codebuddy', 'rotation', false)];
+__setHosts(hosts);
+mountProviderToggles(document);
+const out = __mounted();
+// 模拟用户点击回调
+out[0].host._uiCtl.opts.onChange(false);
+out[1].host._uiCtl.opts.onChange(true);
+console.log(JSON.stringify({out: out.map(x => ({pid: x.pid, kind: x.kind, checked: x.checked, aria: x.ariaLabel})), calls}));
+""")
+    assert data["out"] == [
+        {"pid": "codebuddy", "kind": "balance", "checked": True, "aria": "负载均衡"},
+        {"pid": "codebuddy", "kind": "rotation", "checked": False, "aria": "会话轮转"},
+    ]
+    assert data["calls"] == [["lb", "codebuddy", False], ["sr", "codebuddy", True]]
+
+
+def test_provider_toggle_mount_is_idempotent():
+    """重复调用 mountProviderToggles（含自动观察器和面板尾部显式调用叠加）不重复挂载。"""
+    data = _run_toggle_js("""
+const hosts = [makeHost('trae', 'balance', false), makeHost('trae', 'rotation', false)];
+__setHosts(hosts);
+const first = mountProviderToggles(document).length;
+const second = mountProviderToggles(document).length;
+// 再走一次「新面板渲染后的重扫」：旧 host 已挂过，只留 0 个新挂
+const third = mountProviderToggles(document).length;
+console.log(JSON.stringify({first, second, third, mounted: __mounted().length}));
+""")
+    assert data == {"first": 2, "second": 0, "third": 0, "mounted": 2}, data
+
+
+def test_provider_toggle_bitmask_does_not_remount_after_new_shells_insert():
+    """自动观察器的核心场景：只渲染一个 provider 面板（不走 benefits.js 全局函数），
+    新插入的开关空壳在观察器回调里被挂载。"""
+    data = _run_toggle_js("""
+// 模拟 MutationObserver：真实代码在模块加载时已绑定 document.body，
+// 这里直接测 initProviderToggleAutoMount 的注册与回调逻辑等价路径：
+// 新 host 出现 → mountProviderToggles(document) → 只挂新的那个。
+const oldHost = makeHost('kimi', 'balance', false);
+__setHosts([oldHost]);
+mountProviderToggles(document);           // 第一次面板渲染
+
+const newHost = makeHost('codebuddy', 'balance', true);
+__setHosts([oldHost, newHost]);
+mountProviderToggles(document);           // 第二个面板重绘后（观察器或显式调用）
+const mounted = __mounted();
+console.log(JSON.stringify({mounted: mounted.map(x => x.pid + ':' + x.kind), oldHasCtl: !!oldHost._uiCtl, newHasCtl: !!newHost._uiCtl}));
+""")
+    assert data["mounted"] == ["kimi:balance", "codebuddy:balance"], data
+    assert data["oldHasCtl"] and data["newHasCtl"]
+
+
+def test_provider_toggle_defers_mount_until_prism_render_is_ready():
+    """Prism 未就绪（renderPrismSwitch 缺失）时不能静默留空壳：先登记待挂，
+    就绪后再补挂。这里用可控的 ready Promise 验证补挂确实发生。"""
+    data = _run_toggle_js("""
+// 先记录原生 render，再暂时拿掉（模拟 ui_controls 还没加载）
+const realRender = window.uiControls.renderPrismSwitch;
+window.uiControls.renderPrismSwitch = undefined;
+let readyResolve;
+window.prismUI = { prismReady: () => new Promise(r => { readyResolve = r; }) };
+const host = makeHost('dumate', 'balance', false);
+__setHosts([host]);
+const first = mountProviderToggles(document).length;
+const pendingBefore = LB_PENDING.size;
+// Prism 就绪：恢复 render 并 resolve ready
+window.uiControls.renderPrismSwitch = realRender;
+readyResolve(true);
+// 等微任务队列跑完（prismReady.then 补挂）
+setTimeout(() => {
+  console.log(JSON.stringify({first, pendingBefore, mounted: __mounted().length, hasCtl: !!host._uiCtl, pendingAfter: LB_PENDING.size}));
+}, 20);
+""")
+    assert data["first"] == 0 and data["pendingBefore"] == 1, data
+    assert data["mounted"] == 1 and data["hasCtl"] is True, data
+    assert data["pendingAfter"] == 0, data
+
+
+def test_provider_toggle_setter_passes_ctl_and_syncs_on_success_and_failure():
+    """交互回归：点击开关 → onChange 把 host._uiCtl 传给 setter；成功时控件状态
+    与后端一致（不误报），失败时 setChecked(!on) 回滚、setDisabled 恢复可用。"""
+    data = _run_toggle_js("""
+// 记录 ctl 调用顺序 + 请求体
+const ORDER = [];
+globalThis.api = async (path, opts) => {
+  const body = JSON.parse(opts.body);
+  ORDER.push(['api', body]);
+  if (body.load_balance && body.load_balance.kimi === false) throw new Error('boom');
+  return {settings: {load_balance: body.load_balance && body.load_balance.kimi !== false ? ['kimi'] : [],
+                     session_rotation: []}, load_balance_excluded: {}};
+};
+globalThis.refreshAll = () => { ORDER.push(['refreshAll']); };
+const host = makeHost('kimi', 'balance', true);
+__setHosts([host]);
+mountProviderToggles(document);
+const ctl = host._uiCtl;
+ctl.setChecked = v => { ORDER.push(['setChecked', v]); ctl.checked = !!v; };
+ctl.setDisabled = v => { ORDER.push(['setDisabled', v]); ctl.disabled = !!v; };
+// 失败路径：关掉时上游报错
+await setProviderLoadBalance('kimi', false, ctl);
+const afterFail = ORDER.slice();
+ORDER.length = 0;
+// 成功路径：打开
+await setProviderLoadBalance('kimi', true, ctl);
+const afterSuccess = ORDER.slice();
+console.log(JSON.stringify({afterFail, afterSuccess}));
+""")
+    fail_calls = [c for c in data["afterFail"] if c[0] in ("api", "setDisabled", "setChecked")]
+    assert ["api", {"load_balance": {"kimi": False}}] == fail_calls[1], data["afterFail"]
+    assert ["setDisabled", False] == fail_calls[-1], "失败后 finally 必须恢复可用"
+    assert any(c[0] == "setChecked" and c[1] is True for c in fail_calls), (
+        "失败要回滚成原值（!on）= True，别让控件说谎")
+    success_calls = data["afterSuccess"]
+    assert success_calls[0] == ["setDisabled", True], "请求在飞期间先禁用，防重复点击"
+    assert any(c[0] == "refreshAll" for c in success_calls), "成功后重绘让状态与后端同步"
+
+
+def test_prism_ready_resolved_without_ui_controls_does_not_microloop():
+    """回归：`prismReady()` 已 resolve、但 `uiControls.renderPrismSwitch` 仍缺失
+    （ui_controls.js 加载失败）时，不能每轮 mountProviderToggles 都再挂一次
+    `ready.then → mountProviderToggles` —— 那会在同一个已 resolve 的 Promise 上
+    无限循环微任务，把页面事件循环整个饿死（实测 setTimeout 永远不触发）。"""
+    script = r"""
+let QSA = [];
+globalThis.window = globalThis;
+globalThis.MutationObserver = class { observe() {} disconnect() {} };
+globalThis.document = {
+  body: {}, documentElement: {}, readyState: 'complete', _lbAutoMountBound: false,
+  addEventListener() {}, querySelectorAll() { return QSA; },
+};
+let readyCalls = 0;
+window.prismUI = { prismReady: () => { readyCalls++; return Promise.resolve(true); } };
+globalThis.esc = s => String(s);
+globalThis.toast = () => {};
+const host = {
+  _uiCtl: null, isConnected: true,
+  getAttribute(k) { return k === 'data-lb-switch' ? 'kimi' : 'balance'; },
+  matches(sel) { return sel === '[data-lb-switch]'; },
+  querySelector() { return null; },
+};
+QSA = [host];
+""" + HELPERS_JS.read_text(encoding="utf-8") + r"""
+let fired = false;
+setTimeout(() => { fired = true; console.log(JSON.stringify({readyCalls, fired})); process.exit(0); }, 30);
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=5)
+    assert proc.returncode == 0, f"node 执行失败（可能卡在微任务循环里）:\n{proc.stderr}"
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert data["fired"] is True, "setTimeout 必须能触发——微任务循环会饿死事件循环"
+    assert data["readyCalls"] < 10, f"prismReady 不能被反复 await：{data['readyCalls']}"
+
+
+def test_retry_budget_is_not_refilled_by_redraws_while_prism_never_arrives():
+    """Review 反馈：面板 30s 重绘（新空壳进来时 LB_PENDING 恰好已被清空）时
+    不能把重试预算重新打满——预算只在 Prism 就绪时重置。这里模拟 ui_controls
+    永远不出现 + 连续 30 次「新空壳插入」，重试次数必须仍受 LB_RETRY_MAX 约束。"""
+    script = r"""
+let QSA = [];
+globalThis.window = globalThis;
+globalThis.MutationObserver = class { observe() {} disconnect() {} };
+globalThis.document = {
+  body: {}, documentElement: {}, readyState: 'complete', _lbAutoMountBound: false,
+  addEventListener() {}, querySelectorAll() { return QSA; },
+};
+window.prismUI = { prismReady: () => new Promise(() => {}) };  // 永不 resolve
+globalThis.esc = s => String(s);
+globalThis.toast = () => {};
+function mkHost() {
+  return {
+    _uiCtl: null, isConnected: true,
+    getAttribute(k) { return k === 'data-lb-switch' ? 'kimi' : 'balance'; },
+    matches(sel) { return sel === '[data-lb-switch]'; },
+    querySelector() { return null; },
+  };
+}
+""" + HELPERS_JS.read_text(encoding="utf-8") + r"""
+// 模拟 30 轮面板重绘：每轮换一批新空壳，旧的立刻断开
+for (let i = 0; i < 30; i++) {
+  const old = QSA;
+  old.forEach(h => { h.isConnected = false; });
+  QSA = [mkHost()];
+  mountProviderToggles(document);
+}
+console.log(JSON.stringify({attempts: LB_RETRY_ATTEMPTS, max: LB_RETRY_MAX, pending: LB_PENDING.size}));
+process.exit(0);
+"""
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, timeout=5)
+    assert proc.returncode == 0, proc.stderr
+    data = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert data["attempts"] <= data["max"], (
+        f"重绘把补挂预算重新打满了：{data}")
+    assert data["pending"] == 1, "只留着当前这轮仍在文档里的新空壳"

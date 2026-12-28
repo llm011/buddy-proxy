@@ -319,9 +319,6 @@ function providerLoadBalanceToggle(pid, multi, showLoadBalance = true) {
   const srHint = srOn
     ? '已开启：新会话按账号顺位轮转，同一会话粘在同一账号（含缓存隔离模型）；显式会话 ID 优先，未带时按客户端与首轮消息生成匿名指纹'
     : '开启后按会话轮转账号，同一会话固定走同一账号以保缓存；显式会话 ID 优先，Kimi Code / DSH 等未带 ID 的客户端会使用匿名会话指纹（与负载均衡互斥）';
-  // 开关是 Prism Switch：host 空壳交给 insertAdjacentHTML 之后的挂载器
-  // （每个面板渲染完调用 mountProviderToggles）。innerHTML 字符串里只放
-  // data 属性，不放原生 checkbox；`<span>` 是 html 模板字符串最稳的容器。
   const lbToggle = showLoadBalance ? `<span class="lb-toggle" title="${esc(lbHint)}">` +
     `<span class="lb-switch-host" data-lb-switch="${esc(pid)}" data-lb-kind="balance"` +
     ` data-lb-checked="${lbOn ? '1' : '0'}"></span>` +
@@ -335,32 +332,167 @@ function providerLoadBalanceToggle(pid, multi, showLoadBalance = true) {
 /** 按根节点里的 `[data-lb-switch]` 空壳挂 Prism Switch。
  *
  *  每次额度面板重绘后调用；幂等（已挂过的 host 跳过）。node 桩测试没有
- *  document，调用直接返回。 */
+ *  document，调用直接返回。
+ *
+ *  Prism bridge 尚未就绪（window.prismUI.mountSwitch 还没挂出来）时**不能静默
+ *  留空壳**：登记到 LB_PENDING，等 prismReady() resolve 或 DOM 加载完成后再补挂。
+ *  所有 provider 面板（含独立 innerHTML 重绘的 codebuddy / dumate / traepat…）
+ *  都靠 document 级 MutationObserver 自动挂载，不依赖调用方记得补调本函数。 */
+const LB_PENDING = new Set();
+let LB_RETRY_BOUND = false;
+let LB_READY_AWAITED = false;
+let LB_READY_PROMISE = null;
+let LB_RETRY_TIMER = null;
+let LB_RETRY_ATTEMPTS = 0;
+// 有界补挂：Prism bridge（window.prismUI）还没挂出来时（脚本次序异常 / 模块加载慢），
+// 最多再试 20 次（每次 250ms），绝不在空壳上留下永远不挂载的死循环定时器。
+// 预算只在「Prism 就绪」时重置：面板 30s 重绘不会把预算一次次打满。
+const LB_RETRY_MAX = 20;
+
+function _lbRenderFn() {
+  if (typeof window === 'undefined') return null;
+  const fn = window.uiControls && window.uiControls.renderPrismSwitch;
+  return typeof fn === 'function' ? fn : null;
+}
+
+function _lbResetRetryBudget() {
+  LB_RETRY_ATTEMPTS = 0;
+}
+
+function _lbScheduleRetry() {
+  if (LB_RETRY_TIMER !== null) return;
+  if (LB_RETRY_ATTEMPTS >= LB_RETRY_MAX) return;
+  const tick = () => {
+    LB_RETRY_TIMER = null;
+    LB_RETRY_ATTEMPTS += 1;
+    if (typeof document === 'undefined' || !LB_PENDING.size) return;
+    mountProviderToggles(document);
+    if (LB_PENDING.size) _lbScheduleRetry();
+  };
+  const run = typeof setTimeout === 'function' ? setTimeout : null;
+  if (!run) {
+    // 没有定时器（极简测试桩）：退回一次性 load 回调。
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function' && !LB_RETRY_BOUND) {
+      LB_RETRY_BOUND = true;
+      window.addEventListener('load', () => mountProviderToggles(document), { once: true });
+    }
+    return;
+  }
+  LB_RETRY_TIMER = run(tick, 250);
+}
+
+function _lbWaitPrismReady() {
+  if (typeof window === 'undefined') return;
+  const p = window.prismUI;
+  // 同一个 prismReady Promise 只缓存一份，不重复调（它每次返回的可能是新 Promise）。
+  if (!LB_READY_PROMISE && p && typeof p.prismReady === 'function') {
+    try {
+      const r = p.prismReady();
+      if (r && typeof r.then === 'function') LB_READY_PROMISE = r;
+    } catch (e) { /* 保持 null，只走定时重试 */ }
+  }
+  const ready = LB_READY_PROMISE;
+  if (ready && typeof ready.then === 'function') {
+    // 只在「还没试过 prismReady」时挂一次回调：prismReady() 若已 resolve 而
+    // uiControls 仍缺失（模块加载失败），回调里再调 mountProviderToggles 会
+    // 回到本函数重新 await 同一个已 resolve 的 Promise → 无限微任务，把整个
+    // 页面事件循环饿死。LB_READY_AWAITED 保证这扇门只开一次，后续靠有界
+    // 定时重试（_lbScheduleRetry）兜底。
+    if (!LB_READY_AWAITED) {
+      LB_READY_AWAITED = true;
+      ready.then(() => { _lbResetRetryBudget(); mountProviderToggles(document); }).catch(() => {});
+    }
+    _lbScheduleRetry();
+    return;
+  }
+  if (typeof document !== 'undefined' && document.readyState === 'loading') {
+    if (!LB_RETRY_BOUND) {
+      LB_RETRY_BOUND = true;
+      document.addEventListener('DOMContentLoaded', () => mountProviderToggles(document), { once: true });
+      if (typeof window.addEventListener === 'function') {
+        window.addEventListener('load', () => mountProviderToggles(document), { once: true });
+      }
+    }
+  }
+  _lbScheduleRetry();
+}
+
+function _mountOneProviderToggle(host) {
+  if (!host || host._uiCtl) return null;
+  const render = _lbRenderFn();
+  if (typeof render !== 'function') {
+    LB_PENDING.add(host);
+    return null;
+  }
+  _lbResetRetryBudget();  // Prism 已就绪，重置补挂预算
+  const pid = host.getAttribute('data-lb-switch');
+  const kind = host.getAttribute('data-lb-kind');
+  const on = host.getAttribute('data-lb-checked') === '1';
+  const ctl = render(host, {
+    checked: on,
+    ariaLabel: kind === 'balance' ? '负载均衡' : '会话轮转',
+    onChange: (next) => {
+      if (kind === 'balance') setProviderLoadBalance(pid, next, host._uiCtl);
+      else setProviderSessionRotation(pid, next, host._uiCtl);
+    },
+  });
+  // renderPrismSwitch 自己会写 host._uiCtl；这里显式再写一次，兼容测试替身。
+  if (ctl) host._uiCtl = ctl;
+  LB_PENDING.delete(host);
+  return ctl;
+}
+
 function mountProviderToggles(root) {
   if (typeof document === 'undefined') return [];
   const scope = root || document;
   if (!scope || typeof scope.querySelectorAll !== 'function') return [];
-  const render = (typeof window !== 'undefined' && window.uiControls)
-    ? window.uiControls.renderPrismSwitch : null;
+  // 每次重新计算，防上一轮遗留的已断开节点把补挂重试拖满。
+  LB_PENDING.forEach((h) => { if (h && h.isConnected === false) LB_PENDING.delete(h); });
+  const hosts = [...scope.querySelectorAll('[data-lb-switch]')];
+  if (scope.matches && scope.matches('[data-lb-switch]')) hosts.push(scope);
+  // 只保留仍挂在文档里、尚未挂载的空壳；被面板重绘换掉的旧 host 直接从待挂表清掉。
+  LB_PENDING.forEach((h) => { if (h.isConnected !== true) LB_PENDING.delete(h); });
   const out = [];
-  scope.querySelectorAll('[data-lb-switch]').forEach((host) => {
-    if (!host || host._uiCtl) return;
-    const pid = host.getAttribute('data-lb-switch');
-    const kind = host.getAttribute('data-lb-kind');
-    const on = host.getAttribute('data-lb-checked') === '1';
-    if (typeof render === 'function') {
-      const ctl = render(host, {
-        checked: on,
-        ariaLabel: kind === 'balance' ? '负载均衡' : '会话轮转',
-        onChange: (next) => {
-          if (kind === 'balance') setProviderLoadBalance(pid, next, host._uiCtl);
-          else setProviderSessionRotation(pid, next, host._uiCtl);
-        },
-      });
-      out.push(ctl);
-    }
-  });
+  for (const host of hosts) {
+    const ctl = _mountOneProviderToggle(host);
+    if (ctl) out.push(ctl);
+  }
+  // 还有空壳没挂上（ui_controls 还没就绪）→ 有界重试，别留裸空壳。
+  if (LB_PENDING.size) _lbWaitPrismReady();
   return out;
+}
+
+/** 额度页任何面板（含独立重绘的 codebuddy / dumate / traepat）插入新的开关空壳时
+ *  自动挂载；不用各 provider 面板记得自己补调 mountProviderToggles。
+ *
+ *  观察 document.body 的 childList/subtree（30s 轮询重建面板也走这条路），只在
+ *  新增节点里查 `[data-lb-switch]` 空壳，已挂过（host._uiCtl）跳过；非空壳的
+ *  普通 DOM 插入不做任何查询。 */
+function initProviderToggleAutoMount() {
+  if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+  if (document._lbAutoMountBound) return;
+  if (!document.body && !document.documentElement) return;
+  document._lbAutoMountBound = true;
+  mountProviderToggles(document);
+  const observer = new MutationObserver(records => {
+    for (const record of records) {
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.matches && node.matches('[data-lb-switch]')) _mountOneProviderToggle(node);
+        else if (node.querySelector && node.querySelector('[data-lb-switch]')) mountProviderToggles(node);
+      }
+    }
+    if (LB_PENDING.size) _lbWaitPrismReady();
+  });
+  observer.observe(document.body || document.documentElement, { childList: true, subtree: true });
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', () => mountProviderToggles(document), { once: true });
+  }
+}
+
+if (typeof document !== 'undefined' && document.body) initProviderToggleAutoMount();
+else if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+  document.addEventListener('DOMContentLoaded', initProviderToggleAutoMount, { once: true });
 }
 
 /** 没有额度权重读数的通道仅提供会话选号，不展示无效的负载均衡承诺。 */
