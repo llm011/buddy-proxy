@@ -168,3 +168,13 @@ def test_real_browser_layout_at_breakpoint_boundaries():
         else:
             assert item["rowHeight"] <= 60, item
             assert item["visibleRowsAt900"] >= 15, item
+
+
+def test_provider_and_account_name_stay_inline():
+    """通道名与 (账号) 同一行横向显示，账号不再独占一行缩进。"""
+    cell = _decl_block(".provider-cell")
+    assert "flex-direction:row" in cell
+    assert "align-items:center" in cell
+    acct = _decl_block(".acct-name")
+    assert "display:block" not in acct
+    assert "margin-left:0" in acct.replace(" ", "")
