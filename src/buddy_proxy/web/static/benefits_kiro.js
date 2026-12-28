@@ -134,6 +134,7 @@ function renderKiroPanel() {
       : '<div class="empty" style="padding:10px 0">还没有账号</div>'}
     <div id="kiro-login-box" style="margin-top:10px"></div>${fold.bodyEnd}
   </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadKiroAccounts();
 }
 

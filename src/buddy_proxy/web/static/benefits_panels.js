@@ -64,6 +64,7 @@ function renderTraepatPanel() {
         <div id="traepat-status"><div class="empty" style="padding:8px 0">加载中…</div></div>
       </div>${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadTraepatAccounts();
   loadTraepatStatus(null, false);
   syncPatStatusAuto();  // 面板每次重建（含 30s loadAll）后按当前页是否可见起停自动刷新
@@ -82,7 +83,10 @@ async function loadTraepatAccounts() {
     window.__TRAEPAT_ACCTS = r.accounts || [];
     // 额度网关不可达时分组可能为空，以真实账号快照补开关，不把多号误判成单号。
     const routingBox = document.getElementById('traepat-routing');
-    if (routingBox) routingBox.innerHTML = providerSessionRotationToggle('traepat', (r.accounts || []).length > 1);
+    if (routingBox) {
+      routingBox.innerHTML = providerSessionRotationToggle('traepat', (r.accounts || []).length > 1);
+      if (typeof mountProviderToggles === 'function') mountProviderToggles(routingBox);
+    }
     const tokenText = t => t === 'ok' ? 'token 正常' : t === 'expiring' ? 'token 临期' : '无 token';
     for (const [i, a] of (r.accounts || []).entries()) {
       // accounts 按 priority 排序，但额度 label 的 #N 是配置原始下标；以后者为准。

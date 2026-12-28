@@ -121,6 +121,7 @@ function renderDumatePanel() {
         </div>
       </div>${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadDumateAccounts().catch(() => {});  // 状态获取失败留给下一轮轮询
 }
 

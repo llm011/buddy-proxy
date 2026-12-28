@@ -264,6 +264,7 @@ function renderCopilotPanel() {
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${ordered.length ? `<div class="pat-quota-grid">${quotaHtml}</div>`
         : '<div class="empty" style="padding:12px 0">暂无账号额度数据</div>'}${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadCopilotAccounts();
 }
 

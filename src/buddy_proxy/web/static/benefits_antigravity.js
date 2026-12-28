@@ -251,6 +251,7 @@ function renderAntigravityPanel() {
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}<div class="pat-quota-grid">${quotaHtml}</div>${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadAntigravityAccounts();
 }
 

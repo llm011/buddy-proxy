@@ -269,6 +269,7 @@ function renderTraePanel() {
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${gridHtml}${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadTraeAccounts();
 }
 
@@ -390,4 +391,5 @@ function renderTraeIntlPanel() {
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${(groups.size || failedCards.length) ? `<div class="pat-quota-grid">${quotaHtml}${failedHtml}</div>`
         : '<div class="empty" style="padding:12px 0">暂无海外账号额度数据（<span class="mono">buddy login traeintl</span> 后重启 Buddy）</div>'}${fold.bodyEnd}
     </div>`;
+  if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
 }

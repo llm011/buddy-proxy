@@ -48,9 +48,13 @@ const js = fs.readFileSync(path.join(staticDir, 'app_order.js'), 'utf8');
         results.push({theme, ...metrics});
         for (const head of metrics.heads) {
           if (head.scrollWidth > head.clientWidth) throw new Error(`head overflow: ${JSON.stringify(metrics)}`);
-          const [pin, copy, test] = head.buttons;
+          // 卡片头四个动作统一为纯图标按钮：📌 置顶 / ✎ 改名 / ⧉ 复制 / 🧪 测试
+          const [pin, rename, copy, test] = head.buttons;
+          if (head.buttons.length !== 4) throw new Error(`expected 4 head buttons, got ${head.buttons.length}: ${JSON.stringify(metrics)}`);
           for (const key of ['height','padding','fontSize','radius']) {
-            if (pin[key] !== copy[key] || pin[key] !== test[key]) throw new Error(`button mismatch ${key}: ${JSON.stringify(metrics)}`);
+            if (pin[key] !== rename[key] || pin[key] !== copy[key] || pin[key] !== test[key]) {
+              throw new Error(`button mismatch ${key}: ${JSON.stringify(metrics)}`);
+            }
           }
           if (head.buttons.some(b => b.height !== 28)) throw new Error(`wrong click height: ${JSON.stringify(metrics)}`);
         }

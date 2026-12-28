@@ -466,6 +466,17 @@ all via `static/ui_controls.js`: `renderPrismSwitch(host, opts)` and
 - The hand-written `.ui-switch` CSS is gone (its checked thumb, translateX(16px) inside a 38×22
   box, clipped on the top/right — reported from an owner screenshot). Thumb colors now use
   `--text` / checked `--prism-accent-contrast` so both themes have contrast.
+- **Quota-card 「负载均衡 / 会话轮转」(load balancing / session rotation) toggles
+  (`providerLoadBalanceToggle`) are self-mounting**: `benefits_accounts.js` watches
+  `document` with a `MutationObserver` for new `[data-lb-switch]` shells (covering panels
+  that repaint their own `innerHTML`, such as codebuddy / dumate / traepat),
+  `mountProviderToggles(root)` is idempotent, and each panel renderer calls it once after
+  repainting. When the Prism bridge is not ready yet the hosts are queued and retried a
+  bounded number of times — no silent empty shells. `.lb-toggle` only lays out
+  「Prism Switch + label」: no pill background, border, or size override, so the switch looks
+  identical across every provider panel, the settings dialog, the models page and the
+  check-in page. The `.prism-switch__thumb` color override is a global two-class rule so
+  the later-loaded `prism-ui.css` cannot repaint it as a dark dot.
 
 
 ## Media generation (images / videos)

@@ -1125,34 +1125,18 @@
     （div 本身不响应聚焦，:focus-visible 只在 tab 到达时出现）。 */
   .pat-head[tabindex]:focus-visible, .provider-quota-head:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
-  /* 负载均衡开关（通道标题行）：带边框的小胶囊，与 .tag 同尺寸，勾选后高亮。
-     开关本体是 Prism Switch（ui_controls.js 挂载；bridge 未就绪时退回同款
-     class 的原生外壳）。.lb-switch-host 是 Prism 挂载容器，文字在
-     .lb-toggle-label 里，二者同一行。 */
+  /* 负载均衡 / 会话轮转开关（通道标题行）：只负责「Prism Switch + 文字标签」的
+     横向布局，不画自己的胶囊底色 / 边框 / 圆点。开关本体就是 Prism Switch
+     （ui_controls.js 挂载；bridge 未就绪时退回同款 class 的原生外壳），尺寸与
+     配色完全沿用全局 .prism-switch 规则——这样所有 provider 面板、设置弹窗、
+     模型页与签到页上的开关长得一模一样。旧写法给外层画了圆角胶囊和固定尺寸
+     轨道，空壳未挂载时就成了两个畸形小按钮（用户截图里的 CodeBuddy 面板）。 */
   .lb-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
-               font-size: 11px; line-height: 1; color: var(--muted); padding: 4px 10px;
-               min-height: 28px; box-sizing: border-box;
-               border-radius: 999px; border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
-               background: var(--card2); white-space: nowrap; user-select: none; }
-  .lb-toggle:hover { color: var(--text); border-color: var(--accent); }
+               font-size: 11px; line-height: 1; color: var(--muted);
+               white-space: nowrap; user-select: none; }
+  .lb-toggle:hover { color: var(--text); }
   .lb-switch-host { display: inline-flex; align-items: center; flex: none; line-height: 1; }
   .lb-toggle-label { display: inline-flex; align-items: center; line-height: 1; }
-  /* 轨道 30×18、滑块 12×12（left/top 2px，开启后右移 14px = 左右各留 2px）。
-     必须写三层选择器并显式声明 background：index.html 里 style.css 在
-     prism-ui.css 之前加载，原来 thumb 背景靠下方通用的 .prism-switch__thumb
-     { background: var(--text) }（仅 1 个类），与后加载的 Prism 基础规则同优先级，
-     被 Prism 的 --prism-surface-1（= --card #111）覆盖成深黑圆点——这就是用户
-     2026-12-27 截图里「开关看着像个小圆点、滑轨不明显」的根因。
-     关闭态轨道给中性灰 rgba(156,145,121,.38)（金调浅灰，深浅主题下都与滑块有对比）。 */
-  .lb-toggle .prism-switch { gap: 0; line-height: 1; }
-  .lb-toggle .prism-switch .prism-switch__track { width: 30px; height: 18px;
-    background: rgba(156, 145, 121, 0.38); }
-  .lb-toggle .prism-switch .prism-switch__input:checked + .prism-switch__track {
-    background: var(--prism-accent); }
-  .lb-toggle .prism-switch .prism-switch__thumb { width: 12px; height: 12px; left: 2px; top: 2px;
-    background: var(--text); }
-  .lb-toggle .prism-switch .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb {
-    transform: translateX(14px); background: var(--prism-accent-contrast); }
   /* 选中态文字变绿：Prism 的 input 被视觉隐藏但仍在，:checked 照样生效 */
   .lb-toggle:has(.prism-switch__input:checked) .lb-toggle-label { color: var(--ok); }
   /* 「已跳过 N 个」：紧跟在开关后面的小字，可点开看清单。
@@ -1313,8 +1297,13 @@
      反色（选中时用 --prism-accent-contrast），和轨道/强调色都有对比。 */
   .prism-switch .prism-switch__label:empty { display: none; }
   .prism-switch { line-height: 1; }
-  .prism-switch__thumb { background: var(--text); }
-  .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb {
+  /* 必须带 .prism-switch 前缀提特异性：style.css 在 index.html 里先于
+     prism-ui.css 加载，单类 .prism-switch__thumb 会被 Prism 后加载的
+     background: var(--prism-surface-1)（深色 = --card #111）盖成深黑圆点。
+     提权后全站所有 Prism Switch（额度卡开关、设置弹窗、模型页、签到页…）
+     滑块颜色一致：关闭态 --text、开启态 --prism-accent-contrast。 */
+  .prism-switch .prism-switch__thumb { background: var(--text); }
+  .prism-switch .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb {
     background: var(--prism-accent-contrast);
   }
   /* 界面设置弹窗的「通道」开关区：两列固定 + 单行截断（用户 2026-11-30：

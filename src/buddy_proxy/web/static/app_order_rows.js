@@ -74,8 +74,9 @@ function orderRow(item, idx, marks, scope, blocked) {
       ${known ? '' : '<span class="tag bad" title="该通道目录里没有这个名字；保存时后端会报错">?</span>'}
     </span>
     <span class="order-btns">
-      <button class="ghost copy-model" data-label="复制" title="复制这一档的「通道/模型」全名（可直接填客户端 model 字段）"
-        onclick="copyOrderTarget(this)">复制</button>
+      <button class="ghost copy-model" data-label="⧉" data-copied-label="✓"
+        title="复制这一档的「通道/模型」全名（可直接填客户端 model 字段）"
+        onclick="copyOrderTarget(this)">⧉</button>
       <button class="ghost" title="上移" onclick="orderMove(this,-1)">▲</button>
       <button class="ghost" title="下移" onclick="orderMove(this,1)">▼</button>
       <button class="ghost danger" title="删除此目标" onclick="orderRemove(this)">✕</button>

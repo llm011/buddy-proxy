@@ -202,7 +202,8 @@ def test_account_disable_button_has_text_label():
 
 # ---------------------------------------------------------------------------
 # 标题行开关与按钮组视觉对比契约（2026-12-27 用户截图实报「开关像小圆点、
-# 按钮边界根本看不清」）
+# 按钮边界根本看不清」；2026-12-28 实报不同 provider 面板开关长相不一致——
+# CodeBuddy 像两个畸形小胶囊、Trae 是正常 Prism Switch）
 # ---------------------------------------------------------------------------
 
 def _css_rule(selector: str) -> str:
@@ -212,23 +213,41 @@ def _css_rule(selector: str) -> str:
     return m.group(1)
 
 
-def test_lb_toggle_thumb_beats_prism_stylesheet_order():
-    """style.css 在 index.html 里先于 prism-ui.css 加载：滑块规则必须自带
-    特异性足够的 background（.lb-toggle .prism-switch .prism-switch__thumb），
-    否则只靠通用 .prism-switch__thumb 的背景会被 Prism 后加载的同名规则
-    ``background: var(--prism-surface-1)``（深色 = --card #111）覆盖成深色圆点。
-    """
-    thumb_rule = _css_rule(".lb-toggle .prism-switch .prism-switch__thumb")
+def test_lb_toggle_is_layout_only_not_a_pill():
+    """`.lb-toggle` 只负责横向排列「Prism Switch + 文字标签」，不能再自己画
+    胶囊底色 / 边框 / 圆角 / 固定高度。旧写法画了圆角胶囊 + 30×18 轨道覆盖，
+    统一挂载前（或挂载失败时）就变成用户截图里 CodeBuddy 面板的两个畸形小按钮，
+    与 Trae 面板里正常显示的 Prism Switch 完全两样。"""
+    block = _css_rule(".lb-toggle")
+    for forbidden in ("border:", "border-radius", "background", "padding", "min-height"):
+        assert forbidden not in block, (
+            f".lb-toggle 不该再声明 {forbidden!r}——开关外观必须与全局 Prism Switch 一致")
+
+
+def test_lb_toggle_does_not_override_prism_switch_dimensions():
+    """任何 provider 的开关都不能有自己一套尺寸/配色覆盖：出现 `.lb-toggle .prism-switch`
+    规则就说明这个开关又和别处长得不一样了。"""
+    css = re.sub(r"/\*.*?\*/", "", (_STATIC / "style.css").read_text(encoding="utf-8"), flags=re.S)
+    assert ".lb-toggle .prism-switch" not in css, (
+        "不要给额度卡开关单独写 Prism Switch 的尺寸/颜色覆盖，全局规则统一生效")
+
+
+def test_global_prism_switch_thumb_beats_stylesheet_order():
+    """style.css 在 index.html 里先于 prism-ui.css 加载：滑块颜色规则必须自带
+    两级类选择器（.prism-switch .prism-switch__thumb），否则单类的通用规则会被
+    Prism 后加载的同名规则 ``background: var(--prism-surface-1)``（深色 = --card
+    #111）覆盖成深色圆点。提升到全局后，额度卡 / 设置弹窗 / 模型页 / 签到页
+    所有 Prism Switch 的滑块颜色是同一份定义。"""
+    thumb_rule = _css_rule(".prism-switch .prism-switch__thumb")
     assert "background: var(--text)" in thumb_rule
-    track_rule = _css_rule(".lb-toggle .prism-switch .prism-switch__track")
-    assert "width: 30px" in track_rule and "height: 18px" in track_rule
     checked_thumb = _css_rule(
-        ".lb-toggle .prism-switch .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb")
-    assert "translateX(14px)" in checked_thumb, "30px 轨道 - 12px 滑块 - 两侧各 2px = 右移 14px"
+        ".prism-switch .prism-switch__input:checked + .prism-switch__track .prism-switch__thumb")
+    assert "background: var(--prism-accent-contrast)" in checked_thumb
 
 
 def test_lb_toggle_spacing_and_label_alignment():
     block = _css_rule(".lb-toggle")
+    assert "display: inline-flex" in block
     assert "gap: 8px" in block, "开关滑轨与右侧文字标签至少留 8px 间距"
     assert "align-items: center" in block
     label_rule = _css_rule(".lb-toggle-label")
@@ -243,3 +262,35 @@ def test_pat_head_actions_buttons_and_fold_chevron_have_visible_border():
     assert "border-color: var(--accent)" in hover
     fold = _css_rule(".pat-head .pat-head-actions > .provider-quota-toggle")
     assert "border: 1px solid" in fold and "background: var(--card2)" in fold
+
+
+def test_every_panel_renderer_mounts_provider_toggles_after_repaint():
+    """每个自己写 `panel.innerHTML = ...` 的 provider 面板渲染函数，重绘后都要
+    显式调一次 mountProviderToggles(panel)（自动 MutationObserver 是兜底，两者
+    并存幂等）。缺一个，那个面板的开关就要等观察器延迟或干脆只剩空壳。"""
+    #: 文件 → 该文件里必须出现的显式挂载次数（qoder/trae/codebuddy 各有两个面板
+    #: 渲染函数，而且 traepat 还有一处局部 routingBox 刷新）。
+    expected = {
+        "benefits_antigravity.js": 1,
+        "benefits_kimi.js": 1,
+        "benefits_kiro.js": 1,
+        "benefits_qoder.js": 2,
+        "benefits_codex.js": 1,
+        "benefits_trae.js": 2,
+        "benefits_dumate.js": 1,
+        "benefits_raccoon.js": 1,
+        "benefits_codebuddy.js": 2,
+        "benefits_copilot.js": 1,
+        "benefits_codearts.js": 1,
+        "benefits_inkstone.js": 1,
+        "benefits_panels.js": 2,
+        "benefits_runninghub.js": 1,
+    }
+    missing = []
+    for fname, want in expected.items():
+        src = (_STATIC / fname).read_text(encoding="utf-8")
+        got = src.count("mountProviderToggles(")
+        if got < want:
+            missing.append(f"{fname}（需要 {want} 处，实际 {got} 处）")
+    assert not missing, f"以下面板重绘后没有显式挂载开关：{missing}"
+
