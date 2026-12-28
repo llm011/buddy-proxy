@@ -173,6 +173,10 @@ function enhanceSelect(el) {
           try {
             if (state.dispose && typeof state.dispose.update === 'function') {
               state.dispose.update({ value: state.value });
+              // update() 之后 mountedKey 也要同步：key 里含 state.value，不同步
+              // 的话下一次 refresh()/MutationObserver 触发 mount() 时会误判
+              // 成「变了」而多一次 dispose+重挂（trigger 被换掉、焦点丢）。
+              mountedKey = itemsKey(items) + '\u0002' + state.value + '\u0002' + (el.disabled ? 1 : 0);
             } else {
               mount();
             }

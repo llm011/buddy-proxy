@@ -124,3 +124,14 @@ def test_prism_vendored_assets_match_published_version():
     assert "mountSelect" in lazy and "enhance" in lazy, "lazy 入口应包含 definePrismLazy 与组件表"
     ui_css = (STATIC / "prism-ui.css").read_text(encoding="utf-8")
     assert 'data-prism-theme="prism-light"' in ui_css, "prism-ui.css 应含 0.3.0 的 prism-light 主题"
+
+
+def test_bridge_updates_mounted_key_after_handle_update():
+    """onValueChange 走 handle.update() 推值后要同步 mountedKey，否则下一次
+    refresh()/MutationObserver 触发的 mount() 会误判成「变了」而多一次重挂
+    （trigger 节点换掉、焦点丢）。"""
+    bridge = (STATIC / "prism_bridge.js").read_text(encoding="utf-8")
+    block = bridge[bridge.index("state.dispose.update({ value: state.value })"):]
+    assert "mountedKey =" in block[:400], (
+        "handle.update() 之后要重算 mountedKey（key 里带 state.value）"
+    )
