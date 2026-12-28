@@ -1338,6 +1338,12 @@ def main():
     if restored_snapshots:
         print(f"[Model Snapshots] 已从本地快照恢复 {restored_snapshots} 个通道的刷新模型目录")
 
+    # 按模型的思考强度 / 上下文窗口默认值：settings.json 的
+    # {"provider/model": {"effort": ..., "window": ...}}。缺省空 = 全部保持原行为。
+    model_defaults_cfg = settings_mod.model_defaults(saved_settings)
+    if model_defaults_cfg:
+        print(f"[Model Defaults] {len(model_defaults_cfg)} 个模型配置了思考强度/上下文窗口默认值")
+
     metrics = MetricsCollector(args.log_file.parent / "metrics.jsonl")
     if "raccoon" in providers:
         # 风控窗口按 24h 滑动，不能只记本进程生命周期；重启时从同一份请求
@@ -1371,6 +1377,7 @@ def main():
         session_rotation=session_rotation,
         disabled_accounts=disabled_accounts,
         input_limits=settings_mod.input_limits(saved_settings),
+        model_defaults=model_defaults_cfg,
         model_schedules=model_schedules,
         model_order=model_order,
         metrics=metrics,

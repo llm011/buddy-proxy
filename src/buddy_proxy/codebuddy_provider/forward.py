@@ -46,7 +46,7 @@ from buddy_proxy.core.state import (
 from buddy_proxy.core.agent_identity import neutralize_agent_identity
 from buddy_proxy.core import settings as settings_mod
 from buddy_proxy.core import cooldown as cooldown_mod
-from buddy_proxy.core import context_guard
+from buddy_proxy.core import context_guard, model_defaults
 from buddy_proxy.core.errors import is_local_dns_failure
 
 from .observability import _instrument, _record_failures_var
@@ -598,21 +598,43 @@ async def _dispatch_once(
     # 唯独 model_order 路径漏了）。这里统一兜住：body["model"] 一律对齐到已解析的 model。
     if body.get("model") != model:
         body = {**body, "model": model}
-    if strict_window and context_trace is None:
-        target = (getattr(state, "providers", {}) or {}).get(provider_id)
-        if target is None and provider_id == "codebuddy":
-            target = _default_codebuddy
-        check = context_guard.preflight(context_guard.measure_body(body), provider_id,
-                                        model, protocol, context_guard.window_from_models(target, model))
+    providers = getattr(state, "providers", {}) or {}
+    target = providers.get(provider_id) if provider_id != "codebuddy" else _default_codebuddy
+    configured_window = None
+    if target is not None and isinstance(model, str):
+        settings = getattr(state, "model_defaults", None)
+        # The original request is shared across attempts. Only amend this candidate's copy.
+        if ((settings and any(k.startswith(f"{provider_id}/") for k in settings))
+                or (provider_id == "doubaowork" and model_defaults.explicit_window(body, original))):
+            canonical_fn = getattr(target, "defaults_model_id", None)
+            canonical = canonical_fn(model) if callable(canonical_fn) else model
+            defaults = model_defaults.configured(state, provider_id, canonical)
+            if "effort" in defaults:
+                body, original = model_defaults.inject_effort(
+                    body, original, protocol, defaults["effort"], target.effort_defaults(canonical))
+            if "window" in defaults or provider_id == "doubaowork":
+                body, configured_window = target.request_window(
+                    canonical, body, original, defaults.get("window"))
+    if configured_window is not None or (strict_window and context_trace is None):
+        was_ordered = context_trace is not None
+        window = configured_window
+        if window is None:
+            window = context_guard.window_from_models(target, model)
+        measurement = context_guard.measure_body(body)
+        check = context_guard.preflight(measurement, provider_id, model, protocol, window)
         check["stage"] = "dispatch"
-        context_trace = [check]
+        context_trace = [*(context_trace or [])[:-1], check]
+        strict_window = True
         overflow = _declared_window_overflow(check)
         if overflow is not None:
             check["reason"] = "context_window_exceeded"
             diagnostic("context_window_exceeded", **check)
-            _record_rejection(state, model, protocol, context_trace)
+            if was_ordered:
+                overflow.local_context_skip = True
+                overflow.context_check = check
+            else:
+                _record_rejection(state, model, protocol, context_trace)
             raise overflow
-    providers = getattr(state, "providers", {}) or {}
     if provider_id == "codebuddy" or provider_id not in providers:
         # 默认 CodeBuddy 通道（不在 providers 里），对称封装，与其它 provider 一致
         _reject_if_disabled(state, "codebuddy", model)
@@ -970,6 +992,7 @@ async def _forward_with_order(
             reason = ("local_context_precheck" if local_skip
                       else ("upstream_context_overflow" if overflow_exc
                             else f"http_{exc.status_code}"))
+            check = getattr(exc, "context_check", check)
             trace.append(dict(check, reason=reason))
             if overflow_exc:
                 # 上游明确说超窗：换下一个候选（窗口可能更大）。请求太大不是通道
@@ -1116,7 +1139,7 @@ async def _forward_with_order(
     if last_exc is not None and last_note.endswith("context_overflow"):
         _record_rejection(state, key, protocol, trace)
         est_hint = f"请求估算 ~{overflow_est} tokens，" if overflow_est else ""
-        msg = (f"{est_hint}所有已派发的候选通道均因输入超出其容量被拒绝（含上下文窗口或单条消息字符上限），请压缩/新开会话后重试。")
+        msg = (f"{est_hint}所有尝试的候选均因输入超出其上下文预算或上游容量而被拒绝，请压缩/新开会话后重试。")
         has_skipped = bool(gated_targets or cooled_targets or blocked_targets)
         if has_skipped and not all_skipped:
             skipped = [*gated_targets, *cooled_targets, *blocked_targets]

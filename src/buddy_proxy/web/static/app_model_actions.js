@@ -1,3 +1,70 @@
+const MODEL_EFFORT_LABELS = {low: '低', medium: '中', high: '高', xhigh: '超高', max: '极致', auto: '自动', none: '关闭'};
+
+function modelWindowLabel(value) {
+  if (value % 1000000 === 0) return `${value / 1000000}M`;
+  if (value % 1000 === 0) return `${value / 1000}K`;
+  return `${fmtNum(value)} tokens`;
+}
+
+async function openModelDefaults(provider, model) {
+  const params = new URLSearchParams({provider, model});
+  const overlay = document.getElementById('overlay');
+  const host = document.getElementById('modal-body');
+  document.getElementById('modal-title').textContent = `模型设置 · ${provider}/${bareModelId(model, provider)}`;
+  host.innerHTML = '<p class="muted" data-model-defaults-loader>加载中…</p>';
+  const loader = host.firstElementChild;
+  setModalFoot('');
+  overlay.classList.add('show');
+  try {
+    const view = await api('/ui/api/model-defaults?' + params);
+    if (!loader.isConnected || !overlay.classList.contains('show')) return;
+    const configured = view.configured || {};
+    const label = (field, value) => field === 'window' ? modelWindowLabel(value) : (MODEL_EFFORT_LABELS[value] || value);
+    const inherited = (field, info) => info.inherited != null ? label(field, info.inherited) : '沿用通道行为';
+    const control = (field, title) => {
+      const info = view[field];
+      const chosen = configured[field];
+      const stale = chosen != null && !info.options.includes(chosen);
+      return `<p><label>${title} <select name="${field}"${!info.options.length && !stale ? ' disabled' : ''}>
+        <option value="">默认（${esc(inherited(field, info))}）</option>
+        ${info.options.map(value => `<option value="${esc(value)}"${value === chosen ? ' selected' : ''}>${esc(label(field, value))}</option>`).join('')}
+        ${stale ? `<option selected disabled value="${esc(chosen)}">${esc(label(field, chosen))}（已失效）</option>` : ''}
+        </select></label></p>
+        <p class="muted">${esc(info.reason || (field === 'window'
+          ? (info.effect === 'upstream' ? '发送上游窗口档位；超出本地估算预算返回错误，不截断历史。'
+                                      : '只调整网关的本地输入预算预检，不改变目录声明或上游容量；超预算报错，不截断历史。')
+          : '生效入口：' + info.protocols.map(p => ({openai:'Chat Completions', responses:'Responses', anthropic:'Messages'}[p] || p)).join(' / ')))}</p>`;
+    };
+    host.innerHTML = `<form id="model-defaults-form">
+      <p class="muted">按实际派发的通道和模型生效；换档时使用下一候选自己的设置。客户端显式参数优先。</p>
+      ${control('effort', '思考强度')}${control('window', '上下文窗口')}
+    </form>`;
+    const form = host.firstElementChild;
+    if (!view.effort.options.length && !view.window.options.length && !Object.keys(configured).length) return;
+    setModalFoot('<button class="ghost" type="button" onclick="closeModal()">取消</button><button class="primary" type="submit" form="model-defaults-form">保存</button>');
+    form.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (form.dataset.saving) return;
+      const update = {provider, model};
+      for (const field of ['effort', 'window']) {
+        const raw = form.elements[field].value;
+        const next = raw === '' ? null : (field === 'window' ? Number(raw) : raw);
+        if (next !== (configured[field] ?? null)) update[field] = next;
+      }
+      if (Object.keys(update).length === 2) { closeModal(); return; }
+      form.dataset.saving = '1';
+      try {
+        await api('/ui/api/model-defaults', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(update)});
+        if (form.isConnected) closeModal();
+        toast('模型设置已保存');
+      } catch (e) { toast('保存失败：' + e.message, true); }
+      finally { delete form.dataset.saving; }
+    });
+  } catch (e) {
+    if (loader.isConnected) loader.textContent = '加载失败：' + e.message;
+  }
+}
+
 async function setDefault(provider, model) {
   try {
     await api('/ui/api/settings', {

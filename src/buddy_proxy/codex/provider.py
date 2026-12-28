@@ -39,6 +39,7 @@ from ..core import load_balance as lb_mod
 from ..core import net as core_net
 from ..core.metrics import ACCOUNT_META
 from ..providers.base import BaseProvider
+from ..core.model_defaults import Effort, effort_levels
 from . import failover
 from .catalog import (
     CatalogError,
@@ -168,6 +169,10 @@ class CodexProvider(BaseProvider):
         self._refresh_lock = LoopSafeLock("codex.refresh")
 
     # -- 目录 --
+
+    def effort_defaults(self, model: str) -> Effort:
+        entry = next((m for m in self._models if m.get("id") == model), {})
+        return Effort(effort_levels(entry.get("reasoning_levels")), entry.get("default_reasoning_level"))
 
     def models(self) -> Sequence[dict[str, Any]]:
         return [dict(m) for m in (*self._models, *self._images)]

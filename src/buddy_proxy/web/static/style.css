@@ -1346,6 +1346,23 @@
   .prov-help:hover, .prov-help:focus-visible { color: var(--fg);
                                                border-color: var(--muted);
                                                outline: none; }
+  /* 设置弹窗里挂在设置行尾的 ? 说明图标（页签 / 通道分组的长说明收进 tooltip）。
+     - 行本身可能带 .disabled（如未启用 MiniMax 时的语音行），但图标必须保持
+       清晰可读：禁用的 checkbox 聚不了焦，「为什么点不动」只能靠这个图标传达。
+     - 不能靠 `.ui-help { opacity: 1 }` 抵消：父行的 opacity .62 作用于整个子树，
+       子元素无法还原（实测图标自身 opacity=1，但随行一起被压到约 62%）。所以
+       带 .ui-help 的禁用行改为「行不透明，只压暗控件和文字」。
+     - 键盘可达：.prov-help 把 outline 清掉了（原来只服务鼠标悬停），这里补回
+       焦点环，否则 Tab 到图标时看不出焦点在哪。 */
+  .ui-ctl-row.disabled:has(.ui-help) { opacity: 1; }
+  .ui-ctl-row.disabled:has(.ui-help) > .ui-ctl-host,
+  .ui-ctl-row.disabled:has(.ui-help) > .ui-ctrl-label,
+  .ui-ctl-row.disabled:has(.ui-help) > .prov-pending { opacity: .62; }
+  .ui-help:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px;
+                           color: var(--fg); border-color: var(--muted); }
+  /* 「通道」分组标题行：下面紧跟两列网格，原来靠一行说明文字撑开间距，
+     说明挪进 tooltip 后由这里补回。 */
+  .ui-ctl-row.ui-group-head { margin-bottom: 12px; }
   /* 窄屏（<560px）退单列：两列 280px 以下截断面扩大，单列整行更可读 */
   @media (max-width: 560px) {
     .prov-grid { grid-template-columns: 1fr; }

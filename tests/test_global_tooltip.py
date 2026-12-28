@@ -183,3 +183,95 @@ console.log(JSON.stringify({
     assert data["tipTextAfterCell"] == "", "非按钮悬停不该触发自定义 tooltip"
     assert data["bothAfter"]["data-tip"] == "已有即时说明", "data-tip 优先"
     assert data["childTip"] == "从子元素冒泡", "按钮内子元素的 title 也应由冒泡接管"
+
+
+def test_escape_dismisses_focus_tooltip_and_blurs_target():
+    """键盘用户 Tab 到 ? 图标后提示会一直挂着（焦点还在），Esc 是唯一的退出键。
+
+    改动前实测：focus 打开提示后按 Esc，提示仍然显示。这里锁住 Esc 收起提示、
+    并把焦点从图标上挪走（否则下次聚焦又会弹出）。
+    """
+    out = _run_js("""
+function mkTipTarget(attrs) {
+  return {
+    attrs, dataset: {}, blurred: 0,
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+    getAttribute(k) { return this.hasAttribute(k) ? this.attrs[k] : null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    closest() { return this; },
+    getBoundingClientRect() { return {left: 10, width: 20, top: 30, bottom: 40}; },
+    contains() { return false; },
+    blur() { this.blurred++; },
+  };
+}
+const help = mkTipTarget({'data-tip': '语音页签依赖 MiniMax 语音接口', 'data-tip-wrap': '1'});
+LISTENERS.focusin({target: help});
+const shownOnFocus = TIP.classList.contains('show');
+const describedOnFocus = help.attrs['aria-describedby'];
+// 记录这次 Esc 有没有被拦下（不再冒泡给「Esc 关弹窗」的监听器）
+let escStopped = false;
+LISTENERS.keydown({key: 'Escape', target: help, stopImmediatePropagation() { escStopped = true; }});
+const afterEsc = {
+  shown: TIP.classList.contains('show'),
+  blurred: help.blurred,
+  described: help.attrs['aria-describedby'] === undefined ? null : help.attrs['aria-describedby'],
+  escStopped,
+};
+// 提示没在显示时按 Esc：什么都不该做（不能抢弹窗 / 行菜单自己的 Esc）
+const other = mkTipTarget({'data-tip': '别的提示'});
+let blurCalls = 0, idleStopped = false;
+other.blur = () => { blurCalls++; };
+LISTENERS.keydown({key: 'Escape', target: other, stopImmediatePropagation() { idleStopped = true; }});
+const idleEsc = {blurCalls, shown: TIP.classList.contains('show'), idleStopped};
+// 非 Esc 键不收起
+LISTENERS.focusin({target: help});
+LISTENERS.keydown({key: 'Tab', target: help});
+const otherKeyKeeps = TIP.classList.contains('show');
+console.log(JSON.stringify({shownOnFocus, describedOnFocus, afterEsc, idleEsc, otherKeyKeeps}));
+""")
+    data = _last_json(out)
+    assert data["shownOnFocus"] is True
+    assert data["describedOnFocus"] == "bp-tooltip", "显示时要建立读屏描述关系"
+    assert data["afterEsc"] == {"shown": False, "blurred": 1, "described": None, "escStopped": True}, \
+        "Esc 应收起提示、恢复 aria-describedby、把焦点挪离图标，并拦下这次按键"
+    # 分层：同一次 Esc 不能既关提示又关弹窗。实测过不拦的话，用户只想关掉
+    # 挡字的提示，却把整个设置弹窗一起弄没了。必须用 stopImmediatePropagation：
+    # 两个监听器都挂在 document 上，stopPropagation 拦不住同一节点上的后续监听器。
+    assert data["idleEsc"] == {"blurCalls": 0, "shown": False, "idleStopped": False}, \
+        "提示没显示时 Esc 不应产生副作用，也不该拦下这次按键"
+    assert data["otherKeyKeeps"] is True, "只有 Esc 收起提示，其它按键不应影响"
+
+
+def test_escape_keeps_hover_tooltip_until_pointer_leaves():
+    """Esc 只管键盘路径：鼠标悬停着的提示由移开鼠标关闭，按 Esc 不该提前收掉
+    （焦点不在图标上时 focusedTarget 为空，处理函数直接返回）。"""
+    out = _run_js("""
+function mkTipTarget(attrs) {
+  return {
+    attrs, dataset: {},
+    hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); },
+    getAttribute(k) { return this.hasAttribute(k) ? this.attrs[k] : null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    closest() { return this; },
+    getBoundingClientRect() { return {left: 10, width: 20, top: 30, bottom: 40}; },
+    contains() { return false; },
+    blur() {},
+  };
+}
+const help = mkTipTarget({'data-tip': '说明'});
+LISTENERS.mouseover({target: help});
+const shownOnHover = TIP.classList.contains('show');
+let escStopped = false;
+LISTENERS.keydown({key: 'Escape', target: help, stopImmediatePropagation() { escStopped = true; }});
+const stillShownAfterEsc = TIP.classList.contains('show');
+LISTENERS.mouseout({target: help});
+const hiddenAfterLeave = !TIP.classList.contains('show');
+console.log(JSON.stringify({shownOnHover, stillShownAfterEsc, hiddenAfterLeave, escStopped}));
+""")
+    assert _last_json(out) == {
+        "shownOnHover": True, "stillShownAfterEsc": True, "hiddenAfterLeave": True,
+        # 悬停态不处理 Esc，也就不拦：弹窗自己的 Esc 照常生效
+        "escStopped": False,
+    }

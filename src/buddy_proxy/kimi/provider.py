@@ -34,6 +34,8 @@ import httpx
 from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
+from buddy_proxy.core.model_defaults import Effort
+
 from buddy_proxy.core.send_trace import note_send
 from ..providers.base import BaseProvider
 from ..core.account_store import quota_epoch_from
@@ -189,6 +191,12 @@ class KimiProvider(BaseProvider):
         # 每个 provider 实例自持运行时目录；模块级 MODELS 只作冷启动种子，刷新
         # 不能污染其它实例（尤其测试/多 app 场景）。
         self._models: list[dict[str, Any]] = [dict(m) for m in MODELS]
+
+    def effort_defaults(self, model: str) -> Effort:
+        # 新发现的模型不继承这四个已验证 ID 的档位。
+        if model in {"kimi-for-coding", "kimi-for-coding-highspeed", "k3", "k3-256k"}:
+            return Effort(("low", "high", "max"), "max", protocols=("openai", "anthropic"))
+        return Effort()
 
     # ---- BaseProvider 接口 ----
 

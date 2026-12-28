@@ -409,7 +409,14 @@ def anthropic_request_to_chat(body: dict) -> dict:
     # 否则从 anthropic 的 thinking 推导。都没有就什么都不加，保持原状。
     effort = body.get("reasoning_effort")
     if not isinstance(effort, str) or not effort.strip():
-        effort = effort_from_thinking(body.get("thinking"))
+        thinking = body.get("thinking")
+        config = body.get("output_config")
+        if thinking is False or (isinstance(thinking, dict) and thinking.get("type") == "disabled"):
+            effort = "none"
+        elif isinstance(config, dict) and isinstance(config.get("effort"), str):
+            effort = config["effort"]
+        else:
+            effort = effort_from_thinking(thinking)
     if effort:
         chat["reasoning_effort"] = effort.strip().lower()
 

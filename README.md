@@ -116,6 +116,8 @@ curl http://127.0.0.1:8787/v1/models    # model list
 
 Only CodeBuddy / Trae / Comate are enabled by default. Every other provider needs either its `--<provider>` startup flag (equivalent to `<PROVIDER>_ENABLED=1`) or a tick in the admin page's "Settings → Providers", registered after `buddy restart` — the grid lists **every** known provider, marks the unregistered ones 「未启用」(not enabled), and greys out those without their own switch with the real way to enable them written next to it.
 
+In the admin UI, open a model row’s **… → 模型设置** to set default reasoning effort or context windows where supported. Explicit request values take precedence. The UI settings also let you hide the Image and Video tabs independently without disabling their APIs.
+
 Binds to `127.0.0.1:8787` by default — **`/v1/*` has no authentication at all**, so exposing it on `0.0.0.0` lets anyone on your LAN spend your subscription.
 
 ---

@@ -401,6 +401,18 @@ def input_limits(settings: dict[str, Any]) -> dict[str, int]:
             and type(v) is int and 0 < v <= 2**53 - 1}
 
 
+def model_defaults(settings: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """读取并校验按模型的「思考强度 / 上下文窗口」设置（``model_defaults``）。
+
+    形状 ``{"<通道>/<模型>": {"effort": "high", "window": 1000000}}``。校验与归一
+    在 :func:`core.model_defaults.normalize_settings`，这里只负责从 settings
+    字典里取出来——与 ``input_limits`` 同款：配置层容错，坏值跳过、绝不抛。
+    """
+    from buddy_proxy.core.model_defaults import normalize_settings
+
+    return normalize_settings(settings.get("model_defaults"))
+
+
 def model_key(provider: str, model: str) -> str:
     """停用集合的规范键：``<provider>/<model>``，provider 缺省视为 codebuddy。"""
     provider = (provider or "codebuddy").strip()

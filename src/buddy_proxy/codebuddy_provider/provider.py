@@ -15,6 +15,7 @@ failover 顺位逐账号尝试，账号级错误（401/429）冷却当前号换�
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import re
@@ -26,6 +27,7 @@ from fastapi import HTTPException
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from buddy_proxy.providers.base import BaseProvider
+from buddy_proxy.core.model_defaults import Effort, effort_levels, explicit_window
 from buddy_proxy.core import cooldown as cooldown_mod
 from buddy_proxy.core import load_balance as lb_mod
 from buddy_proxy.core.account_store import quota_epoch_from
@@ -104,6 +106,19 @@ def get_state():
     return _pkg.get_state()
 
 
+@functools.lru_cache(maxsize=1)
+def _default_settings_catalog() -> dict[str, dict]:
+    # Bundled CodeBuddy catalog only; private Trae overlays must not define CodeBuddy capability.
+    from buddy_proxy.core.model_config import load_models_config
+
+    return {m["id"]: m for m in load_models_config(include_local=False)["models"]
+            if isinstance(m, dict) and m.get("id") and m.get("provider", "codebuddy") == "codebuddy"}
+
+
+def _default_catalog_row(model: str) -> dict:
+    return _default_settings_catalog().get(model, {})
+
+
 class CodeBuddyProvider(BaseProvider):
     """默认的 CodeBuddy 上游，实现 BaseProvider 接口。
 
@@ -129,6 +144,30 @@ class CodeBuddyProvider(BaseProvider):
         # CodeBuddy 的模型列表由 /v1/models 统一从本地配置加载，
         # 此处返回空（不参与 provider 路由的模型合并，避免重复）。
         return []
+
+    def effort_defaults(self, model: str) -> Effort:
+        if self.id != "codebuddy":
+            return Effort()
+        reasoning = _default_catalog_row(model).get("reasoning")
+        if not isinstance(reasoning, dict):
+            return Effort()
+        return Effort(effort_levels(reasoning.get("supportedEfforts")),
+                      reasoning.get("defaultEffort"))
+
+    def window_defaults(self, model: str) -> tuple[tuple[int, ...], int | None]:
+        if self.id != "codebuddy":
+            return (), None
+        row = _default_catalog_row(model)
+        window = row.get("contextWindow") or {}
+        if model == "kimi-k3.2-flash":
+            # WorkBuddy 目录档位和网关实测见 models_config.json；不发窗口字段。
+            return (300_000, 600_000, 1_000_000), 600_000
+        return tuple(window.get("supportedLengths") or ()), window.get("defaultLength")
+
+    def request_window(self, model, body, original, configured):
+        if configured in self.window_defaults(model)[0] and not explicit_window(body, original):
+            return body, configured
+        return body, None
 
     def health(self) -> dict[str, Any]:
         from .health import account_health

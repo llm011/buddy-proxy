@@ -163,6 +163,39 @@ Note that some channels have protocol restrictions (see the individual channel p
 
 ---
 
+## 模型设置：思考强度与上下文
+
+在 `/ui` → 模型 → 对应行的 `…` → 模型设置。每项独立选择「默认」即可清除该项，另一项不受影响。不配置时沿用通道行为，不改变路由、模型、账号选择或协议。设置随 `settings.json` 保存并立即生效。
+
+设置以 `通道/目录模型 ID` 存储，不使用显示名或会随目录换代的上游内部 key。DeepSeek、豆包工作与 Copilot 用各自已存在的别名解析。裸名、显式指定通道和自定义顺序都在确定实际派发目标后读取设置；换档不会继承前一候选设定。客户端显式控制优先，`none`、禁用对象、`false`、`0` 和显式 `null` 不会触发模型默认值；原生对象只有摘要等非 effort 字段时可补充 effort。
+
+### 思考强度派发支持表
+
+`—` 表示不由本功能注入，不代表该通道拒绝客户端显式参数。只有菜单或模型目录有档位证据的目标才提供选项，刷新后失效的设置不会发送。
+
+| 实际目标 | Chat Completions | Responses | Messages | 可选档位来源 |
+| --- | --- | --- | --- | --- |
+| CodeBuddy CN（明确列出 `supportedEfforts` 的模型，例如 Space-Bunny） | `reasoning_effort` | 转 Chat 后 `reasoning_effort` | 转 Chat 后 `reasoning_effort` | 仓包产品目录；Space-Bunny 为五档 |
+| DeepSeek 官方 | `reasoning_effort` | `reasoning.effort` | `output_config.effort` | [官方 Thinking Mode](https://api-docs.deepseek.com/guides/thinking_mode) 与目录相交：低／高／极致 |
+| Codex（已刷新且目录含档位） | 转 Responses：`reasoning.effort` | `reasoning.effort` | 转 Responses：`reasoning.effort` | 上游 `supported_reasoning_levels`；冷启动无档位的静态条目不猜 |
+| Copilot（目录有档位且出口为 Chat 或 Responses） | 按实际出口投影 | 按实际出口投影 | 按实际出口投影 | 上游 `capabilities.supports.reasoning_effort`；原生 Messages 出口不注入 |
+| Kimi Code（仓包已验证四个 ID） | `thinking.type=enabled` + `thinking.effort` | — | 同 Chat | 低／高／极致，见 [Kimi 通道](providers/kimi.md) |
+| 豆包工作 HTTP | `option.model_config.reasoning_effort` 等既有数字字段 | — | 同 Chat | 菜单 `option_list`；例如 Kimi K3.2 Flash 为 3/5/7 |
+| Antigravity（有已知后缀的目录条目） | 现有模型 effort 后缀及 Gemini 转换器 | — | 同 Chat | 目录 `efforts`；固定 ID 不推断其他变体 |
+| Loomy（已加载带档位的对话目录） | `reasoning_effort` | — | 转 Chat 后 `reasoning_effort` | 上游 `reasoning_efforts` |
+| 其他通道或具体模型无明确档位 | — | — | — | 仅有推理布尔标记、未知转发语义、仅支持开关或无档位目录；UI 显示不可用 |
+
+Messages 的 `thinking` 和 `output_config.effort` 是独立字段；兼容转 Chat 时现有的显式 `reasoning_effort` 仍优先，否则检查显式禁用、`output_config.effort`、旧式预算。不会凭 Claude 官方契约给任意兼容网关注入 `budget_tokens` 或 `output_config`。
+
+### 上下文窗口
+
+- **豆包工作 HTTP**：从菜单档位选择已映射的 `256k`、`300k`、`1m`；使用已有的 `option.model_config.memory_profile_key`，不改 `model_extra_params` 或输出上限。原本默认对齐 1M 的模型，选择「默认」后仍沿用 1M。有效的显式 `memory_profile_key` 优先。
+- **CodeBuddy CN**：Space-Bunny、Kimi K3.2 Flash 的 300K／600K／1M 来自产品目录，只用于网关输入预算预检；不发送任何窗口字段，不更改 `/v1/models` 元数据，也不扩大上游实际容量。未设置时不启用这道额外预检。
+- **Trae / Trae Intl**：保留现有全局 Max 开关，现有实测 `is_max_mode` 不保证扩窗且目录封顶为 384K，未把它包装成按模型的 1M 开关。Trae PAT 的 Max 是独立模型 ID，不自动替换模型。
+- **其他目标**：即使目录标了 1M 也不表示可以切档；未确认可切换的档位时禁用设置并展示原因。
+
+使用已选择的窗口时复用网关输入估算、安全余量以及结构化超窗错误。超预算不截断消息；如果配置了顺序，会尝试下一个候选，不因本地预算拒绝给通道打冷却。`max_tokens` / `max_output_tokens` 仍是输出限制，不用作输入窗口。
+
 ## Web search / fetch
 
 Two **non-routed** endpoints:
