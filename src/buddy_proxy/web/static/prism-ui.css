@@ -158,6 +158,51 @@
   --prism-edge-opacity: 0.8;
   --prism-edge-gradient: linear-gradient(90deg, transparent 0%, var(--prism-edge-cool) 22%, var(--prism-edge-mid) 50%, var(--prism-edge-warm) 78%, transparent 100%);
 }
+[data-prism-theme="prism-light"] {
+  --prism-surface-app: #edf2fb;
+  --prism-surface-1: #ffffff;
+  --prism-surface-2: #f5f7fd;
+  --prism-surface-3: #e8edf8;
+  --prism-surface-inverse: #1b2238;
+  --prism-text-1: #151c2f;
+  --prism-text-2: #3b4863;
+  --prism-text-3: #4d5b78;
+  --prism-text-inverse: #ffffff;
+  --prism-text-link: #3a4ec4;
+  --prism-border-1: #d3dcee;
+  --prism-border-2: #b4c0dd;
+  --prism-edge-cool: #4ea9cf;
+  --prism-edge-mid: #8a7de0;
+  --prism-edge-warm: #d99a5e;
+  --prism-glass-surface: rgba(255, 255, 255, 0.72);
+  --prism-glass-surface-strong: rgba(255, 255, 255, 0.88);
+  --prism-glass-border: rgba(70, 90, 160, 0.18);
+  --prism-control-surface: rgba(255, 255, 255, 0.62);
+  --prism-control-surface-hover: rgba(255, 255, 255, 0.82);
+  --prism-scrim: rgba(30, 41, 82, 0.28);
+  --prism-accent: #4a58c8;
+  --prism-accent-hover: #3f4cb5;
+  --prism-accent-active: #35419e;
+  --prism-accent-contrast: #ffffff;
+  --prism-accent-soft: #e6eafb;
+  --prism-accent-ring: rgba(74, 88, 200, 0.55);
+  --prism-success: #1c6b47;
+  --prism-success-soft: #e3f3ea;
+  --prism-warning: #7c530d;
+  --prism-warning-soft: #f6eedc;
+  --prism-danger: #ad2c2c;
+  --prism-danger-soft: #f8e6e6;
+  --prism-info: #2b5cb8;
+  --prism-info-soft: #e4ecf8;
+  --prism-focus-ring: #4a58c8;
+  --prism-backdrop-filter: blur(18px) saturate(1.25);
+  --prism-glass-sheen: linear-gradient(160deg, rgba(255,255,255,0.55) 0%, rgba(255,255,255,0.18) 30%, rgba(255,255,255,0) 58%);
+  --prism-app-aurora: radial-gradient(42rem 26rem at 12% -8%, rgba(86, 124, 255, 0.18), transparent 62%), radial-gradient(38rem 24rem at 92% 4%, rgba(124, 92, 255, 0.14), transparent 60%), radial-gradient(46rem 30rem at 78% 108%, rgba(46, 202, 224, 0.10), transparent 62%), radial-gradient(30rem 20rem at 0% 100%, rgba(240, 180, 122, 0.08), transparent 60%);
+  --prism-shadow-lg: 0 18px 48px rgba(30, 41, 82, 0.14), 0 2px 8px rgba(30, 41, 82, 0.06);
+  --prism-scrim-strong: rgba(232, 237, 248, 0.92);
+  --prism-edge-opacity: 0.7;
+  --prism-edge-gradient: linear-gradient(90deg, transparent 0%, var(--prism-edge-cool) 22%, var(--prism-edge-mid) 50%, var(--prism-edge-warm) 78%, transparent 100%);
+}
 
 /* Follow the OS when the host has not chosen a theme. */
 @media (prefers-color-scheme: dark) {
@@ -234,10 +279,21 @@
 [data-prism-theme='dark'] .prism-root,
 [data-prism-theme='charcoal-gold'] .prism-root,
 [data-prism-theme='prism'] .prism-root,
+[data-prism-theme='prism-light'] .prism-root,
 .prism-root[data-prism-theme='dark'],
 .prism-root[data-prism-theme='charcoal-gold'],
-.prism-root[data-prism-theme='prism'] {
+.prism-root[data-prism-theme='prism'],
+.prism-root[data-prism-theme='prism-light'] {
   color-scheme: dark;
+}
+
+/*
+ * prism-light is a daylight palette: native controls and scrollbars keep the
+ * light scheme even though it shares the prism glass layering.
+ */
+[data-prism-theme='prism-light'] .prism-root,
+.prism-root[data-prism-theme='prism-light'] {
+  color-scheme: light;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -511,16 +567,22 @@
 }
 
 /*
- * The prism theme's glass is translucent by design. Under reduced
+ * The prism themes' glass is translucent by design. Under reduced
  * transparency or high contrast it collapses to the opaque semantic surfaces
  * (and drops backdrop filtering), so separation never depends on a
  * see-through layer. Selectors cover the document theme, a themed `.prism-root`
- * and a themed shadow root (:host-context, ignored by document sheets).
+ * and a themed shadow root (:host-context, ignored by document sheets). Both
+ * glass themes — the night `prism` and its daylight `prism-light` twin — are
+ * listed so the same fallback holds for either, with the scrim taken from the
+ * theme's own `--prism-scrim-strong` rather than a hard-coded night veil.
  */
 @media (prefers-reduced-transparency: reduce) {
   :root[data-prism-theme='prism'],
+  :root[data-prism-theme='prism-light'],
   [data-prism-theme='prism'] .prism-root,
-  .prism-root[data-prism-theme='prism'] {
+  [data-prism-theme='prism-light'] .prism-root,
+  .prism-root[data-prism-theme='prism'],
+  .prism-root[data-prism-theme='prism-light'] {
     --prism-glass-surface: var(--prism-surface-1);
     --prism-glass-surface-strong: var(--prism-surface-1);
     --prism-glass-border: var(--prism-border-1);
@@ -529,10 +591,11 @@
     --prism-backdrop-filter: none;
     --prism-glass-sheen: none;
     --prism-app-aurora: none;
-    --prism-scrim: rgba(5, 8, 22, 0.92);
+    --prism-scrim: var(--prism-scrim-strong);
   }
 
-  :host-context([data-prism-theme='prism']) .prism-root {
+  :host-context([data-prism-theme='prism']) .prism-root,
+  :host-context([data-prism-theme='prism-light']) .prism-root {
     --prism-glass-surface: var(--prism-surface-1);
     --prism-glass-surface-strong: var(--prism-surface-1);
     --prism-glass-border: var(--prism-border-1);
@@ -574,8 +637,11 @@
 
   /* High contrast: remove glass translucency, sheen and ambient aurora. */
   :root[data-prism-theme='prism'],
+  :root[data-prism-theme='prism-light'],
   [data-prism-theme='prism'] .prism-root,
-  .prism-root[data-prism-theme='prism'] {
+  [data-prism-theme='prism-light'] .prism-root,
+  .prism-root[data-prism-theme='prism'],
+  .prism-root[data-prism-theme='prism-light'] {
     --prism-glass-surface: var(--prism-surface-1);
     --prism-glass-surface-strong: var(--prism-surface-1);
     --prism-glass-border: var(--prism-border-1);
@@ -586,7 +652,8 @@
     --prism-app-aurora: none;
   }
 
-  :host-context([data-prism-theme='prism']) .prism-root {
+  :host-context([data-prism-theme='prism']) .prism-root,
+  :host-context([data-prism-theme='prism-light']) .prism-root {
     --prism-glass-surface: var(--prism-surface-1);
     --prism-glass-surface-strong: var(--prism-surface-1);
     --prism-glass-border: var(--prism-border-1);
@@ -1077,4 +1144,190 @@
   }
   .prism-radio-root[data-checked], .prism-toggle[data-pressed], .prism-slider-indicator { background: Highlight; color: HighlightText; }
   .prism-spinner { border-color: CanvasText; border-block-start-color: Highlight; }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Table                                                                      */
+/* -------------------------------------------------------------------------- */
+
+/*
+ * The outer .prism-table is the glass surface; .prism-table__scroll is the
+ * horizontal (and, when a host gives it a max-height, vertical) scroller. The
+ * inner <table> keeps native semantics: thead/tbody/tfoot, th[scope], aria-sort
+ * and the optional caption above the scroll area.
+ */
+.prism-table {
+  background: var(--prism-glass-surface-strong, var(--prism-surface-1));
+  -webkit-backdrop-filter: var(--prism-backdrop-filter, none);
+  backdrop-filter: var(--prism-backdrop-filter, none);
+  border: 1px solid var(--prism-glass-border, var(--prism-border-1));
+  border-radius: var(--prism-radius-lg);
+  box-shadow: var(--prism-shadow-sm);
+  color: var(--prism-text-1);
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+}
+.prism-table__caption {
+  color: var(--prism-text-2);
+  font-size: var(--prism-type-size-sm);
+  font-weight: 600;
+  padding: .625rem .75rem;
+  border-bottom: 1px solid var(--prism-border-1);
+}
+.prism-table__scroll {
+  max-height: var(--prism-table-max-height, none);
+  overflow: auto;
+  overscroll-behavior: contain;
+  position: relative;
+  scrollbar-gutter: stable;
+}
+.prism-table__table {
+  border-collapse: separate;
+  border-spacing: 0;
+  font: inherit;
+  font-size: var(--prism-type-size-md);
+  line-height: 1.4;
+  min-width: 100%;
+  table-layout: auto;
+  text-align: left;
+  width: 100%;
+}
+.prism-table__th,
+.prism-table__td {
+  padding: .5rem .75rem;
+  text-align: left;
+  vertical-align: middle;
+  overflow-wrap: anywhere;
+}
+.prism-table__th {
+  background: var(--prism-surface-2);
+  border-bottom: 1px solid var(--prism-border-2);
+  color: var(--prism-text-2);
+  font-size: var(--prism-type-size-sm);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.prism-table__td {
+  border-bottom: 1px solid var(--prism-border-1);
+  color: var(--prism-text-1);
+}
+.prism-table__row:last-child > .prism-table__td { border-bottom: 0; }
+.prism-table__td[data-align='right'], .prism-table__th[data-align='right'] { font-variant-numeric: tabular-nums; }
+
+/* Density: default rows are 40px tall; compact rows are 28px tall (log screens). */
+.prism-table[data-size='compact'] .prism-table__th,
+.prism-table[data-size='compact'] .prism-table__td { padding: .25rem .5rem; font-size: var(--prism-type-size-sm); }
+.prism-table[data-size='compact'] .prism-table__td { line-height: 1.35; }
+.prism-table[data-size='compact'] .prism-table__th { font-size: var(--prism-type-size-xs); }
+
+/* Hover and selection: a restrained accent wash, never a hard fill. */
+.prism-table.is-hover .prism-table__body .prism-table__row:not(.prism-table__row--skeleton):hover > .prism-table__td {
+  background: color-mix(in srgb, var(--prism-accent-soft) 55%, transparent);
+}
+.prism-table .prism-table__row.is-selected > .prism-table__td {
+  background: var(--prism-accent-soft);
+}
+.prism-table .prism-table__row.is-selected > .prism-table__td:first-child {
+  box-shadow: inset 3px 0 0 var(--prism-accent);
+}
+.prism-table .prism-table__row.is-clickable { cursor: pointer; }
+.prism-table .prism-table__row:focus-visible { outline: 2px solid var(--prism-focus-ring); outline-offset: -2px; }
+.prism-table.is-zebra .prism-table__body .prism-table__row:nth-child(even):not(.is-selected) > .prism-table__td {
+  background: color-mix(in srgb, var(--prism-surface-2) 60%, transparent);
+}
+.prism-table.is-zebra .prism-table__body .prism-table__row:nth-child(even):not(.is-selected):hover > .prism-table__td {
+  background: color-mix(in srgb, var(--prism-accent-soft) 55%, transparent);
+}
+
+/* Sticky header: the th's own background keeps content from showing through. */
+.prism-table.is-sticky .prism-table__th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  box-shadow: 0 1px 0 var(--prism-border-2);
+}
+
+/* Sortable header: the whole th opens the sort button; the indicator uses arrows. */
+.prism-table__sort {
+  align-items: center;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--prism-radius-sm);
+  color: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  font: inherit;
+  gap: .25rem;
+  margin: -.125rem -.25rem;
+  padding: .125rem .25rem;
+  white-space: nowrap;
+}
+.prism-table__sort:hover { color: var(--prism-text-1); background: var(--prism-surface-3); }
+.prism-table__sort:focus-visible { outline: 2px solid var(--prism-focus-ring); outline-offset: 2px; }
+.prism-table__sort-icon { display: inline-grid; place-items: center; flex: none; opacity: .5; }
+.prism-table__sort-icon svg { display: block; }
+.prism-table__sort-icon .prism-table__sort-up,
+.prism-table__sort-icon .prism-table__sort-down { fill: currentColor; opacity: .25; }
+.prism-table__sort-icon[data-direction='asc'] { opacity: 1; color: var(--prism-accent); }
+.prism-table__sort-icon[data-direction='asc'] .prism-table__sort-up { opacity: 1; }
+.prism-table__sort-icon[data-direction='desc'] { opacity: 1; color: var(--prism-accent); }
+.prism-table__sort-icon[data-direction='desc'] .prism-table__sort-down { opacity: 1; }
+.prism-table__th.is-asc .prism-table__sort-label,
+.prism-table__th.is-desc .prism-table__sort-label { color: var(--prism-text-1); }
+
+/* Selection column */
+.prism-table__select-cell { width: 2.25rem; padding-inline: .5rem .25rem; }
+.prism-table__select-cell .prism-checkbox-root { width: 1rem; height: 1rem; border-radius: 3px; font-size: .65rem; line-height: 1; }
+.prism-table__select-cell .prism-checkbox-indicator { font-size: .65rem; line-height: 1; }
+
+/* Sticky first columns (optional) */
+.prism-table__col--sticky { position: sticky; left: 0; z-index: 1; background: var(--prism-surface-1); }
+.prism-table__th.prism-table__col--sticky { background: var(--prism-surface-2); z-index: 3; }
+
+/* Empty state */
+.prism-table__empty-cell {
+  color: var(--prism-text-2);
+  font-size: var(--prism-type-size-sm);
+  padding: 1.5rem .75rem;
+  text-align: center;
+}
+.prism-table[data-size='compact'] .prism-table__empty-cell { padding: 1rem .5rem; }
+
+/* Loading skeleton rows */
+.prism-table.is-loading .prism-table__table { pointer-events: none; }
+.prism-table__skeleton {
+  background: linear-gradient(90deg, var(--prism-surface-2), var(--prism-surface-3), var(--prism-surface-2));
+  background-size: 200% 100%;
+  border-radius: var(--prism-radius-sm);
+  display: inline-block;
+  height: .7rem;
+  min-width: 3rem;
+  width: 80%;
+  animation: prism-table-skeleton 1.2s ease-in-out infinite;
+}
+.prism-table__skeleton--box { height: 1rem; width: 1rem; border-radius: 3px; }
+@keyframes prism-table-skeleton { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+@media (prefers-reduced-motion: reduce) { .prism-table__skeleton { animation: none; opacity: .6; } }
+
+/* Column hiding for narrow viewports (container queries on the scroller too). */
+@media (max-width: 640px) {
+  .prism-table__col--hide-sm { display: none; }
+}
+@media (max-width: 768px) {
+  .prism-table__col--hide-md { display: none; }
+}
+@media (max-width: 1024px) {
+  .prism-table__col--hide-lg { display: none; }
+}
+
+@media (prefers-contrast: more) {
+  .prism-table, .prism-table__th { border-color: var(--prism-text-1); }
+  .prism-table__td { border-bottom-color: var(--prism-text-2); }
+}
+@media (forced-colors: active) {
+  .prism-table, .prism-table__th, .prism-table__td { background: Canvas; border-color: ButtonText; color: CanvasText; forced-color-adjust: none; }
+  .prism-table .prism-table__row.is-selected > .prism-table__td { background: Highlight; color: HighlightText; }
 }

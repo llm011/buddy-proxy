@@ -516,7 +516,7 @@ function _mgField(label, inner) {
 }
 
 function _mgSelect(name, tab, opts, cur) {
-  return `<select id="mg-${tab}-${name}">${opts.map(o => _mgOption(o.value, o.label, cur)).join('')}</select>`;
+  return `<select id="mg-${tab}-${name}" data-prism-select>${opts.map(o => _mgOption(o.value, o.label, cur)).join('')}</select>`;
 }
 
 function _mgInput(name, tab, value, opts) {
@@ -829,6 +829,11 @@ function mediaRender(tab) {
   body.dataset.mgSig = sigFull;
   body.dataset.mgCard = mediaState.sel[tab];
   body.innerHTML = _mgHtml(tab);
+  if (typeof window !== 'undefined' && window.prismUI && typeof window.prismUI.enhanceSelect === 'function') {
+    body.querySelectorAll('select[data-prism-select]').forEach((el) => {
+      try { window.prismUI.enhanceSelect(el); } catch (e) {}
+    });
+  }
   _mgMountCheckControls(tab);
   _mgUpdateStatus();
   _mgUpdateTaskDom();
@@ -1220,6 +1225,9 @@ function mediaFirstFrameChanged(tab) {
   if (!ff || !ratio) return;
   const has = !!String(ff.value || '').trim();
   ratio.disabled = has;
+  if (typeof window !== 'undefined' && window.prismUI && typeof window.prismUI.enhanceSelect === 'function' && ratio._prismSelect) {
+    try { ratio._prismSelect.refresh(); } catch (e) {}
+  }
   if (hint) hint.hidden = !has;
   _mgCaptureForm(tab);
 }

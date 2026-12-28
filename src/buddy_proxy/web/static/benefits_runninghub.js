@@ -61,6 +61,16 @@
     return true;
   }
 
+
+  // Prism UI 下拉皮肤（可选依赖）：失败保留原生 select，读写路径不变。
+  function enhancePrismSelects(root) {
+    if (!window.prismUI || typeof window.prismUI.enhanceSelect !== 'function') return;
+    const scope = root || document;
+    scope.querySelectorAll('select[data-prism-select]').forEach((el) => {
+      try { window.prismUI.enhanceSelect(el); } catch (e) {}
+    });
+  }
+
   function openRenameModal(title, currentName, onConfirm, extraHtml) {
     const titleEl = document.getElementById('modal-title');
     const bodyEl = document.getElementById('modal-body');
@@ -81,6 +91,7 @@
       <button id="rh-rename-save" class="primary">保存</button>
     `;
     overlayEl.classList.add('show');
+    enhancePrismSelects(bodyEl);
 
     const inputEl = document.getElementById('rh-rename-input');
     const saveBtn = document.getElementById('rh-rename-save');
@@ -786,7 +797,7 @@
         const wf = workflows.find((w) => String(w.webappId) === String(wid));
         const curBilling = (wf && wf.billingType) || 'RH 金币 / 余额';
         const billingSelect = `
-          <select id="rh-wf-billing-select" style="font-size:12px;">
+          <select id="rh-wf-billing-select" data-prism-select style="font-size:12px;">
             <option value="RH 金币" ${curBilling === 'RH 金币' ? 'selected' : ''}>RH 金币</option>
             <option value="钱包余额" ${curBilling === '钱包余额' ? 'selected' : ''}>钱包余额</option>
             <option value="RH 金币 / 余额" ${curBilling === 'RH 金币 / 余额' ? 'selected' : ''}>RH 金币 / 余额</option>
@@ -993,7 +1004,7 @@
           const listOptions = ftype === 'LIST' ? parseListOptions(n.fieldData, val) : null;
 
           const controlHtml = listOptions
-            ? `<select class="rh-wf-field" data-idx="${idx}" style="flex:1;min-width:0;">${listOptions.map(o => `<option value="${escapeHtml(o.value)}"${o.value === val ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`
+            ? `<select class="rh-wf-field" data-idx="${idx}" data-prism-select style="flex:1;min-width:0;">${listOptions.map(o => `<option value="${escapeHtml(o.value)}"${o.value === val ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select>`
             : `<input type="text" class="rh-wf-field" data-idx="${idx}" value="${escapeHtml(val)}" style="flex:1;min-width:0;" />`;
 
           return `
@@ -1023,6 +1034,7 @@
       <button class="primary" id="rh-wf-run-btn">发起调用</button>
     `;
     overlayEl.classList.add('show');
+    enhancePrismSelects(bodyEl);
 
     bodyEl.querySelectorAll('.rh-upload-btn').forEach(btn => {
       const idx = btn.dataset.idx;

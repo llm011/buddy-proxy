@@ -1,0 +1,1 @@
+import{a as p,d as a}from"./prism-chunk-LSM4MVIK.js";import{c as e}from"./prism-chunk-EUODWJ4B.js";var r=e(p(),1),t=e(a(),1),g=(0,r.forwardRef)(function({variant:n="secondary",className:o,...i},s){return(0,t.jsx)("span",{...i,ref:s,"data-variant":n,className:["prism-badge","prism-root",o].filter(Boolean).join(" ")})});export{g as a};

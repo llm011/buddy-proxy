@@ -414,8 +414,12 @@ pagination, so the table and `credit_total` always agree.
 
 ## Component library (Prism UI)
 
-The **speech-page dropdowns** (voice / model / emotion / format / language / transcription format) and
-the **log page's "rows per page"** control use the [Prism UI](../README.md) select skin.
+The **speech-page dropdowns** (voice / model / emotion / format / language / transcription format),
+the **log page's "rows per page"**, the **generic-relay form's protocol / auth** selects, the
+**RunningHub workflow billing and LIST field** selects and the **media generation form** selects
+use the [Prism UI](../README.md) select skin. The model-test dialog's account select
+(`#run-test-account`) is deferred until the separate test-modal fix lands, so the two patches do
+not collide.
 
 - The bundles are prebuilt ESM (`static/prism-*.js`; React / Base UI are inlined, no build step, no
   CDN) and are loaded by `static/prism_bridge.js` through dynamic `import()`. If the module 404s or
@@ -427,8 +431,14 @@ the **log page's "rows per page"** control use the [Prism UI](../README.md) sele
 - `static/prism-bridge.css` maps Prism's semantic tokens onto this page's gold/black theme (both
   `data-theme="dark"` and `light`), so components never show up in a stray blue; `static/prism-ui.css`
   is the library's untouched output.
-- Other native controls (model / provider / format filters) can later opt in through the same
-  `prismUI.enhanceSelect()`.
+- The vendored assets follow `@llm011/prism-ui@0.3.0` (including the `prism-lazy.js` loader and
+  the `prism-light` tokens); `static/prism-*.js` is the published output, never hand-edited.
+  `enhanceSelect()` in `prism_bridge.js` stays the single hook; the generic-relay
+  `#gr-discover-select` is a `size=5` list box (not a dropdown) and stays native.
+- Theme **follows the page's** `data-theme` (not the OS): this page has no "system" option and the
+  appearance switch writes `light` or `dark`; the `prism-bridge.css` token mapping makes Prism
+  controls (including portaled popups) follow the page under either OS colour scheme — measured:
+  OS dark + page light → popup `rgb(255,255,255)`; OS light + page dark → popup follows dark `--card`.
 
 ### Switch / Checkbox (`ui_controls.js`)
 

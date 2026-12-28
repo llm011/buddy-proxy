@@ -153,6 +153,8 @@ function enhanceSelect(el) {
         el.parentNode.insertBefore(host, el.nextSibling);
         state.host = host;
       }
+      // mountSelect 返回带 update() 的 handle：受控 value 在选中后要推回去，
+      // 否则 Prism 显示的还是挂载时的旧选项（原生 select 值已变、显示没变）。
       state.dispose = mod.mountSelect(state.host, {
         items,
         value: state.value,
@@ -164,6 +166,15 @@ function enhanceSelect(el) {
           try {
             if (state.protoValue && state.protoValue.set) {
               state.protoValue.set.call(el, state.value);
+            }
+          } catch (e) {}
+          // 把新值推进受控的 Prism Select（mountSelect 的 handle.update），
+          // 不然显示停在旧标签上。没有 update 时退回重挂。
+          try {
+            if (state.dispose && typeof state.dispose.update === 'function') {
+              state.dispose.update({ value: state.value });
+            } else {
+              mount();
             }
           } catch (e) {}
           // 模拟一次原生 change，内联 onchange 属性的老代码照常触发

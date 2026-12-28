@@ -1,0 +1,1 @@
+import{a as n}from"./prism-chunk-LSM4MVIK.js";import{c as t}from"./prism-chunk-EUODWJ4B.js";var e=t(n(),1),o=e.createContext(void 0),s={disableStyleElements:!1};function C(){return e.useContext(o)??s}export{C as a};
