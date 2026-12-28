@@ -397,3 +397,83 @@ console.log(JSON.stringify(msgs));
     assert msgs[3] == "detail.message"
     assert msgs[4] == "500 error"
     assert all("[object Object]" not in m for m in msgs), f"绝不能出现 [object Object]: {msgs}"
+
+
+def _run_modal_js(body: str) -> None:
+    modal = RUN_TEST_JS.read_text(encoding="utf-8").split("document.getElementById('overlay').addEventListener", 1)[0]
+    _run_api_js(modal + """
+const assert = require('node:assert/strict');
+const nodes = new Map();
+globalThis.document = {getElementById: id => {
+  if (!nodes.has(id)) nodes.set(id, {classList: {add(){}, remove(){}}});
+  return nodes.get(id);
+}};
+globalThis.esc = String;
+globalThis.fmtMs = String;
+globalThis.refreshAll = () => {};
+""" + body)
+
+
+def test_run_test_posts_once_and_displays_the_rejection():
+    _run_modal_js("""
+const calls = [];
+globalThis.fetch = async (path, opts) => {
+  calls.push([path.split('?')[0], opts.method]);
+  if (opts.method !== 'POST') return {ok:true, json:async () => ({accounts:[]})};
+  assert.deepEqual(JSON.parse(opts.body), {provider:'fixture', model:'fixture-model'});
+  return {ok:true, json:async () => ({ok:false, status:400, error:'模型不在目录'})};
+};
+await runTest('fixture', 'fixture-model');
+assert.deepEqual(calls, [['/ui/api/test/accounts', undefined], ['/ui/api/test', 'POST']]);
+assert.match(nodes.get('modal-body').innerHTML, /模型不在目录/);
+assert.equal(RUN_TEST.busy, false);
+""")
+
+
+def test_run_test_close_and_reopen_ignore_cancelled_response():
+    _run_modal_js("""
+let firstSignal;
+let release;
+let started;
+const ready = new Promise(resolve => { started = resolve; });
+globalThis.fetch = async (path, opts) => {
+  if (opts.method !== 'POST') return {ok:true, json:async () => ({accounts:[]})};
+  const model = JSON.parse(opts.body).model;
+  if (model === 'old') {
+    firstSignal = opts.signal;
+    await new Promise(resolve => { release = resolve; started(); });
+  }
+  return {ok:true, json:async () => ({ok:false, error:model + ' result'})};
+};
+const old = runTest('fixture', 'old');
+await ready;
+closeModal();
+assert.equal(firstSignal.aborted, true);
+await runTest('fixture', 'new');
+release();
+await old;
+assert.match(nodes.get('modal-body').innerHTML, /new result/);
+assert.doesNotMatch(nodes.get('modal-body').innerHTML, /old result/);
+""")
+
+
+def test_run_test_bounds_account_lookup_and_response_read():
+    _run_modal_js("""
+const timers = [];
+const realSetTimeout = setTimeout;
+globalThis.setTimeout = (callback, delay) => {
+  timers.push(delay);
+  return realSetTimeout(callback, 0);
+};
+const hang = signal => new Promise((_, reject) => {
+  signal.addEventListener('abort', () => reject(signal.reason), {once:true});
+});
+globalThis.fetch = async (path, opts) => {
+  if (path.includes('/accounts')) return hang(opts.signal);
+  return {ok:true, json: () => hang(opts.signal)};
+};
+await runTest('fixture', 'slow');
+assert.deepEqual(timers, [5000, 120000]);
+assert.match(nodes.get('modal-body').innerHTML, /测试超时/);
+assert.equal(RUN_TEST.busy, false);
+""")

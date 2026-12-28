@@ -5,33 +5,51 @@ async function runTest(provider, model) {
   // 拿到结果后改画结果卡片，底部放账号选择和重测按钮。状态都收在 RUN_TEST 里。
   setModalFoot('');  // 这个弹窗只有固定的「关闭」；不清空会残留上一个弹窗的按钮
   overlay.classList.add('show', 'modal-no-dismiss');  // 误碰遮罩不关：测试请求在飞，关掉会丢结果
-  RUN_TEST = { provider: provider || '', model: model || '', accountId: '', accounts: [], busy: true, pending: true };
-  renderRunTestWait('发送 "hi" 到上游，等待回复…（最长 120s）');
-  const accounts = await loadRunTestAccounts(provider, model);
-  // 账号列表回来时弹窗已被关掉/重开成别的模型：这条迟到的结果作废，
-  // 别拿旧列表去画新弹窗的底部。
-  if (!RUN_TEST.pending) return;
-  RUN_TEST.accounts = accounts;
-  RUN_TEST.pending = false;
+  RUN_TEST?.controller?.abort();
+  const test = RUN_TEST = { provider: provider || '', model: model || '', accountId: '', accounts: [], busy: true };
+  const controller = test.controller = new AbortController();
+  renderRunTestWait('正在读取候选账号…');
+  // 账号快照只是辅助显示，不能无限期挡住真正的测试。
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    test.accounts = await loadRunTestAccounts(provider, model, controller.signal);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (RUN_TEST !== test) return;
+  // 初态禁止重复点击；账号准备完毕必须先解锁，doRunTest 才会发送 POST。
+  test.busy = false;
   await doRunTest();
 }
 
 // 弹窗的当前上下文：provider/model + 账号下拉的当前值 + 候选账号。
 // 仅「模型测试」弹窗用；关掉/重开时整体重置，不会串到别的弹窗。
-let RUN_TEST = { provider: '', model: '', accountId: '', accounts: [], busy: false, pending: false };
+let RUN_TEST = null;
+const RUN_TEST_TIMEOUT_MS = 120000;
 
-async function loadRunTestAccounts(provider, model) {
+async function loadRunTestAccounts(provider, model, signal) {
   // 候选账号只读本地快照，失败不影响测试本身：没有列表就只剩「自动选择」。
   try {
     const qs = new URLSearchParams();
     if (provider) qs.set('provider', provider);
     if (model) qs.set('model', model);
-    const r = await api('/ui/api/test/accounts?' + qs.toString());
+    // 每个弹窗拥有自己的取消信号，不能复用 api() 的同 URL GET Promise。
+    const r = await runTestApi('/ui/api/test/accounts?' + qs.toString(), {signal});
     return Array.isArray(r.accounts) ? r.accounts : [];
   } catch (e) {
     console.warn('模型测试：读候选账号失败', e);
     return [];
   }
+}
+
+async function runTestApi(path, opts) {
+  const response = await fetch(path, opts);
+  if (response.ok) return await response.json();
+  const body = await response.json().catch(e => {
+    if (opts.signal.aborted) throw e;
+    return {};
+  });
+  return {ok: false, status: response.status, error: errMessage(body, response.status)};
 }
 
 // 等待态：只有一句提示，底部留「账号下拉 + 重新测试」——下拉在账号列表回来后才画。
@@ -72,25 +90,30 @@ function onRunTestAccountChange(value) {
 }
 
 async function doRunTest() {
-  if (!RUN_TEST || RUN_TEST.busy) return;
-  const { provider, model } = RUN_TEST;
-  RUN_TEST.busy = true;
+  const test = RUN_TEST;
+  if (!test || test.busy) return;
+  const { provider, model, accountId } = test;
+  test.busy = true;
+  const controller = test.controller = new AbortController();
   renderRunTestWait('发送 "hi" 到上游，等待回复…（最长 120s）');
+  // 后端超时只覆盖转发；浏览器也必须给请求/读响应设限。
+  const timer = setTimeout(() => controller.abort(), RUN_TEST_TIMEOUT_MS);
   let r;
   try {
     const payload = { provider, model };
-    if (RUN_TEST.accountId) payload.account_id = RUN_TEST.accountId;
-    r = await api('/ui/api/test', {
+    if (accountId) payload.account_id = accountId;
+    r = await runTestApi('/ui/api/test', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify(payload)});
+      body: JSON.stringify(payload), signal: controller.signal});
   } catch (e) {
-    RUN_TEST.busy = false;
-    document.getElementById('modal-body').innerHTML =
-      `<pre class="view" style="color:#ffb3b3">${esc(e.message)}</pre>`;
-    renderRunTestFoot();
-    return;
+    if (RUN_TEST !== test) return;
+    r = {ok: false, status: controller.signal.aborted ? 504 : undefined,
+         error: controller.signal.aborted ? '测试超时（120s），未收到网关的完整响应' : e.message};
+  } finally {
+    clearTimeout(timer);
   }
-  RUN_TEST.busy = false;
+  if (RUN_TEST !== test) return;
+  test.busy = false;
   const u = r.usage || {};
   const replyProvider = String(r.provider || provider || '');
   const replyModel = String(r.model || model || '');
@@ -111,7 +134,7 @@ async function doRunTest() {
     <pre class="view">${esc(r.content)}</pre>` : `
     <div class="kv">
       <span class="k">结果</span><span style="color:var(--err)">✗ 失败</span>
-      <span class="k">耗时</span><span class="mono">${fmtMs(r.latency_ms)}</span>
+      <span class="k">耗时</span><span class="mono">${r.latency_ms == null ? '—' : fmtMs(r.latency_ms)}</span>
       <span class="k">状态</span><span class="mono">${r.status || '—'}</span>
       <span class="k">所用账号</span><span class="mono">${esc(accountText)}</span>
     </div>
@@ -128,7 +151,8 @@ function setModalFoot(html) {
 }
 
 function closeModal() {
-  RUN_TEST = { provider: '', model: '', accountId: '', accounts: [], busy: false, pending: false };
+  RUN_TEST?.controller?.abort();
+  RUN_TEST = null;
   if (typeof resetUsageLogs === 'function') resetUsageLogs();
   if (typeof resetLoomyUsageLogs === 'function') resetLoomyUsageLogs();
   // modal-no-dismiss 必须一起清：忘了清的话，关掉明细弹窗后下一个普通弹窗
