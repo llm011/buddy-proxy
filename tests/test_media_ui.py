@@ -70,6 +70,7 @@ def test_media_page_has_card_grid_css():
     assert "grid-template-columns" in _CSS
     assert ".mg-card.sel" in _CSS
     assert ".mg-card.off" in _CSS
+    assert ".mg-card-tags .tag" in _CSS and "white-space: normal" in _CSS
 
 
 # ---- node 纯函数 ----

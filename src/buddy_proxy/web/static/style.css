@@ -2234,6 +2234,10 @@ button.danger { color: var(--err) !important; }
   .mg-card-name { font-weight: 600; font-size: 13px; word-break: break-all; }
   .mg-card-sub { font-size: 12px; color: var(--muted); line-height: 1.5; word-break: break-all; }
   .mg-card-tags { display: flex; gap: 6px; flex-wrap: wrap; }
+  /* 不可用原因可能很长（如未配置 MiniMax key 的指引），.tag 默认 nowrap 会
+     溢出卡片横跨相邻列；这里允许换行并约束在卡片宽度内。 */
+  .mg-card-tags .tag { white-space: normal; overflow-wrap: anywhere;
+                       max-width: 100%; line-height: 1.4; }
   .mg-prompt { width: 100%; box-sizing: border-box; resize: vertical; min-height: 88px; }
   .mg-check { display: inline-flex; align-items: center; gap: 6px; margin-top: 10px;
               font-size: 12px; color: var(--muted); cursor: pointer; }
