@@ -233,6 +233,17 @@ const clickSwitch = async (page, hostId) => {
     await page.waitForTimeout(300);
     tip.escWithoutTip = await layer();
 
+    // 鼠标留在同一个问号上时，第一次 Esc 也不能从 hover 状态重新打开提示。
+    await openSettings(page);
+    const help = page.locator('#ui-providers-help');
+    await help.hover();
+    await help.focus();
+    tip.beforeCombinedEsc = await layer();
+    await page.keyboard.press('Escape');
+    tip.afterCombinedEsc1 = await layer();
+    await page.keyboard.press('Escape');
+    tip.afterCombinedEsc2 = await layer();
+
     out.tooltip = tip;
     out.errors.push(...errors);
     await ctx.close();

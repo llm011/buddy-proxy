@@ -849,6 +849,8 @@ setupUiSettingsDelegation();
     if (e.key !== 'Escape' || !focusedTarget) return;
     const target = focusedTarget;
     focusedTarget = null;
+    // Esc 关闭当前提示；同一图标仍被悬停时，不应立即从悬停状态把它重新打开。
+    if (hoveredTarget === target) hoveredTarget = null;
     syncTip();
     // 焦点留在图标上的话，下一次 Tab 回来或读屏器重新聚焦都会让提示再弹出。
     try { target.blur(); } catch (err) {}

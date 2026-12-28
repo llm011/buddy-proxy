@@ -123,6 +123,13 @@ def test_escape_is_layered_tooltip_first_then_dialog(measured):
     assert tip["escWithoutTip"] == {"tip": False, "dialog": False}
 
 
+def test_escape_dismisses_tooltip_when_hover_and_focus_match(measured):
+    tip = measured["tooltip"]
+    assert tip["beforeCombinedEsc"] == {"tip": True, "dialog": True}
+    assert tip["afterCombinedEsc1"] == {"tip": False, "dialog": True}
+    assert tip["afterCombinedEsc2"] == {"tip": False, "dialog": False}
+
+
 # ---- 禁用行里的 ? 图标 ----
 
 def test_help_icon_stays_fully_visible_in_disabled_row(measured):
