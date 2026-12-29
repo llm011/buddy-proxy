@@ -217,6 +217,9 @@ def test_login_no_browser_start_and_submit(isolated_env: Path, monkeypatch: pyte
                 sys.exit(0)
             print("Error: invalid code", flush=True)
             sys.exit(1)
+        if "--status" in sys.argv:
+            print("Signed in as alice@example.com", flush=True)
+            sys.exit(0)
         """,
     )
     monkeypatch.setenv("AGY_SAFE_BIN", str(fake))
@@ -427,6 +430,35 @@ def test_login_start_failure_cleans_orphan_profile(isolated_env: Path, monkeypat
     with pytest.raises(cli.AgyCliError):
         mgr.start(alias="orphan", url_timeout=2.0)
     assert profiles.list_accounts() == []
+
+
+def test_login_submit_verifies_persisted_status(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
+    fake = _write_fake_agy(
+        isolated_env,
+        """
+        import sys
+        if "--no-browser" in sys.argv:
+            print("https://accounts.google.com/o/oauth2/auth?state=xyz", flush=True)
+            print("Paste the authorization code (or full callback URL) and press Enter:", flush=True)
+            code = sys.stdin.readline().strip()
+            # 模拟退出码 0 但未真正落盘凭据
+            assert code == "pastedcode"
+            sys.exit(0)
+        if "--status" in sys.argv:
+            print("Error: not signed in", flush=True)
+            sys.exit(1)
+        """,
+    )
+    monkeypatch.setenv("AGY_SAFE_BIN", str(fake))
+    mgr = cli.LoginManager()
+    started = mgr.start(alias="verify-fail")
+    with pytest.raises(cli.AgyCliError) as ei:
+        mgr.submit_code(started["session_id"], "pasted\r\ncode\n")
+    assert ei.value.kind == "login_not_persisted"
+    prof = profiles.get_account(started["account_id"])
+    assert prof is not None
+    assert prof.last_login_ok is False
+    assert "未检测到登录凭据" in prof.last_error
 
 
 def test_agy_safe_auth_url_link_and_xss_guard():

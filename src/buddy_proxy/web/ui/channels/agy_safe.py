@@ -97,7 +97,9 @@ async def ui_agy_safe_accounts_status(request: Request):
 
     body = await request.json() if await request.body() else {}
     target_id = str((body or {}).get("id") or "").strip() or None
-    targets = [profiles.get_account(target_id)] if target_id else profiles.list_accounts()
+    targets = [profiles.get_account(target_id)] if target_id else [
+        p for p in profiles.list_accounts() if p.last_login_ok is not None
+    ]
     targets = [t for t in targets if t is not None]
     results = []
     for prof in targets:

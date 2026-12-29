@@ -151,17 +151,21 @@ def _extract_email(text: str) -> str:
     return m.group(0) if m else ""
 
 
-def check_login_status(account_id: str, *, timeout: float = 15.0) -> dict[str, Any]:
+def check_login_status(account_id: str, *, timeout: float = 15.0, mark_failed: bool = True) -> dict[str, Any]:
     """执行 ``agy --no-server login --status`` 并回写本地状态。"""
     proc = _run_profile_cmd(account_id, ["login", "--status"], timeout=timeout)
     out = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     signed_in = proc.returncode == 0
     email = _extract_email(out) if signed_in else ""
+    existing = profiles.get_account(account_id)
     fields: dict[str, Any] = {
-        "last_login_ok": signed_in,
         "last_status_at": time.time(),
         "last_error": "" if signed_in else (out[:200] or "未登录"),
     }
+    if signed_in:
+        fields["last_login_ok"] = True
+    elif mark_failed or (existing is not None and existing.last_login_ok is not None):
+        fields["last_login_ok"] = False
     if email:
         fields["email"] = email
     profiles.update_account(account_id, **fields)
@@ -506,7 +510,8 @@ class LoginManager:
 
     def submit_code(self, session_id: str, code: str, *, timeout: float = 30.0) -> dict[str, Any]:
         sid = str(session_id or "").strip()
-        auth_code = str(code or "").strip()
+        # 剥除粘贴时可能夹带的换行/回车，避免只写入前半段
+        auth_code = re.sub(r"[\r\n]+", "", str(code or "")).strip()
         if not sid or not auth_code:
             raise AgyCliError("缺少 session_id 或 authorization code", status_code=400, kind="bad_request")
         with self._lock:
@@ -545,13 +550,27 @@ class LoginManager:
             raise AgyCliError(msg, status_code=401, kind="login_failed")
 
         email = _extract_email(rest or "")
+        # 二次核实登录态确实已落盘：避免 agy login 退出码为 0 但未写出凭据文件时，
+        # 误标 last_login_ok=True，随后被 quota() 立即覆盖成「Please sign in」。
+        verified = check_login_status(sess.account_id, mark_failed=False)
+        if not verified.get("signed_in"):
+            detail = (rest or "").strip()[:200] or verified.get("message") or ""
+            msg = f"授权已提交但未检测到登录凭据（请重新登录或使用命令行备用方式）: {detail}".strip(": ")
+            profiles.update_account(
+                sess.account_id,
+                last_login_ok=False,
+                last_status_at=time.time(),
+                last_error=msg[:240],
+            )
+            raise AgyCliError(msg[:240], status_code=401, kind="login_not_persisted")
+        final_email = verified.get("email") or email
         fields: dict[str, Any] = {
             "last_login_ok": True,
             "last_status_at": time.time(),
             "last_error": "",
         }
-        if email:
-            fields["email"] = email
+        if final_email:
+            fields["email"] = final_email
         prof = profiles.update_account(sess.account_id, **fields)
         return {
             "ok": True,

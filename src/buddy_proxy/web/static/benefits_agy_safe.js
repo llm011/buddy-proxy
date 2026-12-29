@@ -31,7 +31,7 @@ function _agySafeSummaryHtml(items, accts) {
   return bits.join(' ');
 }
 
-function _agySafeSubHtml(a) {
+function _agySafeSubHtml(a, hideError) {
   if (!a) return '';
   const bits = [];
   const manualOff = typeof DISABLED_ACCOUNTS !== 'undefined'
@@ -47,7 +47,7 @@ function _agySafeSubHtml(a) {
     bits.push('<span class="muted">待登录</span>');
   }
   if (a.tier) bits.push(esc(a.tier));
-  if (a.last_error) bits.push(esc(String(a.last_error).slice(0, 80)));
+  if (a.last_error && !hideError) bits.push(esc(String(a.last_error).slice(0, 120)));
   return bits.length
     ? `<div class="muted" style="font-size:11px;margin:1px 0 6px" data-agysafe-sub>${bits.join(' · ')}</div>`
     : '';
@@ -92,9 +92,11 @@ function renderAgySafePanel() {
       const displayName = a ? (a.alias || a.email || a.name || `AGY-Safe #${idx}`) : `AGY-Safe #${idx}`;
       const its = groups.get(idx) || [];
       const failed = its.find(it => it.query_failed);
+      const isPending = a && a.last_login_ok == null;
       const itemsBody = failed
         ? `<div class="muted" style="font-size:12px;padding:6px 0;color:var(--warn)">${esc(failed.error || '额度查询失败')}</div>`
-        : (its.length ? quotaItemsHtml(its, 'agy-safe:' + idx) : '<div class="muted" style="font-size:12px;padding:6px 0">暂无额度数据（点击右上角刷新）</div>');
+        : (its.length ? quotaItemsHtml(its, 'agy-safe:' + idx)
+          : `<div class="muted" style="font-size:12px;padding:6px 0">${isPending ? '待登录（请点击「登录」完成授权）' : '暂无额度数据（点击右上角刷新）'}</div>`);
       const moveBtns = aid && total > 1
         ? acctMoveButtons('agy-safe', pos + 1, total, aid)
         : '';
@@ -109,7 +111,7 @@ function renderAgySafePanel() {
           <div class="pat-pkg-name">${esc(displayName)}</div>
           <span class="pat-ops">${toolbar}</span>
         </div>
-        ${_agySafeSubHtml(a)}
+        ${_agySafeSubHtml(a, Boolean(failed))}
         ${itemsBody}
       </div>`;
     });
