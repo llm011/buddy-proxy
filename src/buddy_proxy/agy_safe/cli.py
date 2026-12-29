@@ -72,9 +72,14 @@ def require_agy_bin() -> str:
 
 def configured_proxy() -> str:
     try:
-        return str(net.provider_proxy("agy-safe") or "").strip()
+        val = str(net.provider_proxy("agy-safe") or "").strip()
     except Exception:  # noqa: BLE001
         return ""
+    # net.provider_proxy 可能返回哨兵值 "env"/"auto"/"direct"；只有真实 URL
+    # （含 scheme://）才允许覆盖 HTTP_PROXY/HTTPS_PROXY/ALL_PROXY。
+    if val in ("env", "auto", "direct"):
+        return ""
+    return val if "://" in val else ""
 
 
 def build_isolated_env(profile_dir: pathlib.Path, *, proxy: str | None = None) -> dict[str, str]:
@@ -410,14 +415,16 @@ class LoginManager:
             if prof is None:
                 raise AgyCliError(f"账号不存在: {account_id}", status_code=404, kind="not_found")
             aid = prof.id
+            created_new = False
         else:
             prof = profiles.create_account(alias=alias)
             aid = prof.id
+            created_new = True
 
         pdir, wdir = profiles.ensure_profile_dirs(aid)
-        cmd = build_cmd(["login", "--no-browser"])
-        env = build_isolated_env(pdir)
         try:
+            cmd = build_cmd(["login", "--no-browser"])
+            env = build_isolated_env(pdir)
             proc = subprocess.Popen(
                 cmd,
                 cwd=str(wdir),
@@ -429,11 +436,17 @@ class LoginManager:
                 bufsize=1,
             )
         except FileNotFoundError as exc:
+            if created_new:
+                profiles.delete_account(aid)
             raise AgyCliError(
-                f"无法执行 agy CLI（{cmd[0]} 不存在）",
+                "无法执行 agy CLI（请安装 agy 或设置 AGY_SAFE_BIN 环境变量）",
                 status_code=503,
                 kind="missing_binary",
             ) from exc
+        except AgyCliError:
+            if created_new:
+                profiles.delete_account(aid)
+            raise
 
         lines: list[str] = []
         auth_url = ""
@@ -461,6 +474,8 @@ class LoginManager:
 
         if not auth_url:
             self._terminate(proc)
+            if created_new:
+                profiles.delete_account(aid)
             output = "".join(lines).strip()[:240]
             raise AgyCliError(
                 f"未能获取授权 URL: {output or '超时未输出授权链接'}",

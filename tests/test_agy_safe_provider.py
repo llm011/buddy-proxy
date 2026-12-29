@@ -398,6 +398,30 @@ def test_parse_stream_json_error_event():
     assert ev["status_code"] == 429
 
 
+def test_configured_proxy_ignores_sentinels(monkeypatch: pytest.MonkeyPatch):
+    for sentinel in ("env", "auto", "direct", ""):
+        monkeypatch.setattr(cli.net, "provider_proxy", lambda _pid, s=sentinel: s)
+        assert cli.configured_proxy() == ""
+    monkeypatch.setattr(cli.net, "provider_proxy", lambda _pid: "http://127.0.0.1:7890")
+    assert cli.configured_proxy() == "http://127.0.0.1:7890"
+
+
+def test_login_start_failure_cleans_orphan_profile(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
+    fake = _write_fake_agy(
+        isolated_env,
+        """
+        import sys
+        print("failed to start", flush=True)
+        sys.exit(1)
+        """,
+    )
+    monkeypatch.setenv("AGY_SAFE_BIN", str(fake))
+    mgr = cli.LoginManager()
+    with pytest.raises(cli.AgyCliError):
+        mgr.start(alias="orphan", url_timeout=2.0)
+    assert profiles.list_accounts() == []
+
+
 def test_account_names_includes_agy_safe():
     assert "agy_safe.profiles" in account_names.source_modules()
 
