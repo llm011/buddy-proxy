@@ -20,15 +20,23 @@ Google 风控把账号挡在 antigravity 外（能登录、凭据有效，但上
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import threading
 import time
+from pathlib import Path
 from typing import Any
 
-from ..core.account_failover import CooldownTracker, diagnose_available
+from ..core.account_failover import (
+    CooldownTracker,
+    _atomic_write_json,
+    diagnose_available,
+)
 from .credentials import (
     AccountRef,
     _expiry_dt,
+    ag_state_dir,
     list_accounts,
     load_account_cred,
 )
@@ -46,11 +54,43 @@ _cooldowns = _tracker._cooldowns
 _ACCOUNT_COOLDOWN_S = 60.0
 _QUOTA_COOLDOWN_S = 300.0
 _BLACKLIST_COOLDOWN_S = 6 * 3600.0
+_CIRCUIT_BREAKER_S = 6 * 3600.0
 _RETRY_AFTER_MIN_S = 1.0
 _RETRY_AFTER_MAX_S = 7 * 86400.0
 
-#: 上游 403 文案的拉黑指纹（不区分大小写匹配）。
+#: 上游 403 高危终态 reason（来自 ``error.details[].reason``）。
+_TERMINAL_403_REASONS = frozenset({
+    "TOS_VIOLATION",
+    "VALIDATION_REQUIRED",
+    "ACCOUNT_SUSPENDED",
+    "ACCOUNT_DISABLED",
+    "SERVICE_DISABLED",
+})
+
+#: 上游 403 文案的拉黑/停用指纹（不区分大小写匹配）。
 _BLACKLIST_MSG = "verify your account"
+_TERMINAL_403_MSG_RULES: tuple[tuple[str, str], ...] = (
+    ("verify your account", "VALIDATION_REQUIRED"),
+    ("violation of terms", "TOS_VIOLATION"),
+    ("terms of service violation", "TOS_VIOLATION"),
+    ("tos violation", "TOS_VIOLATION"),
+    ("account has been suspended", "ACCOUNT_SUSPENDED"),
+    ("account suspended", "ACCOUNT_SUSPENDED"),
+    ("account has been disabled", "ACCOUNT_DISABLED"),
+    ("service has been disabled", "SERVICE_DISABLED"),
+)
+
+#: 上游 429 明确配额耗尽的 ``error.details[].reason``。
+_QUOTA_429_REASONS = frozenset({
+    "QUOTA_EXHAUSTED",
+    "RATE_LIMIT_EXCEEDED",
+    "USER_RATE_LIMIT_EXCEEDED",
+    "MODEL_CAPACITY_EXHAUSTED",
+})
+
+#: 持久化状态文件版本（读不懂就忽略，不按旧形状乱恢复）。
+_PERSIST_VERSION = 1
+_state_lock = threading.Lock()
 
 #: 上游 429 文本里的重置倒计时（如 "Resets in 4h29m15s." / "reset after 12m30s"）。
 _RESET_DELAY_RE = re.compile(
@@ -88,13 +128,256 @@ def _model_key(account_id: str, model: str) -> str:
     return f"{account_id}{_MODEL_KEY_SEP}{model}"
 
 
-def is_blacklist_signal(code: int, message: str) -> bool:
-    """403 +「Verify your account to continue.」= Google 风控拉黑该账号。
+def _disabled_path() -> Path:
+    return ag_state_dir() / "disabled_accounts.json"
 
-    与普通 403（PERMISSION_DENIED 等）的区别：账号本身能登录、凭据有效，
-    但 antigravity 上游一律拒——重试无意义，冷却按拉黑档走。
+
+def _circuit_path() -> Path:
+    return ag_state_dir() / "circuit_breaker.json"
+
+
+def _read_json(path: Path) -> dict[str, Any]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _load_disabled_unlocked() -> dict[str, dict[str, Any]]:
+    data = _read_json(_disabled_path())
+    if data.get("version") != _PERSIST_VERSION:
+        return {}
+    raw = data.get("accounts")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(k): dict(v)
+        for k, v in raw.items()
+        if isinstance(k, str) and isinstance(v, dict)
+    }
+
+
+def _save_disabled_unlocked(entries: dict[str, dict[str, Any]]) -> None:
+    path = _disabled_path()
+    if not entries and not path.exists():
+        return
+    try:
+        _atomic_write_json(path, {"version": _PERSIST_VERSION, "accounts": entries})
+    except Exception as exc:  # noqa: BLE001 - 落盘失败不能阻塞停用流程
+        log.warning("antigravity 停用名单落盘失败 %s: %s", path, exc)
+
+
+def mark_disabled(
+    account_id: str,
+    *,
+    reason: str,
+    message: str = "",
+    appeal_url: str = "",
+) -> dict[str, Any]:
+    """持久化终态停用账号（进程重启后仍保持停用，不会 6h 后自动复活）。"""
+    entry: dict[str, Any] = {
+        "reason": str(reason or "DISABLED"),
+        "message": str(message or "")[:500],
+        "appeal_url": str(appeal_url or "").strip(),
+        "disabled_at": round(time.time(), 3),
+    }
+    with _state_lock:
+        entries = _load_disabled_unlocked()
+        entries[account_id] = entry
+        _save_disabled_unlocked(entries)
+    log.error(
+        "antigravity_account_disabled: account=%s reason=%s appeal_url=%s",
+        account_id, entry["reason"], entry["appeal_url"] or "-",
+    )
+    return entry
+
+
+def disabled_info(account_id: str) -> dict[str, Any] | None:
+    """读取账号的持久化停用记录；未停用（或 AUTH_REVOKED 后已重登）返回 None。"""
+    with _state_lock:
+        entries = _load_disabled_unlocked()
+        entry = entries.get(account_id)
+    if not entry:
+        return None
+    if entry.get("reason") == "AUTH_REVOKED":
+        cred = load_account_cred(account_id) or {}
+        saved_at = float(cred.get("saved_at") or 0.0)
+        if saved_at > float(entry.get("disabled_at") or 0.0):
+            # 用户重新执行了 buddy login antigravity 更新凭据，自动解除。
+            enable_account(account_id)
+            return None
+    return dict(entry)
+
+
+def is_disabled(account_id: str) -> bool:
+    return disabled_info(account_id) is not None
+
+
+def enable_account(account_id: str) -> bool:
+    """手动解除账号的持久化停用标记（删号或人工恢复后调用）。"""
+    with _state_lock:
+        entries = _load_disabled_unlocked()
+        if account_id not in entries:
+            return False
+        entries.pop(account_id, None)
+        _save_disabled_unlocked(entries)
+    return True
+
+
+def trip_circuit(
+    *,
+    reason: str,
+    account_id: str = "",
+    appeal_url: str = "",
+    ttl_s: float = _CIRCUIT_BREAKER_S,
+) -> dict[str, Any]:
+    """触发 Antigravity 通道级保护性熔断，避免单号风控导致整池连坐。"""
+    now = time.time()
+    state = {
+        "open": True,
+        "reason": str(reason or "RISK_CONTROL"),
+        "account_id": str(account_id or ""),
+        "appeal_url": str(appeal_url or "").strip(),
+        "tripped_at": round(now, 3),
+        "until": round(now + max(1.0, float(ttl_s)), 3),
+    }
+    with _state_lock:
+        try:
+            _atomic_write_json(_circuit_path(), {"version": _PERSIST_VERSION, **state})
+        except Exception as exc:  # noqa: BLE001
+            log.warning("antigravity 熔断状态落盘失败: %s", exc)
+    log.error(
+        "antigravity_circuit_opened: account=%s reason=%s ttl_s=%d appeal_url=%s",
+        state["account_id"] or "-", state["reason"], int(ttl_s),
+        state["appeal_url"] or "-",
+    )
+    return state
+
+
+def circuit_status() -> dict[str, Any] | None:
+    """返回当前生效的池级熔断状态；未熔断或已过期返回 None。"""
+    with _state_lock:
+        data = _read_json(_circuit_path())
+    if data.get("version") != _PERSIST_VERSION or not data.get("open"):
+        return None
+    until = float(data.get("until") or 0.0)
+    left = until - time.time()
+    if left <= 0:
+        return None
+    return {
+        "open": True,
+        "reason": str(data.get("reason") or ""),
+        "account_id": str(data.get("account_id") or ""),
+        "appeal_url": str(data.get("appeal_url") or ""),
+        "tripped_at": float(data.get("tripped_at") or 0.0),
+        "until": until,
+        "seconds_left": left,
+    }
+
+
+def is_circuit_open() -> bool:
+    return circuit_status() is not None
+
+
+def reset_circuit() -> None:
+    """手动解除通道级熔断；绝不会复活已持久化停用的账号。"""
+    path = _circuit_path()
+    with _state_lock:
+        if path.exists():
+            try:
+                _atomic_write_json(path, {"version": _PERSIST_VERSION, "open": False})
+            except Exception as exc:  # noqa: BLE001
+                log.warning("antigravity 熔断重置落盘失败: %s", exc)
+    log.info("antigravity_circuit_reset: 已解除池级保护暂停（已停用账号保持停用）")
+
+
+def _extract_appeal_url(details: list[dict[str, Any]] | None) -> str:
+    for item in details or ():
+        if not isinstance(item, dict):
+            continue
+        meta = item.get("metadata")
+        if not isinstance(meta, dict):
+            continue
+        for key in ("appeal_url", "validation_url", "url"):
+            val = str(meta.get(key) or "").strip()
+            if val.startswith(("https://", "http://")):
+                return val
+    return ""
+
+
+def classify_403(
+    message: str,
+    details: list[dict[str, Any]] | None = None,
+) -> dict[str, Any] | None:
+    """识别上游 403 是否命中高危终态风控/停用信号。
+
+    命中返回 ``{"reason", "appeal_url", "kind": "blacklist", "terminal": True}``；
+    普通 403（如 PERMISSION_DENIED）返回 ``None``。
     """
-    return code == 403 and _BLACKLIST_MSG in (message or "").lower()
+    appeal_url = _extract_appeal_url(details)
+    for item in details or ():
+        if not isinstance(item, dict):
+            continue
+        reason = str(item.get("reason") or "").strip().upper()
+        if reason in _TERMINAL_403_REASONS:
+            return {
+                "reason": reason,
+                "appeal_url": appeal_url,
+                "kind": "blacklist",
+                "terminal": True,
+            }
+    low = (message or "").lower()
+    for needle, reason in _TERMINAL_403_MSG_RULES:
+        if needle in low:
+            return {
+                "reason": reason,
+                "appeal_url": appeal_url,
+                "kind": "blacklist",
+                "terminal": True,
+            }
+    return None
+
+
+def is_blacklist_signal(
+    code: int,
+    message: str,
+    details: list[dict[str, Any]] | None = None,
+) -> bool:
+    """403 + 终态风控/停用信号 = Google 风控拉黑/停用该账号。"""
+    return code == 403 and classify_403(message, details) is not None
+
+
+def _has_valid_retry_after(retry_after: str | None) -> bool:
+    raw = str(retry_after or "").strip()
+    if not raw:
+        return False
+    try:
+        return float(raw) > 0
+    except ValueError:
+        # HTTP-date 形式的 Retry-After 也视为有效头
+        return True
+
+
+def is_quota_429(
+    message: str,
+    details: list[dict[str, Any]] | None = None,
+    retry_after: str | None = None,
+) -> bool:
+    """判断 429 是否为明确配额/限流耗尽（而非潜在风控软拒的裸 429）。"""
+    if _has_valid_retry_after(retry_after):
+        return True
+    for item in details or ():
+        if not isinstance(item, dict):
+            continue
+        if item.get("quotaMetric") or item.get("quotaId") or item.get("quotaValue"):
+            return True
+        reason = str(item.get("reason") or "").strip().upper()
+        if reason in _QUOTA_429_REASONS:
+            return True
+    if parse_reset_delay_after(message):
+        return True
+    return False
 
 
 def mark_cooldown(account_id: str, *, retry_after: str | None = None,
@@ -135,13 +418,14 @@ def model_cooldown_left(account_id: str, model: str) -> tuple[float, str]:
 def clear_cooldown(account_id: str) -> None:
     """清掉该账号的冷却标记（删除账号后调用，防内存残留）。
 
-    同时清掉以它开头的模型级键，否则删号后复合键会一直挂在内存里。
+    同时清掉以它开头的模型级键与持久化停用记录，否则删号后旧状态会残留。
     """
     _tracker.clear(account_id)
     prefix = f"{account_id}{_MODEL_KEY_SEP}"
     with _tracker._lock:  # noqa: SLF001 - 同模块内的状态清理
         for key in [k for k in _tracker._cooldowns if k.startswith(prefix)]:
             _tracker._cooldowns.pop(key, None)
+    enable_account(account_id)
     from . import empty_health  # 延迟导入，避免模块初始化互相依赖
 
     empty_health.clear_account(account_id)
@@ -153,7 +437,7 @@ def cooldown_left(account_id: str) -> tuple[float, str]:
 
 
 def available_accounts(model: str | None = None) -> list[AccountRef]:
-    """当前可用的账号（按 failover 顺位）：剔除账号级冷却中的。
+    """当前可用的账号（按 failover 顺位）：剔除已停用与账号级冷却中的。
 
     ``model`` 给定时额外剔除「该模型正被 429 冷却」的账号。账号级冷却与
     模型级冷却是两套键，互不干扰：额度真耗尽的账号仍整体下线；模型名失效
@@ -161,7 +445,8 @@ def available_accounts(model: str | None = None) -> list[AccountRef]:
     """
     accts = list_accounts()
     out = [a for a in accts
-           if cooldown_left(a.id)[0] <= 0
+           if not is_disabled(a.id)
+           and cooldown_left(a.id)[0] <= 0
            and (model is None or model_cooldown_left(a.id, model)[0] <= 0)]
     # 有账号被跳过时留一行诊断（见 core.account_failover.diagnose_available）：
     # 「本该用顺位第一、实际跳到了第三个号」这类现象，过去在日志里完全不可见。
@@ -170,15 +455,23 @@ def available_accounts(model: str | None = None) -> list[AccountRef]:
 
 
 def cooldown_report() -> str:
-    """全部账号冷却状态的一句话画像（通道耗尽报错用），如：
+    """全部账号停用与冷却状态的一句话画像（通道耗尽报错用），如：
 
-    「u@x.com 额度冷却剩 2.1min、v@y.com 疑似拉黑剩 6.0h」
-
-    只列冷却中的账号——报「全部不可用」时不在冷却的账号要么成功了（走不到
-    报错）要么是无冷却失败（EOF 之类，由报错里的「最后错误」兜底说明）。
+    「u@x.com 已停用(TOS_VIOLATION)、v@y.com 额度冷却剩 2.1min」
     """
-    return _tracker.report([a.id for a in list_accounts()],
-                           labels={"blacklist": "疑似拉黑"})
+    ids = [a.id for a in list_accounts()]
+    parts: list[str] = []
+    active_ids: list[str] = []
+    for aid in ids:
+        dinfo = disabled_info(aid)
+        if dinfo:
+            parts.append(f"{aid} 已停用({dinfo.get('reason') or 'DISABLED'})")
+        else:
+            active_ids.append(aid)
+    cooling = _tracker.report(active_ids, labels={"blacklist": "疑似拉黑"})
+    if cooling:
+        parts.append(cooling)
+    return "、".join(parts)
 
 
 def model_cooldown_report(model: str) -> str:
@@ -205,7 +498,8 @@ def accounts_status() -> dict[str, Any]:
         exp = _expiry_dt(cred)
         hours_left = round((exp.timestamp() - time.time()) / 3600, 1) if exp else None
         left, kind = cooldown_left(a.id)
-        items.append({
+        dinfo = disabled_info(a.id)
+        item: dict[str, Any] = {
             "id": a.id,
             "email": a.alias or a.email or a.id,
             "alias": a.alias,
@@ -214,5 +508,11 @@ def accounts_status() -> dict[str, Any]:
             "token": "ok" if cred.get("refresh_token") else "missing",
             "hours_left": max(hours_left, 0.0) if hours_left is not None else None,
             "cooling": ([{"kind": kind, "minutes_left": round(left / 60, 1)}] if left > 0 else []),
-        })
+        }
+        if dinfo:
+            item["disabled"] = True
+            item["disabled_reason"] = dinfo.get("reason") or ""
+            if dinfo.get("appeal_url"):
+                item["appeal_url"] = dinfo["appeal_url"]
+        items.append(item)
     return {"enabled": bool(items), "accounts": items}
