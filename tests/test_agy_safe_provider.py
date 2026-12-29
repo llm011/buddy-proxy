@@ -488,6 +488,61 @@ def test_agy_safe_auth_url_link_and_xss_guard():
         assert vals[2:] == ["", "", ""]
 
 
+def test_agy_safe_summary_aggregation():
+    import shutil
+    import subprocess
+
+    if not shutil.which("node"):
+        pytest.skip("node required for JS summary aggregation test")
+    js_path = Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static/benefits_agy_safe.js"
+    src = js_path.read_text(encoding="utf-8")
+    probe = (
+        "function esc(s) { return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/\"/g,'&quot;'); }\n"
+        + src
+        + "\nconst accts = ["
+        + "  {index: 1, last_login_ok: true},"
+        + "  {index: 2, last_login_ok: true},"
+        + "  {index: 3, last_login_ok: false},"
+        + "];\n"
+        + "const items = ["
+        + "  {label:'AGY-Safe #1 · Gemini Models', group:'Gemini Models', window:'weekly', remaining:89, total:100},"
+        + "  {label:'AGY-Safe #1 · Gemini Models · 5小时', group:'Gemini Models', window:'5h', remaining:64.2, total:100},"
+        + "  {label:'AGY-Safe #1 · Claude and GPT models', group:'Claude and GPT models', window:'weekly', remaining:100, total:100},"
+        + "  {label:'AGY-Safe #1 · Claude and GPT models · 5小时', group:'Claude and GPT models', window:'5h', remaining:100, total:100},"
+        + "  {label:'AGY-Safe #2 · Gemini Models', group:'Gemini Models', window:'weekly', remaining:95.9, total:100},"
+        + "  {label:'AGY-Safe #2 · Gemini Models · 5小时', group:'Gemini Models', window:'5h', remaining:90.5, total:100},"
+        + "  {label:'AGY-Safe #2 · Claude and GPT models', group:'Claude and GPT models', window:'weekly', remaining:100, total:100},"
+        + "  {label:'AGY-Safe #2 · Claude and GPT models · 5小时', group:'Claude and GPT models', window:'5h', remaining:100, total:100},"
+        + "  {label:'AGY-Safe #2 · Extra Pool', group:'Extra Pool', window:'weekly', remaining:40, total:100},"
+        + "  {label:'AGY-Safe #3 · 额度查询失败', query_failed:true, error:'Please sign in'},"
+        + "  {label:'AGY-Safe #3 · Gemini Models', group:'Gemini Models', window:'weekly', remaining:10, total:100},"
+        + "];\n"
+        + "const agg = _agySafeAggregateSummary(items, accts);\n"
+        + "const html = _agySafeSummaryBarHtml(items, accts);\n"
+        + "const emptyHtml = _agySafeSummaryBarHtml([{label:'AGY-Safe #3 · 额度查询失败', query_failed:true}], accts);\n"
+        + "console.log(JSON.stringify({agg, html, emptyHtml}));"
+    )
+    out = subprocess.check_output(["node", "-e", probe], text=True)
+    res = json.loads(out.strip().splitlines()[-1])
+    weekly = {g["short"]: g for g in res["agg"]["weekly"]}
+    h5 = {g["short"]: g for g in res["agg"]["5h"]}
+    assert weekly["Gemini"]["remaining"] == pytest.approx(184.9)
+    assert weekly["Gemini"]["total"] == 200
+    assert weekly["Gemini"]["count"] == 2
+    assert weekly["Claude & GPT"]["remaining"] == 200
+    assert weekly["Claude & GPT"]["total"] == 200
+    assert weekly["Extra Pool"]["remaining"] == 40
+    assert weekly["Extra Pool"]["count"] == 1
+    assert h5["Gemini"]["remaining"] == pytest.approx(154.7)
+    assert h5["Gemini"]["total"] == 200
+    assert h5["Claude & GPT"]["remaining"] == 200
+    assert "周额度" in res["html"] and "5小时" in res["html"]
+    assert "184.9" in res["html"] and "92.5%" in res["html"]
+    assert "154.7" in res["html"] and "77.4%" in res["html"]
+    assert "NaN" not in res["html"]
+    assert res["emptyHtml"] == ""
+
+
 def test_account_names_includes_agy_safe():
     assert "agy_safe.profiles" in account_names.source_modules()
 

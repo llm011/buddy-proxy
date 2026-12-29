@@ -11,24 +11,101 @@ function _agySafeByIndex(idx) {
   return AGY_SAFE_ACCTS.find(a => a.index === idx) || null;
 }
 
-function _agySafeSummaryHtml(items, accts) {
+function _agySafeShortGroup(name) {
+  const full = String(name || '').trim();
+  if (!full) return 'Default';
+  return full.replace(/\s+models$/i, '').replace(/\s+and\s+/gi, ' & ').trim() || full;
+}
+
+function _agySafeFmtNum(val) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return '—';
+  const rounded = Math.round(n * 10) / 10;
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+function _agySafePctTone(pct) {
+  if (pct <= 20) return 'bad';
+  if (pct <= 50) return 'warn';
+  return 'ok';
+}
+
+function _agySafeAggregateSummary(items, accts) {
+  const acctList = Array.isArray(accts) ? accts : [];
+  const acctByIdx = new Map();
+  for (const a of acctList) {
+    if (a && a.index != null) acctByIdx.set(Number(a.index), a);
+  }
+  const failedIdx = new Set();
+  for (const it of items || []) {
+    if (!it || !it.query_failed) continue;
+    const m = /^AGY-Safe #(\d+)\b/.exec(String(it.label || ''));
+    if (m) failedIdx.add(Number(m[1]));
+  }
+  const buckets = { weekly: new Map(), '5h': new Map(), other: new Map() };
+  for (const it of items || []) {
+    if (!it || it.query_failed) continue;
+    const rem = Number(it.remaining);
+    if (it.remaining == null || !Number.isFinite(rem)) continue;
+    const totRaw = it.total != null ? Number(it.total) : 100;
+    const tot = Number.isFinite(totRaw) && totRaw > 0 ? totRaw : 100;
+    const label = String(it.label || '');
+    const m = /^AGY-Safe #(\d+)\s*·\s*(.+)$/.exec(label);
+    const idx = m ? Number(m[1]) : 0;
+    if (idx > 0 && failedIdx.has(idx)) continue;
+    if (idx > 0 && acctByIdx.has(idx) && acctByIdx.get(idx).last_login_ok !== true) continue;
+    const wkey = it.window === 'weekly' ? 'weekly' : (it.window === '5h' ? '5h' : 'other');
+    const fallbackGroup = m ? m[2].split(/\s*·\s*/)[0].trim() : label;
+    const gname = String(it.group || fallbackGroup || '').trim() || 'Default';
+    const target = buckets[wkey];
+    const cur = target.get(gname) || { name: gname, short: _agySafeShortGroup(gname), remaining: 0, total: 0, count: 0 };
+    cur.remaining += rem;
+    cur.total += tot;
+    cur.count += 1;
+    target.set(gname, cur);
+  }
+  return {
+    weekly: [...buckets.weekly.values()],
+    '5h': [...buckets['5h'].values()],
+    other: [...buckets.other.values()],
+  };
+}
+
+function _agySafeSummaryRowHtml(label, cls, groups) {
+  if (!groups || !groups.length) return '';
+  const chips = groups.map(g => {
+    const pct = g.total > 0 ? Math.max(0, Math.min(100, (g.remaining / g.total) * 100)) : 0;
+    const tone = _agySafePctTone(pct);
+    const color = tone === 'bad' ? 'var(--err)' : (tone === 'warn' ? 'var(--warn)' : 'var(--ok)');
+    return `<span class="agysafe-sum-chip" title="${esc(g.name)}（${g.count} 个账号合计）">` +
+      `<span class="agysafe-sum-name">${esc(g.short)}</span>` +
+      `<span class="mono agysafe-sum-num" style="color:${color}">${_agySafeFmtNum(g.remaining)}</span>` +
+      `<span class="mono muted"> / ${_agySafeFmtNum(g.total)} · </span>` +
+      `<span class="mono agysafe-sum-pct" style="color:${color}">${_agySafeFmtNum(pct)}%</span>` +
+      `</span>`;
+  }).join('');
+  return `<div class="agysafe-sum-row">` +
+    `<span class="tag ${cls} agysafe-sum-tag">${esc(label)}</span>` +
+    `<div class="agysafe-sum-chips">${chips}</div>` +
+    `</div>`;
+}
+
+function _agySafeSummaryBarHtml(items, accts) {
+  const agg = _agySafeAggregateSummary(items, accts);
+  const rows = [
+    _agySafeSummaryRowHtml('周额度', 'warn', agg.weekly),
+    _agySafeSummaryRowHtml('5小时', '', agg['5h']),
+    _agySafeSummaryRowHtml('其他', '', agg.other),
+  ].filter(Boolean);
+  if (!rows.length) return '';
+  return `<div class="agysafe-summary" data-agysafe-summary>${rows.join('')}</div>`;
+}
+
+function _agySafeSummaryHtml(accts) {
   const usable = (accts || []).filter(a => a.last_login_ok === true).length;
   const total = (accts || []).length;
-  const pcts = [];
-  for (const it of items || []) {
-    if (it && !it.query_failed && it.remaining != null && Number.isFinite(Number(it.remaining))) {
-      pcts.push(Number(it.remaining));
-    }
-  }
-  const bits = [];
-  if (pcts.length) {
-    const minPct = Math.round(Math.min(...pcts));
-    bits.push(`<span class="tag ok">剩 ${minPct}%</span>`);
-  }
-  if (total > 0) {
-    bits.push(`<span class="muted" style="font-size:12px">${usable}/${total} 账号已登录</span>`);
-  }
-  return bits.join(' ');
+  if (total <= 0) return '';
+  return `<span class="muted" style="font-size:12px">${usable}/${total} 账号已登录</span>`;
 }
 
 function _agySafeSubHtml(a, hideError) {
@@ -119,12 +196,13 @@ function renderAgySafePanel() {
   }
 
   const fold = quotaProviderFold(cardIndices.length ? rawItems : 'empty', 'agy-safe');
+  const summaryBar = cardIndices.length ? _agySafeSummaryBarHtml(rawItems, accts) : '';
   panel.innerHTML = `
     <div class="chart-card" style="margin-top:14px">
       <div class="pat-head" role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)" onkeydown="quotaProviderHeaderKey(event, this)">
         <span class="name">AGY Safe</span>
         <span class="tag">官方 CLI · 隔离</span>${fold.badge}
-        <span class="pat-head-mid">${_agySafeSummaryHtml(rawItems, accts)}</span>
+        <span class="pat-head-mid">${_agySafeSummaryHtml(accts)}</span>
         <span class="pat-head-actions">
           ${providerSessionRotationToggle('agy-safe', cardIndices.length > 1)}
           ${providerRefreshButton('agy-safe')}
@@ -132,7 +210,7 @@ function renderAgySafePanel() {
           ${fold.toggle}
         </span>
       </div>
-      ${fold.bodyStart}${bodyHtml}${fold.bodyEnd}
+      ${fold.bodyStart}${summaryBar}${bodyHtml}${fold.bodyEnd}
     </div>`;
   if (typeof mountProviderToggles === 'function') mountProviderToggles(panel);
   loadAgySafeAccounts();

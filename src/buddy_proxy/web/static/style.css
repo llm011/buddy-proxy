@@ -1163,6 +1163,17 @@
      父容器」。minmax(0, …) 把下限压到 0，两列严格等宽，长文本按 .qlabel 的省略
      号收起。这条对共用该类的一票面板（trae PAT / antigravity / kimi / qoder /
      codebuddy / dumate）一起生效，别改回 1fr。 */
+  .agysafe-summary { display: flex; flex-direction: column; gap: 6px; margin: 10px 0 8px;
+                     padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px;
+                     background: var(--bg); font-variant-numeric: tabular-nums; }
+  .agysafe-sum-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .agysafe-sum-tag { flex: 0 0 auto; min-width: 52px; text-align: center; }
+  .agysafe-sum-chips { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; min-width: 0; }
+  .agysafe-sum-chip { display: inline-flex; align-items: baseline; font-size: 12px; white-space: nowrap;
+                      padding: 1px 8px; border-radius: 6px; border: 1px solid var(--line);
+                      background: var(--card); }
+  .agysafe-sum-name { color: var(--text); font-weight: 500; margin-right: 6px; }
+  .agysafe-sum-num, .agysafe-sum-pct { font-weight: 600; }
   .pat-quota-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 16px; }
   @media (max-width: 720px) { .pat-quota-grid { grid-template-columns: minmax(0, 1fr); } }
   /* 账号块 = 卡中卡：背景亮一档 + 描边 + 圆角。原先只有一条 rgba(.4) 的
