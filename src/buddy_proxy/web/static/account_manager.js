@@ -24,6 +24,7 @@ let ACCT_MGR_DELETING = null;  // 正在删的 key `${channel}:${id}`
 const ACCT_MGR_RENDER = {
   codebuddy: 'renderCodebuddyPanel',
   codebuddyintl: 'renderCodebuddyIntlPanel',
+  'agy-safe': 'renderAgySafePanel',
   trae: 'renderTraePanel',
   traeintl: 'renderTraeIntlPanel',
   kimi: 'renderKimiPanel',
@@ -47,6 +48,7 @@ const ACCT_MGR_RENDER = {
 const ACCT_MGR_LOADER = {
   codebuddy: 'loadCodebuddyAccounts',
   codebuddyintl: 'loadCodebuddyIntlAccounts',
+  'agy-safe': 'loadAgySafeAccounts',
   trae: 'loadTraeAccounts',
   kimi: 'loadKimiAccounts',
   raccoon: 'loadRaccoonAccounts',

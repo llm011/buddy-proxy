@@ -231,7 +231,7 @@ def save_settings(update: dict[str, Any]) -> dict[str, Any]:
 #: 独立开关，只在有海外区账号时挂到 ``--trae`` / ``--qoder`` / codebuddy 主通道
 #: 分支下注册。
 KNOWN_PROVIDER_IDS = frozenset(
-    {"codebuddy", "codebuddyintl", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
+    {"codebuddy", "codebuddyintl", "agy-safe", "zcode", "glm", "ark", "mimo", "qoder", "qoderintl",
      "doubao", "doubaowork", "dumate", "comate", "joycode", "trae", "traepat", "traeintl", "kimi", "codex", "deepseek",
      "minimax", "minimax-code",
      "yuntoken", "copilot", "zcode-start", "gemini", "antigravity", "raccoon", "qwenpc",
@@ -249,7 +249,7 @@ DEFAULT_ENABLED_PROVIDERS = frozenset({"codebuddy", "trae", "comate"})
 #: 这张表与 ``__main__.py`` 的 ``add_argument`` 逐字对齐，由
 #: ``tests/test_login_cli.py::test_flag_provider_ids_match_cli`` 盯住，加通道时两边一起改。
 FLAG_PROVIDER_IDS = frozenset(
-    {"aistudio", "antigravity", "ark", "codearts", "codex", "comate", "copilot", "deepseek",
+    {"agy-safe", "aistudio", "antigravity", "ark", "codearts", "codex", "comate", "copilot", "deepseek",
      "doubao", "doubaowork", "dumate", "gemini", "glm", "inkstone", "joycode", "kimi", "kiro", "loomy",
      "mimo", "minimax", "minimax-code", "qoder", "qwenpc", "raccoon", "trae", "yuntoken",
      "zcode", "zcode-start"}
@@ -360,6 +360,7 @@ PROVIDER_ENABLE_HINTS: dict[str, str] = {
     "aistudio": "加 --aistudio（或设 AISTUDIO_ENABLED=1），并配置 GEMINI_API_KEY "
                 "或 ~/.buddy-proxy/aistudio_key",
     "antigravity": "加 --antigravity（或设 ANTIGRAVITY_ENABLED=1），先跑 buddy login antigravity",
+    "agy-safe": "加 --agy-safe（或设 AGY_SAFE_ENABLED=1），然后在管理页「账号/额度 → AGY Safe」添加并登录",
     "gemini": "加 --gemini（或设 GEMINI_ENABLED=1），先跑 buddy login gemini "
               "完成 Google Code Assist OAuth",
     "kiro": "加 --kiro（或设 KIRO_ENABLED=1），先跑 buddy login kiro，"

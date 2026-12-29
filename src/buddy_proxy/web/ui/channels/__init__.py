@@ -38,6 +38,7 @@ from .helpers import (  # noqa: F401
 
 # 导入各通道模块，让 @app 装饰器注册路由
 from . import (  # noqa: F401
+    agy_safe,
     antigravity,
     codearts,
     codebuddy,
@@ -59,6 +60,18 @@ from . import (  # noqa: F401
 )
 
 # 重新导出接口函数，保持向后兼容（测试直接调用 channels.ui_xxx）
+from .agy_safe import (  # noqa: F401
+    ui_agy_safe_accounts,
+    ui_agy_safe_accounts_create,
+    ui_agy_safe_accounts_delete,
+    ui_agy_safe_accounts_order,
+    ui_agy_safe_accounts_rename,
+    ui_agy_safe_accounts_status,
+    ui_agy_safe_login_cancel,
+    ui_agy_safe_login_start,
+    ui_agy_safe_login_submit,
+    ui_agy_safe_models_refresh,
+)
 from .antigravity import ui_antigravity_accounts  # noqa: F401
 from .antigravity import ui_antigravity_accounts_order  # noqa: F401
 from .antigravity import ui_antigravity_accounts_delete  # noqa: F401

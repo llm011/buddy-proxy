@@ -40,6 +40,7 @@ TAIL_LEN = 6
 #: 不在表里 = 不能指定账号（``/ui/api/test/accounts`` 对它们返回空列表）。
 HOOK_POINTS = frozenset({
     "codebuddy", "codebuddyintl",   # codebuddy_provider.provider.forward
+    "agy-safe",                      # agy_safe.provider._select_account
     "trae", "traeintl",              # trae.provider_forward
     "doubaowork",                    # doubaowork.provider._collect / _stream
 })

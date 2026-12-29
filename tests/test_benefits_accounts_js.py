@@ -538,7 +538,7 @@ def test_every_channel_using_move_buttons_is_dispatchable():
     src = HELPERS_JS.read_text(encoding="utf-8")
     m = re.search(r"ACCT_MOVE_PREFIX\s*=\s*\{(.*?)\}", src, re.S)
     assert m, "benefits_accounts.js 里找不到 ACCT_MOVE_PREFIX（分发前缀表被改名？）"
-    prefix = dict(re.findall(r"(\w+)\s*:\s*'([^']+)'", m.group(1)))
+    prefix = dict(re.findall(r"['\"]?([\w-]+)['\"]?\s*:\s*'([^']+)'", m.group(1)))
 
     missing = sorted(users - set(prefix))
     assert not missing, (

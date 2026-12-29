@@ -84,6 +84,8 @@ _CHANNEL_SPECS: tuple[dict[str, object], ...] = (
     {"id": "codebuddyintl", "name": "CodeBuddy 海外版", "accounts": "ui_codebuddyintl_accounts",
      "delete": "ui_codebuddy_accounts_delete", "delete_pid": "codebuddy",
      "filter": {"region": "global"}, "region": "global"},
+    {"id": "agy-safe", "name": "AGY Safe (官方 CLI)", "accounts": "ui_agy_safe_accounts",
+     "delete": "ui_agy_safe_accounts_delete"},
     {"id": "trae", "name": "Trae", "accounts": "ui_trae_accounts",
      "delete": "ui_trae_accounts_delete"},
     {"id": "traeintl", "name": "Trae 海外版", "accounts": "ui_trae_accounts",

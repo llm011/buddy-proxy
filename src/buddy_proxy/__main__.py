@@ -456,6 +456,9 @@ def main():
     parser.add_argument("--antigravity", action="store_true", default=os.getenv("ANTIGRAVITY_ENABLED", "") == "1",
                         help="启用 Antigravity provider（Google Antigravity 免费通道，Gemini 3.x / Claude / GPT-OSS；"
                              "凭据跑 `buddy login antigravity`）")
+    parser.add_argument("--agy-safe", action="store_true", default=os.getenv("AGY_SAFE_ENABLED", "") == "1",
+                        help="启用 AGY Safe provider（基于未修改的官方 agy CLI 多 profile 隔离；"
+                             "在管理页「账号/额度」添加账号并完成授权登录）")
     parser.add_argument("--kimi", action="store_true", default=os.getenv("KIMI_ENABLED", "") == "1",
                         help="启用 Kimi provider（Kimi Code 订阅通道，kimi cli 同款 OAuth；"
                              "凭据跑 `buddy login kimi` 或在管理面板导入 token JSON）")
@@ -745,6 +748,22 @@ def main():
         print(f"[Antigravity] Enabled ({_ah.get('email') or '未登录'} / {_ah.get('tier') or '?'})")
     else:
         print("[Antigravity] Disabled (pass --antigravity or ANTIGRAVITY_ENABLED=1 to enable)")
+
+    if args.agy_safe:
+        from buddy_proxy.agy_safe.provider import AgySafeProvider
+
+        agy_safe = AgySafeProvider()
+        try:
+            if not provider_disabled(agy_safe.id):
+                agy_safe.ensure_auth()
+        except HTTPException as exc:
+            logger.warning("agy-safe provider 认证未就绪: %s", exc.detail)
+        providers[agy_safe.id] = agy_safe
+        _ash = agy_safe.health()
+        logger.info("AGY Safe provider enabled (accounts=%d)", _ash.get("accounts_total", 0))
+        print(f"[AGY Safe] Enabled (accounts={_ash.get('accounts_total', 0)})")
+    else:
+        print("[AGY Safe] Disabled (pass --agy-safe or AGY_SAFE_ENABLED=1 to enable)")
 
     if args.kimi:
         from buddy_proxy.kimi.provider import KimiProvider
