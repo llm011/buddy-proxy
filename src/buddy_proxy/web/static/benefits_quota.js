@@ -351,8 +351,7 @@ function quotaProviderFold(items, key) {
 function quotaProviderHeaderClick(ev, head) {
   const target = ev && ev.target;
   if (!target || !head) return;
-  // 标题行自己带 onclick / onkeydown，也会被选择器命中：标题行本身或它内部
-  // 的「带 onclick」子元素（比如「已跳过 N 个」）都不排除，只有别的交互控件才放行。
+  // 标题行自己带 onclick，也会被选择器命中；只让真正的子控件处理自己的点击。
   let hit = typeof target.closest === 'function'
     ? target.closest('button, a, input, select, textarea, label, [onclick]')
     : null;
@@ -367,7 +366,8 @@ function quotaProviderHeaderClick(ev, head) {
 
 // 标题行键盘操作：Enter / Space 等同点一下标题行（角色是 role="button"）。
 function quotaProviderHeaderKey(ev, head) {
-  if (!ev || (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'Spacebar')) return;
+  // 子控件冒泡的键盘事件必须保留默认行为，否则空格不会切换开关，Enter 也不会点击导入。
+  if (!ev || ev.target !== head || (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'Spacebar')) return;
   if (typeof ev.preventDefault === 'function') ev.preventDefault();
   quotaProviderHeaderClick(ev, head);
 }

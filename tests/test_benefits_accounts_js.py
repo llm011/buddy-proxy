@@ -777,7 +777,7 @@ globalThis.window.uiControls = {
     };
     host._uiCtl = ctl;
     MOUNTED.push({host, pid: host.getAttribute('data-lb-switch'), kind: host.getAttribute('data-lb-kind'),
-                  checked: !!opts.checked, ariaLabel: opts.ariaLabel});
+                  checked: !!opts.checked, label: opts.label, ariaLabel: opts.ariaLabel});
     return ctl;
   },
 };
@@ -815,11 +815,11 @@ const out = __mounted();
 // 模拟用户点击回调
 out[0].host._uiCtl.opts.onChange(false);
 out[1].host._uiCtl.opts.onChange(true);
-console.log(JSON.stringify({out: out.map(x => ({pid: x.pid, kind: x.kind, checked: x.checked, aria: x.ariaLabel})), calls}));
+console.log(JSON.stringify({out: out.map(({host, ...x}) => x), calls}));
 """)
     assert data["out"] == [
-        {"pid": "codebuddy", "kind": "balance", "checked": True, "aria": "负载均衡"},
-        {"pid": "codebuddy", "kind": "rotation", "checked": False, "aria": "会话轮转"},
+        {"pid": "codebuddy", "kind": "balance", "checked": True, "label": "负载均衡", "ariaLabel": "负载均衡"},
+        {"pid": "codebuddy", "kind": "rotation", "checked": False, "label": "会话轮转", "ariaLabel": "会话轮转"},
     ]
     assert data["calls"] == [["lb", "codebuddy", False], ["sr", "codebuddy", True]]
 

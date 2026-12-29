@@ -1013,7 +1013,7 @@ const label = {closest: sel => sel.includes('label') ? {} : null};
 const onclickChild = {closest: sel => sel.includes('[onclick]') ? {} : null};
 const headItself = {closest: sel => head};
 let prevented = 0;
-const keyEv = key => ({key, target: plain, preventDefault: () => { prevented += 1; }});
+const keyEv = (key, target = head) => ({key, target, preventDefault: () => { prevented += 1; }});
 
 // 1. 普通区域（标题文字、空白等）→ 折叠
 quotaProviderHeaderClick({target: plain}, head);
@@ -1043,12 +1043,17 @@ const afterSpace = [attrs['aria-expanded'], body.hidden, prevented];
 quotaProviderHeaderKey(keyEv('a'), head);
 quotaProviderHeaderKey(null, head);
 const afterOther = [attrs['aria-expanded'], prevented];
-// 6. 没有小三角的标题行按 Enter 也不崩
-quotaProviderHeaderKey(keyEv('Enter'), {querySelector: () => null});
+// 6. 子控件靠原生默认动作激活，冒泡到标题行不能 preventDefault。
+quotaProviderHeaderKey(keyEv('Enter', button), head);
+quotaProviderHeaderKey(keyEv(' ', label), head);
+const afterChildren = [attrs['aria-expanded'], prevented];
+// 7. 没有小三角的标题行按 Enter 也不崩
+const emptyHead = {querySelector: () => null};
+quotaProviderHeaderKey(keyEv('Enter', emptyHead), emptyHead);
 const afterNoToggle = [attrs['aria-expanded'], prevented];
 
 console.log(JSON.stringify({afterPlain, afterIgnored, afterHead, afterEnter, afterSpace,
-  afterOther, afterNoToggle}));
+  afterOther, afterChildren, afterNoToggle}));
 """)
     r = _last(out)
     assert r["afterPlain"] == ["false", True, False], r
@@ -1057,6 +1062,7 @@ console.log(JSON.stringify({afterPlain, afterIgnored, afterHead, afterEnter, aft
     assert r["afterEnter"] == ["false", True, 1], r
     assert r["afterSpace"] == ["true", False, 2], r
     assert r["afterOther"] == ["true", 2], r
+    assert r["afterChildren"] == ["true", 2], r
     assert r["afterNoToggle"] == ["true", 3], r
 
 
@@ -1081,8 +1087,8 @@ def test_provider_header_click_wired_to_every_foldable_header():
         # 键盘可达：标题行 role="button" + tabindex="0"（和点击、键盘处理挂在同一个标签上）
         heads = text.count('role="button" tabindex="0" onclick="quotaProviderHeaderClick(event, this)"')
         assert toggles == heads, f"{name}: 标题行缺 role/tabindex：{heads}/{toggles}"
-        # 小三角必须在标题行末尾（紧跟 </span> 或 </div>），不能再夹在按钮中间
-        at_end = re.findall(r"\$\{fold\.toggle\}(?:</span>|\s*</div>)", text)
+        # 小三角必须是标题行最后一个元素；允许它在图标子组内。
+        at_end = re.findall(r"\$\{fold\.toggle\}(?:\s*</span>)*\s*</div>", text)
         assert len(at_end) == toggles, f"{name}: 小三角没有放到标题行最右"
         assert 'class="ghost provider-quota-toggle"' not in text
     # 非可折叠的 .pat-head（RunningHub）不接点击

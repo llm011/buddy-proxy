@@ -292,9 +292,11 @@ globalThis.fetch = async path => ({ok:true, async json() {
     result = subprocess.run(["node", "-e", stub + helper + runninghub + action], capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stderr
     data = json.loads(result.stdout.strip())
-    assert "会话轮转" in data["only"] and "负载均衡</span>" not in data["only"]
-    assert "会话轮转" in data["multi"] and "负载均衡</span>" not in data["multi"]
-    assert "负载均衡</span>" in data["both"]
+    rotation = 'data-lb-kind="rotation"'
+    balance = 'data-lb-kind="balance"'
+    assert rotation in data["only"] and balance not in data["only"]
+    assert rotation in data["multi"] and balance not in data["multi"]
+    assert rotation in data["both"] and balance in data["both"]
     assert data["single"] == ""
     index = (static / "index.html").read_text()
     assert index.index('src="/ui/benefits_accounts.js"') < index.index('src="/ui/benefits_runninghub.js"')

@@ -1,4 +1,4 @@
-"""CodeBuddy 面板「⬆ 导入」前端测试（node 桩真跑 benefits_codebuddy.js）。
+"""CodeBuddy 面板导入图标前端测试（node 桩真跑 benefits_codebuddy.js）。
 
 盯三件事（用户 2026-12-09 的要求：界面上有按钮、选文件而不是粘贴、批量）：
 
@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import pathlib
+import re
 import shutil
 import subprocess
 
@@ -116,22 +117,21 @@ def _item(n, label, pct):
 
 
 def test_import_button_always_present():
-    """卡头必须有「⬆ 导入」入口——没账号时也要能导。"""
-    out = _run_js("""
+    """没账号时导入图标仍须可达；图标隐藏给读屏器，按钮自身有名称和说明。"""
+    out = _run_js(r"""
 globalThis.BENEFITS = {providers: [%s]};
 globalThis.api = async () => ({enabled: false, accounts: []});
 renderCodebuddyPanel();
-const html = PANEL.innerHTML;
-console.log(JSON.stringify({
-  btn: html.includes('codebuddyOpenImport()'),
-  label: html.includes('⬆ 导入'),
-  inHead: /pat-head-actions[^]*codebuddyOpenImport/.test(html),
-}));
+const actions = PANEL.innerHTML.split('class="pat-head-actions">')[1].split('</span>')[0];
+const button = actions.match(/<button[^>]*onclick="codebuddyOpenImport\(\)">[\s\S]*?<\/button>/);
+console.log(JSON.stringify(button && button[0]));
 """ % json.dumps(_provider([])))
-    data = json.loads(out.strip().splitlines()[-1])
-    assert data["btn"], "卡头要有导入入口"
-    assert data["label"], "按钮文案是「⬆ 导入」"
-    assert data["inHead"], "按钮在 pat-head-actions 里（与 ↻ 刷新同排）"
+    button = json.loads(out.strip().splitlines()[-1])
+    assert button, "卡头要有导入入口"
+    assert 'aria-label="导入 CodeBuddy 账号"' in button
+    assert 'title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）"' in button
+    assert '<svg aria-hidden="true"' in button
+    assert not re.sub(r"<[^>]*>", "", button).strip()
 
 
 def test_open_import_shows_file_picker_not_textarea():

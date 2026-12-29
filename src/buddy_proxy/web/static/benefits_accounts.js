@@ -287,7 +287,7 @@ function acctDisableButton(pid, acct) {
 
 /** 渠道标题统一使用的整体额度刷新按钮。 */
 function providerRefreshButton(pid) {
-  return `<button class="ghost" title="刷新本通道全部账号额度（绕过缓存重查）" ` +
+  return `<button class="ghost provider-quota-icon" title="刷新本通道全部账号额度（绕过缓存重查）" ` +
     `onclick="refreshProviderQuota('${pid}', this)">↻</button>`;
 }
 
@@ -319,14 +319,10 @@ function providerLoadBalanceToggle(pid, multi, showLoadBalance = true) {
   const srHint = srOn
     ? '已开启：新会话按账号顺位轮转，同一会话粘在同一账号（含缓存隔离模型）；显式会话 ID 优先，未带时按客户端与首轮消息生成匿名指纹'
     : '开启后按会话轮转账号，同一会话固定走同一账号以保缓存；显式会话 ID 优先，Kimi Code / DSH 等未带 ID 的客户端会使用匿名会话指纹（与负载均衡互斥）';
-  const lbToggle = showLoadBalance ? `<span class="lb-toggle" title="${esc(lbHint)}">` +
-    `<span class="lb-switch-host" data-lb-switch="${esc(pid)}" data-lb-kind="balance"` +
-    ` data-lb-checked="${lbOn ? '1' : '0'}"></span>` +
-    `<span class="lb-toggle-label">负载均衡</span></span>` + skippedNote : '';
-  return lbToggle + `<span class="lb-toggle" title="${esc(srHint)}">` +
-    `<span class="lb-switch-host" data-lb-switch="${esc(pid)}" data-lb-kind="rotation"` +
-    ` data-lb-checked="${srOn ? '1' : '0'}"></span>` +
-    `<span class="lb-toggle-label">会话轮转</span></span>`;
+  const toggle = (kind, checked, hint) => `<span class="lb-toggle" title="${esc(hint)}"` +
+    ` data-lb-switch="${esc(pid)}" data-lb-kind="${kind}" data-lb-checked="${checked ? '1' : '0'}"></span>`;
+  return (showLoadBalance ? toggle('balance', lbOn, lbHint) + skippedNote : '') +
+    toggle('rotation', srOn, srHint);
 }
 
 /** 按根节点里的 `[data-lb-switch]` 空壳挂 Prism Switch。
@@ -428,9 +424,12 @@ function _mountOneProviderToggle(host) {
   const pid = host.getAttribute('data-lb-switch');
   const kind = host.getAttribute('data-lb-kind');
   const on = host.getAttribute('data-lb-checked') === '1';
+  // 让 Prism 和原生 fallback 都用自己的 label，不用手动转发点击，也不会误折叠标题行。
+  const label = kind === 'balance' ? '负载均衡' : '会话轮转';
   const ctl = render(host, {
     checked: on,
-    ariaLabel: kind === 'balance' ? '负载均衡' : '会话轮转',
+    label,
+    ariaLabel: label,
     onChange: (next) => {
       if (kind === 'balance') setProviderLoadBalance(pid, next, host._uiCtl);
       else setProviderSessionRotation(pid, next, host._uiCtl);
