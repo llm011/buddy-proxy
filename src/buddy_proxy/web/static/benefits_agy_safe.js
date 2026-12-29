@@ -276,6 +276,7 @@ async function agySafeSubmitCode() {
     AGY_SAFE_LOGIN_SESSION = null;
     if (r && Array.isArray(r.accounts)) AGY_SAFE_ACCTS = r.accounts;
     closeModal();
+    if (typeof renderAgySafePanel === 'function') renderAgySafePanel();
     toast('AGY Safe 登录成功');
     refreshProviderQuota('agy-safe', null);
   } catch (e) {

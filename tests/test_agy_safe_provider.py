@@ -244,11 +244,17 @@ def test_login_no_browser_start_and_submit(isolated_env: Path, monkeypatch: pyte
 def test_quota_and_error_tolerance(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
     p1 = profiles.create_account(alias="ok-acc")
     p2 = profiles.create_account(alias="bad-acc")
+    p3 = profiles.create_account(alias="pending-acc")
+    profiles.update_account(p1.id, last_login_ok=True)
+    profiles.update_account(p2.id, last_login_ok=True)
+    # p3 保持 last_login_ok=None（等待首次 OAuth 授权），quota() 应跳过探测
     fake = _write_fake_agy(
         isolated_env,
         f"""
         import os, sys
         home = os.environ.get("HOME", "")
+        if {p3.id!r} in home:
+            raise AssertionError("pending profile should not be probed")
         if {p2.id!r} in home:
             print("Error: Please sign in to view account usage.", file=sys.stderr)
             sys.exit(1)
@@ -259,12 +265,13 @@ def test_quota_and_error_tolerance(isolated_env: Path, monkeypatch: pytest.Monke
     prov = AgySafeProvider()
     q = prov.quota()
     assert q is not None
-    assert q["summary"]["accounts"] == 2
+    assert q["summary"]["accounts"] == 3
     assert q["summary"]["usable"] == 1
     assert q["failed_accounts"] == ["#2"]
     assert q["level"] == "90%"
     assert profiles.get_account(p1.id).last_login_ok is True
     assert profiles.get_account(p2.id).last_login_ok is False
+    assert profiles.get_account(p3.id).last_login_ok is None
 
 
 def test_session_rotation_sticky_and_skips_invalid(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):

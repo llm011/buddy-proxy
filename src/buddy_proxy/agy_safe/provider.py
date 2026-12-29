@@ -285,6 +285,10 @@ class AgySafeProvider(BaseProvider):
         usable = 0
         for idx, prof in enumerate(accts, 1):
             prefix = f"AGY-Safe #{idx}"
+            # 尚在等待首次 OAuth 授权的 profile（last_login_ok is None）跳过
+            # usage 探测，避免后台轮询白打上游并缓存误导性的「Please sign in」。
+            if prof.last_login_ok is None:
+                continue
             try:
                 usage = cli.fetch_usage(prof.id)
                 usable += 1
