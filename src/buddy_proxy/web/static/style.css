@@ -650,7 +650,7 @@
   .provider-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .client-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .client-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .log-table-card .client-cell .usage-trace-trigger { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: none; background: transparent; color: var(--accent); text-align: left; }
+  .log-table-card .client-cell .usage-trace-trigger { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: none; background: transparent; color: var(--link); text-align: left; cursor: pointer; }
   .token-line { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
   .token-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .log-tokens .tag { flex: 0 0 auto; }
