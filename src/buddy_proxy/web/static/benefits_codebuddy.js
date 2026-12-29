@@ -370,7 +370,13 @@ function renderCodebuddyPanel() {
         <span class="pat-head-mid">${quotaAccountTotal(groups, {sumItems: true})}
           <span class="muted" style="font-size:11px">${multi ? '401/额度尽自动冷却换号（按登录顺位）' : '401/额度尽自动切换下一个账号'}</span>
         </span>
-        <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}<button class="ghost" title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）" onclick="codebuddyOpenImport()">⬆ 导入</button>${providerRefreshButton('codebuddy')}${fold.toggle}</span>
+        <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}
+          <span class="provider-quota-icons">
+            <button type="button" class="ghost provider-quota-icon" aria-label="导入 CodeBuddy 账号" title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）" data-tip-wrap="1" onclick="codebuddyOpenImport()">
+              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+            </button>${providerRefreshButton('codebuddy')}${fold.toggle}
+          </span>
+        </span>
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${gridHtml}${fold.bodyEnd}
     </div>`;

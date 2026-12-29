@@ -1086,35 +1086,42 @@
               white-space: nowrap; margin-bottom: 10px; }
   .pat-head .name { font-weight: 600; flex-shrink: 0; }
   /* 标签/徽标/折叠按钮这类短元素不参与压缩，否则会被挤成竖排。 */
-  .pat-head > .tag, .pat-head > .ghost, .pat-head > .qmore,
-  .pat-head > .lb-toggle { flex-shrink: 0; }
+  .pat-head > .tag, .pat-head > .ghost, .pat-head > .qmore { flex-shrink: 0; }
   /* 中间段：唯一可收缩的容器。子元素（合计 chip、状态文案）可能很长，
      让它们在这一段内部横向滚动，而不是撑开整行。 */
-  .pat-head .pat-head-mid { flex: 1 1 auto; min-width: 0; display: flex;
-                            align-items: center; gap: 8px; overflow-x: auto;
-                            scrollbar-width: none; -ms-overflow-style: none; }
-  .pat-head .pat-head-mid::-webkit-scrollbar { display: none; }
-  .pat-head .pat-head-mid > * { flex-shrink: 0; }
-  /* 右侧按钮组：不收缩、不换行，永远可见。 */
-  .pat-head .pat-head-actions { flex: 0 0 auto; display: flex; align-items: center;
-                                gap: 6px; }
-  .pat-head .pat-head-actions > * { flex-shrink: 0; }
+  :is(.pat-head, .provider-quota-head) .pat-head-mid { flex: 1 1 auto; min-width: 0; display: flex;
+    align-items: center; gap: 8px; overflow-x: auto; scrollbar-width: none; -ms-overflow-style: none; }
+  :is(.pat-head, .provider-quota-head) .pat-head-mid::-webkit-scrollbar { display: none; }
+  :is(.pat-head, .provider-quota-head) .pat-head-mid > * { flex-shrink: 0; }
+  :is(.pat-head, .provider-quota-head) .pat-head-actions { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; }
+  :is(.pat-head, .provider-quota-head) .pat-head-actions > * { flex-shrink: 0; }
+  .provider-quota-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; white-space: nowrap; }
+  /* 卡片宽度不够才把操作区移到下一行。中段以 0 为基准，避免长合计在宽屏也提前
+     把操作区挤换行；操作区可在整组之间继续换行，但开关和它的标签始终一起移动。 */
+  :is(.pat-head[onclick], .provider-quota-head) { flex-wrap: wrap; }
+  :is(.pat-head[onclick], .provider-quota-head) .pat-head-mid { flex-basis: 0; }
+  :is(.pat-head[onclick], .provider-quota-head) .pat-head-actions {
+    max-width: 100%; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px 10px; }
   /* 标题行右侧按钮组边界（2026-12-27 用户实报「图2这个按钮的边界根本看不清」）：
      .ghost 按钮透明底 + 28% 金 --line 边框在 #111 卡片上几乎不可辨，末尾的
      .provider-quota-toggle 更是裸 <span>（无 border 无背景），▾ 像游离字符。
      作用域只限 .pat-head-actions，不动全局 button 样式；边框用 --accent 48%
      与 transparent 混合，深色下是清晰暗金、浅色（--accent #111827）下是深灰，
      两套主题都读得出。 */
-  .pat-head .pat-head-actions > button { border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  .pat-head :is(.pat-head-actions, .provider-quota-icons) > button { border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
     background: var(--card2); }
-  .pat-head .pat-head-actions > button:hover:not(:disabled) { border-color: var(--accent);
-    color: var(--accent); }
-  .pat-head .pat-head-actions > .provider-quota-toggle { justify-content: center;
-    min-width: 28px; height: 29px; padding: 0 6px; box-sizing: border-box;
+  .pat-head :is(.pat-head-actions, .provider-quota-icons) > button:hover:not(:disabled) {
+    border-color: var(--accent); color: var(--accent); }
+  /* 窄屏一起移动，避免导入被落在上一行、与刷新和折叠分开。 */
+  .provider-quota-icons { display: inline-flex; align-items: center; gap: 6px; }
+  .pat-head .pat-head-actions :is(.provider-quota-icon, .provider-quota-toggle) {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 28px; height: 29px; padding: 0; box-sizing: border-box; }
+  .pat-head .pat-head-actions .provider-quota-toggle {
     border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
     background: var(--card2); cursor: pointer; transition: border-color .15s ease; }
-  .pat-head .pat-head-actions > .provider-quota-toggle:hover { border-color: var(--accent); }
-  .pat-head .pat-head-actions > .provider-quota-toggle .chev { margin-left: 0; color: var(--text); }
+  .pat-head .pat-head-actions .provider-quota-toggle:hover { border-color: var(--accent); }
+  .pat-head .pat-head-actions .provider-quota-toggle .chev { margin-left: 0; color: var(--text); }
   .pat-head .grow { flex: 1 1 auto; min-width: 0; }
   /* 额度卡标题行可整行点击折叠/展开（quotaProviderHeaderClick）：只有带 onclick 的
      可折叠标题行才显示手型，RunningHub 等纯展示 .pat-head 不受影响。右侧小三角是
@@ -1126,20 +1133,12 @@
     （div 本身不响应聚焦，:focus-visible 只在 tab 到达时出现）。 */
   .pat-head[tabindex]:focus-visible, .provider-quota-head:focus-visible {
     outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 6px; }
-  /* 负载均衡 / 会话轮转开关（通道标题行）：只负责「Prism Switch + 文字标签」的
-     横向布局，不画自己的胶囊底色 / 边框 / 圆点。开关本体就是 Prism Switch
-     （ui_controls.js 挂载；bridge 未就绪时退回同款 class 的原生外壳），尺寸与
-     配色完全沿用全局 .prism-switch 规则——这样所有 provider 面板、设置弹窗、
-     模型页与签到页上的开关长得一模一样。旧写法给外层画了圆角胶囊和固定尺寸
-     轨道，空壳未挂载时就成了两个畸形小按钮（用户截图里的 CodeBuddy 面板）。 */
-  .lb-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer;
-               font-size: 11px; line-height: 1; color: var(--muted);
-               white-space: nowrap; user-select: none; }
+  .lb-toggle { display: inline-flex; align-items: center; flex: none;
+               font-size: 11px; line-height: 1; color: var(--muted); white-space: nowrap; }
   .lb-toggle:hover { color: var(--text); }
-  .lb-switch-host { display: inline-flex; align-items: center; flex: none; line-height: 1; }
-  .lb-toggle-label { display: inline-flex; align-items: center; line-height: 1; }
-  /* 选中态文字变绿：Prism 的 input 被视觉隐藏但仍在，:checked 照样生效 */
-  .lb-toggle:has(.prism-switch__input:checked) .lb-toggle-label { color: var(--ok); }
+  /* 收紧组内距离，让 label 的整块点击区与旁边的图标同高；不改 Prism 轨道或焦点样式。 */
+  .lb-toggle .prism-switch { gap: 4px; min-height: 29px; color: inherit; }
+  .lb-toggle .prism-switch__input:checked ~ .prism-switch__label { color: var(--ok); }
   /* 「已跳过 N 个」：紧跟在开关后面的小字，可点开看清单。
      不用 .tag 的边框——它挂在 label 外面，跟开关是一句话的两个部分，
      画个独立胶囊反而像另一个按钮。 */

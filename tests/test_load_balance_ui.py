@@ -224,12 +224,11 @@ def test_lb_toggle_is_layout_only_not_a_pill():
             f".lb-toggle 不该再声明 {forbidden!r}——开关外观必须与全局 Prism Switch 一致")
 
 
-def test_lb_toggle_does_not_override_prism_switch_dimensions():
-    """任何 provider 的开关都不能有自己一套尺寸/配色覆盖：出现 `.lb-toggle .prism-switch`
-    规则就说明这个开关又和别处长得不一样了。"""
+def test_lb_toggle_does_not_override_prism_switch_track_or_focus():
+    """可以调整原生 label 的布局，但不能另画轨道、滑块或焦点环。"""
     css = re.sub(r"/\*.*?\*/", "", (_STATIC / "style.css").read_text(encoding="utf-8"), flags=re.S)
-    assert ".lb-toggle .prism-switch" not in css, (
-        "不要给额度卡开关单独写 Prism Switch 的尺寸/颜色覆盖，全局规则统一生效")
+    for selector in (".prism-switch__track", ".prism-switch__thumb", ":focus-visible"):
+        assert not re.search(r"\.lb-toggle[^{}]*" + re.escape(selector), css)
 
 
 def test_global_prism_switch_thumb_beats_stylesheet_order():
@@ -247,20 +246,24 @@ def test_global_prism_switch_thumb_beats_stylesheet_order():
 
 def test_lb_toggle_spacing_and_label_alignment():
     block = _css_rule(".lb-toggle")
-    assert "display: inline-flex" in block
-    assert "gap: 8px" in block, "开关滑轨与右侧文字标签至少留 8px 间距"
-    assert "align-items: center" in block
-    label_rule = _css_rule(".lb-toggle-label")
-    assert "line-height: 1" in label_rule and "align-items: center" in label_rule
+    assert "display: inline-flex" in block and "align-items: center" in block
+    assert "white-space: nowrap" in block and "flex: none" in block
+    label_rule = _css_rule(".lb-toggle .prism-switch")
+    actions = _css_rule(":is(.pat-head[onclick], .provider-quota-head) .pat-head-actions")
+    inner = int(re.search(r"gap:\s*(\d+)px", label_rule)[1])
+    outer = int(re.search(r"gap:\s*\d+px\s+(\d+)px", actions)[1])
+    assert 0 < inner * 2 <= outer, "开关和自己的标签必须明显比相邻两组更紧"
+    assert "flex-wrap: wrap" in actions
 
 
 def test_pat_head_actions_buttons_and_fold_chevron_have_visible_border():
     """图2：导入 / ↻ / ▾ 都要有清晰描边和背景（含末尾裸 span 折叠三角）。"""
-    btn = _css_rule(".pat-head .pat-head-actions > button")
+    buttons = ".pat-head :is(.pat-head-actions, .provider-quota-icons) > button"
+    btn = _css_rule(buttons)
     assert "border: 1px solid" in btn and "background: var(--card2)" in btn
-    hover = _css_rule(".pat-head .pat-head-actions > button:hover:not(:disabled)")
+    hover = _css_rule(buttons + ":hover:not(:disabled)")
     assert "border-color: var(--accent)" in hover
-    fold = _css_rule(".pat-head .pat-head-actions > .provider-quota-toggle")
+    fold = _css_rule(".pat-head .pat-head-actions .provider-quota-toggle")
     assert "border: 1px solid" in fold and "background: var(--card2)" in fold
 
 

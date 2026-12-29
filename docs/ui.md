@@ -205,6 +205,10 @@ expanded.
   treated as 0.
 - The title row has **one ↻ button for the whole provider** (not one per account). It
   invalidates and re-queries the entire provider, applying the returned snapshot directly.
+  The CodeBuddy card's import icon next to ↻ opens the JSON file import dialog. Hover over
+  the icon or focus it with Tab to see the import instructions.
+- Click either a routing switch or its label to toggle it, or focus the switch and press Space.
+  On narrow cards, each switch and its label stay together when the controls wrap.
 - The card title shows 「剩 X / Y · 已用 N%」(X of Y left · N% used). Whether the title sums is
   decided by the `sum_items` flag the provider explicitly declares: Qoder's subscription quota
   + bonus pack + dedicated credits are **genuinely coexisting** quotas whose sum is the account

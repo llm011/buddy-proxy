@@ -167,7 +167,8 @@ Automatic daily check-in plus a 35-day calendar with per-day detail.
 Expiry (credits that are lost) and reset (the billing cycle) are two
 separate fields and never get confused; expiring-within-7-days and
 low-balance are two alert tiers, with thresholds evaluated per unit
-(credits vs. non-credits). See [ui.md](docs/ui.md).
+(credits vs. non-credits). In quota card headers, you can click the routing switch labels
+and use the import icon to add CodeBuddy accounts. See [ui.md](docs/ui.md).
 
 </td></tr>
 <tr><td valign="top">

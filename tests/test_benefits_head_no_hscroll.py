@@ -63,14 +63,14 @@ def test_head_container_does_not_scroll():
 
 def test_mid_segment_is_the_only_shrinker():
     """中间段必须可收缩（min-width: 0）且自己滚。"""
-    rule = _rule(".pat-head .pat-head-mid")
+    rule = _rule(":is(.pat-head, .provider-quota-head) .pat-head-mid")
     assert "min-width: 0" in rule, "缺 min-width:0 时 flex 子项不会收缩到内容以下"
     assert "overflow-x: auto" in rule, "中间段要自己滚，否则长文本撑开整行"
 
 
 def test_actions_never_shrink():
     """右侧按钮组不收缩，永远可见。"""
-    rule = _rule(".pat-head .pat-head-actions")
+    rule = _rule(":is(.pat-head, .provider-quota-head) .pat-head-actions")
     assert "flex: 0 0 auto" in rule, "按钮组必须 flex:0 0 auto，否则会被压缩/挤出"
     assert "overflow-x: auto" not in rule, "按钮组自己不该滚动"
 
