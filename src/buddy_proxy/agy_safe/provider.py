@@ -307,9 +307,15 @@ class AgySafeProvider(BaseProvider):
                         min_remaining = rem_pct if min_remaining is None else min(min_remaining, rem_pct)
                     win = b.get("window") or ""
                     gname = b.get("group") or "Default"
-                    bname = "5小时" if win == "5h" else ("周额度" if win == "weekly" else (b.get("name") or win))
+                    # benefits_quota.js 已为 window="weekly" 前置「周额度」标签，
+                    # label 中不再重复写「· 周额度」。
+                    if win == "weekly":
+                        item_label = f"{prefix} · {gname}"
+                    else:
+                        bname = "5小时" if win == "5h" else (b.get("name") or win)
+                        item_label = f"{prefix} · {gname} · {bname}" if bname else f"{prefix} · {gname}"
                     items.append({
-                        "label": f"{prefix} · {gname} · {bname}",
+                        "label": item_label,
                         "used": used_pct,
                         "total": 100,
                         "remaining": rem_pct,

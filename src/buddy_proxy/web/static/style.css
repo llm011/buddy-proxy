@@ -799,6 +799,7 @@
      默认（查询不生效时）显示全称，降级方向是「多占一点」而不是「看不懂」。
      色点颜色区分周期：周额度=warn 黄、5 小时窗=muted 灰。
      .wtag-dot 带 aria-label=全称，读屏软件不受档位影响。 */
+  .wtag { margin-right: 6px; display: inline-block; line-height: 1.3; vertical-align: middle; }
   .wtag .wtag-short, .wtag .wtag-dot { display: none; }
   .wtag .wtag-long { display: inline; }
   .wtag .wtag-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--muted);
@@ -1034,7 +1035,7 @@
      antigravity 面板的窄卡里「剩 1,000 / 1,000 · 已用 0%」曾断成两截，
      label 里塞长解释又把日期挤到第二行，两层夹击观感稀碎 */
   .qitem .qhead .qlabel { min-width: 0; overflow: hidden; text-overflow: ellipsis;
-                          white-space: nowrap; }
+                          white-space: nowrap; padding: 2px 0; line-height: 1.4; }
   .qitem .qhead .mono { white-space: nowrap; }
   .qbar { background: var(--bg); height: 8px; border-radius: 4px; overflow: hidden; }
   /* 额度条目区：默认只铺没消耗完的，整块超过最大高度就裁掉，按钮展开。
