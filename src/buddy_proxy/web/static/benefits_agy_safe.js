@@ -215,6 +215,15 @@ function agySafeOpenAddModal() {
   document.getElementById('overlay').classList.add('show');
 }
 
+function _agySafeSafeHref(rawUrl) {
+  const s = String(rawUrl || '').trim();
+  try {
+    const u = new URL(s);
+    if (u.protocol === 'http:' || u.protocol === 'https:') return u.href;
+  } catch (e) { /* invalid URL */ }
+  return '';
+}
+
 async function agySafeStartLogin(accountId) {
   const aliasEl = document.getElementById('agysafe-alias-input');
   const alias = aliasEl ? aliasEl.value.trim() : '';
@@ -228,10 +237,14 @@ async function agySafeStartLogin(accountId) {
       body: JSON.stringify(accountId ? { id: accountId } : { alias }),
     });
     AGY_SAFE_LOGIN_SESSION = r.session_id;
+    const safeHref = _agySafeSafeHref(r.auth_url);
+    const urlHtml = safeHref
+      ? `<a id="agysafe-auth-url" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent,#4f8cff);text-decoration:underline;cursor:pointer">${esc(safeHref)}</a>`
+      : `<span>${esc(r.auth_url || '')}</span>`;
     document.getElementById('modal-body').innerHTML =
       `<p style="margin:0 0 8px;font-size:13px">1. 在浏览器打开以下授权链接完成登录：</p>` +
       `<div style="word-break:break-all;background:rgba(255,255,255,0.04);padding:8px 10px;border-radius:6px;margin-bottom:10px;font-size:12px">` +
-      `<a href="${esc(r.auth_url)}" target="_blank" rel="noopener noreferrer">${esc(r.auth_url)}</a></div>` +
+      `${urlHtml}</div>` +
       `<p style="margin:0 0 6px;font-size:13px">2. 粘贴授权码（authorization code）或完整回调 URL：</p>` +
       `<input id="agysafe-code-input" style="width:100%;margin-bottom:10px" placeholder="粘贴 authorization code 或回调 URL">` +
       `<details style="font-size:12px" class="muted"><summary>命令行备用登录方式</summary>` +

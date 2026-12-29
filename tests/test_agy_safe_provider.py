@@ -422,6 +422,33 @@ def test_login_start_failure_cleans_orphan_profile(isolated_env: Path, monkeypat
     assert profiles.list_accounts() == []
 
 
+def test_agy_safe_auth_url_link_and_xss_guard():
+    import shutil
+    import subprocess
+
+    js_path = Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static/benefits_agy_safe.js"
+    src = js_path.read_text(encoding="utf-8")
+    assert 'id="agysafe-auth-url"' in src
+    assert 'target="_blank" rel="noopener noreferrer"' in src
+    assert "text-decoration:underline" in src
+    if shutil.which("node"):
+        probe = (
+            src
+            + "\nconst res = ["
+            + "_agySafeSafeHref('https://accounts.google.com/o/oauth2/auth?state=1'),"
+            + "_agySafeSafeHref('http://127.0.0.1:8080/callback'),"
+            + "_agySafeSafeHref('javascript:alert(1)'),"
+            + "_agySafeSafeHref('data:text/html,xss'),"
+            + "_agySafeSafeHref('not-a-url')"
+            + "]; console.log(JSON.stringify(res));"
+        )
+        out = subprocess.check_output(["node", "-e", probe], text=True)
+        vals = json.loads(out.strip().splitlines()[-1])
+        assert vals[0].startswith("https://accounts.google.com/o/oauth2/auth?state=1")
+        assert vals[1].startswith("http://127.0.0.1:8080/callback")
+        assert vals[2:] == ["", "", ""]
+
+
 def test_account_names_includes_agy_safe():
     assert "agy_safe.profiles" in account_names.source_modules()
 
