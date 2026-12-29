@@ -41,6 +41,8 @@ class _Gate:
     account_error: bool = False  # 429/403 账号级错误：冷却换号
     code: int = 0
     message: str = ""
+    details: list[dict[str, Any]] = field(default_factory=list)  # 结构化 error.details
+    retry_after: str = ""  # 重发拿到 HTTP 429 时的 Retry-After 头
     eof: bool = False  # 语义事件前断流/EOF：假成功，换号
     timed_out: bool = False  # eof 的细分：读超时（区别于干净 EOF，调用方要短冷却）
     # 上游只给了 thinking/空内容（message=finishReason）。流式时是 eof 的细分；
@@ -164,6 +166,51 @@ async def _error_detail(resp: httpx.Response, stream: bool) -> str:
 _ERROR_DETAIL_KEYS = ("reason", "domain", "quotaMetric", "quotaId", "quotaValue")
 
 
+async def _error_info_from_response(
+    resp: httpx.Response, stream: bool,
+) -> tuple[str, str, list[dict[str, Any]]]:
+    """返回 ``(error.message, diag摘要, 原始error.details列表)``。
+
+    保留原 ``_error_detail_with_extras`` 二元组接口兼容旧调用与测试；
+    本函数额外把 ``details`` 原列表透出给 403/429 分类器做结构化判定
+    （``TOS_VIOLATION`` / ``VALIDATION_REQUIRED`` / ``appeal_url`` / 配额字段）。
+    """
+    try:
+        if stream:
+            await resp.aread()
+        payload = resp.json()
+    except Exception:  # noqa: BLE001 - 诊断而已，拿不到就空着
+        return "", "", []
+    err = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(err, dict):
+        return "", "", []
+    message = str(err.get("message") or "")
+    raw_details = err.get("details")
+    details = (
+        [item for item in raw_details if isinstance(item, dict)]
+        if isinstance(raw_details, list) else []
+    )
+    if not details:
+        return message, "", []
+    parts: list[str] = []
+    for item in details[:5]:
+        picked: dict[str, Any] = {
+            "@type": str(item.get("@type") or "")[-60:],
+        }
+        for key in _ERROR_DETAIL_KEYS:
+            if key in item:
+                picked[key] = item[key]
+        parts.append(json.dumps(picked, ensure_ascii=False))
+    joined = "; ".join(parts)
+    if not joined:
+        return message, "", details
+    digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
+    # 截断要看得出来是截断：切在 JSON 中间会留下半截 `{"@type"…`，既难读也
+    # 容易被当成上游原始格式去对账。sha256 仍按**完整**串算，方便与上游对账。
+    shown = joined if len(joined) <= 400 else joined[:400] + "…"
+    return message, f"{shown} (sha256={digest})", details
+
+
 async def _error_detail_with_extras(
     resp: httpx.Response, stream: bool,
 ) -> tuple[str, str]:
@@ -178,35 +225,5 @@ async def _error_detail_with_extras(
     ``@type`` 与几个已知字段，整体截断 400 字符再附 sha256 前缀，既能对账
     又不会把上游原文（可能含内部字段）整段写进日志。
     """
-    try:
-        if stream:
-            await resp.aread()
-        payload = resp.json()
-    except Exception:  # noqa: BLE001 - 诊断而已，拿不到就空着
-        return "", ""
-    err = payload.get("error") if isinstance(payload, dict) else None
-    if not isinstance(err, dict):
-        return "", ""
-    message = str(err.get("message") or "")
-    details = err.get("details")
-    if not isinstance(details, list) or not details:
-        return message, ""
-    parts: list[str] = []
-    for item in details[:5]:
-        if not isinstance(item, dict):
-            continue
-        picked: dict[str, Any] = {
-            "@type": str(item.get("@type") or "")[-60:],
-        }
-        for key in _ERROR_DETAIL_KEYS:
-            if key in item:
-                picked[key] = item[key]
-        parts.append(json.dumps(picked, ensure_ascii=False))
-    joined = "; ".join(parts)
-    if not joined:
-        return message, ""
-    digest = hashlib.sha256(joined.encode("utf-8")).hexdigest()[:16]
-    # 截断要看得出来是截断：切在 JSON 中间会留下半截 `{"@type"…`，既难读也
-    # 容易被当成上游原始格式去对账。sha256 仍按**完整**串算，方便与上游对账。
-    shown = joined if len(joined) <= 400 else joined[:400] + "…"
-    return message, f"{shown} (sha256={digest})"
+    message, diag, _details = await _error_info_from_response(resp, stream)
+    return message, diag

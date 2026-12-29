@@ -23,22 +23,60 @@ class _Session:
     last_millis: int = 0
 
 
+def _part_summary(part: dict[str, Any]) -> Any:
+    """把非文本 part 规整成不含后续历史、可跨轮稳定哈希的摘要。"""
+    inline = part.get("inlineData") or part.get("inline_data")
+    if isinstance(inline, dict):
+        data = str(inline.get("data") or "")
+        data_hash = hashlib.sha256(data.encode("utf-8", errors="ignore")).hexdigest()[:16]
+        return ["inlineData", str(inline.get("mimeType") or inline.get("mime_type") or ""), data_hash]
+    file_data = part.get("fileData") or part.get("file_data")
+    if isinstance(file_data, dict):
+        return [
+            "fileData",
+            str(file_data.get("mimeType") or file_data.get("mime_type") or ""),
+            str(file_data.get("fileUri") or file_data.get("file_uri") or ""),
+        ]
+    fn_resp = part.get("functionResponse") or part.get("function_response")
+    if isinstance(fn_resp, dict):
+        return [
+            "functionResponse",
+            str(fn_resp.get("name") or ""),
+            str(fn_resp.get("id") or ""),
+        ]
+    raw = json.dumps(part, ensure_ascii=False, sort_keys=True)
+    return ["other", hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]]
+
+
 def _session_id(account_id: str, contents: list[dict[str, Any]]) -> str:
-    first_text = ""
+    seed = ""
     for content in contents:
         if content.get("role") != "user":
             continue
-        for part in content.get("parts") or []:
-            if not isinstance(part, dict) or not part.get("text"):
-                continue
-            text = str(part["text"])
-            if text.startswith("<system-instructions>"):
-                continue
-            first_text = text
-            break
-        if first_text:
-            break
-    seed = first_text or json.dumps(contents, ensure_ascii=False, sort_keys=True)
+        non_sys_parts = [
+            part for part in (content.get("parts") or [])
+            if isinstance(part, dict)
+            and not (
+                part.get("text")
+                and str(part["text"]).startswith("<system-instructions>")
+            )
+        ]
+        if not non_sys_parts:
+            continue
+        for part in non_sys_parts:
+            if part.get("text"):
+                seed = str(part["text"])
+                break
+        if not seed:
+            # 首轮无文本（纯图片 / fileData / 纯工具结果）：只取这一条 user 消息
+            # 的稳定摘要，绝不回退到全量 contents（否则每多一轮 ID 全跳变）。
+            seed = json.dumps(
+                {"role": "user", "parts": [_part_summary(p) for p in non_sys_parts]},
+                ensure_ascii=False,
+                sort_keys=True,
+            )
+        break
+    seed = seed or "empty-user-turn"
     digest = hashlib.sha256(
         f"{seed}\0{account_id}\0buddy-proxy:antigravity:content-session".encode()
     ).digest()

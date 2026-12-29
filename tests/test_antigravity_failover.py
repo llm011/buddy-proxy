@@ -233,7 +233,11 @@ def test_bad_model_429_does_not_poison_other_models(two_accounts, monkeypatch):
         seen.append(model)
         if model == bad:
             return httpx.Response(429, json={"error": {
-                "code": 429, "message": "Resource has been exhausted (e.g. check quota)."}})
+                "code": 429,
+                "message": "Resource has been exhausted (e.g. check quota).",
+                "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                             "reason": "QUOTA_EXHAUSTED"}],
+            }})
         return httpx.Response(200, json=_gemini_ok())
 
     provider, _up = two_accounts
@@ -267,52 +271,84 @@ def test_bad_model_429_does_not_poison_other_models(two_accounts, monkeypatch):
 
 
 def test_403_switches_account_short_cooldown(two_accounts, monkeypatch):
+    """普通 403（PERMISSION_DENIED）保守中止，不换号横扫全池，并关闭复用连接。"""
+    from fastapi import HTTPException
+
     from buddy_proxy.antigravity import failover
 
     provider, up = two_accounts
+    old_client = provider._client
     up.plan["tok-u@x.com"] = (403, {"error": {"code": 403, "message": "PERMISSION_DENIED"}}, {})
     up.plan["tok-v@y.com"] = (200, _gemini_ok(), {})
     _patch_token(monkeypatch)
 
-    resp = _run(provider)
-    assert resp.status_code == 200
+    with pytest.raises(HTTPException) as ei:
+        _run(provider)
+    assert ei.value.status_code == 403
+    assert up.calls == ["tok-u@x.com"], "普通 403 不得换号横扫剩余账号"
+    assert not failover.is_disabled("u@x.com")
+    assert not failover.is_circuit_open()
     left, kind = failover.cooldown_left("u@x.com")
     assert 0 < left <= 60 and kind == "account"
+    assert old_client.is_closed and provider._client is None
 
 
 def test_403_verify_account_blacklisted_long_cooldown(two_accounts, monkeypatch):
-    """403「Verify your account to continue.」= Google 风控拉黑：6h 档，kind=blacklist。"""
+    """403「Verify your account」触发持久化停用 + 池级熔断，立即中止不换号。"""
+    from fastapi import HTTPException
+
     from buddy_proxy.antigravity import failover
 
     provider, up = two_accounts
+    old_client = provider._client
     up.plan["tok-u@x.com"] = (
         403, {"error": {"code": 403, "message": "Verify your account to continue."}}, {})
     up.plan["tok-v@y.com"] = (200, _gemini_ok(), {})
     _patch_token(monkeypatch)
 
-    resp = _run(provider)
-    assert resp.status_code == 200
-    left, kind = failover.cooldown_left("u@x.com")
-    assert kind == "blacklist"
-    assert failover._ACCOUNT_COOLDOWN_S < left <= failover._BLACKLIST_COOLDOWN_S
+    with pytest.raises(HTTPException) as ei:
+        _run(provider)
+    assert ei.value.status_code == 403
+    assert "VALIDATION_REQUIRED" in ei.value.detail["error"]["message"]
+    assert up.calls == ["tok-u@x.com"], "命中高危风控 403 必须立刻中止，禁止换号"
+    assert failover.is_disabled("u@x.com")
+    assert failover.is_circuit_open()
+    assert old_client.is_closed and provider._client is None
+
+    # 再次发起请求：池级熔断直接 503，不再触达任何账号。
+    with pytest.raises(HTTPException) as ei2:
+        _run(provider)
+    assert ei2.value.status_code == 503
+    assert up.calls == ["tok-u@x.com"]
+
+    # 模拟解除熔断：已停用账号绝不会复活。
+    failover.reset_circuit()
+    assert not failover.is_circuit_open()
+    assert failover.is_disabled("u@x.com")
+    assert [a.id for a in failover.available_accounts()] == ["v@y.com"]
 
 
 def test_in_band_403_verify_account_blacklisted(two_accounts, monkeypatch):
-    """带内（HTTP 200 首事件）403 拉黑同样识别——闸门路径不漏。"""
+    """带内（HTTP 200 首事件）403 拉黑同样持久化停用 + 熔断中止，不换号。"""
+    from fastapi import HTTPException
+
     from buddy_proxy.antigravity import failover
 
     provider, up = two_accounts
+    old_client = provider._client
     sse_403 = _sse([json.dumps(
         {"error": {"code": 403, "message": "Verify your account to continue."}})])
     up.plan["tok-u@x.com"] = (200, sse_403, {})
     up.plan["tok-v@y.com"] = (200, _SSE_OK, {})
     _patch_token(monkeypatch)
 
-    sr = _run(provider, stream=True)
-    assert sr.status_code == 200
-    left, kind = failover.cooldown_left("u@x.com")
-    assert kind == "blacklist" and left > 0
-    assert up.calls == ["tok-u@x.com", "tok-v@y.com"]
+    with pytest.raises(HTTPException) as ei:
+        _run(provider, stream=True)
+    assert ei.value.status_code == 403
+    assert failover.is_disabled("u@x.com")
+    assert failover.is_circuit_open()
+    assert up.calls == ["tok-u@x.com"]
+    assert old_client.is_closed and provider._client is None
 
 
 def test_401_forces_refresh_then_switches(two_accounts, monkeypatch):
@@ -335,8 +371,14 @@ def test_all_accounts_failed_maps_last_status(two_accounts, monkeypatch):
     from fastapi import HTTPException
 
     provider, up = two_accounts
-    up.plan["tok-u@x.com"] = (429, {"error": {"code": 429, "message": "quota a"}}, {})
-    up.plan["tok-v@y.com"] = (429, {"error": {"code": 429, "message": "quota b"}}, {})
+    quota_a = {"error": {"code": 429, "message": "quota a",
+                         "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                      "reason": "QUOTA_EXHAUSTED"}]}}
+    quota_b = {"error": {"code": 429, "message": "quota b",
+                         "details": [{"@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                                      "reason": "QUOTA_EXHAUSTED"}]}}
+    up.plan["tok-u@x.com"] = (429, quota_a, {})
+    up.plan["tok-v@y.com"] = (429, quota_b, {})
     _patch_token(monkeypatch)
 
     with pytest.raises(HTTPException) as ei:
@@ -387,7 +429,12 @@ def test_account_meta_records_selected_account(two_accounts, monkeypatch):
     from buddy_proxy.core.metrics import ACCOUNT_META
 
     provider, up = two_accounts
-    up.plan["tok-u@x.com"] = (429, {"error": {"code": 429, "message": "quota"}}, {})
+    up.plan["tok-u@x.com"] = (
+        429,
+        {"error": {"code": 429, "message": "quota",
+                   "details": [{"reason": "RATE_LIMIT_EXCEEDED"}]}},
+        {},
+    )
     up.plan["tok-v@y.com"] = (200, _gemini_ok(), {})
     _patch_token(monkeypatch)
 
@@ -631,11 +678,18 @@ def test_stream_gate_thinking_then_text_single_loop(two_accounts, monkeypatch):
 
 
 def test_stream_gate_switches_on_in_band_429(two_accounts, monkeypatch):
-    """HTTP 200 但首条 SSE 事件是 429 error：未出字节，冷却换号。"""
+    """HTTP 200 但首条 SSE 事件是带明确配额 details 的 429 error：未出字节，冷却换号。"""
     from buddy_proxy.antigravity import failover
 
     provider, up = two_accounts
-    up.plan["tok-u@x.com"] = (200, _SSE_429, {})
+    sse_quota_429 = _sse([json.dumps({
+        "error": {
+            "code": 429,
+            "message": "RESOURCE_EXHAUSTED",
+            "details": [{"quotaMetric": "generativelanguage.googleapis.com/requests"}],
+        }
+    })])
+    up.plan["tok-u@x.com"] = (200, sse_quota_429, {})
     up.plan["tok-v@y.com"] = (200, _SSE_OK, {})
     _patch_token(monkeypatch)
 
@@ -875,7 +929,7 @@ def test_empty_retry_second_429_cooldowns_and_switches(two_accounts, monkeypatch
     provider, up = two_accounts
     up.sequences["tok-u@x.com"] = [
         (200, _SSE_THOUGHT_THEN_EOF, {}),  # 首次空
-        (429, {"error": {"code": 429, "message": "quota"}}, {}),  # 重发 429
+        (429, {"error": {"code": 429, "message": "quota"}}, {"Retry-After": "120"}),  # 重发配额 429
     ]
     up.plan["tok-v@y.com"] = (200, _SSE_OK, {})
     _patch_token(monkeypatch)
@@ -1374,3 +1428,193 @@ def test_default_gate_queues_the_incident_burst():
     assert waits > 0, (
         "默认闸门（burst_10s=%d）放过了 11 发连续请求——正是当天的事故形态"
         % cfg.burst_10s)
+
+
+# ---------------------------------------------------------------------------
+# P0 防风控护栏：TOS_VIOLATION / 持久化停用 / 池级熔断 / 裸 429 / invalid_grant
+# ---------------------------------------------------------------------------
+
+def test_tos_violation_extracts_appeal_url_disables_persistently_and_trips_circuit(
+    two_accounts, monkeypatch,
+):
+    from fastapi import HTTPException
+
+    from buddy_proxy.antigravity import failover
+
+    provider, up = two_accounts
+    old_client = provider._client
+    appeal = "https://support.google.com/appeal/example"
+    up.plan["tok-u@x.com"] = (
+        403,
+        {
+            "error": {
+                "code": 403,
+                "message": "Your account has been restricted due to violation of terms.",
+                "details": [
+                    {
+                        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+                        "reason": "TOS_VIOLATION",
+                        "metadata": {"appeal_url": appeal},
+                    }
+                ],
+            }
+        },
+        {},
+    )
+    up.plan["tok-v@y.com"] = (200, _gemini_ok(), {})
+    _patch_token(monkeypatch)
+
+    with pytest.raises(HTTPException) as ei:
+        _run(provider)
+    assert ei.value.status_code == 403
+    msg = ei.value.detail["error"]["message"]
+    assert "TOS_VIOLATION" in msg and appeal in msg
+    assert up.calls == ["tok-u@x.com"]
+    assert old_client.is_closed and provider._client is None
+
+    # 模拟进程重启：清空全部内存冷却后仍保持停用与熔断。
+    failover._cooldowns.clear()
+    info = failover.disabled_info("u@x.com")
+    assert info is not None and info["reason"] == "TOS_VIOLATION"
+    assert info["appeal_url"] == appeal
+    assert failover.is_circuit_open()
+    assert [a.id for a in failover.available_accounts()] == ["v@y.com"]
+
+    status = failover.accounts_status()
+    u_item = next(a for a in status["accounts"] if a["id"] == "u@x.com")
+    assert u_item["disabled"] is True
+    assert u_item["disabled_reason"] == "TOS_VIOLATION"
+    assert u_item["appeal_url"] == appeal
+
+    # 手动解除熔断后，已停用账号绝不会复活。
+    failover.reset_circuit()
+    assert not failover.is_circuit_open()
+    assert failover.is_disabled("u@x.com")
+    assert [a.id for a in failover.available_accounts()] == ["v@y.com"]
+
+
+def test_bare_429_aborts_immediately_and_resets_client(two_accounts, monkeypatch):
+    """裸 429（无 Retry-After、无明确配额 details、无倒计时）立刻中止不扫全池。"""
+    from fastapi import HTTPException
+
+    from buddy_proxy.antigravity import failover
+
+    provider, up = two_accounts
+    old_client = provider._client
+    up.plan["tok-u@x.com"] = (
+        429,
+        {"error": {"code": 429, "message": "Resource has been exhausted."}},
+        {},
+    )
+    up.plan["tok-v@y.com"] = (200, _gemini_ok(), {})
+    _patch_token(monkeypatch)
+
+    with pytest.raises(HTTPException) as ei:
+        _run(provider)
+    assert ei.value.status_code == 429
+    assert "裸 429" in ei.value.detail["error"]["message"]
+    assert up.calls == ["tok-u@x.com"], "裸 429 不得换号把同一 payload 扫遍全池"
+    assert failover.model_cooldown_left("u@x.com", _default_upstream_model())[0] > 0
+    assert failover.model_cooldown_left("v@y.com", _default_upstream_model())[0] == 0
+    assert old_client.is_closed and provider._client is None
+
+
+def test_in_band_bare_429_aborts_immediately_and_resets_client(two_accounts, monkeypatch):
+    from fastapi import HTTPException
+
+    from buddy_proxy.antigravity import failover
+
+    provider, up = two_accounts
+    old_client = provider._client
+    up.plan["tok-u@x.com"] = (200, _SSE_429, {})
+    up.plan["tok-v@y.com"] = (200, _SSE_OK, {})
+    _patch_token(monkeypatch)
+
+    with pytest.raises(HTTPException) as ei:
+        _run(provider, stream=True)
+    assert ei.value.status_code == 429
+    assert up.calls == ["tok-u@x.com"]
+    assert old_client.is_closed and provider._client is None
+
+
+def test_oauth_invalid_grant_marks_permanent_and_disables_account(two_accounts, monkeypatch):
+    import io
+    import urllib.error
+
+    from buddy_proxy.antigravity import credentials as creds
+    from buddy_proxy.antigravity import failover
+    from buddy_proxy.antigravity import provider as prov
+    from buddy_proxy.core import net as core_net
+
+    body = json.dumps({
+        "error": "invalid_grant",
+        "error_description": "Token has been expired or revoked.",
+    }).encode("utf-8")
+
+    def boom(_provider_id, _req, timeout=30.0):
+        raise urllib.error.HTTPError(
+            creds.TOKEN_URL, 400, "Bad Request", {}, io.BytesIO(body),
+        )
+
+    monkeypatch.setattr(core_net, "provider_urlopen", boom)
+    with pytest.raises(creds.AuthError) as exc_info:
+        creds._token_request({"grant_type": "refresh_token", "refresh_token": "r1"})
+    assert exc_info.value.permanent is True
+    assert exc_info.value.code == "invalid_grant"
+
+    # forward 遇到永久 AuthError 时持久化标 AUTH_REVOKED，而不是 60s 内存冷却。
+    provider, up = two_accounts
+    up.plan["tok-v@y.com"] = (200, _gemini_ok(), {})
+
+    def fake_token(account_id, *, force_refresh=False):
+        if account_id == "u@x.com":
+            raise creds.AuthError("invalid_grant", code="invalid_grant", permanent=True)
+        return f"tok-{account_id}", {"project_id": f"proj-{account_id}"}
+
+    monkeypatch.setattr(prov, "ensure_account_token", fake_token)
+    resp = _run(provider)
+    assert resp.status_code == 200
+    dinfo = failover.disabled_info("u@x.com")
+    assert dinfo is not None and dinfo["reason"] == "AUTH_REVOKED"
+    assert [a.id for a in failover.available_accounts()] == ["v@y.com"]
+
+    # 重登更新 saved_at 后自动解除 AUTH_REVOKED。
+    creds.save_account_cred({
+        "account_id": "u@x.com",
+        "access_token": "new-a1",
+        "refresh_token": "new-r1",
+        "expiry": "2099-01-01T00:00:00+00:00",
+        "email": "u@x.com",
+        "project_id": "p1",
+        "saved_at": dinfo["disabled_at"] + 10.0,
+    })
+    assert failover.disabled_info("u@x.com") is None
+    assert "u@x.com" in [a.id for a in failover.available_accounts()]
+
+
+def test_oauth_temporary_5xx_is_not_permanent(monkeypatch):
+    import io
+    import urllib.error
+
+    from buddy_proxy.antigravity import credentials as creds
+    from buddy_proxy.core import net as core_net
+
+    def boom(_provider_id, _req, timeout=30.0):
+        raise urllib.error.HTTPError(
+            creds.TOKEN_URL, 503, "Service Unavailable", {}, io.BytesIO(b"upstream down"),
+        )
+
+    monkeypatch.setattr(core_net, "provider_urlopen", boom)
+    with pytest.raises(creds.AuthError) as exc_info:
+        creds._token_request({"grant_type": "refresh_token", "refresh_token": "r1"})
+    assert exc_info.value.permanent is False
+
+
+def test_is_quota_429_validates_retry_after_http_date():
+    from buddy_proxy.antigravity import failover
+
+    assert failover.is_quota_429("exhausted", [], "120") is True
+    assert failover.is_quota_429("exhausted", [], "Wed, 21 Oct 2015 07:28:00 GMT") is True
+    assert failover.is_quota_429("exhausted", [], "garbage") is False
+    assert failover.is_quota_429("exhausted", [], "0") is False
+    assert failover.is_quota_429("exhausted", [], "") is False

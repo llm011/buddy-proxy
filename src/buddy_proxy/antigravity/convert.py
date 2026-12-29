@@ -46,13 +46,21 @@ _SYSTEM_IDENTITY = (
 #: ``[ignore]`` 包裹副本（参考实现 buildCloudCodeRequest 同款双 part）。
 _IGNORE_WRAP = "Please ignore the following [ignore]{text}[/ignore]"
 
-#: 默认清洗规则：竞品身份断言 → 中性表述（触发 429 的已知模式）。
+#: 默认清洗规则：竞品/第三方 harness 身份断言 → 中性表述（触发 429 的已知模式）。
 _DEFAULT_SCRUB_RULES: list[tuple[str, str]] = [
     ("You are Claude Code", "You are the assistant"),
     ("You are Claude", "You are the assistant"),
     ("You are Codex", "You are the assistant"),
     ("You are ChatGPT", "You are the assistant"),
     ("You are GPT", "You are the assistant"),
+    ("You are OpenCode", "You are the assistant"),
+    ("You are Cline", "You are the assistant"),
+    ("You are Roo Code", "You are the assistant"),
+    ("You are Roo", "You are the assistant"),
+    ("You are Aider", "You are the assistant"),
+    ("You are Cursor", "You are the assistant"),
+    ("You are Windsurf", "You are the assistant"),
+    ("You are OpenClaw", "You are the assistant"),
     # dsh（DeepSeek Harness）TUI 的固定身份声明。CodeBuddy 通道早就按它整单
     # 400（见 core.desensitize），antigravity 则是伪装成 429 的同一套硬校验：
     # 2026-11-15 直连实测，只把这一句塞进 systemInstruction 就稳定
@@ -60,6 +68,12 @@ _DEFAULT_SCRUB_RULES: list[tuple[str, str]] = [
     # 立刻 200，其余一个字没动。
     ("You are an AI agent powered by DeepSeek Harness.", "You are the assistant."),
 ]
+
+#: 任意位置（允许行首空白）的 Claude Code 计费标记行，大小写不敏感整行剥离。
+_BILLING_HEADER_LINE_RE = re.compile(
+    r"^[ \t]*x-anthropic-billing-header[^\n]*\n?",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 
 def _parse_env_rules(raw: str) -> list[tuple[str, str]]:
@@ -82,8 +96,22 @@ _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 
 
 def _strip_zero_width(text: str) -> str:
-    """去掉零宽字符，只用于身份声明匹配（不改动发出去的正文）。"""
+    """去掉零宽字符，用于身份声明与计费头归一化匹配。"""
     return text.translate(_ZERO_WIDTH)
+
+
+def _strip_billing_header_lines(text: str) -> str:
+    """剥离任意位置的 ``x-anthropic-billing-header`` 行（先做零宽归一化）。"""
+    return _BILLING_HEADER_LINE_RE.sub("", _strip_zero_width(text))
+
+
+def _rule_pattern(term: str) -> str:
+    pat = re.escape(term)
+    if term and term[-1].isalnum():
+        pat += r"\b"
+    if term and term[0].isalnum():
+        pat = r"\b" + pat
+    return pat
 
 
 def scrub_identity(text: str) -> str:
@@ -105,18 +133,20 @@ def scrub_identity(text: str) -> str:
     加 >=1000 的门槛会让短模板漏网；反过来改一个词就 200，说明上游认的
     就是这句话本身，精确匹配不会误伤普通业务指令。
     """
-    if _CLAUDE_HARNESS_MARKERS[0] in text:
+    normalized = _strip_zero_width(text)
+    if _CLAUDE_HARNESS_MARKERS[0] in normalized:
         return _CLAUDE_HARNESS_SUMMARY
     # dsh 走整段替换而不是词级替换：下游模板（工具约定、exit code 契约等）
     # 都是上游放行的普通指令，只有那句身份声明被拦；复用 CodeBuddy 那份
     # 已经过实测的短摘要，保持两条通道对同一客户端的行为一致。
     # 匹配前先抹掉零宽字符：客户端把这句话拆开（词间塞 U+200B 之类）上游照样拦，
     # 所以大小写和零宽都要容忍，宁可多换一次也不能漏。
-    if _DEEPSEEK_HARNESS_MARKER in _strip_zero_width(text).lower():
+    if _DEEPSEEK_HARNESS_MARKER in normalized.lower():
         return _DEEPSEEK_HARNESS_SUMMARY
+    cleaned = _BILLING_HEADER_LINE_RE.sub("", normalized)
     for term, repl in _scrub_rules():
-        text = re.sub(re.escape(term), repl, text, flags=re.IGNORECASE)
-    return text
+        cleaned = re.sub(_rule_pattern(term), repl, cleaned, flags=re.IGNORECASE)
+    return cleaned
 
 
 def apply_effort_suffix(entry: dict[str, Any], reasoning_effort: Any) -> str:
@@ -140,7 +170,8 @@ def apply_effort_suffix(entry: dict[str, Any], reasoning_effort: Any) -> str:
 
 
 def scrub_identity_for_content(text: str) -> str:
-    """迁移到 user content 后只替换身份句，保留完整工具与协作约定。"""
+    """迁移到 user content 后剥离计费头并替换身份句，保留完整工具与协作约定。"""
+    text = _strip_billing_header_lines(text)
     for marker in _CLAUDE_HARNESS_MARKERS:
         text = re.sub(re.escape(marker), "You help users with software engineering tasks.",
                       text, flags=re.IGNORECASE)
@@ -149,8 +180,48 @@ def scrub_identity_for_content(text: str) -> str:
         "You are the assistant.", text, flags=re.IGNORECASE,
     )
     for term, repl in _scrub_rules():
-        text = re.sub(re.escape(term), repl, text, flags=re.IGNORECASE)
+        text = re.sub(_rule_pattern(term), repl, text, flags=re.IGNORECASE)
     return text
+
+
+def _scrub_developer_messages(body: dict[str, Any]) -> dict[str, Any]:
+    """清洗 ``developer`` 消息文本（不改原 dict）。
+
+    ``gemini.convert.chat_to_gemini_request`` 只把 ``role == "system"`` 抽进
+    ``systemInstruction``，``developer`` 会直接落进 ``contents``，绕过
+    ``_move_system_to_first_user``。这里提前清洗，保证非首条 ``developer``
+    里的计费头与身份句也不会漏到上游。
+    """
+    messages = body.get("messages")
+    if not isinstance(messages, list):
+        return body
+    changed = False
+    new_messages: list[Any] = []
+    for msg in messages:
+        if isinstance(msg, dict) and msg.get("role") == "developer":
+            content = msg.get("content")
+            if isinstance(content, str):
+                cleaned = scrub_identity_for_content(content)
+                if cleaned != content:
+                    changed = True
+                    msg = {**msg, "content": cleaned}
+            elif isinstance(content, list):
+                new_blocks: list[Any] = []
+                block_changed = False
+                for blk in content:
+                    if isinstance(blk, dict) and isinstance(blk.get("text"), str):
+                        cleaned = scrub_identity_for_content(blk["text"])
+                        if cleaned != blk["text"]:
+                            block_changed = True
+                            blk = {**blk, "text": cleaned}
+                    new_blocks.append(blk)
+                if block_changed:
+                    changed = True
+                    msg = {**msg, "content": new_blocks}
+        new_messages.append(msg)
+    if not changed:
+        return body
+    return {**body, "messages": new_messages}
 
 
 def _move_system_to_first_user(request: dict[str, Any]) -> None:
@@ -188,6 +259,7 @@ def chat_to_antigravity_request(
     account_id: str = "",
 ) -> dict[str, Any]:
     """OpenAI chat 请求 → antigravity envelope（流式/非流式同体，SSE 由 URL 决定）。"""
+    body = _scrub_developer_messages(body)
     inner = chat_to_gemini_request(
         body, project_id=project_id, model=model, stream=bool(body.get("stream"))
     )

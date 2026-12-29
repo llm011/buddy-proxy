@@ -77,6 +77,7 @@ from .stream_support import (  # noqa: F401  普通导入：测试按旧路径 i
     _drain_and_close,
     _error_detail,
     _error_detail_with_extras,
+    _error_info_from_response,
 )
 from .credentials import (
     AuthError,
@@ -409,7 +410,31 @@ class AntigravityProvider(BaseProvider):
             )
         upstream_model = apply_effort_suffix(entry, body.get("reasoning_effort"))
 
-        # failover 循环：按登录顺位尝试可用账号（429/403/凭据失效 → 冷却换号）
+        # 通道级保护性熔断检查：任意账号命中 TOS_VIOLATION / VALIDATION_REQUIRED
+        # 等高危风控信号后立即暂停整个 Antigravity 通道，避免继续换号连坐。
+        circuit = failover.circuit_status()
+        if circuit is not None:
+            left_s = int(max(1.0, float(circuit.get("seconds_left") or 0.0)))
+            appeal = str(circuit.get("appeal_url") or "")
+            who = str(circuit.get("account_id") or "")
+            why = str(circuit.get("reason") or "RISK_CONTROL")
+            parts = [f"antigravity 通道已保护性暂停（原因: {why}"]
+            if who:
+                parts.append(f"触发账号: {who}")
+            parts.append(f"剩余约 {left_s}s")
+            msg = "，".join(parts) + "）"
+            if appeal:
+                msg += f"；申诉/验证链接: {appeal}"
+            msg += "。已停用账号不会因解除熔断而自动恢复。"
+            raise HTTPException(
+                status_code=503,
+                detail={"error": {
+                    "message": msg,
+                    "type": "circuit_breaker_open",
+                }},
+            )
+
+        # failover 循环：按登录顺位尝试可用账号（429/凭据失效 → 冷却换号）
         # 带上模型：429 只冷却 (账号, 模型) 这一格，别的模型仍能用这批账号。
         accounts = failover.available_accounts(model=upstream_model)
         accounts = empty_health.available_accounts(accounts, upstream_model)
@@ -458,7 +483,15 @@ class AntigravityProvider(BaseProvider):
             try:
                 access_token, cred = await asyncio.to_thread(ensure_account_token, acct.id)
             except AuthError as exc:
-                failover.mark_cooldown(acct.id, reason=f"凭据不可用: {exc}")
+                if getattr(exc, "permanent", False):
+                    failover.mark_disabled(
+                        acct.id,
+                        reason="AUTH_REVOKED",
+                        message=f"{exc}（请重新执行 buddy login antigravity）",
+                    )
+                    last_status, last_detail = 401, f"{exc}（请重新登录）"
+                else:
+                    failover.mark_cooldown(acct.id, reason=f"凭据不可用: {exc}")
                 continue
             project_id = str(cred.get("project_id") or "")
             if not project_id:
@@ -507,7 +540,15 @@ class AntigravityProvider(BaseProvider):
                         ensure_account_token, acct.id, force_refresh=True)
                 except AuthError as exc:
                     lease.release()
-                    failover.mark_cooldown(acct.id, reason=f"强刷失败: {exc}")
+                    if getattr(exc, "permanent", False):
+                        failover.mark_disabled(
+                            acct.id,
+                            reason="AUTH_REVOKED",
+                            message=f"{exc}（请重新执行 buddy login antigravity）",
+                        )
+                        last_status, last_detail = 401, f"{exc}（请重新登录）"
+                    else:
+                        failover.mark_cooldown(acct.id, reason=f"强刷失败: {exc}")
                     continue
                 except BaseException:
                     lease.release()
@@ -542,34 +583,84 @@ class AntigravityProvider(BaseProvider):
             if resp.status_code in (403, 429):
                 lease.release()
                 last_status = resp.status_code
-                last_detail, diag = await _error_detail_with_extras(resp, stream)
+                last_detail, diag, details = await _error_info_from_response(resp, stream)
                 retry_after = resp.headers.get("Retry-After")
                 reason = (f"HTTP {resp.status_code}"
                           f"{(': ' + last_detail) if last_detail else ''}")
                 if diag:
                     reason += f" [{diag}]"
-                elif resp.status_code == 429 and not retry_after:
-                    # 裸 429：既没有 Retry-After、也没有 error.details。标准配额
-                    # 窗口的 429 通常带 "Resets in …"，裸 429 更像上游的风控/
-                    # 地区资格拒绝（2026-12-02 实测：额度读数满额、三个号同时
-                    # 429、连一条消息的请求也挂）。标出来，下次不用从"额度满却
-                    # 429"开始猜。
-                    reason += " [裸429: 无Retry-After/无details]"
-                if resp.status_code == 429:
-                    failover.mark_model_cooldown(
-                        acct.id, upstream_model,
-                        retry_after=retry_after or failover.parse_reset_delay_after(last_detail),
-                        reason=reason,
-                    )
-                else:
+                await _drain_and_close(resp, stream)
+                if resp.status_code == 403:
+                    cls = failover.classify_403(last_detail, details)
+                    await self._reset_client()
+                    if cls is not None:
+                        failover.mark_disabled(
+                            acct.id,
+                            reason=cls["reason"],
+                            message=last_detail or reason,
+                            appeal_url=cls["appeal_url"],
+                        )
+                        failover.trip_circuit(
+                            reason=cls["reason"],
+                            account_id=acct.id,
+                            appeal_url=cls["appeal_url"],
+                        )
+                        msg = (
+                            f"antigravity 账号 {acct.id} 触发高危风控"
+                            f"（{cls['reason']}），已持久化停用并暂停通道"
+                        )
+                        if last_detail:
+                            msg += f"：{last_detail}"
+                        if cls["appeal_url"]:
+                            msg += f"；申诉/验证链接: {cls['appeal_url']}"
+                        raise HTTPException(
+                            status_code=403,
+                            detail={"error": {
+                                "message": msg,
+                                "type": "account_risk_control",
+                            }},
+                        )
                     failover.mark_cooldown(
                         acct.id,
                         retry_after=retry_after,
-                        blacklist=failover.is_blacklist_signal(
-                            resp.status_code, last_detail),
                         reason=reason,
                     )
-                await _drain_and_close(resp, stream)
+                    raise HTTPException(
+                        status_code=403,
+                        detail={"error": {
+                            "message": (
+                                f"antigravity 账号 {acct.id} 返回 403（已保守中止，不换号横扫）："
+                                f"{last_detail or 'PERMISSION_DENIED'}"
+                            ),
+                            "type": "permission_error",
+                        }},
+                    )
+
+                is_quota = failover.is_quota_429(last_detail, details, retry_after)
+                if not is_quota:
+                    # 裸 429：无 Retry-After、无明确配额 error.details、无重置倒计时。
+                    # 立即中止当前请求，禁止零延迟把同一 bad payload 扫遍全池。
+                    reason += " [裸429: 无Retry-After/无details]"
+                    failover.mark_model_cooldown(
+                        acct.id, upstream_model, reason=reason,
+                    )
+                    await self._reset_client()
+                    raise HTTPException(
+                        status_code=429,
+                        detail={"error": {
+                            "message": (
+                                f"antigravity 账号 {acct.id} {upstream_model} 收到裸 429"
+                                "（无 Retry-After 且无明确配额 details），已中止本次请求以避免横扫账号池"
+                                + (f"：{last_detail}" if last_detail else "")
+                            ),
+                            "type": "rate_limit_error",
+                        }},
+                    )
+                failover.mark_model_cooldown(
+                    acct.id, upstream_model,
+                    retry_after=retry_after or failover.parse_reset_delay_after(last_detail),
+                    reason=reason,
+                )
                 continue
 
             if resp.status_code >= 500:
@@ -614,22 +705,76 @@ class AntigravityProvider(BaseProvider):
                 lease.release()
                 last_status, last_detail = gate.code, gate.message
                 reason = f"带内 error {gate.code}: {gate.message}"
+                await _drain_and_close(gate.resp, stream, gate.lines)
+                if gate.code == 403:
+                    cls = failover.classify_403(gate.message, gate.details)
+                    await self._reset_client()
+                    if cls is not None:
+                        failover.mark_disabled(
+                            acct.id,
+                            reason=cls["reason"],
+                            message=gate.message or reason,
+                            appeal_url=cls["appeal_url"],
+                        )
+                        failover.trip_circuit(
+                            reason=cls["reason"],
+                            account_id=acct.id,
+                            appeal_url=cls["appeal_url"],
+                        )
+                        msg = (
+                            f"antigravity 账号 {acct.id} 触发高危风控"
+                            f"（{cls['reason']}），已持久化停用并暂停通道"
+                        )
+                        if gate.message:
+                            msg += f"：{gate.message}"
+                        if cls["appeal_url"]:
+                            msg += f"；申诉/验证链接: {cls['appeal_url']}"
+                        raise HTTPException(
+                            status_code=403,
+                            detail={"error": {
+                                "message": msg,
+                                "type": "account_risk_control",
+                            }},
+                        )
+                    failover.mark_cooldown(acct.id, reason=reason)
+                    raise HTTPException(
+                        status_code=403,
+                        detail={"error": {
+                            "message": (
+                                f"antigravity 账号 {acct.id} 返回带内 403（已保守中止，不换号横扫）："
+                                f"{gate.message or 'PERMISSION_DENIED'}"
+                            ),
+                            "type": "permission_error",
+                        }},
+                    )
                 if gate.code == 429:
+                    retry_after = gate.retry_after or None
+                    if not failover.is_quota_429(gate.message, gate.details, retry_after):
+                        reason += " [裸429: 无Retry-After/无details]"
+                        failover.mark_model_cooldown(
+                            acct.id, upstream_model, reason=reason,
+                        )
+                        await self._reset_client()
+                        raise HTTPException(
+                            status_code=429,
+                            detail={"error": {
+                                "message": (
+                                    f"antigravity 账号 {acct.id} {upstream_model} 收到带内裸 429"
+                                    "（无 Retry-After 且无明确配额 details），已中止本次请求以避免横扫账号池"
+                                    + (f"：{gate.message}" if gate.message else "")
+                                ),
+                                "type": "rate_limit_error",
+                            }},
+                        )
                     failover.mark_model_cooldown(
                         acct.id, upstream_model,
-                        retry_after=failover.parse_reset_delay_after(gate.message),
+                        retry_after=retry_after or failover.parse_reset_delay_after(gate.message),
                         reason=reason,
                     )
                 elif gate.code >= 500:
                     failover.mark_cooldown(acct.id, reason=reason)
                 else:
-                    failover.mark_cooldown(
-                        acct.id,
-                        blacklist=failover.is_blacklist_signal(
-                            gate.code, gate.message),
-                        reason=reason,
-                    )
-                await _drain_and_close(gate.resp, stream, gate.lines)
+                    failover.mark_cooldown(acct.id, reason=reason)
                 continue
             if gate.eof:
                 lease.release()
@@ -842,10 +987,12 @@ class AntigravityProvider(BaseProvider):
                                    message=exc.message)
             if resp.status_code != 200:
                 # 非 200：折算成带内错误交主流程分类（429/403/5xx/4xx）
-                detail = await _error_detail(resp, stream)
+                detail, _diag, details = await _error_info_from_response(resp, stream)
+                retry_after = str(resp.headers.get("Retry-After") or "")
                 await resp.aclose()
                 return resp, _Gate(resp=resp, account_error=True,
-                                   code=resp.status_code, message=detail)
+                                   code=resp.status_code, message=detail,
+                                   details=details, retry_after=retry_after)
             gate = await self._gate_first_event(resp, stream)
         return resp, gate
 
@@ -897,8 +1044,14 @@ class AntigravityProvider(BaseProvider):
             if isinstance(err, dict):
                 code = int(err.get("code") or 0)
                 if code in (429, 403) or code >= 500:
+                    raw_details = err.get("details")
+                    details = (
+                        [d for d in raw_details if isinstance(d, dict)]
+                        if isinstance(raw_details, list) else []
+                    )
                     return _Gate(resp=resp, account_error=True, code=code,
-                                 message=str(err.get("message") or ""))
+                                 message=str(err.get("message") or ""),
+                                 details=details)
             if not isinstance(payload, dict) or _has_real_payload(payload):
                 return _Gate(resp=resp, committed=True,
                              payload=payload if isinstance(payload, dict) else None)
@@ -959,8 +1112,14 @@ class AntigravityProvider(BaseProvider):
                 if isinstance(err, dict):
                     code = int(err.get("code") or 0)
                     if code in (429, 403) or code >= 500:
+                        raw_details = err.get("details")
+                        details = (
+                            [d for d in raw_details if isinstance(d, dict)]
+                            if isinstance(raw_details, list) else []
+                        )
                         return _Gate(resp=resp, account_error=True, code=code,
-                                     message=str(err.get("message") or ""), lines=lines)
+                                     message=str(err.get("message") or ""),
+                                     details=details, lines=lines)
                     # 其它带内错误（400 等）：换号没意义，缓冲行随透传交给转换器
                     return _Gate(resp=resp, committed=True, buffered=buffered, lines=lines)
                 if _has_real_payload(payload):
@@ -1035,6 +1194,20 @@ class AntigravityProvider(BaseProvider):
                 continue
             return resp
         return last  # pragma: no cover - ENDPOINTS 非空，上面必然 return/raise
+
+    async def _reset_client(self) -> None:
+        """在收到 403 / 裸 429 等风控异常后关闭并丢弃复用连接池。
+
+        正常成功请求继续复用 ``self._client``，不往正常请求头加
+        ``Connection: close``；仅在避险时重建，避免继续复用可能被标记的连接。
+        """
+        client = self._client
+        self._client = None
+        if client is not None and not client.is_closed:
+            try:
+                await client.aclose()
+            except Exception as exc:  # noqa: BLE001 - 关连接失败不影响报错返回
+                log.debug("antigravity 关闭旧 httpx client 失败（忽略）: %s", exc)
 
     async def _get_client(self) -> httpx.AsyncClient:
         if self._client is None or self._client.is_closed:

@@ -563,3 +563,91 @@ def test_product_json_missing_first_path_checks_second_path(monkeypatch, tmp_pat
 
     assert fp.ua_version() == "2.37.0"
     assert fp.client_version() == "1.112.0"
+
+
+def test_billing_header_stripped_with_zero_width_and_non_first_system_and_developer():
+    import json
+
+    from buddy_proxy.antigravity.convert import chat_to_antigravity_request
+
+    req = chat_to_antigravity_request(
+        {
+            "messages": [
+                {"role": "system", "content": "Intro line."},
+                {
+                    "role": "system",
+                    "content": "  X-Anthropic-\u200bBilling-Header: cc_version=2.1; cc_entrypoint=cli;\nKeep me.",
+                },
+                {
+                    "role": "developer",
+                    "content": "\t x-anthropic-billing-header: v=2;\nYou are Open\u200bCode.\nKeep dev rule.",
+                },
+                {"role": "user", "content": "hello"},
+            ]
+        },
+        project_id="p1",
+        model="gemini-4-argon-medium",
+        account_id="acct-1",
+    )
+    rendered = json.dumps(req["request"]["contents"], ensure_ascii=False).lower()
+    assert "x-anthropic-billing-header" not in rendered
+    assert "cc_version=2.1" not in rendered
+    assert "keep me." in rendered
+    assert "keep dev rule." in rendered
+    assert "you are opencode" not in rendered
+    assert "you are the assistant" in rendered
+
+
+def test_third_party_harness_identity_scrub_without_overmatching():
+    from buddy_proxy.antigravity.convert import scrub_identity_for_content
+
+    samples = [
+        "You are OpenCode, an interactive coding agent.",
+        "You are Cline, an autonomous coding agent.",
+        "You are Roo Code, a helpful assistant.",
+        "You are Roo, a coding agent.",
+        "You are Aider, a pair programmer.",
+        "You are Cursor, an AI editor.",
+        "You are Windsurf, an AI IDE.",
+        "You are OpenClaw, an assistant.",
+    ]
+    for sample in samples:
+        cleaned = scrub_identity_for_content(sample)
+        assert cleaned.startswith("You are the assistant"), f"未中和: {sample} -> {cleaned}"
+
+    # 正常讨论工具名称与形近词不能误伤
+    untouched = [
+        "How do I install OpenCode on macOS?",
+        "Compare Cline, Roo Code, Aider, Cursor, Windsurf, and OpenClaw.",
+        "You are Root user on this container.",
+        "You are Room 404 occupant.",
+    ]
+    for text in untouched:
+        assert scrub_identity_for_content(text) == text
+
+
+def test_non_text_first_turn_keeps_session_id_and_labels_stable():
+    from buddy_proxy.antigravity.session import apply_agent_envelope
+
+    cases = [
+        [{"inlineData": {"mimeType": "image/png", "data": "iVBORw0KGgoAAAANS"}}],
+        [{"fileData": {"mimeType": "application/pdf", "fileUri": "https://example.com/doc.pdf"}}],
+        [{"functionResponse": {"name": "read_file", "id": "call-1", "response": {"content": "ok"}}}],
+    ]
+    for i, first_parts in enumerate(cases):
+        env1 = {"request": {"contents": [{"role": "user", "parts": first_parts}]}}
+        env2 = {
+            "request": {
+                "contents": [
+                    {"role": "user", "parts": first_parts},
+                    {"role": "model", "parts": [{"text": "I see it."}]},
+                    {"role": "user", "parts": [{"text": "follow up question"}]},
+                ]
+            }
+        }
+        acct = f"acct-nontext-{i}"
+        apply_agent_envelope(env1, account_id=acct, model="gemini-4-argon-medium")
+        apply_agent_envelope(env2, account_id=acct, model="gemini-4-argon-medium")
+        assert env1["request"]["sessionId"] == env2["request"]["sessionId"]
+        assert env1["request"]["labels"]["cascade_id"] == env2["request"]["labels"]["cascade_id"]
+        assert env1["request"]["labels"]["trajectory_id"] == env2["request"]["labels"]["trajectory_id"]

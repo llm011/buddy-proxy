@@ -53,6 +53,7 @@ import pathlib
 import re
 import threading
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
@@ -99,6 +100,11 @@ _ID_RE = ACCOUNT_ID_RE
 
 class AuthError(RuntimeError):
     """刷新失败（网络/被拒/refresh_token 作废）。"""
+
+    def __init__(self, message: str, *, code: str = "", permanent: bool = False) -> None:
+        super().__init__(message)
+        self.code = code
+        self.permanent = permanent
 
 
 @dataclass(frozen=True)
@@ -399,6 +405,14 @@ def ensure_account_token(account_id: str, *, force_refresh: bool = False) -> tup
 # token 协议（纯函数）
 # ---------------------------------------------------------------------------
 
+def _is_permanent_oauth_error(err_code: str, err_desc: str = "") -> bool:
+    code = (err_code or "").strip().lower()
+    desc = (err_desc or "").strip().lower()
+    if code in {"invalid_grant", "unauthorized_client"}:
+        return True
+    return "revoked" in desc or "token has been expired or revoked" in desc
+
+
 def _token_request(data: dict[str, str], timeout: float = 30.0) -> dict[str, Any]:
     body = urllib.parse.urlencode(data).encode()
     req = urllib.request.Request(
@@ -413,10 +427,45 @@ def _token_request(data: dict[str, str], timeout: float = 30.0) -> dict[str, Any
         # SSL EOF / timeout，日志里表现为「所有账号均不可用」）。
         with core_net.provider_urlopen(_PROVIDER_ID, req, timeout=timeout) as resp:
             payload = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        # Google OAuth 拒绝（如 invalid_grant）会回 HTTP 400 + JSON 错误体；
+        # 必须读 body 区分「refresh_token 永久失效」和临时 5xx，否则永久失效
+        # 只能按 60s 内存冷却反复重打 token 接口。
+        raw = b""
+        try:
+            raw = exc.read()
+        except Exception:  # noqa: BLE001
+            pass
+        err_code = ""
+        err_desc = ""
+        try:
+            err_payload = json.loads(raw.decode("utf-8", errors="replace"))
+            if isinstance(err_payload, dict):
+                err_code = str(err_payload.get("error") or "")
+                err_desc = str(err_payload.get("error_description") or "")
+        except (ValueError, TypeError):
+            err_desc = raw.decode("utf-8", errors="replace")[:200]
+        permanent = exc.code in (400, 401, 403) and _is_permanent_oauth_error(err_code, err_desc)
+        detail = err_code or f"HTTP {exc.code}"
+        if err_desc:
+            detail = f"{detail}: {err_desc}"
+        raise AuthError(
+            f"Google token 接口拒绝: {detail}",
+            code=err_code,
+            permanent=permanent,
+        ) from exc
     except Exception as exc:  # noqa: BLE001 - urllib 报错种类多，统一转 AuthError
         raise AuthError(f"Google token 接口请求失败: {exc}") from exc
     if "error" in payload and "access_token" not in payload:
-        raise AuthError(f"Google token 接口拒绝: {payload.get('error')}")
+        err_code = str(payload.get("error") or "")
+        err_desc = str(payload.get("error_description") or "")
+        permanent = _is_permanent_oauth_error(err_code, err_desc)
+        detail = f"{err_code}: {err_desc}" if err_desc else err_code
+        raise AuthError(
+            f"Google token 接口拒绝: {detail}",
+            code=err_code,
+            permanent=permanent,
+        )
     return payload
 
 
