@@ -179,30 +179,35 @@ def _read_info_plist() -> str:
     return ""
 
 
-def _detect_local_versions() -> tuple[str, str]:
-    """探测本机 Antigravity.app 的 (ua_version, explicit_client_version)。
+def _resolve_versions() -> tuple[str, str, str, str]:
+    """解析 ``(ua_ver, client_ver, pinned_local_ua, pinned_local_client)``。
 
-    优先旧版 product.json（区分 ideVersion 与 VS Code version）；找不到或无
-    ideVersion 时读取新版 Electron Hub 的 Info.plist（单一 app 版本，
-    explicit_client_version 留空以便 X-Client-Version 跟随最终 UA 版本）。
+    ``_detect_versions`` / ``ua_version`` / ``client_version`` 共用同一份优先级：
+    env > 旧版 product.json / 新版 Electron Hub Info.plist（需 >= MIN_UA_VERSION）
+    > 动态 manifest / fallback；未被 env 或 product.json 固定时，X-Client-Version
+    跟随最终 UA 版本。
     """
-    ua, client = _read_product_json()
-    if not ua:
-        ua = _read_info_plist()
-    return ua, client
+    env_ua = os.environ.get("ANTIGRAVITY_UA_VERSION", "").strip()
+    env_client = os.environ.get("ANTIGRAVITY_CLIENT_VERSION", "").strip()
+    prod_ua, prod_client = ("", "") if (env_ua and env_client) else _read_product_json()
+    local_ua = prod_ua or ("" if env_ua else _read_info_plist())
+    if env_ua:
+        detected_ua, pinned_ua = env_ua, ""
+    elif local_ua and _at_least(local_ua, MIN_UA_VERSION):
+        detected_ua, pinned_ua = local_ua, local_ua
+    else:
+        detected_ua, pinned_ua = _LATEST_VERSION, ""
+    if env_client:
+        detected_client, pinned_client = env_client, ""
+    elif prod_client:
+        detected_client, pinned_client = prod_client, prod_client
+    else:
+        detected_client, pinned_client = detected_ua, ""
+    return detected_ua, detected_client, pinned_ua, pinned_client
 
 
 def _detect_versions() -> tuple[str, str]:
-    env_ua = os.environ.get("ANTIGRAVITY_UA_VERSION", "").strip()
-    env_client = os.environ.get("ANTIGRAVITY_CLIENT_VERSION", "").strip()
-    local_ua, local_client = ("", "") if (env_ua and env_client) else _detect_local_versions()
-    if env_ua:
-        detected_ua = env_ua
-    elif local_ua and _at_least(local_ua, MIN_UA_VERSION):
-        detected_ua = local_ua
-    else:
-        detected_ua = _LATEST_VERSION
-    detected_client = env_client or local_client or detected_ua
+    detected_ua, detected_client, _, _ = _resolve_versions()
     return detected_ua, detected_client
 
 
@@ -212,14 +217,12 @@ def ua_version() -> str:
     if env_ua:
         return env_ua
     if _UA_VERSION is None:
-        local_ua, _ = _detect_local_versions()
-        if local_ua and _at_least(local_ua, MIN_UA_VERSION):
-            _LOCAL_UA_VERSION = local_ua
-            _UA_VERSION = local_ua
-        else:
-            _LOCAL_UA_VERSION = ""
+        detected_ua, _, pinned_ua, _ = _resolve_versions()
+        _LOCAL_UA_VERSION = pinned_ua
+        if not _LOCAL_UA_VERSION:
             _refresh_latest_if_stale()
-            _UA_VERSION = _LATEST_VERSION
+            detected_ua = _LATEST_VERSION
+        _UA_VERSION = detected_ua
     elif _LOCAL_UA_VERSION:
         # 本机版本优先；只有未安装或本机过旧的动态模式才跟随 manifest。
         _UA_VERSION = _LOCAL_UA_VERSION
@@ -235,13 +238,16 @@ def client_version() -> str:
     if env_client:
         return env_client
     if _CLIENT_VERSION is None:
-        _, local_client = _detect_local_versions()
-        if local_client:
-            _LOCAL_CLIENT_VERSION = local_client
-            _CLIENT_VERSION = local_client
+        # ua_version 已解析过时只需看旧版 product.json 是否固定了 version，
+        # 避免为同一请求重复读取解析 Info.plist。
+        if _UA_VERSION is not None:
+            _, prod_client = _read_product_json()
+            _LOCAL_CLIENT_VERSION = prod_client
+            _CLIENT_VERSION = prod_client or ua_version()
         else:
-            _LOCAL_CLIENT_VERSION = ""
-            _CLIENT_VERSION = ua_version()
+            _, detected_client, _, pinned_client = _resolve_versions()
+            _LOCAL_CLIENT_VERSION = pinned_client
+            _CLIENT_VERSION = detected_client if pinned_client else ua_version()
     elif _LOCAL_CLIENT_VERSION:
         _CLIENT_VERSION = _LOCAL_CLIENT_VERSION
     else:

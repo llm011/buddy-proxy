@@ -1066,6 +1066,13 @@ class BenefitsManager:
             if p is None:
                 continue
             key = self._quota_key(pid, p)
+            # 面板 fast=1 刚为同键起了后台刷新时先等它落地，避免并发打两次上游。
+            inflight = self._refreshing.get(key)
+            if inflight is not None:
+                try:
+                    await inflight
+                except Exception:
+                    pass
             cached = self._cache.get(key)
             if cached is not None:
                 # 失败缓存同样遵守指数退避（_failure_backoff，封顶 1h）：

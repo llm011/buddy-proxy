@@ -277,3 +277,39 @@ def test_load_balance_warm_respects_failure_backoff():
     mgr._cache[key] = (time.time() - 3700, {"items": [{"label": "fail", "query_failed": True}]})
     asyncio.run(mgr._warm_load_balance_once())
     assert calls == ["hit"]
+
+
+def test_load_balance_warm_waits_for_inflight_refresh_without_duplicate_query():
+    """同键已有面板 fast=1 后台刷新在飞时，预热循环先 await 复用结果，不并发重打上游。"""
+    from types import SimpleNamespace
+
+    from buddy_proxy.benefits import BenefitsManager
+
+    calls: list[str] = []
+
+    class _FakeAG:
+        def quota(self):
+            calls.append("hit")
+            return {"items": [{"label": "AG #1 · Gemini", "remaining": 900}]}
+
+    provider = _FakeAG()
+    mgr = BenefitsManager.__new__(BenefitsManager)
+    mgr._state = SimpleNamespace(
+        load_balance={"antigravity"},
+        session_rotation=set(),
+        disabled_providers=set(),
+        providers={"antigravity": provider},
+    )
+    mgr._cache = {}
+    mgr._fail_counts = {}
+    mgr._refreshing = {}
+    mgr._providers = lambda: {"antigravity": provider}  # type: ignore[method-assign]
+
+    async def _run():
+        key = "quota:antigravity"
+        # 模拟面板 fast=1 已经 kick 了一个在飞刷新任务
+        mgr._kick_refresh(key, provider.quota)
+        await mgr._warm_load_balance_once()
+
+    asyncio.run(_run())
+    assert calls == ["hit"], "在飞刷新期间预热循环不得发起第二次并发上游查询"
