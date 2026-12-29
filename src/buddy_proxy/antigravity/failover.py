@@ -20,6 +20,7 @@ Google 风控把账号挡在 antigravity 外（能登录、凭据有效，但上
 
 from __future__ import annotations
 
+import email.utils
 import json
 import logging
 import re
@@ -355,8 +356,11 @@ def _has_valid_retry_after(retry_after: str | None) -> bool:
     try:
         return float(raw) > 0
     except ValueError:
-        # HTTP-date 形式的 Retry-After 也视为有效头
-        return True
+        try:
+            parsed = email.utils.parsedate_to_datetime(raw)
+        except (TypeError, ValueError):
+            return False
+        return parsed is not None
 
 
 def is_quota_429(

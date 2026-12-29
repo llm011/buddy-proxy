@@ -1608,3 +1608,13 @@ def test_oauth_temporary_5xx_is_not_permanent(monkeypatch):
     with pytest.raises(creds.AuthError) as exc_info:
         creds._token_request({"grant_type": "refresh_token", "refresh_token": "r1"})
     assert exc_info.value.permanent is False
+
+
+def test_is_quota_429_validates_retry_after_http_date():
+    from buddy_proxy.antigravity import failover
+
+    assert failover.is_quota_429("exhausted", [], "120") is True
+    assert failover.is_quota_429("exhausted", [], "Wed, 21 Oct 2015 07:28:00 GMT") is True
+    assert failover.is_quota_429("exhausted", [], "garbage") is False
+    assert failover.is_quota_429("exhausted", [], "0") is False
+    assert failover.is_quota_429("exhausted", [], "") is False
