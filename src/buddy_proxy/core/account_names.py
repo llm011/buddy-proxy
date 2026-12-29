@@ -31,6 +31,7 @@ from typing import Any, Callable
 #: ``failover``，于是书生的日志永远只显示 ``24000318`` 这种 id。
 _SOURCES = (
     "codebuddy_provider.failover",
+    "agy_safe.profiles",
     "trae.failover",
     "antigravity.failover",
     "qoder.failover",

@@ -181,8 +181,8 @@ def _model_groups(state: Any, *, include_hidden: bool = False) -> list[dict[str,
     # traeintl → traepat、qoder → qoderintl，其余组相对顺序保持不变。
     # 用稳定排序把同族挪到族首之后，等价于「整块平移」：各族内部的既有
     # 次序不动，不在族内的组互不搅动。
-    FAMILY_HEADS = ["codebuddy", "trae", "qoder"]
-    FAMILIES = {h: [h, f"{h}intl"] + (["traepat"] if h == "trae" else [])
+    FAMILY_HEADS = ["codebuddy", "agy-safe", "trae", "qoder"]
+    FAMILIES = {h: ([h] if h == "agy-safe" else [h, f"{h}intl"]) + (["traepat"] if h == "trae" else [])
                 for h in FAMILY_HEADS}
     present = {g["id"] for g in groups}
     original_order = [g["id"] for g in groups]
@@ -1415,6 +1415,7 @@ async def ui_test_accounts(request: Request, provider: str = "", model: str = ""
 _TEST_ACCOUNT_STATUS = {
     "codebuddy": ("buddy_proxy.codebuddy_provider.failover", "accounts_status", "cn"),
     "codebuddyintl": ("buddy_proxy.codebuddy_provider.failover", "accounts_status", "global"),
+    "agy-safe": ("buddy_proxy.agy_safe.profiles", "accounts_status", None),
     "trae": ("buddy_proxy.trae.failover", "accounts_status", None),
     "traeintl": ("buddy_proxy.trae.failover", "accounts_status", None),
     "doubaowork": ("buddy_proxy.doubaowork.credentials", "pool_summary", None),

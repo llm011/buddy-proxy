@@ -20,6 +20,7 @@ _INDEX = Path(__file__).parents[1] / "src/buddy_proxy/web/static/index.html"
 EXPECTED_ORDER = [
     "codebuddy-panel",
     "codebuddyintl-panel",
+    "agy-safe-panel",
     "trae-panel",
     "traeintl-panel",
     "kimi-panel",
@@ -47,7 +48,7 @@ EXPECTED_ORDER = [
 
 
 def _panel_order(html):
-    return re.findall(r'<div id="([a-z]+-panel)"', html)
+    return re.findall(r'<div id="([a-z-]+-panel)"', html)
 
 
 def test_panel_dom_order_matches_expected():

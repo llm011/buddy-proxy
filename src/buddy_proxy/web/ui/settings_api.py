@@ -20,6 +20,7 @@ from .models_api import _model_exists_anywhere, _normalize_model_ref, _validate_
 
 # 没有独立 --flag、注册前只能展示配置指引的通道：别把内部 id 直接丢给用户。
 _STATIC_PROVIDER_NAMES = {
+    "agy-safe": "AGY Safe (官方 CLI)",
     "doubao": "豆包工作CDP",
     "doubaowork": "豆包工作",
     "traepat": "Trae PAT (服务账号直连)",
@@ -74,6 +75,10 @@ async def ui_settings_get(request: Request):
             "can_enable": pid in settings_mod.FLAG_PROVIDER_IDS,
             "hint": settings_mod.provider_enable_hint(pid),
         })
+    # 核心顺序：已注册通道内保持 codebuddy → codebuddyintl → agy-safe（第 3 位）→ 其余；
+    # 未注册通道始终排在已注册通道之后（内部同序）。
+    _head_rank = {"codebuddy": 0, "codebuddyintl": 1, "agy-safe": 2}
+    providers.sort(key=lambda item: (0 if item["registered"] else 1, _head_rank.get(item["id"], 100)))
     # 语音页签能不能开：MiniMax 通道必须**已注册且已启用**。
     #
     # speech_api 本身**只认 key**（不要求 --minimax），但用户 2026-12-21 明确
