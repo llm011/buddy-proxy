@@ -625,8 +625,8 @@
      这里给短列留足单行宽度，长内容统一在单元格内部省略，避免行高随内容变化。 */
   .log-table-card > table { table-layout: fixed; }
   .log-table-card thead th:nth-child(1) { width: 104px; }
-  .log-table-card thead th:nth-child(2) { width: 176px; }
-  .log-table-card thead th:nth-child(4) { width: 188px; }
+  .log-table-card thead th:nth-child(2) { width: 270px; }
+  .log-table-card thead th:nth-child(4) { width: 94px; }
   .log-table-card thead th:nth-child(5) { width: 66px; }
   .log-table-card thead th:nth-child(6) { width: 62px; }
   .log-table-card thead th:nth-child(7) { width: 206px; }
@@ -645,11 +645,12 @@
     white-space: nowrap;
   }
   .provider-cell { display: flex; flex-direction: row; align-items: center; gap: 4px; min-width: 0; }
-  .provider-line { display: flex; align-items: center; min-width: 0; }
+  .provider-line { display: flex; align-items: center; flex: 0 0 auto; white-space: nowrap; }
+  .provider-dot { flex-shrink: 0; }
   .provider-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .client-cell { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .client-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .log-table-card .client-cell .usage-trace-trigger { flex: 0 0 auto; }
+  .log-table-card .client-cell .usage-trace-trigger { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: none; background: transparent; color: var(--accent); text-align: left; }
   .token-line { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; }
   .token-values { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .log-tokens .tag { flex: 0 0 auto; }
@@ -663,8 +664,8 @@
      position:sticky 会改挂到这个 wrapper 上，吸顶行为就变了。 */
   @media (max-width: 1100px) {
     .log-table-card thead th:nth-child(1) { width: 12%; }
-    .log-table-card thead th:nth-child(2) { width: 16%; }
-    .log-table-card thead th:nth-child(4) { width: 13%; }
+    .log-table-card thead th:nth-child(2) { width: 22%; }
+    .log-table-card thead th:nth-child(4) { width: 7%; }
     .log-table-card thead th:nth-child(5) { width: 6%; }
     .log-table-card thead th:nth-child(6) { width: 6%; }
     .log-table-card thead th:nth-child(7) { width: 15%; }

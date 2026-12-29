@@ -431,14 +431,15 @@ var USAGE_TRACE_SEQ = 0;
 // 按对象身份核对，避免上一份请求（或已被关掉的弹窗）把曲线写进新弹窗。
 var TRACE_STATE = null;
 
-function usageTraceHtml(row) {
+function usageTraceHtml(row, label) {
   const trace = row && row.usage_trace;
   if (!trace) return '';
   const key = String(++USAGE_TRACE_SEQ);
   USAGE_TRACES.set(key, row);
-  return `<button type="button" class="ghost usage-trace-trigger" data-trace-key="${key}"
+  const text = label != null && label !== '' ? label : '—';
+  return `<button type="button" class="ghost usage-trace-trigger client-name" data-trace-key="${key}"
     title="查看发送追踪详情" aria-haspopup="dialog" aria-label="查看发送追踪详情"
-    onclick="openUsageTrace(this)">详情</button>`;
+    onclick="openUsageTrace(this)">${text}</button>`;
 }
 
 function traceReasonText(reason) {
@@ -967,10 +968,10 @@ async function renderRecent() {
     const acct = r.account
       ? ` <span class="muted acct-name" title="${r.account_name ? '账号 id：' : '账号：'}${esc(r.account)}">(${esc(shown)})</span>`
       : '';
-    const clientCell = r.client
-      ? `<span class="client-name">${esc(fmtClient(r.client))}</span>`
-      : (r.usage_trace ? '' : '<span class="muted">—</span>');
-    const traceBtn = usageTraceHtml(r);
+    const clientLabel = r.client ? esc(fmtClient(r.client)) : '—';
+    const clientCell = r.usage_trace
+      ? usageTraceHtml(r, clientLabel)
+      : (r.client ? `<span class="client-name">${clientLabel}</span>` : '<span class="muted">—</span>');
     const creditDisplay = creditTxt == null
       ? ''
       : (r.credit_estimated ? `≈${creditTxt}` : creditTxt);
@@ -986,7 +987,7 @@ async function renderRecent() {
       <td class="mono muted log-time">${fmtTime(r.ts)}</td>
       <td class="log-provider"><span class="provider-cell"><span class="provider-line"><i class="provider-dot" style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${pcolor(r.provider)};margin-right:6px"></i><span class="provider-name mono muted">${r.local_rejection ? '本地拒绝' : esc(r.provider)}</span></span>${acct}</span></td>
       <td class="mono log-model" title="${esc(r.model)}">${esc(r.model)}</td>
-      <td class="mono muted log-client" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}"><span class="client-cell">${clientCell}${traceBtn}</span></td>
+      <td class="mono muted log-client" title="客户端来源：X-Client-Name 自声明 > UA 推断（旧记录无此字段）${r.client ? `\n原始值：${esc(r.client)}` : ''}"><span class="client-cell">${clientCell}</span></td>
       <td class="num mono log-ttft">${r.ttft_ms != null ? ttft : '—'}</td>
       <td class="num mono log-duration">${r.duration_ms ? fmtMs(r.duration_ms) : '—'}</td>
       <td class="num mono log-tokens" data-tip="${esc(tokTip)}"><span class="token-line"><span class="token-values">${tok}</span>${reuseBadge}</span></td>

@@ -85,7 +85,14 @@ def test_client_and_token_compounds_keep_controls_on_one_line():
     client = _decl_block(".client-cell")
     assert "display:flex" in client
     trigger = _decl_block(".log-table-card .client-cell .usage-trace-trigger")
-    assert "flex:00auto" in trigger.replace(" ", "")
+    assert "flex:01auto" in trigger.replace(" ", "")
+    assert "text-overflow:ellipsis" in trigger
+    dot = _decl_block(".provider-dot")
+    assert "flex-shrink:0" in dot
+    pline = _decl_block(".provider-line")
+    assert "flex:00auto" in pline.replace(" ", "")
+    assert "width:270px" in _decl_block(".log-table-card thead th:nth-child(2)")
+    assert "width:94px" in _decl_block(".log-table-card thead th:nth-child(4)")
 
     tokens = _decl_block(".token-line")
     assert "display:flex" in tokens
@@ -108,8 +115,9 @@ def test_row_template_keeps_nine_cells_instead_of_card_fields():
     assert 'title="${esc(r.model)}"' in row
     assert 'data-tip="${esc(tokTip)}"' in row
     js = (STATIC / "chart_log.js").read_text(encoding="utf-8")
-    assert "const traceBtn = usageTraceHtml(r);" in js
-    assert "${traceBtn}" in row
+    assert "usageTraceHtml(r, clientLabel)" in js
+    assert "${clientCell}" in row
+    assert ">详情</button>" not in js
     assert 'class="muted acct-name"' in js
 
 
@@ -132,7 +140,8 @@ def test_narrow_viewports_stay_a_table_not_labeled_cards():
 
     # 窄屏列宽改成百分比（表格始终 100% 宽，不产生横向滚动）。
     assert "width:12%" in media
-    assert "width:16%" in media
+    assert "width:22%" in media
+    assert "width:7%" in media
     # 表头文字超宽时同样省略，而不是用 nowrap 把表格撑宽。
     assert "overflow:hidden" in media and "text-overflow:ellipsis" in media
 
