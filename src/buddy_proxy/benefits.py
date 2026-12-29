@@ -708,13 +708,9 @@ class BenefitsManager:
         首屏例外：已翻转的成功缓存先回旧值、同键后台刷新，不能让一次慢查询
         拖住整页。失败/冷缓存由调用方标 loading 并预热，不走同步查询。
 
-        ⚠️ 说清楚「自愈」的真实含义：这里是**固定 30s 后再撞一次**，没有
-        退避。上游持续不可达时（2026-11-24 本机代理故障就是这样），用户停在
-        页面上每触发一次快照，就是一发等到 ``QUERY_TIMEOUT_S`` 的同步重查。
-        ``fast=1`` 已经不走这条路（见 :meth:`_stale_failure`），但普通快照
-        ——签到页、各面板刷新后的收尾、``↻`` 强刷——仍然会。上游恢复后第一次
-        重查就成功，这是它「自愈」的部分；上游没恢复时它不会自己收敛，这是
-        它没有退避的部分。想要指数退避得在这里加连续失败计数，未做。
+        额度键（``quota:*``）失败后会按连续失败次数指数退避（见
+        :meth:`_failure_backoff`，30s → 60 → … → 1h 封顶），避免对风控敏感通道
+        高频重试；签到键仍按固定 ``FAILURE_TTL_S``（30s）自愈以兑现翻转时刻承诺。
         """
         now = time.time()
         cached = self._cache.get(key)
@@ -1071,8 +1067,14 @@ class BenefitsManager:
                 continue
             key = self._quota_key(pid, p)
             cached = self._cache.get(key)
-            fresh = (cached is not None and not _is_failure(cached[1])
-                     and time.time() - cached[0] < _ttl_for(key))
+            if cached is not None:
+                # 失败缓存同样遵守指数退避（_failure_backoff，封顶 1h）：
+                # 否则 load_balance 开启时后台每 10 分钟绕过退避继续撞上游。
+                ttl = (self._failure_backoff(key) if _is_failure(cached[1])
+                       else _ttl_for(key))
+                fresh = time.time() - cached[0] < ttl
+            else:
+                fresh = False
             quota = cached[1] if fresh else await self._query(key, p.quota)
             # 面板打开时才由 _provider_entry 喂权重;这条后台路径必须自己喂一次,
             # 否则「不开页面就永远没有权重」。

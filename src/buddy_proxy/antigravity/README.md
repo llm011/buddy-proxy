@@ -205,18 +205,21 @@ cascade/trajectory 保持一致，step 随历史推进。同账号空流重试�
 
 ## 指纹对齐表
 
-版本探测顺序：env（`ANTIGRAVITY_UA_VERSION`）> 本机有效 product.json >
-官方更新 manifest（后台每 6 小时刷新，失败沿用缓存）> 内置 fallback。对话请求
-仅带 `Authorization` / `Content-Type` / `User-Agent`，并固定 HTTP/1.1；管理接口
-仍复用同一 UA。未知版本不拼接旧版本的 changelist，避免伪造不匹配的构建号。
+版本探测顺序：env（`ANTIGRAVITY_UA_VERSION` / `ANTIGRAVITY_CLIENT_VERSION`）>
+本机有效安装（旧版 `product.json` / 新版 Electron Hub `Contents/Info.plist`）>
+官方更新 manifest（后台每 6 小时刷新，失败沿用缓存）> 内置 fallback（`2.43.1`）。
+对话与管理接口统一带 `Authorization` / `Content-Type` / `User-Agent` /
+`X-Client-Name` / `X-Client-Version` / `x-goog-api-client`，并固定 HTTP/1.1；
+未被 env 或旧版 `product.json` 单独固定时，`X-Client-Version` 与 `User-Agent`
+版本保持一致。未知版本不拼接旧版本的 changelist，避免伪造不匹配的构建号。
 
 | 项 | 值（fallback） | 来源 |
 |---|---|---|
 | client_id | `1071006060591-tmhssin2h21lcre235vtolojh4g403ep.apps.googleusercontent.com` | agy strings + 参考实现一致 |
 | scopes | cloud-platform, userinfo.email, userinfo.profile, cclog, experimentsandconfigs | 同上 |
 | 端点 | `daily-cloudcode-pa.googleapis.com` → `cloudcode-pa.googleapis.com` | 参考实现同序；`CLOUD_CODE_URL` env 可覆盖（agy 内置） |
-| `X-Client-*` / `x-goog-api-client` | 对话请求不再发送 | 与原生 Hub 最小三头对齐 |
-| UA | `antigravity/hub/<version> (aidev_client; os_type=<os>; arch=<arch>[; cl=<changelist>])`（fallback `2.36.0`） | 官方 manifest + 已验证 CL 映射 |
+| `X-Client-Name` / `X-Client-Version` / `x-goog-api-client` | `antigravity` / 跟随 UA（fallback `2.43.1`） / `gl-node/18.18.2 fire/0.8.6 grpc/1.10.x` | 官方桌面客户端标识（缺一会触发裸 429） |
+| UA | `antigravity/hub/<version> (aidev_client; os_type=<os>; arch=<arch>[; cl=<changelist>])`（fallback `2.43.1`） | 本机 Info.plist / 官方 manifest + 已验证 CL 映射 |
 | CLIENT_METADATA | 数字枚举 `{ideType: 9, platform: 1-5, pluginType: 2}` | agy 是数字枚举（与 gemini 通道的字符串枚举不同） |
 | redirect path | `/oauth-callback`（PKCE S256 + state） | agy strings |
 

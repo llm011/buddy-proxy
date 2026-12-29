@@ -12,10 +12,14 @@ def _offline_fingerprint(monkeypatch):
     monkeypatch.setattr(fp, "_UA_VERSION", None)
     monkeypatch.setattr(fp, "_LOCAL_UA_VERSION", "")
     monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
+    monkeypatch.setattr(fp, "_LOCAL_CLIENT_VERSION", "")
     monkeypatch.setattr(fp, "_LATEST_VERSION", fp.FALLBACK_UA_VERSION)
     monkeypatch.setattr(fp, "_LATEST_CHECKED_AT", 0.0)
+    monkeypatch.setattr(fp, "_LATEST_RETRY_AT", 0.0)
     monkeypatch.setattr(fp, "_refresh_running", False)
     monkeypatch.setattr(fp, "_schedule_refresh", lambda: None)
+    monkeypatch.setattr(fp, "_product_json_paths", lambda: [])
+    monkeypatch.setattr(fp, "_info_plist_paths", lambda: [])
 
 # ---------------------------------------------------------------------------
 # envelope：chat → antigravity 包装体
@@ -360,15 +364,16 @@ def test_fallback_ua_clears_upstream_version_gate(monkeypatch):
     monkeypatch.setattr(fp, "_CLIENT_VERSION", None)
     monkeypatch.setattr(fp, "_product_json_paths", lambda: [])
 
-    assert fp.FALLBACK_UA_VERSION == "2.36.0"
+    assert fp.FALLBACK_UA_VERSION == "2.43.1"
+    assert fp.FALLBACK_CLIENT_VERSION == "2.43.1"
     assert fp._at_least(fp.FALLBACK_UA_VERSION, fp.MIN_UA_VERSION)
     assert fp.user_agent("gemini-3.8-flash-tiered").startswith(
-        "antigravity/hub/2.36.0 (aidev_client; os_type="
+        "antigravity/hub/2.43.1 (aidev_client; os_type="
     )
     h = fp.auth_headers("tok", stream=True)
     # 三个客户端标识头必须都在（上游对「有效 token 但不像客户端」的请求回裸 429）。
-    assert "X-Client-Version" in h
-    assert h["User-Agent"].startswith("antigravity/hub/2.36.0 (aidev_client; ")
+    assert h["X-Client-Version"] == "2.43.1"
+    assert h["User-Agent"].startswith("antigravity/hub/2.43.1 (aidev_client; ")
 
 
 def test_user_agent_shape_unlocks_gemini4_family():
@@ -428,3 +433,133 @@ def test_local_product_json_prerelease_suffix_kept(monkeypatch, tmp_path):
     assert fp._version_tuple("garbage") is None
     ua_ver, _client_ver = fp._detect_versions()
     assert ua_ver == "2.32.1-beta.3"  # >= MIN_UA_VERSION，保留本机真实版本
+
+
+def test_fingerprint_reads_info_plist_and_aligns_client_version(monkeypatch, tmp_path):
+    """新版 Electron Antigravity.app 无 product.json，须读 Info.plist 并对齐双头。"""
+    import plistlib
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
+    plist_path = tmp_path / "Info.plist"
+    plist_path.write_bytes(plistlib.dumps({
+        "CFBundleShortVersionString": "2.38.0",
+        "CFBundleVersion": "2.38.0",
+    }))
+    refresh_calls: list[bool] = []
+    monkeypatch.setattr(fp, "_schedule_refresh", lambda: refresh_calls.append(True))
+    monkeypatch.setattr(fp, "_info_plist_paths", lambda: [plist_path])
+
+    h = fp.auth_headers("tok")
+    assert fp.ua_version() == "2.38.0"
+    assert fp.client_version() == "2.38.0"
+    assert h["User-Agent"].startswith("antigravity/hub/2.38.0 (aidev_client; ")
+    assert h["X-Client-Version"] == "2.38.0"
+    assert refresh_calls == [], "本机有效版本优先，不应触发冗余 manifest 刷新"
+
+
+def test_fingerprint_info_plist_falls_back_to_bundle_version_and_second_path(monkeypatch, tmp_path):
+    """首个路径缺失时继续检查候选路径，缺 ShortVersion 时退回 CFBundleVersion。"""
+    import plistlib
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
+    missing = tmp_path / "missing" / "Info.plist"
+    second = tmp_path / "user" / "Info.plist"
+    second.parent.mkdir()
+    second.write_bytes(plistlib.dumps({"CFBundleVersion": "2.39.0"}))
+    monkeypatch.setattr(fp, "_info_plist_paths", lambda: [missing, second])
+
+    assert fp.ua_version() == "2.39.0"
+    assert fp.client_version() == "2.39.0"
+
+
+def test_fingerprint_info_plist_below_floor_lifts_both_headers(monkeypatch, tmp_path):
+    """Info.plist 版本低于门槛时，UA 与 X-Client-Version 一起抬到动态版本，避免脱节。"""
+    import plistlib
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
+    plist_path = tmp_path / "Info.plist"
+    plist_path.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "2.10.0"}))
+    monkeypatch.setattr(fp, "_info_plist_paths", lambda: [plist_path])
+
+    assert fp.ua_version() == fp.FALLBACK_UA_VERSION
+    assert fp.client_version() == fp.FALLBACK_UA_VERSION
+
+
+def test_fingerprint_client_version_tracks_dynamic_manifest_updates(monkeypatch):
+    """动态模式下 manifest 刷新后，User-Agent 与 X-Client-Version 同步前进。"""
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
+    assert fp.ua_version() == fp.FALLBACK_UA_VERSION
+    assert fp.client_version() == fp.FALLBACK_UA_VERSION
+
+    monkeypatch.setattr(fp, "_LATEST_VERSION", "2.45.0")
+    h = fp.auth_headers("tok")
+    assert h["User-Agent"].startswith("antigravity/hub/2.45.0 (aidev_client; ")
+    assert h["X-Client-Version"] == "2.45.0"
+
+
+def test_fingerprint_env_ua_override_aligns_client_version(monkeypatch, tmp_path):
+    """仅设置 ANTIGRAVITY_UA_VERSION 时 X-Client-Version 自动对齐，不回落旧常数。"""
+    import plistlib
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    plist_path = tmp_path / "Info.plist"
+    plist_path.write_bytes(plistlib.dumps({"CFBundleShortVersionString": "2.38.0"}))
+    monkeypatch.setattr(fp, "_info_plist_paths", lambda: [plist_path])
+    monkeypatch.setenv("ANTIGRAVITY_UA_VERSION", "2.44.0")
+    monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
+
+    h = fp.auth_headers("tok")
+    assert h["User-Agent"].startswith("antigravity/hub/2.44.0 (aidev_client; ")
+    assert h["X-Client-Version"] == "2.44.0"
+
+
+def test_fingerprint_cold_start_refreshes_with_low_uptime_and_respects_retry_backoff(monkeypatch):
+    """系统开机不足 6 小时（monotonic < TTL）首次检查仍须触发刷新，失败后按 retry 间隔退避。"""
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
+    now = [10.0]
+    monkeypatch.setattr(fp.time, "monotonic", lambda: now[0])
+    calls: list[float] = []
+    monkeypatch.setattr(fp, "_schedule_refresh", lambda: calls.append(now[0]))
+
+    assert fp.ua_version() == fp.FALLBACK_UA_VERSION
+    assert calls == [10.0]
+
+    # 模拟一次刷新失败：写 _LATEST_RETRY_AT = now + _VERSION_RETRY_S
+    monkeypatch.setattr(fp, "_fetch_latest_version", lambda: (_ for _ in ()).throw(RuntimeError("boom")))
+    fp._refresh_latest_version()
+    calls.clear()
+
+    now[0] = 10.0 + fp._VERSION_RETRY_S - 1.0
+    fp._refresh_latest_if_stale()
+    assert calls == [], "失败退避期内不应重复刷新"
+
+    now[0] = 10.0 + fp._VERSION_RETRY_S + 1.0
+    fp._refresh_latest_if_stale()
+    assert calls == [now[0]]
+
+
+def test_product_json_missing_first_path_checks_second_path(monkeypatch, tmp_path):
+    """product.json 首个路径不存在时不能提前跳出循环，应继续检查第二个路径。"""
+    from buddy_proxy.antigravity import fingerprint as fp
+
+    monkeypatch.delenv("ANTIGRAVITY_UA_VERSION", raising=False)
+    monkeypatch.delenv("ANTIGRAVITY_CLIENT_VERSION", raising=False)
+    missing = tmp_path / "missing" / "product.json"
+    second = tmp_path / "user" / "product.json"
+    second.parent.mkdir()
+    second.write_text('{"ideVersion": "2.37.0", "version": "1.112.0"}', encoding="utf-8")
+    monkeypatch.setattr(fp, "_product_json_paths", lambda: [missing, second])
+
+    assert fp.ua_version() == "2.37.0"
+    assert fp.client_version() == "1.112.0"

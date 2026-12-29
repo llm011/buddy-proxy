@@ -208,3 +208,72 @@ def test_quota_failure_backoff_doubles_and_caps():
     mgr.invalidate_quota("antigravity")
     assert "quota:antigravity" not in mgr._fail_counts
     assert mgr._fail_counts.get("checkin:trae") == 99  # 别的通道不受影响
+
+
+def test_load_balance_warm_ignores_session_rotation_only_providers():
+    """仅开 session_rotation、未开 load_balance 时，后台预热绝不能主动打 quota()。"""
+    from types import SimpleNamespace
+
+    from buddy_proxy.benefits import BenefitsManager
+
+    calls: list[str] = []
+
+    class _FakeAG:
+        def quota(self):
+            calls.append("hit")
+            return {"items": []}
+
+    mgr = BenefitsManager.__new__(BenefitsManager)
+    mgr._state = SimpleNamespace(
+        load_balance=set(),
+        session_rotation={"antigravity"},
+        disabled_providers=set(),
+        providers={"antigravity": _FakeAG()},
+    )
+    mgr._cache = {}
+    mgr._fail_counts = {}
+    mgr._refreshing = {}
+    mgr._providers = lambda: {"antigravity": _FakeAG()}  # type: ignore[method-assign]
+
+    asyncio.run(mgr._warm_load_balance_once())
+    assert calls == [], "session_rotation 不依赖额度权重，后台预热不该主动查上游"
+
+
+def test_load_balance_warm_respects_failure_backoff():
+    """load_balance 后台预热遇到失败缓存必须遵守指数退避，不能每 10 分钟绕过退避重打。"""
+    from types import SimpleNamespace
+
+    from buddy_proxy.benefits import BenefitsManager
+
+    calls: list[str] = []
+
+    class _FakeAG:
+        def quota(self):
+            calls.append("hit")
+            return {"items": [{"label": "Antigravity 额度查询失败", "query_failed": True}]}
+
+    provider = _FakeAG()
+    mgr = BenefitsManager.__new__(BenefitsManager)
+    mgr._state = SimpleNamespace(
+        load_balance={"antigravity"},
+        session_rotation=set(),
+        disabled_providers=set(),
+        providers={"antigravity": provider},
+    )
+    mgr._refreshing = {}
+    mgr._providers = lambda: {"antigravity": provider}  # type: ignore[method-assign]
+
+    key = "quota:antigravity"
+    # 连续失败多次后退避封顶到 3600s；600s 前的失败缓存仍在退避期内，预热必须跳过。
+    mgr._fail_counts = {key: 8}
+    mgr._cache = {
+        key: (time.time() - 600, {"items": [{"label": "fail", "query_failed": True}]}),
+    }
+
+    asyncio.run(mgr._warm_load_balance_once())
+    assert calls == [], "失败退避期内预热循环不得绕过 _failure_backoff 重打上游"
+
+    # 超过退避上限（3600s）后允许恢复一次重试
+    mgr._cache[key] = (time.time() - 3700, {"items": [{"label": "fail", "query_failed": True}]})
+    asyncio.run(mgr._warm_load_balance_once())
+    assert calls == ["hit"]
