@@ -397,6 +397,7 @@ class AgyLogSyncer:
             skipped_old = 0
             skipped_dup = 0
             dirty = not has_cursor
+            pending: list[tuple[ParsedTranscriptRow, str, str]] = []
             sources = _discover_sources(self.cli_root, self.orca_root, self.excluded_roots)
 
             for tpath, client, conv_id, log_dir, log_pattern in sources:
@@ -456,30 +457,8 @@ class AgyLogSyncer:
                     if parsed.log_id in seen_set:
                         skipped_dup += 1
                         continue
-                    self.metrics.record(
-                        provider=PROVIDER_ID,
-                        model=parsed.model,
-                        protocol="agy-local",
-                        status=parsed.status,
-                        duration_ms=None,
-                        ttft_ms=None,
-                        stream=False,
-                        prompt_tokens=parsed.prompt_tokens,
-                        completion_tokens=parsed.completion_tokens,
-                        cached_tokens=parsed.cached_tokens,
-                        error=parsed.error,
-                        client=client,
-                        account=email,
-                        usage_trace={
-                            "source": client,
-                            "session_hash": conv_id[:80],
-                        },
-                        ts=parsed.ts,
-                        log_id=parsed.log_id,
-                    )
                     seen_set.add(parsed.log_id)
-                    seen_list.append(parsed.log_id)
-                    imported += 1
+                    pending.append((parsed, client, email))
 
                 files_state[key] = {
                     "offset": new_offset,
@@ -488,6 +467,33 @@ class AgyLogSyncer:
                     "email_hint": email,
                 }
                 dirty = True
+
+            # 按 ts 升序落盘，避免跨会话首次补导时旧记录覆盖 _prev_prompt / prefix_reuse。
+            pending.sort(key=lambda item: (item[0].ts, item[0].conv_id, item[0].step_index))
+            for parsed, client, email in pending:
+                self.metrics.record(
+                    provider=PROVIDER_ID,
+                    model=parsed.model,
+                    protocol="agy-local",
+                    status=parsed.status,
+                    duration_ms=None,
+                    ttft_ms=None,
+                    stream=False,
+                    prompt_tokens=parsed.prompt_tokens,
+                    completion_tokens=parsed.completion_tokens,
+                    cached_tokens=parsed.cached_tokens,
+                    error=parsed.error,
+                    client=client,
+                    account=email,
+                    usage_trace={
+                        "source": client,
+                        "session_hash": parsed.conv_id[:80],
+                    },
+                    ts=parsed.ts,
+                    log_id=parsed.log_id,
+                )
+                seen_list.append(parsed.log_id)
+                imported += 1
 
             if dirty:
                 if len(seen_list) > MAX_SEEN_IDS:

@@ -366,3 +366,67 @@ def test_sync_handles_error_status_rows() -> None:
     assert parsed.error == "agy_status:ERROR(4)"
     assert parsed.prompt_tokens == 5226 + 45028
     assert "SECRET" not in parsed.error
+
+
+def test_sync_sorts_pending_records_by_ts(tmp_path: pathlib.Path) -> None:
+    cli_root = tmp_path / "cli"
+    metrics = MetricsCollector(tmp_path / "metrics.jsonl")
+    # conv-a 晚于 conv-b，目录顺序是 conv-a 在前，应按 ts 升序写入（conv-b 在前）
+    _write_transcript(cli_root / "brain", "conv-a", [
+        {
+            "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": _iso_utc(_today_ts(2.0)), "model": "gemini-helium-high",
+            "input_tokens": 200, "output_tokens": 20, "cache_read_tokens": 0,
+        },
+    ])
+    _write_transcript(cli_root / "brain", "conv-b", [
+        {
+            "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": _iso_utc(_today_ts(1.0)), "model": "gemini-helium-high",
+            "input_tokens": 100, "output_tokens": 10, "cache_read_tokens": 0,
+        },
+    ])
+    syncer = log_sync.AgyLogSyncer(
+        metrics, cli_root=cli_root, orca_root=tmp_path / "orca",
+        cursor_path=tmp_path / "cursor.json", excluded_roots=(),
+    )
+    res = syncer.sync_once(now=_today_ts(3.0))
+    assert res["imported"] == 2
+    rows = [json.loads(line) for line in (tmp_path / "metrics.jsonl").read_text().splitlines() if line.strip()]
+    assert [r["prompt_tokens"] for r in rows] == [100, 200]
+
+
+def test_collect_chat_captures_conversation_id_from_init_event(tmp_path: pathlib.Path, monkeypatch) -> None:
+    pdir = tmp_path / "profile-2"
+    wdir = pdir / "workspace"
+    wdir.mkdir(parents=True)
+    conv_id = "conv-init-only"
+    _write_transcript(pdir / ".gemini" / "antigravity-cli" / "brain", conv_id, [
+        {
+            "step_index": 1, "type": "PLANNER_RESPONSE", "status": "DONE",
+            "created_at": "2026-12-30T01:00:00Z", "model": "gemini-helium-high",
+            "input_tokens": 500, "output_tokens": 50, "cache_read_tokens": 100,
+        },
+    ])
+
+    class _FakeProc:
+        returncode = 0
+
+        async def communicate(self):
+            ev1 = {"type": "init", "conversation_id": conv_id}
+            ev2 = {"type": "result", "status": "SUCCESS", "response": "ok", "usage": {"input_tokens": 0, "output_tokens": 0}}
+            return (json.dumps(ev1) + "\n" + json.dumps(ev2) + "\n").encode("utf-8"), b""
+
+    async def _fake_exec(*_args, **_kwargs):
+        return _FakeProc()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    provider = AgySafeProvider()
+    resp = asyncio.run(
+        provider._collect_chat(
+            ["agy"], wdir, {}, "gemini-helium-high", "profile-2", 10.0, profile_dir=pdir,
+        )
+    )
+    payload = json.loads(resp.body.decode("utf-8"))
+    assert payload["usage"]["prompt_tokens"] == 600
+    assert payload["usage"]["cached_tokens"] == 100

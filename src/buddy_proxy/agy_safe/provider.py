@@ -231,19 +231,33 @@ def parse_stream_json_event(line: str) -> dict[str, Any]:
     # 增量文本事件（兼容 delta / content_block_delta / assistant chunk）
     delta = ev.get("delta")
     if isinstance(delta, str) and delta:
-        return {"kind": "delta", "text": delta}
+        out: dict[str, Any] = {"kind": "delta", "text": delta}
+        if conv_id:
+            out["conversation_id"] = conv_id
+        return out
     if isinstance(delta, dict):
         dt = delta.get("text") or delta.get("content")
         if isinstance(dt, str) and dt:
-            return {"kind": "delta", "text": dt}
+            out = {"kind": "delta", "text": dt}
+            if conv_id:
+                out["conversation_id"] = conv_id
+            return out
     if etype in ("text", "chunk", "message", "assistant"):
         val = ev.get("text") or ev.get("content")
         if isinstance(val, str) and val:
-            return {"kind": "delta", "text": val}
+            out = {"kind": "delta", "text": val}
+            if conv_id:
+                out["conversation_id"] = conv_id
+            return out
         if isinstance(ev.get("message"), dict):
             val = _content_to_text(ev["message"].get("content"))
             if val:
-                return {"kind": "delta", "text": val}
+                out = {"kind": "delta", "text": val}
+                if conv_id:
+                    out["conversation_id"] = conv_id
+                return out
+    if conv_id:
+        return {"kind": "ignore", "conversation_id": conv_id}
     return {"kind": "ignore"}
 
 
@@ -525,12 +539,12 @@ class AgySafeProvider(BaseProvider):
 
         for line in (stdout_b or b"").decode("utf-8", errors="replace").splitlines():
             parsed = parse_stream_json_event(line)
+            if parsed.get("conversation_id"):
+                conv_id = str(parsed["conversation_id"])
             if parsed["kind"] == "delta":
                 chunks.append(parsed["text"])
             elif parsed["kind"] == "result":
                 result_text = parsed["text"]
-                if parsed.get("conversation_id"):
-                    conv_id = str(parsed["conversation_id"])
                 if parsed["usage"]:
                     usage = parsed["usage"]
             elif parsed["kind"] == "error":
@@ -612,6 +626,8 @@ class AgySafeProvider(BaseProvider):
                 if not raw_line:
                     break
                 parsed = parse_stream_json_event(raw_line.decode("utf-8", errors="replace"))
+                if parsed.get("conversation_id"):
+                    conv_id = str(parsed["conversation_id"])
                 if parsed["kind"] == "delta":
                     emitted_any = True
                     chunk = {
@@ -620,8 +636,6 @@ class AgySafeProvider(BaseProvider):
                     }
                     yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8")
                 elif parsed["kind"] == "result":
-                    if parsed.get("conversation_id"):
-                        conv_id = str(parsed["conversation_id"])
                     if parsed["usage"]:
                         usage = parsed["usage"]
                     if not emitted_any and parsed["text"]:
