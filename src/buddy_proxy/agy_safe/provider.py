@@ -14,6 +14,7 @@ import asyncio
 import json
 import logging
 import os
+import pathlib
 import time
 import uuid
 from datetime import datetime
@@ -129,6 +130,64 @@ def _normalize_usage(raw_usage: Any) -> dict[str, int] | None:
         except (TypeError, ValueError):
             pass
     return res
+
+
+def _usage_is_nonzero(usage: dict[str, int] | None) -> bool:
+    if not isinstance(usage, dict):
+        return False
+    return bool(
+        int(usage.get("prompt_tokens") or 0) > 0
+        or int(usage.get("completion_tokens") or 0) > 0
+        or int(usage.get("cached_tokens") or 0) > 0
+    )
+
+
+def read_transcript_usage(profile_dir: pathlib.Path | str | None, conversation_id: str) -> dict[str, int] | None:
+    """只读回读该 profile 的 ``transcript.jsonl`` 最新一条非零 token 的 ``PLANNER_RESPONSE``。
+
+    仅读取 ``input_tokens`` / ``output_tokens`` / ``cache_read_tokens``，绝不读取正文。
+    """
+    cid = str(conversation_id or "").strip()
+    if not profile_dir or not cid or "/" in cid or "\\" in cid or ".." in cid:
+        return None
+    tpath = (
+        pathlib.Path(profile_dir)
+        / ".gemini" / "antigravity-cli" / "brain" / cid
+        / ".system_generated" / "logs" / "transcript.jsonl"
+    )
+    if not tpath.is_file():
+        return None
+    latest: dict[str, int] | None = None
+    try:
+        with open(tpath, encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    raw = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(raw, dict) or raw.get("type") != "PLANNER_RESPONSE":
+                    continue
+                try:
+                    inp = max(0, int(raw.get("input_tokens") or 0))
+                    out = max(0, int(raw.get("output_tokens") or 0))
+                    cached = max(0, int(raw.get("cache_read_tokens") or 0))
+                except (TypeError, ValueError):
+                    continue
+                if inp == 0 and out == 0 and cached == 0:
+                    continue
+                prompt = inp + cached
+                latest = {
+                    "prompt_tokens": prompt,
+                    "completion_tokens": out,
+                    "cached_tokens": cached,
+                    "total_tokens": prompt + out,
+                }
+    except OSError:
+        return None
+    return latest
 
 
 def parse_stream_json_event(line: str) -> dict[str, Any]:
@@ -421,10 +480,10 @@ class AgySafeProvider(BaseProvider):
 
         if stream:
             return StreamingResponse(
-                self._stream_chat(cmd, wdir, env, model, chosen.id, timeout_s),
+                self._stream_chat(cmd, wdir, env, model, chosen.id, timeout_s, profile_dir=pdir),
                 media_type="text/event-stream",
             )
-        return await self._collect_chat(cmd, wdir, env, model, chosen.id, timeout_s)
+        return await self._collect_chat(cmd, wdir, env, model, chosen.id, timeout_s, profile_dir=pdir)
 
     async def _collect_chat(
         self,
@@ -434,6 +493,8 @@ class AgySafeProvider(BaseProvider):
         model: str,
         account_id: str,
         timeout_s: float,
+        *,
+        profile_dir: pathlib.Path | None = None,
     ) -> JSONResponse:
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -450,6 +511,7 @@ class AgySafeProvider(BaseProvider):
         chunks: list[str] = []
         result_text = ""
         usage: dict[str, int] | None = None
+        conv_id = ""
         err_msg = ""
         err_code = 502
         try:
@@ -467,6 +529,8 @@ class AgySafeProvider(BaseProvider):
                 chunks.append(parsed["text"])
             elif parsed["kind"] == "result":
                 result_text = parsed["text"]
+                if parsed.get("conversation_id"):
+                    conv_id = str(parsed["conversation_id"])
                 if parsed["usage"]:
                     usage = parsed["usage"]
             elif parsed["kind"] == "error":
@@ -486,6 +550,10 @@ class AgySafeProvider(BaseProvider):
             raise HTTPException(status_code=code, detail={"error": {"message": raw_err[:240], "type": kind}})
 
         content = "".join(chunks) if chunks else result_text
+        if not _usage_is_nonzero(usage) and conv_id:
+            fallback_usage = read_transcript_usage(profile_dir or (pathlib.Path(cwd).parent if cwd else None), conv_id)
+            if fallback_usage:
+                usage = fallback_usage
         if usage:
             try:
                 meta = ACCOUNT_META.get()
@@ -516,12 +584,15 @@ class AgySafeProvider(BaseProvider):
         model: str,
         account_id: str,
         timeout_s: float,
+        *,
+        profile_dir: pathlib.Path | None = None,
     ) -> AsyncIterator[bytes]:
         cid = f"chatcmpl-{uuid.uuid4().hex[:24]}"
         created = int(time.time())
         proc: asyncio.subprocess.Process | None = None
         emitted_any = False
         usage: dict[str, int] | None = None
+        conv_id = ""
         try:
             proc = await asyncio.create_subprocess_exec(
                 *cmd,
@@ -549,6 +620,8 @@ class AgySafeProvider(BaseProvider):
                     }
                     yield f"data: {json.dumps(chunk, ensure_ascii=False)}\n\n".encode("utf-8")
                 elif parsed["kind"] == "result":
+                    if parsed.get("conversation_id"):
+                        conv_id = str(parsed["conversation_id"])
                     if parsed["usage"]:
                         usage = parsed["usage"]
                     if not emitted_any and parsed["text"]:
@@ -575,6 +648,10 @@ class AgySafeProvider(BaseProvider):
                 yield f"data: {json.dumps(err_obj, ensure_ascii=False)}\n\n".encode("utf-8")
                 yield b"data: [DONE]\n\n"
                 return
+            if not _usage_is_nonzero(usage) and conv_id:
+                fallback_usage = read_transcript_usage(profile_dir or (pathlib.Path(cwd).parent if cwd else None), conv_id)
+                if fallback_usage:
+                    usage = fallback_usage
             end_chunk: dict[str, Any] = {
                 "id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
                 "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
