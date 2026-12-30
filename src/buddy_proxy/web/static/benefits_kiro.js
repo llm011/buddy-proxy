@@ -126,9 +126,13 @@ function renderKiroPanel() {
       <span class="pat-head-mid">${quotaAccountTotal(groups, !!(kiro.quota && kiro.quota.sum_items))}
         <span class="muted" style="font-size:11px">${multi ? '402/429/403 自动切换（按导入顺位）' : `${accts.length} 个账号`}</span>
       </span>
-      <span class="pat-head-actions">${providerLoadBalanceToggle('kiro', multi)}${providerRefreshButton('kiro')}
-      <button class="ghost" onclick="kiroOpenImport()">导入 auth 文件</button>
-      <button class="ghost" onclick="kiroStartLogin()">浏览器授权</button>${fold.toggle}</span>
+      <span class="pat-head-actions">${providerLoadBalanceToggle('kiro', multi)}
+      <button class="ghost" onclick="kiroStartLogin()">浏览器授权</button>
+      <span class="provider-quota-icons">${quotaHeaderIconButton('import', {
+        label: '导入 auth 文件',
+        tip: '导入 Kiro auth 文件',
+        onclick: 'kiroOpenImport()',
+      })}${providerRefreshButton('kiro')}${fold.toggle}</span></span>
     </div>
     ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${ordered.length ? `<div class="pat-quota-grid">${quotaHtml}</div>`
       : '<div class="empty" style="padding:10px 0">还没有账号</div>'}

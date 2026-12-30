@@ -288,10 +288,47 @@ function acctDisableButton(pid, acct) {
       `onclick="setAccountDisabled('${pid}','${acct.id}',true,this)">⏸ 下线</button>`;
 }
 
+/** 标题栏纯图标操作的 SVG 图形（与 #665 CodeBuddy 导入图标同规格：14×14 / stroke=2）。
+ *  五类操作严格区分：刷新额度/状态（双弧箭头）、刷新积分（叠币）、刷新昵称（人像+笔）、
+ *  导入（托盘向上箭头）、新增（人像+加号）。 */
+const QUOTA_HEADER_ICON_SVGS = {
+  import: '<path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>',
+  add: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6m3-3h-6"/>',
+  refresh: '<path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/>',
+  refreshCredits: '<circle cx="8.5" cy="9" r="5"/><path d="M17.8 10.6A5 5 0 1 1 10.6 17.8"/><path d="M8.5 6.8v4.4M6.9 8.2h3.2"/>',
+  refreshNickname: '<circle cx="9" cy="7" r="4"/><path d="M2 21v-2a4 4 0 0 1 4-4h5"/><path d="M18.5 14.5a2 2 0 1 1 2.8 2.8L16 22l-3.5.7.7-3.5z"/>',
+};
+
+function quotaHeaderIconSvg(kind) {
+  const body = QUOTA_HEADER_ICON_SVGS[kind] || '';
+  return `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" ` +
+    `stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${body}</svg>`;
+}
+
+/** 渠道标题栏统一纯图标按钮（#665 模式）：
+ *  - aria-label 保留给读屏与触屏可访问名称；
+ *  - title 在首次悬停/聚焦时由 app.js 迁为即时 Tooltip（无原生延迟与双弹窗）；
+ *  - 默认开启 data-tip-wrap="1"，长说明在窄屏内换行不裁切。 */
+function quotaHeaderIconButton(kind, opts = {}) {
+  const label = opts.label || '';
+  const tip = opts.tip || label;
+  const cls = opts.cls ? ` ${esc(opts.cls)}` : '';
+  const wrap = opts.wrap === false ? '' : ' data-tip-wrap="1"';
+  const disabled = opts.disabled ? ' disabled' : '';
+  const attrs = opts.attrs ? ` ${opts.attrs}` : '';
+  const onclick = opts.onclick ? ` onclick="${opts.onclick}"` : '';
+  return `<button type="button" class="ghost provider-quota-icon${cls}" ` +
+    `aria-label="${esc(label)}" title="${esc(tip)}"${wrap}${disabled}${attrs}${onclick}>` +
+    `${quotaHeaderIconSvg(kind)}</button>`;
+}
+
 /** 渠道标题统一使用的整体额度刷新按钮。 */
 function providerRefreshButton(pid) {
-  return `<button class="ghost provider-quota-icon" title="刷新本通道全部账号额度（绕过缓存重查）" ` +
-    `onclick="refreshProviderQuota('${pid}', this)">↻</button>`;
+  return quotaHeaderIconButton('refresh', {
+    label: '刷新本通道全部账号额度',
+    tip: '刷新本通道全部账号额度（绕过缓存重查）',
+    onclick: `refreshProviderQuota('${pid}', this)`,
+  });
 }
 
 /** 负载均衡开关（provider 维度，额度卡标题栏）。

@@ -700,9 +700,13 @@ function renderRaccoonPanel() {
         <span class="pat-head-mid">${quotaAccountTotal(groups)}
           <span class="muted" style="font-size:11px">积分制：按模型倍率扣分，倍率 0 = 限免</span>
         </span>
-        <span class="pat-head-actions">${providerLoadBalanceToggle('raccoon', multi)}${providerRefreshButton('raccoon')}
-        <button class="ghost" title="导入账号：手机号+密码（可自动续期）/ 粘 token / 桌面端复用"
-          onclick="openRaccoonImport()">导入账号</button>${fold.toggle}</span>
+        <span class="pat-head-actions">${providerLoadBalanceToggle('raccoon', multi)}
+          <span class="provider-quota-icons">${quotaHeaderIconButton('import', {
+            label: '导入 Raccoon 账号',
+            tip: '导入账号：手机号+密码（可自动续期）/ 粘 token / 桌面端复用',
+            onclick: 'openRaccoonImport()',
+          })}${providerRefreshButton('raccoon')}${fold.toggle}</span>
+        </span>
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${groups.size ? `<div class="pat-quota-grid">${quotaHtml}</div>`
         : '<div class="empty" style="padding:12px 0">暂无账号额度数据</div>'}${fold.bodyEnd}

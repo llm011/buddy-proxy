@@ -134,8 +134,7 @@ async function refreshProviderQuota(pid, btn) {
   if (QREFRESH[pid]) return;
   QREFRESH[pid] = true;
   const requestSeq = ++QREFRESH_SEQ;
-  const prev = btn ? btn.innerHTML : '';
-  if (btn) { btn.disabled = true; btn.innerHTML = '⟳'; btn.classList.add('spinning'); }
+  if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
   try {
     const snapshot = await api('/ui/api/benefits/refresh', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
@@ -156,7 +155,7 @@ async function refreshProviderQuota(pid, btn) {
   } catch (e) { toast('刷新失败: ' + e.message, true); }
   finally {
     QREFRESH[pid] = false;
-    if (btn) { btn.disabled = false; btn.innerHTML = prev; btn.classList.remove('spinning'); }
+    if (btn) { btn.disabled = false; btn.classList.remove('spinning'); }
   }
 }
 

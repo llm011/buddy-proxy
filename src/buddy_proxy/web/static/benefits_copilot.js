@@ -257,9 +257,13 @@ function renderCopilotPanel() {
         <span class="pat-head-mid">
           <span class="muted" style="font-size:11px">${multi ? '429/401 自动冷却换号（按账号顺位）' : '额度耗尽自动切换下一个账号'}</span>
         </span>
-        <span class="pat-head-actions">${providerLoadBalanceToggle('copilot', multi)}${providerRefreshButton('copilot')}
+        <span class="pat-head-actions">${providerLoadBalanceToggle('copilot', multi)}
         <button class="ghost" title="从上游重新拉取模型目录（新模型上线时用）" onclick="copilotRefreshModels(this)">刷新模型</button>
-        <button class="ghost" title="粘贴 GitHub token，或从本机 gh 导入（无需安装 Copilot 客户端）" onclick="openCopilotImport()">导入账号</button>${fold.toggle}</span>
+        <span class="provider-quota-icons">${quotaHeaderIconButton('import', {
+          label: '导入 Copilot 账号',
+          tip: '导入 Copilot 账号：粘贴 GitHub token，或从本机 gh 导入（无需安装 Copilot 客户端）',
+          onclick: 'openCopilotImport()',
+        })}${providerRefreshButton('copilot')}${fold.toggle}</span></span>
       </div>
       ${fold.bodyStart}${noticeHtml ? `<div style="margin:6px 0">${noticeHtml}</div>` : ''}${ordered.length ? `<div class="pat-quota-grid">${quotaHtml}</div>`
         : '<div class="empty" style="padding:12px 0">暂无账号额度数据</div>'}${fold.bodyEnd}

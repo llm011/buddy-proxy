@@ -337,8 +337,10 @@ function quotaProviderFold(items, key) {
       + (empty ? '无额度数据' : '无剩余额度') + '</span>' : '',
     // 右侧小三角只是状态指示（非按钮）：展开朝下、折叠转 -90° 朝右；
     // 整行标题可点击（quotaProviderHeaderClick），所以这里不再挂 onclick。
+    // 用 data-tip 让非 button 元素也走全局 #bp-tooltip（app.js 只自动迁移 button[title]）。
     toggle: `<span class="provider-quota-toggle" data-provider-fold="${esc(key)}" ` +
-      `aria-expanded="${open}" aria-controls="${esc(id)}" title="${open ? '收起' : '展开'}面板">` +
+      `aria-expanded="${open}" aria-controls="${esc(id)}" aria-label="${open ? '收起' : '展开'}面板" ` +
+      `data-tip="${open ? '收起' : '展开'}面板">` +
       `<span class="chev" aria-hidden="true">▾</span></span>`,
     bodyStart: `<div class="provider-quota-body" id="${esc(id)}"${open ? '' : ' hidden'}>`,
     bodyEnd: '</div>',
@@ -383,8 +385,11 @@ function quotaProviderToggle(btn) {
   _persistProviderFoldState();
   const body = document.getElementById(btn.getAttribute('aria-controls'));
   if (body) body.hidden = !open;
+  const foldTip = (open ? '收起' : '展开') + '面板';
   btn.setAttribute('aria-expanded', String(open));
-  btn.title = (open ? '收起' : '展开') + '面板';
+  btn.setAttribute('aria-label', foldTip);
+  btn.setAttribute('data-tip', foldTip);
+  btn.title = foldTip;
   // 原本默认收起的面板初次展开时，里面 .qbody 的 scrollHeight 之前是 0，
   // 展开后再校准一次才能把「展开全部 N 项」按钮和裁剪高度算对。
   if (open && typeof syncQuotaFold === 'function') syncQuotaFold();
@@ -406,8 +411,11 @@ function quotaProviderSetAll(collapse) {
     PROVIDER_QUOTA_FOLD.open[key] = open;
     const body = document.getElementById(btn.getAttribute('aria-controls'));
     if (body) body.hidden = !open;
+    const foldTip = (open ? '收起' : '展开') + '面板';
     btn.setAttribute('aria-expanded', String(open));
-    btn.title = (open ? '收起' : '展开') + '面板';
+    btn.setAttribute('aria-label', foldTip);
+    btn.setAttribute('data-tip', foldTip);
+    btn.title = foldTip;
   });
   _persistProviderFoldState();
   // 展开后和单个展开一样：原本隐藏着的 .qbody 之前量到 0，要重算高度与按钮
