@@ -8,6 +8,10 @@ const types = { '.html': 'text/html', '.js': 'application/javascript', '.css': '
 const item = (label) => ({ label, used: 20, total: 100, remaining: 80, percent: 20, unit: 'credits' });
 const provider = (id, name, prefix = name) => ({ id, name, checkin: { supported: false }, quota: { supported: true,
   items: [1, 2].map(n => item(`${prefix} #${n} · 订阅额度`)) } });
+const agyFixture = provider('agy-safe', 'AGY Safe');
+// Synthetic CLI quota snapshot; the values and reset time are invented for this test.
+agyFixture.quota.items = [1, 2].map(n => ({ label: `AGY-Safe #${n} · Fixture Models · 5小时`,
+  window: '5h', used: 62.5, total: 100, remaining: 37.5, percent: 62.5, reset_ts: 946702800, unit: '%' }));
 const benefits = { providers: [
   provider('codebuddy', 'CodeBuddy'),
   provider('codex', 'Codex'),
@@ -16,7 +20,7 @@ const benefits = { providers: [
   provider('raccoon', 'Raccoon'),
   provider('kiro', 'Kiro'),
   provider('doubaowork', '豆包工作'),
-  provider('agy-safe', 'AGY Safe'),
+  agyFixture,
   provider('traepat', 'Trae PAT', 'PAT'),
   provider('generic-fixture', 'Generic'),
 ], today: {} };
@@ -139,6 +143,8 @@ async function run() {
     for (const { width, theme, touch, fallback } of cases) {
       const ctx = await browser.newContext({ viewport: { width, height: 900 }, isMobile: !!touch, hasTouch: !!touch });
       const page = await ctx.newPage();
+      await ctx.route('**/*', route => new URL(route.request().url()).origin === new URL(url).origin
+        ? route.continue() : route.abort());
       const errors = [];
       page.on('pageerror', e => errors.push(e.message));
       if (fallback) await page.route('**/ui/prism-switch.js', route => route.abort());
@@ -170,6 +176,12 @@ async function run() {
         agySafe.getByRole('button', { name: '添加账号', exact: true }),
       ].map(loc => loc.waitFor()));
 
+      const agyRow = page.locator('#agy-safe-panel .qitem').first();
+      await agyRow.waitFor();
+      assert.equal(await agyRow.locator('.wtag-long').textContent(), '5 小时窗');
+      assert.match(await agyRow.innerText(), /已用 62\.5%/);
+      assert.match(await agyRow.locator('.qlabel').innerText(), /重置/);
+      assert.doesNotMatch(await agyRow.locator('.qlabel').innerText(), /·\s*5小时/);
       assert.equal(await switchByName(pat, '负载均衡').count(), 0);
       assert.equal(await balance.evaluate(el => el.closest('.lb-toggle')._uiCtl.isPrism), !fallback);
 

@@ -277,6 +277,29 @@ def test_quota_and_error_tolerance(isolated_env: Path, monkeypatch: pytest.Monke
     assert profiles.get_account(p3.id).last_login_ok is None
 
 
+def test_quota_items_keep_5h_window_and_used_percent(isolated_env: Path, monkeypatch):
+    # 完全合成的 CLI 输出，余额与重置时间都不是实际快照。
+    usage_json = json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [{
+        "name": "Fixture Models",
+        "buckets": [
+            {"window": "5h", "remaining_fraction": 0.375, "reset_time": "2000-01-01T05:00:00Z"},
+            {"window": "weekly"},
+        ],
+    }]}}})
+    profile = profiles.create_account(alias="fixture")
+    profiles.update_account(profile.id, last_login_ok=True)
+    fake = _write_fake_agy(isolated_env, f"print({usage_json!r})")
+    monkeypatch.setenv("AGY_SAFE_BIN", str(fake))
+
+    short, weekly = AgySafeProvider().quota()["items"]
+    assert (short["window"], short["label"]) == ("5h", "AGY-Safe #1 · Fixture Models · 5小时")
+    assert (short["used"], short["percent"], short["remaining"]) == (62.5, 62.5, 37.5)
+    assert short["reset_ts"] == 946702800
+    assert (weekly["window"], weekly["percent"], weekly["remaining"], weekly["reset_ts"]) == (
+        "weekly", None, None, None,
+    )
+
+
 def test_session_rotation_sticky_and_skips_invalid(isolated_env: Path, monkeypatch: pytest.MonkeyPatch):
     p1 = profiles.create_account(alias="one")
     p2 = profiles.create_account(alias="two")
@@ -406,6 +429,36 @@ def test_parse_stream_json_error_event():
     ev = parse_stream_json_event(json.dumps({"type": "error", "message": "429 quota exceeded"}))
     assert ev["kind"] == "error"
     assert ev["status_code"] == 429
+
+
+def test_parse_stream_json_non_text_frames_are_not_deltas():
+    """思考/工具/元数据帧不能被当成正文 delta。
+
+    这些帧若映射成 delta，外层 ``_metrics_stream`` 会把它误记成首 token，
+    TTFT 就变成「思考/工具开始耗时」而不是用户看到正文的时间。
+    """
+    thinking = parse_stream_json_event(json.dumps({
+        "type": "delta", "delta": {"type": "thinking", "thinking": "let me think"},
+    }))
+    assert thinking["kind"] == "ignore"
+
+    tool = parse_stream_json_event(json.dumps({
+        "type": "tool_call", "tool_call": {"name": "shell", "args": "ls"},
+    }))
+    assert tool["kind"] == "ignore"
+
+    # init 帧只携带 conversation_id，供 transcript 回填 usage，不算正文
+    init = parse_stream_json_event(json.dumps({
+        "type": "init", "conversation_id": "conv-xyz",
+    }))
+    assert init["kind"] == "ignore"
+    assert init["conversation_id"] == "conv-xyz"
+
+    # 真正的正文增量仍被识别
+    body = parse_stream_json_event(json.dumps({
+        "type": "delta", "delta": {"type": "text", "text": "Hi"},
+    }))
+    assert body["kind"] == "delta" and body["text"] == "Hi"
 
 
 def test_configured_proxy_ignores_sentinels(monkeypatch: pytest.MonkeyPatch):

@@ -18,8 +18,8 @@ import logging
 import os
 import pathlib
 import re
-import time
 from contextvars import ContextVar
+from time import monotonic
 from typing import Any, Optional
 
 from fastapi import HTTPException
@@ -39,7 +39,9 @@ from buddy_proxy.core.state import (
 log = logging.getLogger(__name__)
 
 def _elapsed_ms(started: float) -> int:
-    return round((time.time() - started) * 1000)
+    # 入参是 monotonic() 起点（见 _instrument）。单调时钟不受 NTP/系统时间
+    # 回拨影响，否则请求跨越校时会算出负耗时；TTFT 与总耗时共用同一时钟。
+    return round((monotonic() - started) * 1000)
 
 
 def _metric_kwargs(meta: dict[str, Any] | None, context_trace: list[dict] | None) -> dict[str, Any]:
@@ -217,7 +219,9 @@ async def _instrument(
     # 读线程；请求任务结束后上下文随之丢弃，不会泄漏到其它请求。
     account_meta: dict[str, Any] = {}
     ACCOUNT_META.set(account_meta)
-    started = time.time()
+    # 一次派发从调用 provider.forward 前开始：包含该 provider 内的等待，
+    # 不含外层路由排队、窗口预检或前序候选的时间。
+    started = monotonic()
     trace = SendTrace(provider_id)
 
     def on_success() -> None:
@@ -392,8 +396,54 @@ class _StreamCompletion:
         self.completed = False
         self.failed = False
         self.has_output = False
+        #: 首次出现**用户可见正文**增量的标志。与 ``has_output`` 分开：后者把
+        #: thinking / 工具调用也算作「有输出」（用于会话成功判定），但 TTFT 必须
+        #: 只计模型正文——思考、工具状态、usage/元数据帧都不能冒充首 token。
+        self.has_visible_text = False
         self.comparable = calibrate
         self.overflow = False
+
+    @staticmethod
+    def _visible_text_delta(payload: dict[str, Any]) -> bool:
+        """这一帧是否带非空的用户可见模型正文增量。
+
+        只认三种协议的正文 delta：OpenAI chat ``choices[].delta.content``、
+        Anthropic ``content_block_delta`` 的 ``text_delta``、Responses 的
+        ``response.output_text.delta``。思考（reasoning/thinking）、工具调用、
+        纯 usage/状态帧一律不算。
+        """
+        kind = payload.get("type")
+        if kind == "response.output_text.delta":
+            delta = payload.get("delta")
+            return isinstance(delta, str) and bool(delta.strip())
+        if kind == "content_block_delta":
+            delta = payload.get("delta")
+            if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                text = delta.get("text")
+                return isinstance(text, str) and bool(text.strip())
+            return False
+        choices = payload.get("choices")
+        if isinstance(choices, list):
+            for choice in choices:
+                if not isinstance(choice, dict):
+                    continue
+                # 流式 delta；个别 provider 首帧直接给完整 message，也按正文算。
+                for key in ("delta", "message"):
+                    out = choice.get(key)
+                    if not isinstance(out, dict):
+                        continue
+                    content = out.get("content")
+                    if isinstance(content, str) and content.strip():
+                        return True
+                    # content 也可能是 parts 数组（{"type":"text","text":...}）
+                    if isinstance(content, list):
+                        for part in content:
+                            if (isinstance(part, dict)
+                                    and part.get("type") in (None, "text", "output_text")
+                                    and isinstance(part.get("text"), str)
+                                    and part["text"].strip()):
+                                return True
+        return False
 
     def feed(self, chunk: bytes | str) -> None:
         self.buffer += chunk.encode("utf-8") if isinstance(chunk, str) else chunk
@@ -429,6 +479,8 @@ class _StreamCompletion:
                 self.failed = True
             if kind in ("message_stop", "response.completed"):
                 self.completed = True
+            if not self.failed and not self.has_visible_text and self._visible_text_delta(payload):
+                self.has_visible_text = True
             delta = payload.get("delta")
             if isinstance(delta, dict) and any(delta.get(key) for key in (
                     "text", "thinking", "partial_json")):
@@ -469,11 +521,12 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
     """
     chunk_count = 0
     error = ""
-    first_ts: float | None = None
+    first_text_ts: float | None = None
     extractor = SSEUsageExtractor() if metrics is not None else None
     err_extractor = SSEErrorExtractor()
     completion = _StreamCompletion(calibrate=bool(context_trace))
     completed = False
+    cancelled = False
     try:
         # 只在上游迭代期间恢复本次调度；跨 yield 持有 ContextVar token 会在异任务关闭时失效。
         iterator = aiter(inner)
@@ -486,22 +539,33 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
                         chunk = await anext(iterator)
             except StopAsyncIteration:
                 break
-            if first_ts is None:
-                first_ts = time.time()
             chunk_count += 1
             if extractor is not None:
                 extractor.feed(chunk)
             err_extractor.feed(chunk)
             completion.feed(chunk)
+            # 只在首个**用户可见正文**帧打点：思考/工具/错误/usage 帧先到时，
+            # TTFT 仍为 null（旧记录也保持 null，不回填假零）。用单调时钟，避免
+            # 系统时间回拨把 TTFT 算成负数。
+            if first_text_ts is None and completion.has_visible_text:
+                first_text_ts = monotonic()
             yield chunk
         # 只在实际耗尽迭代器后提交；finally 也会在取消/GeneratorExit 时运行。
         completed = True
+    except (asyncio.CancelledError, GeneratorExit):
+        # 客户端中途停止不是成功；已送出的首正文仍保留实测 TTFT。
+        cancelled = True
+        raise
     except Exception as exc:
         error = f"stream error: {exc}"
         raise
     finally:
+        duration_ms = _elapsed_ms(started) if metrics is not None else None
         if not error and err_extractor.message:
             error = f"in-band error: {err_extractor.message}"
+        elif not error and completion.failed:
+            # Responses 的终态失败不一定带 error 字段。
+            error = "in-band stream failure"
         if (completed and completion.completed and completion.has_output and not completion.failed
                 and chunk_count and not error and 200 <= response_status < 300
                 and on_success is not None):
@@ -519,16 +583,20 @@ async def _metrics_stream(inner, metrics, *, provider_id: str, model_id: str,
                         _observe(context_trace[-1], provider_id, extractor.usage)
             _record_stream_metrics(
                 metrics, extractor.usage, provider_id=provider_id, model_id=model_id,
-                protocol=protocol, started=started, client=client, account_meta=account_meta,
-                chunk_count=chunk_count, first_ts=first_ts, error=error, context_trace=context_trace,
+                protocol=protocol, duration_ms=duration_ms,
+                status=499 if cancelled else (500 if error else response_status),
+                client=client, account_meta=account_meta, chunk_count=chunk_count,
+                ttft_ms=(round((first_text_ts - started) * 1000)
+                         if first_text_ts is not None else None),
+                error=error, context_trace=context_trace,
                 usage_trace=trace.snapshot(interrupted=not completed or not completion.completed)
                 if trace is not None else None,
             )
 
 
-def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, started,
-                           client, account_meta, chunk_count, first_ts, error, context_trace=None,
-                           usage_trace=None):
+def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, status,
+                           duration_ms, ttft_ms, client, account_meta, chunk_count, error,
+                           context_trace=None, usage_trace=None):
     credit, credit_estimated = _credit_or_estimate(
         provider_id, model_id, u, account=(account_meta or {}).get("account", ""))
     settled = _frame_credit(account_meta)
@@ -539,9 +607,8 @@ def _record_stream_metrics(metrics, u, *, provider_id, model_id, protocol, start
             and account_meta.get("ag_credit_exact"))
     _remember_baseline(provider_id, model_id, u, (account_meta or {}).get("account", ""))
     metrics.record(provider=provider_id, model=model_id, protocol=protocol,
-                   status=500 if error else 200, duration_ms=_elapsed_ms(started),
-                   stream=True, chunk_count=chunk_count, error=error, usage_trace=usage_trace,
-                   ttft_ms=round((first_ts - started) * 1000) if first_ts else None,
+                   status=status, duration_ms=duration_ms, stream=True, chunk_count=chunk_count,
+                   ttft_ms=ttft_ms, error=error, usage_trace=usage_trace,
                    prompt_tokens=u.get("prompt_tokens", 0),
                    completion_tokens=u.get("completion_tokens", 0),
                    cached_tokens=u.get("cached_tokens", 0),

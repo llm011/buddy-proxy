@@ -152,6 +152,8 @@ def test_sync_bootstrap_imports_only_today_and_skips_yesterday(tmp_path: pathlib
     assert by_client["orca-acp"]["account"] == "orca-user@example.com"
     assert by_client["orca-acp"]["prompt_tokens"] == 1000
     assert by_client["orca-acp"]["cached_tokens"] == 700
+    assert by_client["orca-acp"]["ttft_ms"] is None
+    assert by_client["orca-acp"]["duration_ms"] is None
 
 
 def test_sync_incremental_cursor_dedup_partial_and_truncation(tmp_path: pathlib.Path) -> None:
