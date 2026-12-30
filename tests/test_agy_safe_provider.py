@@ -467,9 +467,12 @@ def test_agy_safe_auth_url_link_and_xss_guard():
 
     js_path = Path(__file__).resolve().parents[1] / "src/buddy_proxy/web/static/benefits_agy_safe.js"
     src = js_path.read_text(encoding="utf-8")
-    assert 'id="agysafe-auth-url"' in src
-    assert 'target="_blank" rel="noopener noreferrer"' in src
-    assert "text-decoration:underline" in src
+    assert 'id="agysafe-auth-url"' not in src
+    assert "placeholder=\"粘贴授权码或回调 URL\"" in src
+    assert "复制登录链接" in src
+    assert "打开浏览器" in src
+    assert "window.open" in src or "w.open" in src
+    assert "noopener,noreferrer" in src
     if shutil.which("node"):
         probe = (
             src
