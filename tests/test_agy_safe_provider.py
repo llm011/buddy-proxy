@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pathlib
 import os
 import stat
 import sys
@@ -628,3 +629,132 @@ def test_agy_safe_is_position_3_in_channel_specs_and_settings(monkeypatch: pytes
     monkeypatch.setattr(settings_api, "read_checkin_settings", lambda: {"auto_checkin": False, "checkin_time": "09:00"})
     res = asyncio.run(settings_api.ui_settings_get(SimpleNamespace()))
     assert [p["id"] for p in res["providers"][:3]] == ["codebuddy", "codebuddyintl", "agy-safe"]
+
+
+def test_normalize_tier_label_and_manual_override(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AGY_SAFE_HOME", str(tmp_path))
+    assert profiles.normalize_tier_label("Google AI Pro", "g1-pro-tier") == "Pro"
+    assert profiles.normalize_tier_label("Google AI Ultra", "g1-ultra-tier") == "Ultra"
+    assert profiles.normalize_tier_label("", "g1-plus-tier") == "Plus"
+    assert profiles.normalize_tier_label("Free", "free-tier") == "Free"
+    assert profiles.normalize_tier_label("Enterprise", "") == "Enterprise"
+    assert profiles.normalize_tier_label("", "") == ""
+
+    prof = profiles.create_account(alias="acct1", account_id="p-tier1")
+    profiles.update_tier(prof.id, "Google AI Pro", tier_id="g1-pro-tier", manual=False)
+    got = profiles.get_account(prof.id)
+    assert got is not None and got.tier == "Google AI Pro" and got.tier_id == "g1-pro-tier" and got.tier_manual is False
+
+    # 手动覆盖后，自动回写不得覆写用户值
+    profiles.update_tier(prof.id, "Ultra", manual=True)
+    profiles.update_tier(prof.id, "Google AI Pro", tier_id="g1-pro-tier", manual=False)
+    got = profiles.get_account(prof.id)
+    assert got is not None and got.tier == "Ultra" and got.tier_id == "" and got.tier_manual is True
+
+    # 手动清空恢复自动识别
+    profiles.update_tier(prof.id, "", manual=True)
+    got = profiles.get_account(prof.id)
+    assert got is not None and got.tier == "" and got.tier_manual is False
+    profiles.update_tier(prof.id, "Google AI Pro", tier_id="g1-pro-tier", manual=False)
+    got = profiles.get_account(prof.id)
+    assert got is not None and got.tier == "Google AI Pro" and got.tier_id == "g1-pro-tier"
+
+    status = profiles.accounts_status()["accounts"][0]
+    assert status["tier"] == "Google AI Pro"
+    assert status["tier_label"] == "Pro"
+    assert status["tier_id"] == "g1-pro-tier"
+    assert status["tier_manual"] is False
+
+
+def test_fetch_tier_via_acp_fake_cli(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("AGY_SAFE_HOME", str(tmp_path))
+    fake_agy = tmp_path / "fake_agy.py"
+    log_file = tmp_path / "acp_methods.log"
+    fake_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+log_path = {str(log_file)!r}
+mode = "pro"
+if "--no-server" in sys.argv and "acp" in sys.argv:
+    for line in sys.stdin:
+        msg = json.loads(line)
+        method = msg.get("method")
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(str(method) + "\\n")
+        if method == "initialize":
+            print(json.dumps({{
+                "jsonrpc": "2.0", "id": msg["id"],
+                "result": {{"agentCapabilities": {{"_meta": {{"antigravity": {{"tier": True}}}}}}}}
+            }}), flush=True)
+        elif method == "session/new":
+            print(json.dumps({{
+                "jsonrpc": "2.0", "id": msg["id"],
+                "result": {{
+                    "sessionId": "sess-1",
+                    "_meta": {{"antigravity": {{"tier": {{"name": "Google AI Pro", "id": "g1-pro-tier"}}}}}}
+                }}
+            }}), flush=True)
+        elif method == "session/close":
+            print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{}}}}), flush=True)
+            break
+""",
+        encoding="utf-8",
+    )
+    fake_agy.chmod(0o755)
+    monkeypatch.setenv("AGY_SAFE_BIN", str(fake_agy))
+
+    prof = profiles.create_account(alias="a1", account_id="p-acp1")
+    res = cli.fetch_tier_via_acp(prof.id, timeout=5.0)
+    assert res == {"tier": "Google AI Pro", "tier_id": "g1-pro-tier"}
+    methods = log_file.read_text(encoding="utf-8").splitlines()
+    assert methods == ["initialize", "session/new", "session/close"]
+    assert "session/prompt" not in methods
+
+    # 老版本未声明 _meta.antigravity.tier 时直接返回空值，不发 session/new
+    old_agy = tmp_path / "old_agy.py"
+    old_log = tmp_path / "old_methods.log"
+    old_agy.write_text(
+        f"""#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    with open({str(old_log)!r}, "a", encoding="utf-8") as fh:
+        fh.write(str(msg.get("method")) + "\\n")
+    print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": {{"agentCapabilities": {{}}}}}}), flush=True)
+""",
+        encoding="utf-8",
+    )
+    old_agy.chmod(0o755)
+    monkeypatch.setenv("AGY_SAFE_BIN", str(old_agy))
+    assert cli.fetch_tier_via_acp(prof.id, timeout=5.0) == {"tier": "", "tier_id": ""}
+    assert old_log.read_text(encoding="utf-8").splitlines() == ["initialize"]
+
+
+def test_rename_and_tier_endpoints_persist(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch):
+    from buddy_proxy.web.ui.channels import agy_safe as agy_safe_api
+
+    monkeypatch.setenv("AGY_SAFE_HOME", str(tmp_path))
+    monkeypatch.setattr(agy_safe_api, "_ensure_local", lambda req: None)
+    monkeypatch.setattr(agy_safe_api, "_invalidate_after_write", lambda pid: None)
+    prof = profiles.create_account(alias="old", account_id="p-api1")
+
+    class FakeReq:
+        def __init__(self, payload: dict):
+            self._payload = payload
+
+        async def json(self):
+            return self._payload
+
+    res = asyncio.run(agy_safe_api.ui_agy_safe_accounts_rename(FakeReq({"id": prof.id, "alias": "new", "tier": "Ultra"})))
+    acct = res["accounts"][0]
+    assert acct["alias"] == "new"
+    assert acct["tier"] == "Ultra"
+    assert acct["tier_label"] == "Ultra"
+    assert acct["tier_manual"] is True
+
+    res2 = asyncio.run(agy_safe_api.ui_agy_safe_accounts_tier(FakeReq({"id": prof.id, "tier": ""})))
+    acct2 = res2["accounts"][0]
+    assert acct2["tier"] == ""
+    assert acct2["tier_label"] == ""
+    assert acct2["tier_manual"] is False
+

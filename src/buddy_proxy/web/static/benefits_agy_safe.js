@@ -75,6 +75,44 @@ function _agySafeAggregateSummary(items, accts) {
   };
 }
 
+function _agySafeTierInfo(a) {
+  if (!a) return null;
+  const rawName = String(a.tier || '').trim();
+  const rawId = String(a.tier_id || '').trim();
+  const provided = String(a.tier_label || '').trim();
+  const probe = `${rawId} ${rawName} ${provided}`.toLowerCase();
+  if (!probe.trim()) return null;
+  let label = provided;
+  let cls = 'agysafe-tier-custom';
+  if (probe.includes('ultra')) {
+    label = label || 'Ultra';
+    cls = 'agysafe-tier-ultra';
+  } else if (probe.includes('pro')) {
+    label = label || 'Pro';
+    cls = 'agysafe-tier-pro';
+  } else if (probe.includes('plus')) {
+    label = label || 'Plus';
+    cls = 'agysafe-tier-plus';
+  } else if (probe.includes('free')) {
+    label = label || 'Free';
+    cls = 'agysafe-tier-free';
+  } else {
+    label = label || rawName || rawId;
+  }
+  const titleParts = [];
+  if (rawName) titleParts.push(rawName);
+  if (rawId && rawId !== rawName) titleParts.push(rawId);
+  if (a.tier_manual) titleParts.push('手动设置');
+  const title = titleParts.join(' · ') || label;
+  return { label, cls, title };
+}
+
+function _agySafeTierBadgeHtml(a) {
+  const info = _agySafeTierInfo(a);
+  if (!info) return '';
+  return `<span class="agysafe-tier-badge ${info.cls}" title="${esc(info.title)}" data-agysafe-tier>${esc(info.label)}</span>`;
+}
+
 function _agySafeSummaryRowHtml(label, cls, groups) {
   if (!groups || !groups.length) return '';
   const chips = groups.map(g => {
@@ -84,7 +122,9 @@ function _agySafeSummaryRowHtml(label, cls, groups) {
     return `<span class="agysafe-sum-chip" title="${esc(g.name)}（${g.count} 个账号合计）">` +
       `<span class="agysafe-sum-name">${esc(g.short)}</span>` +
       `<span class="mono agysafe-sum-num" style="color:${color}">${_agySafeFmtNum(g.remaining)}</span>` +
-      `<span class="mono muted"> / ${_agySafeFmtNum(g.total)} · </span>` +
+      `<span class="mono muted agysafe-sum-sep">/</span>` +
+      `<span class="mono muted agysafe-sum-total">${_agySafeFmtNum(g.total)}</span>` +
+      `<span class="mono muted agysafe-sum-dot">·</span>` +
       `<span class="mono agysafe-sum-pct" style="color:${color}">${_agySafeFmtNum(pct)}%</span>` +
       `</span>`;
   }).join('');
@@ -127,7 +167,6 @@ function _agySafeSubHtml(a, hideError) {
   } else {
     bits.push('<span class="muted">待登录</span>');
   }
-  if (a.tier) bits.push(esc(a.tier));
   if (a.last_error && !hideError) bits.push(esc(String(a.last_error).slice(0, 120)));
   return bits.length
     ? `<div class="muted" style="font-size:11px;margin:1px 0 6px" data-agysafe-sub>${bits.join(' · ')}</div>`
@@ -180,6 +219,9 @@ function renderAgySafePanel() {
         ? `<div class="muted" style="font-size:12px;padding:6px 0;color:var(--warn)">${esc(failed.error || '额度查询失败')}</div>`
         : (its.length ? quotaItemsHtml(its, 'agy-safe:' + idx)
           : `<div class="muted" style="font-size:12px;padding:6px 0">${isPending ? '待登录（请点击「登录」完成授权）' : '暂无额度数据（点击右上角刷新）'}</div>`);
+      const editBtn = aid
+        ? `<button class="ghost" title="编辑别名与套餐" onclick="agySafeOpenEditModal('${aid}')">✎</button>`
+        : '';
       const moveBtns = aid && total > 1
         ? acctMoveButtons('agy-safe', pos + 1, total, aid)
         : '';
@@ -187,11 +229,14 @@ function renderAgySafePanel() {
         ? `<button class="ghost" title="发起隔离登录" onclick="agySafeStartLogin('${aid}')">登录</button>`
         : '';
       const toolbar = aid
-        ? acctToolbar('agy-safe', { acct: Object.assign({}, a, { _toolbarFirst: pos === 0 }), buttons: loginBtn + moveBtns })
+        ? acctToolbar('agy-safe', { acct: Object.assign({}, a, { _toolbarFirst: pos === 0 }), buttons: loginBtn + editBtn + moveBtns })
         : '';
       return `<div class="pat-pkg" data-agysafe-idx="${idx}">
         <div class="pat-pkg-head">
-          <div class="pat-pkg-name">${esc(displayName)}</div>
+          <div class="pat-pkg-name-wrap">
+            <span class="pat-pkg-name">${esc(displayName)}</span>
+            ${_agySafeTierBadgeHtml(a)}
+          </div>
           <span class="pat-ops">${toolbar}</span>
         </div>
         ${_agySafeSubHtml(a, Boolean(failed))}
@@ -294,6 +339,65 @@ async function agySafeDeleteAccount(id) {
 
 function agySafeOpenAddModal() {
   return agySafeStartLogin(null);
+}
+
+function agySafePickTier(value) {
+  const input = document.getElementById('agysafe-edit-tier');
+  if (input) input.value = value || '';
+}
+
+function agySafeOpenEditModal(id) {
+  const a = (AGY_SAFE_ACCTS || []).find(x => x && x.id === id);
+  if (!a) return;
+  const shown = a.alias || a.email || a.id;
+  const presets = ['Pro', 'Ultra', 'Plus', 'Free'];
+  const presetBtns = presets.map(p =>
+    `<button type="button" class="ghost agysafe-tier-pick" onclick="agySafePickTier('${p}')">${p}</button>`
+  ).join('') +
+    `<button type="button" class="ghost agysafe-tier-pick" onclick="agySafePickTier('')">清空（自动识别）</button>`;
+  const titleEl = document.getElementById('modal-title');
+  if (titleEl) titleEl.textContent = '编辑 AGY Safe 账号';
+  document.getElementById('modal-body').innerHTML =
+    `<div class="agysafe-edit">` +
+    `<p style="margin:0 0 8px">编辑 <b>${esc(shown)}</b>（仅改本地元数据，凭据与顺位不动）：</p>` +
+    `<div class="muted mono" style="font-size:11px;margin:0 0 10px">账号 id：${esc(a.id)}</div>` +
+    `<label class="agysafe-edit-label" for="agysafe-edit-alias">显示名</label>` +
+    `<input id="agysafe-edit-alias" type="text" maxlength="64" value="${esc(a.alias || '')}" placeholder="留空则使用邮箱">` +
+    `<label class="agysafe-edit-label" for="agysafe-edit-tier" style="margin-top:10px">套餐</label>` +
+    `<input id="agysafe-edit-tier" type="text" maxlength="64" value="${esc(a.tier || '')}" placeholder="如 Pro / Ultra / Plus / Free，留空自动识别">` +
+    `<div class="agysafe-tier-picks">${presetBtns}</div>` +
+    `<p class="muted" style="margin:8px 0 0;font-size:12px">手动填写后会保留该值；清空并保存则恢复由官方 CLI 自动识别。</p>` +
+    `</div>`;
+  setModalFoot(
+    `<button class="ghost" type="button" onclick="closeModal()">取消</button>` +
+    `<button class="primary" type="button" onclick="agySafeSubmitEdit('${esc(a.id)}')">保存</button>`
+  );
+  const overlay = document.getElementById('overlay');
+  if (overlay) overlay.classList.add('show');
+  const aliasInput = document.getElementById('agysafe-edit-alias');
+  if (aliasInput && typeof aliasInput.focus === 'function') {
+    aliasInput.focus();
+    if (typeof aliasInput.select === 'function') aliasInput.select();
+  }
+}
+
+async function agySafeSubmitEdit(id) {
+  const aliasEl = document.getElementById('agysafe-edit-alias');
+  const tierEl = document.getElementById('agysafe-edit-tier');
+  const alias = aliasEl ? aliasEl.value.trim() : '';
+  const tier = tierEl ? tierEl.value.trim() : '';
+  try {
+    const r = await api('/ui/api/agy-safe/accounts/rename', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, alias, tier }),
+    });
+    if (r && Array.isArray(r.accounts)) AGY_SAFE_ACCTS = r.accounts;
+    if (typeof closeModal === 'function') closeModal();
+    if (typeof renderAgySafePanel === 'function') renderAgySafePanel();
+    toast('已保存账号信息');
+  } catch (e) {
+    toast('保存失败: ' + (e && e.message ? e.message : e), true);
+  }
 }
 
 function _agySafeSafeHref(rawUrl) {
