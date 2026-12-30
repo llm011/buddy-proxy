@@ -136,17 +136,59 @@ async def ui_agy_safe_accounts_order(request: Request):
 
 @app.post("/ui/api/agy-safe/accounts/rename")
 async def ui_agy_safe_accounts_rename(request: Request):
-    """重命名 agy-safe profile（仅修改本地别名）。"""
+    """重命名或编辑 agy-safe profile 的本地别名 / 套餐信息。"""
     _invalidate_after_write("agy-safe")
     _ensure_local(request)
     from buddy_proxy.agy_safe import profiles
 
     body = await request.json()
-    aid, alias = body.get("id"), body.get("alias")
-    if not isinstance(aid, str) or not aid.strip() or not isinstance(alias, str):
-        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id 或 alias"}})
+    aid = body.get("id")
+    if not isinstance(aid, str) or not aid.strip():
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id"}})
+    has_alias = "alias" in body
+    has_tier = "tier" in body
+    if not has_alias and not has_tier:
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 alias 或 tier"}})
+    alias_val: str | None = None
+    tier_val: str | None = None
+    if has_alias:
+        alias = body.get("alias")
+        if not isinstance(alias, str):
+            raise HTTPException(status_code=400, detail={"error": {"message": "alias 必须是字符串"}})
+        alias_val = alias.strip()
+        if len(alias_val) > 64:
+            raise HTTPException(status_code=400, detail={"error": {"message": "别名过长（≤64 字符）"}})
+    if has_tier:
+        tier = body.get("tier")
+        if tier is not None and not isinstance(tier, str):
+            raise HTTPException(status_code=400, detail={"error": {"message": "tier 必须是字符串"}})
+        tier_val = (tier or "").strip()
+        if len(tier_val) > 64:
+            raise HTTPException(status_code=400, detail={"error": {"message": "套餐名称过长（≤64 字符）"}})
     try:
-        await asyncio.to_thread(profiles.rename_account, aid.strip(), alias)
+        if alias_val is not None:
+            await asyncio.to_thread(profiles.rename_account, aid.strip(), alias_val)
+        if tier_val is not None:
+            await asyncio.to_thread(profiles.update_tier, aid.strip(), tier_val, manual=True)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
+    return await asyncio.to_thread(_status_payload)
+
+
+@app.post("/ui/api/agy-safe/accounts/tier")
+async def ui_agy_safe_accounts_tier(request: Request):
+    """手动设置或清空 agy-safe profile 的套餐信息（清空恢复自动识别）。"""
+    _invalidate_after_write("agy-safe")
+    _ensure_local(request)
+    from buddy_proxy.agy_safe import profiles
+
+    body = await request.json()
+    aid = body.get("id")
+    tier = body.get("tier")
+    if not isinstance(aid, str) or not aid.strip() or (tier is not None and not isinstance(tier, str)):
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id 或 tier 类型无效"}})
+    try:
+        await asyncio.to_thread(profiles.update_tier, aid.strip(), tier or "", manual=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
     return await asyncio.to_thread(_status_payload)

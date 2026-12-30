@@ -16,6 +16,7 @@ import json
 import os
 import pathlib
 import re
+import select
 import shlex
 import shutil
 import subprocess
@@ -289,8 +290,150 @@ def parse_usage_json(raw: str) -> dict[str, Any]:
     }
 
 
+def _read_jsonrpc_response(
+    proc: subprocess.Popen[str],
+    target_id: int,
+    deadline: float,
+) -> dict[str, Any] | None:
+    """从 ACP stdio 子进程读取指定 ``id`` 的 JSON-RPC 响应，超时返回 ``None``。"""
+    if proc.stdout is None:
+        return None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return None
+        try:
+            ready, _, _ = select.select([proc.stdout], [], [], remaining)
+        except (OSError, ValueError, TypeError):
+            ready = [proc.stdout]
+        if not ready:
+            return None
+        line = proc.stdout.readline()
+        if not line:
+            return None
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            obj = json.loads(text)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(obj, dict) and obj.get("id") == target_id:
+            return obj
+
+
+def _terminate_proc(proc: subprocess.Popen[str]) -> None:
+    if proc.stdin is not None:
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=3)
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+            proc.wait(timeout=2)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def extract_acp_tier(session_result: dict[str, Any] | None) -> tuple[str, str]:
+    """从 ACP ``session/new`` 响应的 ``result._meta.antigravity.tier`` 提取 ``(name, id)``。"""
+    if not isinstance(session_result, dict):
+        return "", ""
+    result = session_result.get("result") if isinstance(session_result.get("result"), dict) else session_result
+    meta = result.get("_meta") if isinstance(result, dict) else None
+    ag_meta = meta.get("antigravity") if isinstance(meta, dict) else None
+    raw_tier = ag_meta.get("tier") if isinstance(ag_meta, dict) else None
+    if isinstance(raw_tier, dict):
+        name = str(raw_tier.get("name") or "").strip()[:64]
+        tid = str(raw_tier.get("id") or "").strip()[:64]
+        return name or tid, tid
+    if isinstance(raw_tier, str):
+        val = raw_tier.strip()[:64]
+        return val, ""
+    return "", ""
+
+
+def fetch_tier_via_acp(account_id: str, *, timeout: float = 15.0) -> dict[str, str]:
+    """通过官方 ``agy --no-server acp`` 的 ``initialize`` → ``session/new`` 读取套餐。
+
+    只做元数据握手，**绝不**发送 ``session/prompt``，不消耗对话额度；
+    若旧版 ``agy`` 未声明 ``_meta.antigravity.tier`` 能力，直接安全返回空值。
+    """
+    pdir, wdir = profiles.ensure_profile_dirs(account_id)
+    cmd = build_cmd(["acp"])
+    env = build_isolated_env(pdir)
+    try:
+        proc = subprocess.Popen(
+            cmd,
+            cwd=str(wdir),
+            env=env,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            bufsize=1,
+        )
+    except (FileNotFoundError, OSError):
+        return {"tier": "", "tier_id": ""}
+
+    deadline = time.monotonic() + max(1.0, float(timeout))
+    try:
+        if proc.stdin is None:
+            return {"tier": "", "tier_id": ""}
+        proc.stdin.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": {"name": "buddy-proxy", "version": "0.1.0"},
+            },
+        }) + "\n")
+        proc.stdin.flush()
+        init_resp = _read_jsonrpc_response(proc, 1, deadline)
+        caps = ((init_resp or {}).get("result") or {}).get("agentCapabilities") if isinstance(init_resp, dict) else None
+        ag_caps = ((caps or {}).get("_meta") or {}).get("antigravity") if isinstance(caps, dict) else None
+        if not isinstance(ag_caps, dict) or not ag_caps.get("tier"):
+            return {"tier": "", "tier_id": ""}
+
+        proc.stdin.write(json.dumps({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": {"cwd": str(wdir), "mcpServers": []},
+        }) + "\n")
+        proc.stdin.flush()
+        sess_resp = _read_jsonrpc_response(proc, 2, deadline)
+        name, tid = extract_acp_tier(sess_resp)
+        sid = ((sess_resp or {}).get("result") or {}).get("sessionId") if isinstance(sess_resp, dict) else None
+        if sid:
+            try:
+                proc.stdin.write(json.dumps({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "session/close",
+                    "params": {"sessionId": sid},
+                }) + "\n")
+                proc.stdin.flush()
+                _read_jsonrpc_response(proc, 3, min(deadline, time.monotonic() + 2.0))
+            except OSError:
+                pass
+        return {"tier": name, "tier_id": tid}
+    except OSError:
+        return {"tier": "", "tier_id": ""}
+    finally:
+        _terminate_proc(proc)
+
+
 def fetch_usage(account_id: str, *, timeout: float = 25.0) -> dict[str, Any]:
-    """执行 ``agy --no-server usage --json`` 并解析额度，顺带刷新登录状态。"""
+    """执行 ``agy --no-server usage --json`` 并解析额度，顺带刷新登录状态与套餐。"""
     proc = _run_profile_cmd(account_id, ["usage", "--json"], timeout=timeout)
     combined = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()
     if proc.returncode != 0:
@@ -310,11 +453,24 @@ def fetch_usage(account_id: str, *, timeout: float = 25.0) -> dict[str, Any]:
         "last_status_at": time.time(),
         "last_error": "",
     }
-    if usage.get("tier"):
-        fields["tier"] = usage["tier"]
     if usage.get("email"):
         fields["email"] = usage["email"]
     profiles.update_account(account_id, **fields)
+    existing = profiles.get_account(account_id)
+    if not (existing and existing.tier_manual):
+        tier_name = str(usage.get("tier") or "").strip()
+        tier_id = ""
+        if not tier_name:
+            try:
+                acp_tier = fetch_tier_via_acp(account_id, timeout=min(15.0, float(timeout)))
+                tier_name = acp_tier.get("tier") or ""
+                tier_id = acp_tier.get("tier_id") or ""
+            except Exception as exc:  # noqa: BLE001 - 套餐探测失败不影响额度结果
+                log.debug("agy-safe ACP tier probe skipped for %s: %s", account_id, exc)
+        if tier_name or tier_id:
+            profiles.update_tier(account_id, tier_name, tier_id=tier_id, manual=False)
+            usage["tier"] = tier_name
+            usage["tier_id"] = tier_id
     return usage
 
 

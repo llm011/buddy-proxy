@@ -37,6 +37,8 @@ class AgySafeProfile:
     alias: str = ""
     email: str = ""
     tier: str = ""
+    tier_id: str = ""
+    tier_manual: bool = False
     priority: int = 0
     created_at: float = 0.0
     last_login_ok: bool | None = None
@@ -53,6 +55,8 @@ class AgySafeProfile:
             "alias": self.alias,
             "email": self.email,
             "tier": self.tier,
+            "tier_id": self.tier_id,
+            "tier_manual": bool(self.tier_manual),
             "priority": int(self.priority),
             "created_at": self.created_at,
             "last_login_ok": self.last_login_ok,
@@ -68,6 +72,8 @@ class AgySafeProfile:
             alias=str(raw.get("alias") or "").strip(),
             email=str(raw.get("email") or "").strip(),
             tier=str(raw.get("tier") or "").strip(),
+            tier_id=str(raw.get("tier_id") or "").strip(),
+            tier_manual=bool(raw.get("tier_manual")),
             priority=int(raw.get("priority") or 0),
             created_at=float(raw.get("created_at") or 0.0),
             last_login_ok=(
@@ -82,6 +88,24 @@ class AgySafeProfile:
             ),
             last_error=str(raw.get("last_error") or "").strip(),
         )
+
+
+def normalize_tier_label(tier: str = "", tier_id: str = "") -> str:
+    """把官方套餐名或 tier id 规范化为账号旁胶囊的短标签（未设置时返回空串）。"""
+    raw_name = str(tier or "").strip()
+    raw_id = str(tier_id or "").strip()
+    probe = f"{raw_id} {raw_name}".lower()
+    if not probe.strip():
+        return ""
+    if "ultra" in probe:
+        return "Ultra"
+    if "pro" in probe:
+        return "Pro"
+    if "plus" in probe:
+        return "Plus"
+    if "free" in probe:
+        return "Free"
+    return raw_name or raw_id
 
 
 def base_dir() -> pathlib.Path:
@@ -238,7 +262,7 @@ def create_account(*, alias: str = "", account_id: str | None = None) -> AgySafe
 
 def update_account(account_id: str, **fields: Any) -> AgySafeProfile | None:
     aid = _validate_id(account_id)
-    allowed = {"alias", "email", "tier", "last_login_ok", "last_status_at", "last_error"}
+    allowed = {"alias", "email", "tier", "tier_id", "tier_manual", "last_login_ok", "last_status_at", "last_error"}
     with _file_lock():
         items = _load_index_unlocked()
         updated: dict[str, Any] | None = None
@@ -252,6 +276,51 @@ def update_account(account_id: str, **fields: Any) -> AgySafeProfile | None:
             break
         if updated is None:
             return None
+        _save_index_unlocked(items)
+        return AgySafeProfile.from_dict(updated)
+
+
+def update_tier(
+    account_id: str,
+    tier: str,
+    *,
+    tier_id: str = "",
+    manual: bool = False,
+) -> AgySafeProfile:
+    """更新账号套餐信息。
+
+    - ``manual=True``：用户手动保存。非空时置 ``tier_manual=True`` 防止后续自动刷新覆盖；
+      留空时清除 ``tier`` / ``tier_id`` 并重置 ``tier_manual=False``，恢复自动识别。
+    - ``manual=False``：自动识别回写。若该账号已被用户手动覆盖，则跳过不覆写。
+    """
+    aid = _validate_id(account_id)
+    clean_tier = str(tier or "").strip()
+    clean_id = str(tier_id or "").strip()
+    if len(clean_tier) > 64:
+        raise ValueError("套餐名称过长（≤64 字符）")
+    if len(clean_id) > 64:
+        raise ValueError("套餐 ID 过长（≤64 字符）")
+    with _file_lock():
+        items = _load_index_unlocked()
+        updated: dict[str, Any] | None = None
+        for row in items:
+            if str(row.get("id")) != aid:
+                continue
+            if not manual and bool(row.get("tier_manual")):
+                return AgySafeProfile.from_dict(row)
+            if manual:
+                row["tier"] = clean_tier
+                row["tier_id"] = ""
+                row["tier_manual"] = bool(clean_tier)
+            else:
+                if clean_tier or clean_id:
+                    row["tier"] = clean_tier or clean_id
+                    row["tier_id"] = clean_id
+                    row["tier_manual"] = False
+            updated = row
+            break
+        if updated is None:
+            raise ValueError(f"账号不存在: {aid}")
         _save_index_unlocked(items)
         return AgySafeProfile.from_dict(updated)
 
@@ -336,6 +405,9 @@ def accounts_status() -> dict[str, Any]:
             "name": p.display_name,
             "label": p.display_name,
             "tier": p.tier,
+            "tier_id": p.tier_id,
+            "tier_label": normalize_tier_label(p.tier, p.tier_id),
+            "tier_manual": bool(p.tier_manual),
             "index": idx,
             "priority": p.priority,
             "token": "ok" if p.last_login_ok is True else "missing",

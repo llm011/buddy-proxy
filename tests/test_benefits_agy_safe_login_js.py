@@ -389,3 +389,84 @@ globalThis.api = async (url) => {
     assert res["closed"]["closed"] == 1
     assert res["closed"]["overlay"] is False
     assert all(not c[0].endswith("/login/cancel") for c in res["closed"]["calls"])
+
+
+def test_tier_badge_renders_only_when_set_and_summary_sep_is_symmetric():
+    res = _run(
+        """
+globalThis.BENEFITS = {
+  providers: [{
+    id: 'agy-safe',
+    quota: {
+      items: [
+        { label: 'AGY-Safe #1 · Gemini Models', group: 'Gemini Models', window: 'weekly', remaining: 73, total: 100 },
+        { label: 'AGY-Safe #1 · Gemini Models · 5小时', group: 'Gemini Models', window: '5h', remaining: 91, total: 100 },
+      ],
+    },
+  }],
+};
+globalThis.DISABLED_ACCOUNTS = [];
+globalThis.quotaItemsHtml = () => '';
+globalThis.acctMoveButtons = () => '';
+globalThis.acctToolbar = (_p, o) => (o && o.buttons) || '';
+globalThis.quotaProviderFold = () => ({ badge: '', bodyStart: '', bodyEnd: '', toggle: '' });
+globalThis.providerSessionRotationToggle = () => '';
+globalThis.quotaHeaderIconButton = () => '';
+globalThis.providerRefreshButton = () => '';
+globalThis.api = async () => ({ accounts: AGY_SAFE_ACCTS });
+
+AGY_SAFE_ACCTS = [
+  { id: 'p-1', index: 1, alias: '', email: 'pro@example.com', last_login_ok: true, tier: 'Google AI Pro', tier_id: 'g1-pro-tier', tier_label: 'Pro' },
+  { id: 'p-2', index: 2, alias: '', email: 'ultra@example.com', last_login_ok: true, tier: 'Google AI Ultra', tier_id: 'g1-ultra-tier', tier_label: 'Ultra' },
+  { id: 'p-3', index: 3, alias: '', email: 'none@example.com', last_login_ok: true, tier: '', tier_id: '', tier_label: '' },
+];
+renderAgySafePanel();
+const html = __el('agy-safe-panel').innerHTML;
+console.log(JSON.stringify({
+  html,
+  badgeCount: (html.match(/data-agysafe-tier/g) || []).length,
+  hasPro: html.includes('agysafe-tier-pro') && html.includes('>Pro<'),
+  hasUltra: html.includes('agysafe-tier-ultra') && html.includes('>Ultra<'),
+  hasSymSep: html.includes('agysafe-sum-sep') && html.includes('agysafe-sum-dot'),
+  subHasRawTier: /data-agysafe-sub>[^<]*Google AI Pro/.test(html),
+}));
+"""
+    )
+    assert res["badgeCount"] == 2
+    assert res["hasPro"] is True
+    assert res["hasUltra"] is True
+    assert res["hasSymSep"] is True
+    assert res["subHasRawTier"] is False
+
+
+def test_edit_modal_picks_tier_and_saves_alias_and_tier():
+    res = _run(
+        """
+AGY_SAFE_ACCTS = [
+  { id: 'p-1', index: 1, alias: '主力', email: 'pro@example.com', last_login_ok: true, tier: 'Pro', tier_manual: true },
+];
+globalThis.renderAgySafePanel = () => { globalThis.__rendered = true; };
+globalThis.api = async (url, opts) => {
+  __calls.push([url, opts && opts.body ? JSON.parse(opts.body) : null]);
+  return { accounts: [{ id: 'p-1', index: 1, alias: '主力2', email: 'pro@example.com', last_login_ok: true, tier: 'Ultra', tier_manual: true }] };
+};
+(async () => {
+  agySafeOpenEditModal('p-1');
+  const openBody = __el('modal-body').innerHTML;
+  __el('agysafe-edit-alias').value = '主力2';
+  agySafePickTier('Ultra');
+  await agySafeSubmitEdit('p-1');
+  console.log(JSON.stringify({ openBody, calls: __calls, closed: __closed, rendered: !!globalThis.__rendered, acct: AGY_SAFE_ACCTS[0] }));
+})();
+"""
+    )
+    assert "agysafe-edit-alias" in res["openBody"]
+    assert "agysafe-edit-tier" in res["openBody"]
+    assert "清空（自动识别）" in res["openBody"]
+    assert res["calls"] == [
+        ["/ui/api/agy-safe/accounts/rename", {"id": "p-1", "alias": "主力2", "tier": "Ultra"}]
+    ]
+    assert res["closed"] == 1
+    assert res["rendered"] is True
+    assert res["acct"]["tier"] == "Ultra"
+
