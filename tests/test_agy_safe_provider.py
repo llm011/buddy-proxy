@@ -758,3 +758,9 @@ def test_rename_and_tier_endpoints_persist(tmp_path: pathlib.Path, monkeypatch: 
     assert acct2["tier_label"] == ""
     assert acct2["tier_manual"] is False
 
+    # 非法 tier 不得造成 alias 部分写入
+    with pytest.raises(Exception):
+        asyncio.run(agy_safe_api.ui_agy_safe_accounts_rename(FakeReq({"id": prof.id, "alias": "should-not-save", "tier": "x" * 65})))
+    unchanged = profiles.get_account(prof.id)
+    assert unchanged is not None and unchanged.alias == "new"
+

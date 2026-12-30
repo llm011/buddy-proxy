@@ -346,6 +346,12 @@ function agySafePickTier(value) {
   if (input) input.value = value || '';
 }
 
+function agySafeEditKeydown(ev, id) {
+  if (!ev || ev.key !== 'Enter') return;
+  if (typeof ev.preventDefault === 'function') ev.preventDefault();
+  return agySafeSubmitEdit(id);
+}
+
 function agySafeOpenEditModal(id) {
   const a = (AGY_SAFE_ACCTS || []).find(x => x && x.id === id);
   if (!a) return;
@@ -362,9 +368,9 @@ function agySafeOpenEditModal(id) {
     `<p style="margin:0 0 8px">编辑 <b>${esc(shown)}</b>（仅改本地元数据，凭据与顺位不动）：</p>` +
     `<div class="muted mono" style="font-size:11px;margin:0 0 10px">账号 id：${esc(a.id)}</div>` +
     `<label class="agysafe-edit-label" for="agysafe-edit-alias">显示名</label>` +
-    `<input id="agysafe-edit-alias" type="text" maxlength="64" value="${esc(a.alias || '')}" placeholder="留空则使用邮箱">` +
+    `<input id="agysafe-edit-alias" type="text" maxlength="64" value="${esc(a.alias || '')}" placeholder="留空则使用邮箱" onkeydown="agySafeEditKeydown(event,'${esc(a.id)}')">` +
     `<label class="agysafe-edit-label" for="agysafe-edit-tier" style="margin-top:10px">套餐</label>` +
-    `<input id="agysafe-edit-tier" type="text" maxlength="64" value="${esc(a.tier || '')}" placeholder="如 Pro / Ultra / Plus / Free，留空自动识别">` +
+    `<input id="agysafe-edit-tier" type="text" maxlength="64" value="${esc(a.tier || '')}" placeholder="如 Pro / Ultra / Plus / Free，留空自动识别" onkeydown="agySafeEditKeydown(event,'${esc(a.id)}')">` +
     `<div class="agysafe-tier-picks">${presetBtns}</div>` +
     `<p class="muted" style="margin:8px 0 0;font-size:12px">手动填写后会保留该值；清空并保存则恢复由官方 CLI 自动识别。</p>` +
     `</div>`;

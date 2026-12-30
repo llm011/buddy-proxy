@@ -149,17 +149,27 @@ async def ui_agy_safe_accounts_rename(request: Request):
     has_tier = "tier" in body
     if not has_alias and not has_tier:
         raise HTTPException(status_code=400, detail={"error": {"message": "缺少 alias 或 tier"}})
+    alias_val: str | None = None
+    tier_val: str | None = None
+    if has_alias:
+        alias = body.get("alias")
+        if not isinstance(alias, str):
+            raise HTTPException(status_code=400, detail={"error": {"message": "alias 必须是字符串"}})
+        alias_val = alias.strip()
+        if len(alias_val) > 64:
+            raise HTTPException(status_code=400, detail={"error": {"message": "别名过长（≤64 字符）"}})
+    if has_tier:
+        tier = body.get("tier")
+        if tier is not None and not isinstance(tier, str):
+            raise HTTPException(status_code=400, detail={"error": {"message": "tier 必须是字符串"}})
+        tier_val = (tier or "").strip()
+        if len(tier_val) > 64:
+            raise HTTPException(status_code=400, detail={"error": {"message": "套餐名称过长（≤64 字符）"}})
     try:
-        if has_alias:
-            alias = body.get("alias")
-            if not isinstance(alias, str):
-                raise HTTPException(status_code=400, detail={"error": {"message": "alias 必须是字符串"}})
-            await asyncio.to_thread(profiles.rename_account, aid.strip(), alias)
-        if has_tier:
-            tier = body.get("tier")
-            if tier is not None and not isinstance(tier, str):
-                raise HTTPException(status_code=400, detail={"error": {"message": "tier 必须是字符串"}})
-            await asyncio.to_thread(profiles.update_tier, aid.strip(), tier or "", manual=True)
+        if alias_val is not None:
+            await asyncio.to_thread(profiles.rename_account, aid.strip(), alias_val)
+        if tier_val is not None:
+            await asyncio.to_thread(profiles.update_tier, aid.strip(), tier_val, manual=True)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail={"error": {"message": str(exc)}}) from exc
     return await asyncio.to_thread(_status_payload)
