@@ -5,6 +5,10 @@
 let AGY_SAFE_ACCTS = null;
 let AGY_SAFE_MOVING = false;
 let AGY_SAFE_LOGIN_SESSION = null;
+let AGY_SAFE_AUTH_URL = '';
+let AGY_SAFE_LOGIN_TOKEN = 0;
+let AGY_SAFE_PREV_CLOSE = null;
+let AGY_SAFE_SUBMITTING = false;
 
 function _agySafeByIndex(idx) {
   if (!AGY_SAFE_ACCTS) return null;
@@ -283,16 +287,7 @@ async function agySafeDeleteAccount(id) {
 }
 
 function agySafeOpenAddModal() {
-  document.getElementById('modal-title').textContent = '添加 AGY Safe 隔离账号';
-  document.getElementById('modal-body').innerHTML =
-    `<p class="muted" style="margin:0 0 10px;font-size:12px">将创建独立隔离 profile 目录，使用官方 <code>agy --no-server login --no-browser</code> 完成授权，绝不触碰主 macOS Keychain。</p>` +
-    `<label style="display:block;font-size:12px;margin-bottom:4px">别名（可选）</label>` +
-    `<input id="agysafe-alias-input" style="width:100%;margin-bottom:10px" placeholder="例如：工作号 / 备用号">`;
-  setModalFoot(
-    `<button class="ghost" onclick="closeModal()">取消</button>` +
-    `<button class="primary" onclick="agySafeStartLogin(null)">发起授权登录</button>`
-  );
-  document.getElementById('overlay').classList.add('show');
+  return agySafeStartLogin(null);
 }
 
 function _agySafeSafeHref(rawUrl) {
@@ -304,76 +299,216 @@ function _agySafeSafeHref(rawUrl) {
   return '';
 }
 
-async function agySafeStartLogin(accountId) {
-  const aliasEl = document.getElementById('agysafe-alias-input');
-  const alias = aliasEl ? aliasEl.value.trim() : '';
-  document.getElementById('modal-title').textContent = 'AGY Safe 授权登录';
-  document.getElementById('modal-body').innerHTML = `<div class="muted" style="padding:12px 0">正在启动隔离 <code>agy login --no-browser</code> 获取授权链接…</div>`;
-  setModalFoot(`<button class="ghost" onclick="agySafeCancelLogin()">取消</button>`);
-  document.getElementById('overlay').classList.add('show');
+function _agySafeFireCancel(sessionId) {
+  if (!sessionId) return Promise.resolve();
   try {
-    const r = await api('/ui/api/agy-safe/accounts/login/start', {
+    const p = api('/ui/api/agy-safe/accounts/login/cancel', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(accountId ? { id: accountId } : { alias }),
+      body: JSON.stringify({ session_id: sessionId }),
     });
-    AGY_SAFE_LOGIN_SESSION = r.session_id;
-    const safeHref = _agySafeSafeHref(r.auth_url);
-    const urlHtml = safeHref
-      ? `<a id="agysafe-auth-url" href="${esc(safeHref)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent,#4f8cff);text-decoration:underline;cursor:pointer">${esc(safeHref)}</a>`
-      : `<span>${esc(r.auth_url || '')}</span>`;
-    document.getElementById('modal-body').innerHTML =
-      `<p style="margin:0 0 8px;font-size:13px">1. 在浏览器打开以下授权链接完成登录：</p>` +
-      `<div style="word-break:break-all;background:rgba(255,255,255,0.04);padding:8px 10px;border-radius:6px;margin-bottom:10px;font-size:12px">` +
-      `${urlHtml}</div>` +
-      `<p style="margin:0 0 6px;font-size:13px">2. 粘贴授权码（authorization code）或完整回调 URL：</p>` +
-      `<input id="agysafe-code-input" style="width:100%;margin-bottom:10px" placeholder="粘贴 authorization code 或回调 URL">` +
-      `<details style="font-size:12px" class="muted"><summary>命令行备用登录方式</summary>` +
-      `<pre style="white-space:pre-wrap;word-break:break-all;margin:6px 0 0">${esc(r.fallback_cmd || '')}</pre></details>`;
-    setModalFoot(
-      `<button class="ghost" onclick="agySafeCancelLogin()">取消</button>` +
-      `<button class="primary" onclick="agySafeSubmitCode()">完成登录</button>`
-    );
-    const codeInput = document.getElementById('agysafe-code-input');
-    if (codeInput) codeInput.focus();
+    return p && typeof p.catch === 'function' ? p.catch(() => {}) : Promise.resolve(p);
   } catch (e) {
-    document.getElementById('modal-body').innerHTML = `<div style="color:var(--err);padding:8px 0">启动登录失败：${esc(e.message)}</div>`;
-    setModalFoot(`<button class="ghost" onclick="closeModal()">关闭</button>`);
+    return Promise.resolve();
   }
 }
 
+function _agySafeDisarmModalClose() {
+  if (AGY_SAFE_PREV_CLOSE) {
+    globalThis.closeModal = AGY_SAFE_PREV_CLOSE;
+    AGY_SAFE_PREV_CLOSE = null;
+  }
+}
+
+// 遮罩点击、Esc 和右上角 × 在 app_run_test.js 里都直接调 closeModal()。
+// 只把按钮 onclick 改成取消会漏掉这三条退路，后端 agy login 子进程会一直挂着，
+// 所以弹窗打开期间临时包一层 closeModal，关闭时先还原再放行原始实现。
+function _agySafeArmModalClose() {
+  if (AGY_SAFE_PREV_CLOSE || typeof globalThis.closeModal !== 'function') return;
+  AGY_SAFE_PREV_CLOSE = globalThis.closeModal;
+  globalThis.closeModal = function agySafeModalClose() {
+    return _agySafeCloseModal(true);
+  };
+}
+
+function _agySafeRunOriginalClose() {
+  if (typeof globalThis.closeModal === 'function') {
+    globalThis.closeModal();
+  } else {
+    const overlay = document.getElementById('overlay');
+    if (overlay) overlay.classList.remove('show');
+    if (typeof setModalFoot === 'function') setModalFoot('');
+  }
+}
+
+function _agySafeCloseModal(cancelSession) {
+  AGY_SAFE_LOGIN_TOKEN++;
+  const sid = AGY_SAFE_LOGIN_SESSION;
+  AGY_SAFE_LOGIN_SESSION = null;
+  AGY_SAFE_AUTH_URL = '';
+  _agySafeDisarmModalClose();
+  _agySafeRunOriginalClose();
+  return cancelSession ? _agySafeFireCancel(sid) : Promise.resolve();
+}
+
+function _agySafeLoginHeadHtml(subtitle) {
+  return (
+    `<div class="agysafe-head">` +
+    `<span class="agysafe-icon" aria-hidden="true">` +
+    `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">` +
+    `<path d="M12 3.5 5 20h2.8l1.4-3.6h5.6L16.2 20H19L12 3.5Z"/>` +
+    `<path d="M10.1 14.2h3.8"/>` +
+    `</svg></span>` +
+    `<div class="agysafe-headtext">` +
+    `<div class="agysafe-title" role="heading" aria-level="3">AGY Safe 授权登录</div>` +
+    `<div class="agysafe-subtitle"><span class="spin agysafe-spin" aria-hidden="true"></span>${esc(subtitle)}</div>` +
+    `</div></div>`
+  );
+}
+
+function _agySafePrepareModal() {
+  const titleEl = document.getElementById('modal-title');
+  if (titleEl) titleEl.textContent = '';
+  const overlay = document.getElementById('overlay');
+  if (overlay) overlay.classList.add('show');
+  _agySafeArmModalClose();
+  setModalFoot(`<button class="ghost" type="button" onclick="agySafeCancelLogin()">取消</button>`);
+}
+
+async function agySafeStartLogin(accountId) {
+  const token = ++AGY_SAFE_LOGIN_TOKEN;
+  const oldSession = AGY_SAFE_LOGIN_SESSION;
+  AGY_SAFE_LOGIN_SESSION = null;
+  AGY_SAFE_AUTH_URL = '';
+  if (oldSession) _agySafeFireCancel(oldSession);
+  _agySafePrepareModal();
+  document.getElementById('modal-body').innerHTML =
+    `<div class="agysafe-login">${_agySafeLoginHeadHtml('正在获取授权链接…')}` +
+    `<div class="agysafe-loading muted">请稍候，正在启动隔离的 agy 登录进程。</div></div>`;
+  try {
+    const r = await api('/ui/api/agy-safe/accounts/login/start', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(accountId ? { id: accountId } : {}),
+    });
+    if (token !== AGY_SAFE_LOGIN_TOKEN) {
+      if (r && r.session_id) _agySafeFireCancel(r.session_id);
+      return;
+    }
+    if (!r || !r.session_id) throw new Error('未返回登录会话');
+    AGY_SAFE_LOGIN_SESSION = r.session_id;
+    AGY_SAFE_AUTH_URL = String(r.auth_url || '').trim();
+    document.getElementById('modal-body').innerHTML =
+      `<div class="agysafe-login">${_agySafeLoginHeadHtml('在浏览器中完成登录，然后粘贴授权码')}` +
+      `<div class="agysafe-code-row">` +
+      `<input id="agysafe-code-input" type="text" autocomplete="off" spellcheck="false" placeholder="粘贴授权码或回调 URL" onkeydown="agySafeCodeKeydown(event)">` +
+      `<button type="button" class="primary" onclick="agySafeSubmitCode()">继续</button>` +
+      `</div>` +
+      `<div class="agysafe-links">` +
+      `<a href="#" class="agysafe-link" onclick="event.preventDefault();agySafeCopyAuthLink()">复制登录链接</a>` +
+      `<a href="#" class="agysafe-link" onclick="event.preventDefault();agySafeOpenAuthLink()">打开浏览器</a>` +
+      `</div>` +
+      (r.fallback_cmd ? `<details class="agysafe-advanced"><summary>命令行备用登录方式</summary><pre>${esc(r.fallback_cmd)}</pre></details>` : '') +
+      `</div>`;
+    setModalFoot(`<button class="ghost" type="button" onclick="agySafeCancelLogin()">取消</button>`);
+    const codeInput = document.getElementById('agysafe-code-input');
+    if (codeInput) {
+      codeInput.focus();
+      if (typeof codeInput.select === 'function') codeInput.select();
+    }
+  } catch (e) {
+    if (token !== AGY_SAFE_LOGIN_TOKEN) return;
+    document.getElementById('modal-body').innerHTML =
+      `<div class="agysafe-login">${_agySafeLoginHeadHtml('无法启动登录')}` +
+      `<div class="agysafe-error">启动登录失败：${esc(e && e.message ? e.message : e)}</div></div>`;
+    setModalFoot(`<button class="ghost" type="button" onclick="agySafeCancelLogin()">关闭</button>`);
+  }
+}
+
+function agySafeCodeKeydown(ev) {
+  if (!ev || ev.key !== 'Enter') return;
+  if (typeof ev.preventDefault === 'function') ev.preventDefault();
+  return agySafeSubmitCode();
+}
+
 async function agySafeSubmitCode() {
+  if (AGY_SAFE_SUBMITTING) return;
   const input = document.getElementById('agysafe-code-input');
   const code = input ? input.value.trim() : '';
   if (!code || !AGY_SAFE_LOGIN_SESSION) {
     toast('请粘贴授权码或回调 URL', true);
     return;
   }
+  const token = AGY_SAFE_LOGIN_TOKEN;
+  const sid = AGY_SAFE_LOGIN_SESSION;
+  AGY_SAFE_SUBMITTING = true;
   try {
     const r = await api('/ui/api/agy-safe/accounts/login/submit', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ session_id: AGY_SAFE_LOGIN_SESSION, code }),
+      body: JSON.stringify({ session_id: sid, code }),
     });
-    AGY_SAFE_LOGIN_SESSION = null;
+    // 提交期间用户可能已取消/关闭弹窗；此时结果不能把已关闭的弹窗再操作一遍。
+    if (token !== AGY_SAFE_LOGIN_TOKEN) return;
     if (r && Array.isArray(r.accounts)) AGY_SAFE_ACCTS = r.accounts;
-    closeModal();
+    _agySafeCloseModal(false);
     if (typeof renderAgySafePanel === 'function') renderAgySafePanel();
     toast('AGY Safe 登录成功');
     refreshProviderQuota('agy-safe', null);
   } catch (e) {
-    toast('登录失败: ' + e.message, true);
+    toast('登录失败: ' + (e && e.message ? e.message : e), true);
+  } finally {
+    AGY_SAFE_SUBMITTING = false;
   }
 }
 
-async function agySafeCancelLogin() {
-  const sid = AGY_SAFE_LOGIN_SESSION;
-  AGY_SAFE_LOGIN_SESSION = null;
-  if (sid) {
-    try {
-      await api('/ui/api/agy-safe/accounts/login/cancel', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ session_id: sid }),
-      });
-    } catch (e) { /* ignore */ }
+function agySafeCancelLogin() {
+  return _agySafeCloseModal(true);
+}
+
+async function agySafeCopyAuthLink() {
+  const raw = AGY_SAFE_AUTH_URL;
+  if (!raw || !_agySafeSafeHref(raw)) {
+    toast('授权链接无效或尚未准备好', true);
+    return false;
   }
-  closeModal();
+  const nav = typeof navigator !== 'undefined' ? navigator : null;
+  const clip = nav && nav.clipboard;
+  const canClipboard = !!(clip && typeof clip.writeText === 'function' &&
+    (typeof window === 'undefined' || window.isSecureContext !== false));
+  try {
+    if (canClipboard) {
+      await clip.writeText(raw);
+    } else {
+      // 局域网 http 访问没有 Clipboard API，退回 textarea + execCommand，
+      // 与 chart_log.js / raccoon 的复制路径保持一致。
+      const ta = document.createElement('textarea');
+      ta.value = raw;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      if (!ok) throw new Error('execCommand failed');
+    }
+    toast('已复制登录链接');
+    return true;
+  } catch (e) {
+    toast('复制失败，请手动复制登录链接', true);
+    return false;
+  }
+}
+
+function agySafeOpenAuthLink() {
+  const raw = AGY_SAFE_AUTH_URL;
+  const safeHref = _agySafeSafeHref(raw);
+  if (!safeHref) {
+    toast('授权链接无效或尚未准备好', true);
+    return false;
+  }
+  const w = typeof window !== 'undefined' ? window : null;
+  if (!w || typeof w.open !== 'function') {
+    toast('无法自动打开浏览器，请复制登录链接手动打开', true);
+    return false;
+  }
+  w.open(safeHref, '_blank', 'noopener,noreferrer');
+  return true;
 }
