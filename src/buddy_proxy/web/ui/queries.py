@@ -755,5 +755,35 @@ async def _stop_benefits_loop() -> None:
         pass
 
 
+async def _start_agy_log_sync_loop() -> None:
+    try:
+        state = _get_state_or_none()
+        if not state or getattr(state, "mock_dir", None) is not None:
+            return
+        metrics = getattr(state, "metrics", None)
+        if metrics is None:
+            return
+        from buddy_proxy.agy_safe.log_sync import AgyLogSyncManager, AgyLogSyncer
+
+        syncer = AgyLogSyncer(metrics)
+        manager = AgyLogSyncManager(syncer)
+        state.agy_log_sync = manager
+        manager.start()
+    except Exception as exc:  # noqa: BLE001 - 不阻断代理主流程
+        print(f"[AgyLogSync] background loop failed to start: {exc}")
+
+
+async def _stop_agy_log_sync_loop() -> None:
+    try:
+        state = _get_state_or_none()
+        manager = getattr(state, "agy_log_sync", None) if state else None
+        if manager is not None:
+            await manager.stop()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 app.router.on_startup.append(_start_benefits_loop)
 app.router.on_shutdown.append(_stop_benefits_loop)
+app.router.on_startup.append(_start_agy_log_sync_loop)
+app.router.on_shutdown.append(_stop_agy_log_sync_loop)

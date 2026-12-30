@@ -210,7 +210,7 @@ class MetricsCollector:
         model: str,
         protocol: str = "",
         status: int = 200,
-        duration_ms: int = 0,
+        duration_ms: Optional[int] = 0,
         stream: bool = False,
         prompt_tokens: int = 0,
         completion_tokens: int = 0,
@@ -229,17 +229,19 @@ class MetricsCollector:
         trae_attempts: list[dict[str, Any]] | None = None,
         context_trace: list[dict] | None = None,
         usage_trace: dict | None = None,
+        ts: Optional[float] = None,
+        log_id: Optional[str] = None,
     ) -> None:
-        ts = time.time()
+        eff_ts = float(ts) if ts is not None else time.time()
         rec = {
             # 对账覆盖层的稳定坐标；原始行只追加，不回写这个值。
-            "log_id": uuid.uuid4().hex,
-            "ts": round(ts, 3),
+            "log_id": str(log_id) if log_id else uuid.uuid4().hex,
+            "ts": round(eff_ts, 3),
             "provider": provider or "codebuddy",
             "model": model or "(unknown)",
             "protocol": protocol,
             "status": int(status),
-            "duration_ms": int(duration_ms),
+            "duration_ms": int(duration_ms) if duration_ms is not None else None,
             "ttft_ms": int(ttft_ms) if ttft_ms is not None else None,
             "stream": bool(stream),
             "prompt_tokens": int(prompt_tokens or 0),
@@ -313,7 +315,7 @@ class MetricsCollector:
             if self._memory_logs is not None:
                 self._memory_logs.append(rec)
             self._bucket_add(
-                self._bucket(_date_str(ts), rec["provider"], rec["model"],
+                self._bucket(_date_str(eff_ts), rec["provider"], rec["model"],
                              rec.get("account") or ""),
                 rec)
             self._count_add(rec)
@@ -372,6 +374,7 @@ class MetricsCollector:
                 "errors": 0,
                 "duration_ms_sum": 0,
                 "duration_ms_max": 0,
+                "duration_count": 0,
                 "prompt_tokens": 0,
                 "completion_tokens": 0,
                 "credit_sum": 0.0,
@@ -385,8 +388,12 @@ class MetricsCollector:
     def _bucket_add(b: dict[str, Any], rec: dict[str, Any]) -> None:
         b["count"] += 1
         b["errors"] += 1 if _is_error(rec) else 0
-        b["duration_ms_sum"] += rec["duration_ms"]
-        b["duration_ms_max"] = max(b["duration_ms_max"], rec["duration_ms"])
+        dur = rec.get("duration_ms")
+        if isinstance(dur, (int, float)) and not isinstance(dur, bool):
+            dur_i = int(dur)
+            b["duration_ms_sum"] += dur_i
+            b["duration_ms_max"] = max(b["duration_ms_max"], dur_i)
+            b["duration_count"] = b.get("duration_count", 0) + 1
         b["prompt_tokens"] += rec["prompt_tokens"]
         b["completion_tokens"] += rec["completion_tokens"]
         # 实扣和本地估算分开累计，不能把不同可信度的积分混成一个数。
@@ -586,7 +593,7 @@ class MetricsCollector:
                 ),
                 {
                     "status": rec.get("status", 200),
-                    "duration_ms": rec.get("duration_ms", 0) or 0,
+                    "duration_ms": rec.get("duration_ms"),
                     "prompt_tokens": rec.get("prompt_tokens", 0) or 0,
                     "completion_tokens": rec.get("completion_tokens", 0) or 0,
                     "error": rec.get("error", ""),
@@ -822,10 +829,10 @@ class MetricsCollector:
 
         durations = sorted(
             int(r["duration_ms"]) for r in matched
-            if isinstance(r.get("duration_ms"), (int, float)))
+            if isinstance(r.get("duration_ms"), (int, float)) and not isinstance(r.get("duration_ms"), bool))
         ttfts = sorted(
             int(r["ttft_ms"]) for r in matched
-            if isinstance(r.get("ttft_ms"), (int, float)))
+            if isinstance(r.get("ttft_ms"), (int, float)) and not isinstance(r.get("ttft_ms"), bool))
 
         def pct(sorted_vals: list[int], p: float) -> Optional[int]:
             if not sorted_vals:
@@ -858,15 +865,19 @@ class MetricsCollector:
             for r in matched:
                 name = r.get(key) or "(unknown)"
                 b = buckets.setdefault(name, {"name": name, "count": 0,
-                                             "errors": 0, "duration_ms_sum": 0})
+                                             "errors": 0, "duration_ms_sum": 0,
+                                             "duration_count": 0})
                 b["count"] += 1
                 if _is_error(r):
                     b["errors"] += 1
-                if isinstance(r.get("duration_ms"), (int, float)):
-                    b["duration_ms_sum"] += int(r["duration_ms"])
+                dur = r.get("duration_ms")
+                if isinstance(dur, (int, float)) and not isinstance(dur, bool):
+                    b["duration_ms_sum"] += int(dur)
+                    b["duration_count"] += 1
             out = sorted(buckets.values(), key=lambda b: (-b["count"], b["name"]))
             for b in out:
-                b["avg_ms"] = round(b["duration_ms_sum"] / b["count"]) if b["count"] else 0
+                dc = b.pop("duration_count", 0)
+                b["avg_ms"] = round(b["duration_ms_sum"] / dc) if dc else 0
             return out[:top] if top else out
 
         status_family: dict[str, int] = {}
@@ -1117,6 +1128,7 @@ class MetricsCollector:
                     "errors": 0,
                     "duration_ms_sum": 0,
                     "duration_ms_max": 0,
+                    "duration_count": 0,
                     "prompt_tokens": 0,
                     "completion_tokens": 0,
                     "last_ts": 0.0,
@@ -1126,6 +1138,7 @@ class MetricsCollector:
             agg["errors"] += b["errors"]
             agg["duration_ms_sum"] += b["duration_ms_sum"]
             agg["duration_ms_max"] = max(agg["duration_ms_max"], b["duration_ms_max"])
+            agg["duration_count"] += b.get("duration_count", 0)
             agg["prompt_tokens"] += b["prompt_tokens"]
             agg["completion_tokens"] += b["completion_tokens"]
             agg["last_ts"] = max(agg["last_ts"], b["last_ts"])
@@ -1159,8 +1172,8 @@ class MetricsCollector:
 
         models = []
         for agg in per_model.values():
-            count = agg["count"]
-            agg["avg_ms"] = round(agg.pop("duration_ms_sum") / count) if count else 0
+            dc = agg.pop("duration_count", 0)
+            agg["avg_ms"] = round(agg.pop("duration_ms_sum") / dc) if dc else 0
             ring = recent_ms.get((agg["provider"], agg["model"]))
             agg["recent_count"] = len(ring) if ring else 0
             if ring:
@@ -1220,10 +1233,14 @@ class MetricsCollector:
         # 够用；如需精确按小时分桶，需要额外状态，暂不做。
         total_24h = errors_24h = 0
         dur_sum_24h = 0
+        dur_count_24h = 0
         for rec in recent:
             if rec.get("ts", 0) >= now - 86400:
                 total_24h += 1
-                dur_sum_24h += rec.get("duration_ms", 0)
+                dur = rec.get("duration_ms")
+                if isinstance(dur, (int, float)) and not isinstance(dur, bool):
+                    dur_sum_24h += dur
+                    dur_count_24h += 1
                 if _is_error(rec):
                     errors_24h += 1
 
@@ -1235,6 +1252,6 @@ class MetricsCollector:
             "summary": {
                 "total_24h": total_24h,
                 "errors_24h": errors_24h,
-                "avg_ms_24h": round(dur_sum_24h / total_24h) if total_24h else 0,
+                "avg_ms_24h": round(dur_sum_24h / dur_count_24h) if dur_count_24h else 0,
             },
         }
