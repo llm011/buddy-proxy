@@ -236,3 +236,20 @@ def test_switch_local_endpoint_and_rename_clear(isolated_home: pathlib.Path, mon
     r_cleared = asyncio.run(routes.ui_agy_safe_accounts_rename(_req({"id": p1.id, "alias": "   "})))
     assert r_cleared["accounts"][0]["alias"] == ""
     assert r_cleared["accounts"][0]["name"] == "alice@example.com"
+
+
+def test_write_keychain_fails_when_stderr_non_empty_even_if_rc_zero(
+    isolated_home: pathlib.Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(local_switch.sys, "platform", "darwin")
+    encoded = local_switch.encode_keychain_value(_token_bytes("alice@example.com", access="must-not-leak"))
+
+    def fake_run(cmd, **_kwargs):
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="security: error echoing must-not-leak")
+
+    monkeypatch.setattr(local_switch.subprocess, "run", fake_run)
+    with pytest.raises(local_switch.LocalSwitchError) as exc_info:
+        local_switch._write_keychain_value(encoded)
+    assert exc_info.value.kind == "keychain_write_failed"
+    assert "must-not-leak" not in str(exc_info.value)

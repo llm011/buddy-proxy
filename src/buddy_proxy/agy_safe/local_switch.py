@@ -191,7 +191,8 @@ def _write_keychain_value(encoded_value: str) -> None:
         raise LocalSwitchError("未找到 macOS security 命令", status_code=500, kind="missing_security") from exc
     except (OSError, subprocess.SubprocessError) as exc:
         raise LocalSwitchError("调用 macOS security 命令失败", status_code=500, kind="keychain_write_failed") from exc
-    if proc.returncode != 0:
+    if proc.returncode != 0 or (proc.stderr or "").strip():
+        # 绝不把 security stderr 原文拼进异常或日志，防止意外回显输入内容。
         raise LocalSwitchError(
             f"写入 macOS Keychain 失败（退出码 {proc.returncode}）",
             status_code=500,
