@@ -3,6 +3,7 @@
 // 绝不读取 Keychain 或提取 token；每个账号独占隔离 profile 目录。
 
 let AGY_SAFE_ACCTS = null;
+let AGY_SAFE_LOCAL_SWITCH_SUPPORTED = true;
 let AGY_SAFE_MOVING = false;
 let AGY_SAFE_LOGIN_SESSION = null;
 let AGY_SAFE_AUTH_URL = '';
@@ -113,6 +114,11 @@ function _agySafeTierBadgeHtml(a) {
   return `<span class="agysafe-tier-badge ${info.cls}" title="${esc(info.title)}" data-agysafe-tier>${esc(info.label)}</span>`;
 }
 
+function _agySafeLocalBadgeHtml(a) {
+  if (!a || !a.is_local_active) return '';
+  return `<span class="agysafe-local-badge" title="当前本机 Orca / agy CLI 正在使用此账号" data-agysafe-local-active>本机当前</span>`;
+}
+
 function _agySafeSummaryRowHtml(label, cls, groups) {
   if (!groups || !groups.length) return '';
   const chips = groups.map(g => {
@@ -212,6 +218,9 @@ function renderAgySafePanel() {
       const a = _agySafeByIndex(idx);
       const aid = a ? a.id : '';
       const displayName = a ? (a.alias || a.email || a.name || `AGY-Safe #${idx}`) : `AGY-Safe #${idx}`;
+      const nameTitle = a
+        ? (a.alias && a.email ? `${a.alias} (${a.email})` : (a.email || a.alias || a.id || displayName))
+        : displayName;
       const its = groups.get(idx) || [];
       const failed = its.find(it => it.query_failed);
       const isPending = a && a.last_login_ok == null;
@@ -220,22 +229,30 @@ function renderAgySafePanel() {
         : (its.length ? quotaItemsHtml(its, 'agy-safe:' + idx)
           : `<div class="muted" style="font-size:12px;padding:6px 0">${isPending ? '待登录（请点击「登录」完成授权）' : '暂无额度数据（点击右上角刷新）'}</div>`);
       const editBtn = aid
-        ? `<button class="ghost" title="编辑别名与套餐" onclick="agySafeOpenEditModal('${aid}')">✎</button>`
+        ? `<button class="ghost" title="重命名或编辑套餐" onclick="agySafeOpenEditModal('${esc(aid)}')">改名</button>`
         : '';
+      const canSwitchLocal = aid && a && a.last_login_ok === true && a.has_token !== false;
+      const switchLocalBtn = !canSwitchLocal
+        ? ''
+        : (a.is_local_active
+          ? `<button class="ghost" disabled title="当前已是本机 agy/Orca 账号">当前本机账号</button>`
+          : (AGY_SAFE_LOCAL_SWITCH_SUPPORTED === false
+            ? `<button class="ghost" disabled title="当前系统不是 macOS，不支持切换本机 Keychain 账号">设为本机当前账号</button>`
+            : `<button class="ghost" title="将本机 Orca / agy 登录态切换到此账号" onclick="agySafeSwitchLocalAccount('${esc(aid)}')">设为本机当前账号</button>`));
       const moveBtns = aid && total > 1
         ? acctMoveButtons('agy-safe', pos + 1, total, aid)
         : '';
       const loginBtn = aid && (!a || a.last_login_ok !== true)
-        ? `<button class="ghost" title="发起隔离登录" onclick="agySafeStartLogin('${aid}')">登录</button>`
+        ? `<button class="ghost" title="发起隔离登录" onclick="agySafeStartLogin('${esc(aid)}')">登录</button>`
         : '';
       const toolbar = aid
-        ? acctToolbar('agy-safe', { acct: Object.assign({}, a, { _toolbarFirst: pos === 0 }), buttons: loginBtn + editBtn + moveBtns })
+        ? acctToolbar('agy-safe', { acct: Object.assign({}, a, { _toolbarFirst: pos === 0 }), buttons: loginBtn + editBtn + switchLocalBtn + moveBtns })
         : '';
       return `<div class="pat-pkg" data-agysafe-idx="${idx}">
         <div class="pat-pkg-head">
           <div class="pat-pkg-name-wrap">
-            <span class="pat-pkg-name">${esc(displayName)}</span>
-            ${_agySafeTierBadgeHtml(a)}
+            <span class="pat-pkg-name" title="${esc(nameTitle)}">${esc(displayName)}</span>
+            ${_agySafeTierBadgeHtml(a)}${_agySafeLocalBadgeHtml(a)}
           </div>
           <span class="pat-ops">${toolbar}</span>
         </div>
@@ -277,8 +294,10 @@ async function loadAgySafeAccounts() {
   try {
     const r = await acctFetch('agy-safe', () => api('/ui/api/agy-safe/accounts'));
     const next = (r && Array.isArray(r.accounts)) ? r.accounts : [];
-    const changed = JSON.stringify(next) !== JSON.stringify(AGY_SAFE_ACCTS);
+    const nextSupported = r && typeof r.local_switch_supported === 'boolean' ? r.local_switch_supported : AGY_SAFE_LOCAL_SWITCH_SUPPORTED;
+    const changed = JSON.stringify(next) !== JSON.stringify(AGY_SAFE_ACCTS) || nextSupported !== AGY_SAFE_LOCAL_SWITCH_SUPPORTED;
     AGY_SAFE_ACCTS = next;
+    AGY_SAFE_LOCAL_SWITCH_SUPPORTED = nextSupported;
     if (changed && typeof BENEFITS !== 'undefined' && BENEFITS) {
       renderAgySafePanel();
     }
@@ -306,6 +325,33 @@ async function agySafeMoveAccount(idx, delta, id, pin) {
     toast(`已移到顺位 #${plan.to}`);
   } catch (e) {
     toast('调整失败: ' + e.message, true);
+  } finally {
+    AGY_SAFE_MOVING = false;
+  }
+}
+
+async function agySafeSwitchLocalAccount(id) {
+  if (AGY_SAFE_MOVING) return;
+  const a = (AGY_SAFE_ACCTS || []).find(x => x && x.id === id);
+  if (a && a.is_local_active) {
+    toast('已是当前本机账号');
+    return;
+  }
+  AGY_SAFE_MOVING = true;
+  try {
+    const r = await api('/ui/api/agy-safe/accounts/switch-local', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id }),
+    });
+    if (r && Array.isArray(r.accounts)) AGY_SAFE_ACCTS = r.accounts;
+    if (r && typeof r.local_switch_supported === 'boolean') {
+      AGY_SAFE_LOCAL_SWITCH_SUPPORTED = r.local_switch_supported;
+    }
+    const target = (r && (r.email || r.name)) || (a && (a.email || a.alias || a.id)) || id;
+    toast(`已将本机 agy/Orca 账号切换为 ${target}（新开或重开会话后生效）`);
+    if (typeof renderAgySafePanel === 'function') renderAgySafePanel();
+  } catch (e) {
+    toast('切换失败: ' + (e && e.message ? e.message : e), true);
   } finally {
     AGY_SAFE_MOVING = false;
   }

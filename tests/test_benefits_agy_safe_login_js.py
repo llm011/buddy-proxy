@@ -470,3 +470,75 @@ globalThis.api = async (url, opts) => {
     assert res["rendered"] is True
     assert res["acct"]["tier"] == "Ultra"
 
+
+def test_switch_local_menu_badge_rename_title_and_toast():
+    res = _run(
+        """
+globalThis.BENEFITS = { providers: [{ id: 'agy-safe', quota: { items: [] } }] };
+globalThis.DISABLED_ACCOUNTS = [];
+globalThis.quotaItemsHtml = () => '';
+globalThis.acctMoveButtons = () => '';
+globalThis.acctToolbar = (_p, o) => (o && o.buttons) || '';
+globalThis.quotaProviderFold = () => ({ badge: '', bodyStart: '', bodyEnd: '', toggle: '' });
+globalThis.providerSessionRotationToggle = () => '';
+globalThis.quotaHeaderIconButton = () => '';
+globalThis.providerRefreshButton = () => '';
+globalThis.api = async (url, opts) => {
+  __calls.push([url, opts && opts.body ? JSON.parse(opts.body) : null]);
+  if (url.endsWith('/switch-local')) {
+    return {
+      ok: true,
+      id: 'p-2',
+      email: 'bob@example.com',
+      local_switch_supported: true,
+      accounts: [
+        { id: 'p-1', index: 1, alias: '主力', email: 'alice@example.com', last_login_ok: true, has_token: true, is_local_active: false },
+        { id: 'p-2', index: 2, alias: '', email: 'bob@example.com', last_login_ok: true, has_token: true, is_local_active: true },
+        { id: 'p-3', index: 3, alias: '', email: 'pending@example.com', last_login_ok: null, has_token: false, is_local_active: false },
+      ],
+    };
+  }
+  return { accounts: AGY_SAFE_ACCTS, local_switch_supported: true };
+};
+
+AGY_SAFE_ACCTS = [
+  { id: 'p-1', index: 1, alias: '主力', email: 'alice@example.com', last_login_ok: true, has_token: true, is_local_active: true },
+  { id: 'p-2', index: 2, alias: '', email: 'bob@example.com', last_login_ok: true, has_token: true, is_local_active: false },
+  { id: 'p-3', index: 3, alias: '', email: 'pending@example.com', last_login_ok: null, has_token: false, is_local_active: false },
+];
+(async () => {
+  renderAgySafePanel();
+  const before = __el('agy-safe-panel').innerHTML;
+  await agySafeSwitchLocalAccount('p-2');
+  const after = __el('agy-safe-panel').innerHTML;
+  const toasts = __toasts.map(t => [...t]);
+  AGY_SAFE_LOCAL_SWITCH_SUPPORTED = false;
+  renderAgySafePanel();
+  const unsupported = __el('agy-safe-panel').innerHTML;
+  console.log(JSON.stringify({ before, after, calls: __calls, toasts, unsupported }));
+})();
+"""
+    )
+    before = res["before"]
+    assert "data-agysafe-local-active" in before
+    assert ">本机当前<" in before
+    assert before.count("data-agysafe-local-active") == 1
+    assert 'title="主力 (alice@example.com)"' in before
+    assert ">改名<" in before
+    assert "当前本机账号" in before
+    assert "设为本机当前账号" in before
+    assert "agySafeSwitchLocalAccount('p-2')" in before
+    assert "agySafeSwitchLocalAccount('p-3')" not in before
+
+    assert ["/ui/api/agy-safe/accounts/switch-local", {"id": "p-2"}] in res["calls"]
+    assert any(
+        "已将本机 agy/Orca 账号切换为 bob@example.com（新开或重开会话后生效）" in t[0] and not t[1]
+        for t in res["toasts"]
+    )
+    assert res["after"].count("data-agysafe-local-active") == 1
+    assert "agySafeSwitchLocalAccount('p-1')" in res["after"]
+    assert "agySafeSwitchLocalAccount('p-2')" not in res["after"]
+
+    assert 'disabled title="当前系统不是 macOS，不支持切换本机 Keychain 账号">设为本机当前账号</button>' in res["unsupported"]
+
+
