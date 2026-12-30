@@ -269,4 +269,4 @@ def test_frontend_has_credit_panel_contract():
     assert "积分余额与扣减" not in js
     assert "dbwCreditTable" not in js
     assert "dbwRefreshCredits" in js
-    assert "onclick=\"dbwRefreshCredits(this)\"" in js
+    assert "onclick: 'dbwRefreshCredits(this)'" in js

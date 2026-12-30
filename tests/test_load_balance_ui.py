@@ -249,7 +249,7 @@ def test_lb_toggle_spacing_and_label_alignment():
     assert "display: inline-flex" in block and "align-items: center" in block
     assert "white-space: nowrap" in block and "flex: none" in block
     label_rule = _css_rule(".lb-toggle .prism-switch")
-    actions = _css_rule(":is(.pat-head[onclick], .provider-quota-head) .pat-head-actions")
+    actions = _css_rule(":is(.pat-head[onclick], .provider-quota-head, #doubaowork-panel .pat-head) .pat-head-actions")
     inner = int(re.search(r"gap:\s*(\d+)px", label_rule)[1])
     outer = int(re.search(r"gap:\s*\d+px\s+(\d+)px", actions)[1])
     assert 0 < inner * 2 <= outer, "开关和自己的标签必须明显比相邻两组更紧"
@@ -257,13 +257,13 @@ def test_lb_toggle_spacing_and_label_alignment():
 
 
 def test_pat_head_actions_buttons_and_fold_chevron_have_visible_border():
-    """图2：导入 / ↻ / ▾ 都要有清晰描边和背景（含末尾裸 span 折叠三角）。"""
-    buttons = ".pat-head :is(.pat-head-actions, .provider-quota-icons) > button"
+    """图2：导入 / ↻ / ▾ 都要有清晰描边和背景（含末尾裸 span 折叠三角及通用卡头）。"""
+    buttons = ":is(.pat-head, .provider-quota-head) :is(.pat-head-actions, .provider-quota-icons) > button"
     btn = _css_rule(buttons)
     assert "border: 1px solid" in btn and "background: var(--card2)" in btn
     hover = _css_rule(buttons + ":hover:not(:disabled)")
     assert "border-color: var(--accent)" in hover
-    fold = _css_rule(".pat-head .pat-head-actions .provider-quota-toggle")
+    fold = _css_rule(":is(.pat-head, .provider-quota-head) .pat-head-actions .provider-quota-toggle")
     assert "border: 1px solid" in fold and "background: var(--card2)" in fold
 
 

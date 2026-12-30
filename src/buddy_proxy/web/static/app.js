@@ -802,9 +802,19 @@ setupUiSettingsDelegation();
   }
   // 焦点优先：鼠标移到别的按钮时，仍获焦的按钮必须继续拥有它的读屏描述。
   function syncTip() {
+    if (hoveredTarget && !hoveredTarget.isConnected) hoveredTarget = null;
+    if (focusedTarget && !focusedTarget.isConnected) focusedTarget = null;
     const target = focusedTarget || hoveredTarget;
     if (target) showTip(target); else clearTip();
   }
+  // 触屏/点击触发局部重绘后，旧节点会脱离文档；及时清理避免提示浮层悬空残留。
+  document.addEventListener('click', () => {
+    if ((hoveredTarget && !hoveredTarget.isConnected)
+        || (focusedTarget && !focusedTarget.isConnected)
+        || (describedTarget && !describedTarget.isConnected)) {
+      syncTip();
+    }
+  });
   document.addEventListener('mouseover', (e) => {
     const target = pickTipTarget(e.target);
     // 从同一按钮的图标/文字间移动不应闪烁或重复布局。

@@ -205,8 +205,11 @@ expanded.
   treated as 0.
 - The title row has **one ↻ button for the whole provider** (not one per account). It
   invalidates and re-queries the entire provider, applying the returned snapshot directly.
-  The CodeBuddy card's import icon next to ↻ opens the JSON file import dialog. Hover over
-  the icon or focus it with Tab to see the import instructions.
+  Header import, add, credits refresh, nickname refresh, and quota refresh actions use
+  unified 28×29 icon buttons (`quotaHeaderIconButton`) with distinct SVGs, `aria-label`,
+  and instant Tooltip (`#bp-tooltip`) on hover or keyboard focus (plus wrapping for longer
+  descriptions). Touch taps execute the action directly without being swallowed by the
+  Tooltip; fold toggles also show `#bp-tooltip` hints.
 - Click either a routing switch or its label to toggle it, or focus the switch and press Space.
   On narrow cards, each switch and its label stay together when the controls wrap.
 - The card title shows 「剩 X / Y · 已用 N%」(X of Y left · N% used). Whether the title sums is

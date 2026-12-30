@@ -372,9 +372,11 @@ function renderCodebuddyPanel() {
         </span>
         <span class="pat-head-actions">${providerLoadBalanceToggle('codebuddy', multi)}
           <span class="provider-quota-icons">
-            <button type="button" class="ghost provider-quota-icon" aria-label="导入 CodeBuddy 账号" title="导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）" data-tip-wrap="1" onclick="codebuddyOpenImport()">
-              <svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3m-5 5 5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-            </button>${providerRefreshButton('codebuddy')}${fold.toggle}
+            ${quotaHeaderIconButton('import', {
+              label: '导入 CodeBuddy 账号',
+              tip: '导入 CodeBuddy 账号（选 JSON 文件，可多选；已存在的账号跳过不覆盖）',
+              onclick: 'codebuddyOpenImport()',
+            })}${providerRefreshButton('codebuddy')}${fold.toggle}
           </span>
         </span>
       </div>

@@ -209,9 +209,13 @@ function renderAgySafePanel() {
         <span class="pat-head-mid">${_agySafeSummaryHtml(accts)}</span>
         <span class="pat-head-actions">
           ${providerSessionRotationToggle('agy-safe', cardIndices.length > 1)}
-          ${providerRefreshButton('agy-safe')}
-          <button class="ghost" onclick="agySafeOpenAddModal()" title="新建隔离 profile 并授权登录">+ 添加账号</button>
-          ${fold.toggle}
+          <span class="provider-quota-icons">
+            ${quotaHeaderIconButton('add', {
+              label: '添加账号',
+              tip: '添加账号：新建隔离 profile 并授权登录',
+              onclick: 'agySafeOpenAddModal()',
+            })}${providerRefreshButton('agy-safe')}${fold.toggle}
+          </span>
         </span>
       </div>
       ${fold.bodyStart}${summaryBar}${bodyHtml}${fold.bodyEnd}

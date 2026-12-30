@@ -1099,10 +1099,11 @@
   :is(.pat-head, .provider-quota-head) .pat-head-actions > * { flex-shrink: 0; }
   .provider-quota-head { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; white-space: nowrap; }
   /* 卡片宽度不够才把操作区移到下一行。中段以 0 为基准，避免长合计在宽屏也提前
-     把操作区挤换行；操作区可在整组之间继续换行，但开关和它的标签始终一起移动。 */
-  :is(.pat-head[onclick], .provider-quota-head) { flex-wrap: wrap; }
-  :is(.pat-head[onclick], .provider-quota-head) .pat-head-mid { flex-basis: 0; }
-  :is(.pat-head[onclick], .provider-quota-head) .pat-head-actions {
+     把操作区挤换行；操作区可在整组之间继续换行，但开关和它的标签始终一起移动。
+     豆包工作标题栏没有折叠 onclick，但也包含 4 枚图标按钮，窄屏同样需要允许换行。 */
+  :is(.pat-head[onclick], .provider-quota-head, #doubaowork-panel .pat-head) { flex-wrap: wrap; }
+  :is(.pat-head[onclick], .provider-quota-head, #doubaowork-panel .pat-head) .pat-head-mid { flex-basis: 0; }
+  :is(.pat-head[onclick], .provider-quota-head, #doubaowork-panel .pat-head) .pat-head-actions {
     max-width: 100%; margin-inline-start: auto; flex-wrap: wrap; justify-content: flex-end; gap: 8px 10px; }
   /* 标题行右侧按钮组边界（2026-12-27 用户实报「图2这个按钮的边界根本看不清」）：
      .ghost 按钮透明底 + 28% 金 --line 边框在 #111 卡片上几乎不可辨，末尾的
@@ -1110,20 +1111,27 @@
      作用域只限 .pat-head-actions，不动全局 button 样式；边框用 --accent 48%
      与 transparent 混合，深色下是清晰暗金、浅色（--accent #111827）下是深灰，
      两套主题都读得出。 */
-  .pat-head :is(.pat-head-actions, .provider-quota-icons) > button { border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
+  :is(.pat-head, .provider-quota-head) :is(.pat-head-actions, .provider-quota-icons) > button { border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
     background: var(--card2); }
-  .pat-head :is(.pat-head-actions, .provider-quota-icons) > button:hover:not(:disabled) {
+  :is(.pat-head, .provider-quota-head) :is(.pat-head-actions, .provider-quota-icons) > button:hover:not(:disabled) {
     border-color: var(--accent); color: var(--accent); }
   /* 窄屏一起移动，避免导入被落在上一行、与刷新和折叠分开。 */
   .provider-quota-icons { display: inline-flex; align-items: center; gap: 6px; }
-  .pat-head .pat-head-actions :is(.provider-quota-icon, .provider-quota-toggle) {
+  :is(.pat-head, .provider-quota-head) .pat-head-actions :is(.provider-quota-icon, .provider-quota-toggle) {
     display: inline-flex; align-items: center; justify-content: center;
     width: 28px; height: 29px; padding: 0; box-sizing: border-box; }
-  .pat-head .pat-head-actions .provider-quota-toggle {
+  :is(.pat-head, .provider-quota-head) .pat-head-actions .provider-quota-icon:focus-visible,
+  :is(.pat-head, .provider-quota-head) .pat-head-actions > button:focus-visible {
+    outline: 2px solid var(--accent); outline-offset: 2px; }
+  :is(.pat-head, .provider-quota-head) .pat-head-actions .provider-quota-icon:disabled {
+    opacity: .45; cursor: not-allowed; }
+  :is(.pat-head, .provider-quota-head) .pat-head-actions .provider-quota-icon.spinning svg {
+    display: block; animation: qspin 1s linear infinite; }
+  :is(.pat-head, .provider-quota-head) .pat-head-actions .provider-quota-toggle {
     border-radius: 8px; border: 1px solid color-mix(in srgb, var(--accent) 48%, transparent);
     background: var(--card2); cursor: pointer; transition: border-color .15s ease; }
-  .pat-head .pat-head-actions .provider-quota-toggle:hover { border-color: var(--accent); }
-  .pat-head .pat-head-actions .provider-quota-toggle .chev { margin-left: 0; color: var(--text); }
+  :is(.pat-head, .provider-quota-head) .pat-head-actions .provider-quota-toggle:hover { border-color: var(--accent); }
+  :is(.pat-head, .provider-quota-head) .pat-head-actions .provider-quota-toggle .chev { margin-left: 0; color: var(--text); }
   .pat-head .grow { flex: 1 1 auto; min-width: 0; }
   /* 额度卡标题行可整行点击折叠/展开（quotaProviderHeaderClick）：只有带 onclick 的
      可折叠标题行才显示手型，RunningHub 等纯展示 .pat-head 不受影响。右侧小三角是

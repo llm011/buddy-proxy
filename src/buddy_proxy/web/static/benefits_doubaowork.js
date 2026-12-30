@@ -168,18 +168,16 @@ function dbwLoadCredits(force) {
  *  data 属性找回**当前**的按钮复位，避免出现「一直转圈」的僵尸按钮。 */
 async function dbwRefreshCredits(btn) {
   if (DBW_CREDITS_INFLIGHT) return DBW_CREDITS_INFLIGHT;
-  const prev = btn ? btn.innerHTML : '';
-  if (btn) { btn.disabled = true; btn.innerHTML = '⟳'; btn.classList.add('spinning'); }
+  if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
   DBW_CREDITS_AT = Date.now();
   const resetBtn = () => {
     if (btn && btn.isConnected) {
-      btn.disabled = false; btn.innerHTML = prev; btn.classList.remove('spinning');
+      btn.disabled = false; btn.classList.remove('spinning');
     }
-    // 面板可能已经整块重绘过：按 data 属性找当前那颗按钮复位（它本来就是
-    // 正常态，只是 id 变了，这里顺手保证它没被卡在禁用）。
+    // 面板可能已经整块重绘过：按 data 属性找当前那颗按钮复位（不覆写 SVG 图标）。
     const cur = document.querySelector('#doubaowork-panel [data-dbw-refresh-credits]');
     if (cur && cur.isConnected) {
-      cur.disabled = false; cur.innerHTML = '刷新积分'; cur.classList.remove('spinning');
+      cur.disabled = false; cur.classList.remove('spinning');
     }
   };
   const p = Promise.resolve()
@@ -189,7 +187,8 @@ async function dbwRefreshCredits(btn) {
       DBW_CREDITS_FAILS = 0;
       DBW_CREDITS = r;
       dbwToast('已刷新积分');
-      resetBtn();  // 先复位按钮，再整块重绘（重绘会把 btn 换掉）
+      if (DBW_CREDITS_INFLIGHT === p) DBW_CREDITS_INFLIGHT = null;
+      resetBtn();  // 先复位按钮并清在飞标记，再整块重绘，避免新按钮继承 disabled/spinning
       if (typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
       return r;
     })
@@ -320,6 +319,8 @@ async function doubaoworkDeleteAccount(id) {
 async function doubaoworkRefreshNicknames() {
   if (DBW_BUSY) return;
   DBW_BUSY = true;
+  const btn = document.querySelector('#doubaowork-panel [data-dbw-refresh-nicknames]');
+  if (btn) { btn.disabled = true; btn.classList.add('spinning'); }
   try {
     const r = await api('/ui/api/doubaowork/accounts/refresh-nicknames', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}',
@@ -332,6 +333,7 @@ async function doubaoworkRefreshNicknames() {
     dbwToast(`刷新昵称失败：${e && e.message ? e.message : e}`);
   } finally {
     DBW_BUSY = false;
+    if (btn && btn.isConnected) { btn.disabled = false; btn.classList.remove('spinning'); }
     if (typeof renderDoubaoWorkPanel === 'function') renderDoubaoWorkPanel();
     if (typeof syncQuotaFold === 'function') syncQuotaFold();
   }
@@ -440,10 +442,30 @@ function renderDoubaoWorkPanel() {
         <span class="muted" style="font-size:11px"> · 账号 ${accts.length} 个 · 可用 ${usable} 个</span>
       </span>
       <span class="pat-head-actions">
-        ${providerRefreshButton('doubaowork')}
-        <button class="ghost" data-dbw-refresh-credits title="逐账号调上游 overview 刷新剩余积分（不动账号池）" onclick="dbwRefreshCredits(this)">刷新积分</button>
-        <button class="ghost" title="从本机豆包工作 App 一次性导入全部已登录账号的 Cookie（纯 HTTP，不碰 CDP）" onclick="dbwImportLocal()">从本机导入</button>
-        <button class="ghost" title="重拉 passport 昵称（失效/过期账号跳过）" onclick="doubaoworkRefreshNicknames()">刷新昵称</button>
+        <span class="provider-quota-icons">
+          ${quotaHeaderIconButton('import', {
+            label: '从本机导入',
+            tip: '从本机导入：从本机豆包工作 App 一次性导入全部已登录账号的 Cookie（纯 HTTP，不碰 CDP）',
+            onclick: 'dbwImportLocal()',
+          })}
+          ${quotaHeaderIconButton('refreshNickname', {
+            label: '刷新昵称',
+            tip: '刷新昵称：重拉 passport 昵称（失效/过期账号跳过）',
+            attrs: 'data-dbw-refresh-nicknames',
+            disabled: DBW_BUSY,
+            cls: DBW_BUSY ? 'spinning' : '',
+            onclick: 'doubaoworkRefreshNicknames()',
+          })}
+          ${quotaHeaderIconButton('refreshCredits', {
+            label: '刷新积分',
+            tip: '刷新积分：逐账号调上游 overview 刷新剩余积分（不动账号池）',
+            attrs: 'data-dbw-refresh-credits',
+            disabled: !!DBW_CREDITS_INFLIGHT,
+            cls: DBW_CREDITS_INFLIGHT ? 'spinning' : '',
+            onclick: 'dbwRefreshCredits(this)',
+          })}
+          ${providerRefreshButton('doubaowork')}
+        </span>
       </span>
     </div>`;
 
