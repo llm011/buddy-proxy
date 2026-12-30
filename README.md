@@ -168,7 +168,8 @@ Expiry (credits that are lost) and reset (the billing cycle) are two
 separate fields and never get confused; expiring-within-7-days and
 low-balance are two alert tiers, with thresholds evaluated per unit
 (credits vs. non-credits). In quota card headers, you can click the routing switch labels
-and use unified icon + tooltip buttons for account import, add, and refresh actions. See [ui.md](docs/ui.md).
+and use unified icon + tooltip buttons for account import, add, and refresh actions.
+AGY Safe shows the official 5-hour quota by model group and profile, separately from per-request credits. See [ui.md](docs/ui.md).
 
 </td></tr>
 <tr><td valign="top">

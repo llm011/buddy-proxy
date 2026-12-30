@@ -147,8 +147,10 @@ function renderAgySafePanel() {
     const m = /^AGY-Safe #(\d+)\s*·\s*(.+)$/.exec(label);
     const idx = m ? Number(m[1]) : 0;
     const sub = m ? m[2] : label;
+    // CLI 仍靠 label 分清周额度与 5 小时窗；Web 已有周期标签，不重复展示后缀。
+    const displayLabel = it && it.window === '5h' ? sub.replace(/\s*·\s*5小时$/, '') : sub;
     if (!groups.has(idx)) groups.set(idx, []);
-    groups.get(idx).push(Object.assign({}, it, { label: sub }));
+    groups.get(idx).push(Object.assign({}, it, { label: displayLabel }));
   }
 
   const accts = AGY_SAFE_ACCTS || [];

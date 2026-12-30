@@ -476,6 +476,8 @@ class AgyLogSyncer:
                     model=parsed.model,
                     protocol="agy-local",
                     status=parsed.status,
+                    # 这是一条模型步骤记录，不是完整请求。created_at 是步骤时间，
+                    # 不保证对应首正文或请求结束；Orca ACP 直连也不经过网关埋点。
                     duration_ms=None,
                     ttft_ms=None,
                     stream=False,

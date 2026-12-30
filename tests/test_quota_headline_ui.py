@@ -826,6 +826,22 @@ console.log(quotaItemHtml({
     assert '周额度' not in out and '5 小时窗</span>' not in out, out
 
 
+def test_quota_item_agy_safe_5h_window_gets_period_tag():
+    """AGY 的 `5h` 与 `rolling_5h` 共用标签；合成快照不借用实际比例或重置时间。"""
+    out = _run_fn(("quotaItemHtml", "fmtExpireMmdd", "remainSpan"), """
+const fixture = { label: 'Fixture Models', total: 100, window: '5h', unit: '%' };
+console.log(JSON.stringify({
+  known: quotaItemHtml({ ...fixture, used: 62.5, remaining: 37.5, percent: 62.5, reset_ts: 946702800 }),
+  unknown: quotaItemHtml(fixture),
+}));
+""")
+    rendered = json.loads(out)
+    assert '<span class="tag wtag"' in rendered["known"]
+    assert '<span class="wtag-long">5 小时窗</span>' in rendered["known"]
+    assert '已用 62.5%' in rendered["known"] and '重置' in rendered["known"]
+    assert '已用未知' in rendered["unknown"] and '重置' not in rendered["unknown"]
+
+
 def test_quota_item_unknown_window_renders_no_period_tag_but_keeps_note():
     """周期认不出（window=unknown）时不渲染周期标签，但说明仍进 title。
 

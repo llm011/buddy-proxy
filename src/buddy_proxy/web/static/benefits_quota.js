@@ -171,9 +171,12 @@ function quotaItemHtml(it) {
     weekly: { long: '周额度', short: '周' },
     rolling_5h: { long: '5 小时窗', short: '5h' },
   };
-  const win = typeof it.window === 'string' ? WIN_LABEL[it.window] : undefined;
+  // 官方 agy usage 保留自己的窗口键，展示时与其它通道的 5 小时窗共用标签。
+  const winKey = it.window === '5h' ? 'rolling_5h' : it.window;
+  const win = typeof winKey === 'string' && Object.prototype.hasOwnProperty.call(WIN_LABEL, winKey)
+    ? WIN_LABEL[winKey] : undefined;
   const winTag = win
-    ? `<span class="tag wtag${it.window === 'weekly' ? ' warn' : ''}" title="额度周期：${esc(it.reset_note || it.window)}">` +
+    ? `<span class="tag wtag${winKey === 'weekly' ? ' warn' : ''}" title="额度周期：${esc(it.reset_note || (it.window === '5h' ? win.long : winKey))}">` +
       `<span class="wtag-long">${win.long}</span><span class="wtag-short">${win.short}</span>` +
       `<span class="wtag-dot" aria-label="${esc(win.long)}"></span></span>`
     : '';

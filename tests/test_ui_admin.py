@@ -1913,7 +1913,7 @@ def test_metrics_stream_records_in_band_error_as_500(env):
         chunks = []
         async for c in _metrics_stream(
                 inner(), env.state.metrics, provider_id="codebuddy", model_id="glm-5.3",
-                protocol="openai", started=time.time()):
+                protocol="openai", started=time.monotonic()):
             chunks.append(c)
         return chunks
 
@@ -1923,6 +1923,144 @@ def test_metrics_stream_records_in_band_error_as_500(env):
     rec = env.state.metrics.snapshot()["recent"][0]
     assert rec["status"] == 500
     assert "in-band error" in rec["error"] and "upstream returned 503" in rec["error"]
+
+
+@pytest.fixture()
+def metric_clock(monkeypatch):
+    from buddy_proxy.codebuddy_provider import observability as obs
+
+    clock = SimpleNamespace(now=100.0)
+    # 只替换埋点时钟，不影响 asyncio 调度或 JSONL 的墙钟时间戳。
+    monkeypatch.setattr(obs, "monotonic", lambda: clock.now)
+    return clock
+
+
+def _metric_sse(data):
+    return f"data: {json.dumps(data)}\n\n".encode()
+
+
+@pytest.mark.parametrize("protocol,preamble,text", [
+    ("openai", [
+        {"choices": [{"delta": {"role": "assistant", "content": ""}}]},
+        {"choices": [{"delta": {"reasoning_content": "thought"}}]},
+        {"choices": [{"delta": {"tool_calls": [{"index": 0}]}}]},
+    ], {"choices": [{"delta": {"content": "Visible"}}]}),
+    ("anthropic", [
+        {"type": "message_start", "message": {"usage": {"input_tokens": 3}}},
+        {"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "thought"}},
+        {"type": "content_block_delta", "delta": {"type": "input_json_delta", "partial_json": "{}"}},
+    ], {"type": "content_block_delta", "delta": {"type": "text_delta", "text": "Visible"}}),
+    ("responses", [
+        {"type": "response.created"},
+        {"type": "response.reasoning_text.delta", "delta": "thought"},
+        {"type": "response.function_call_arguments.delta", "delta": "{}"},
+    ], {"type": "response.output_text.delta", "delta": "Visible"}),
+])
+def test_stream_metrics_time_first_text_not_first_frame(env, metric_clock, protocol, preamble, text):
+    from buddy_proxy.codebuddy_provider.observability import _instrument
+
+    body = _metric_sse(text)
+    frames = [b": heartbeat\n\n", *map(_metric_sse, preamble), body[:12], body[12:], body, b"data: [DONE]\n\n"]
+
+    async def forward():
+        metric_clock.now = 100.5
+
+        async def inner():
+            for index, frame in enumerate(frames, 1):
+                metric_clock.now = 100.5 + index / 8
+                yield frame
+            metric_clock.now = 102.0
+
+        return StreamingResponse(inner())
+
+    async def run():
+        response = await _instrument(env.state, forward(), provider_id="agy-safe", model_id="fixture-model",
+                                     protocol=protocol, stream=True)
+        return [chunk async for chunk in response.body_iterator]
+
+    assert asyncio.run(run()) == frames
+    rec = env.state.metrics.snapshot()["recent"][0]
+    # 首帧是 625ms，首正文的 SSE 行在第六帧才可解析；不能取首帧或被后续正文覆盖。
+    assert (rec["ttft_ms"], rec["duration_ms"], rec["chunk_count"]) == (1250, 2000, len(frames))
+
+
+@pytest.mark.parametrize("outcome,expected_status", [
+    ("empty", 200), ("in-band error", 500), ("failed event", 500), ("exception", 500),
+    ("cancel before text", 499), ("cancel after text", 499), ("close after text", 499),
+])
+def test_stream_metrics_record_terminal_time(env, metric_clock, outcome, expected_status):
+    from buddy_proxy.codebuddy_provider.observability import _instrument
+
+    async def forward():
+        async def inner():
+            metric_clock.now = 100.25
+            yield _metric_sse({"choices": [{"delta": {"content": "", "reasoning_content": "thought"}}]})
+            if outcome in ("cancel after text", "close after text"):
+                metric_clock.now = 100.5
+                yield _metric_sse({"choices": [{"delta": {"content": "Visible"}}]})
+            metric_clock.now = 101.5
+            if outcome.startswith("cancel"):
+                raise asyncio.CancelledError
+            if outcome == "exception":
+                raise RuntimeError("fixture failure")
+            if outcome == "in-band error":
+                yield _metric_sse({"type": "error", "error": {"message": "fixture failure"}})
+            elif outcome == "failed event":
+                yield _metric_sse({"type": "response.failed"})
+            yield b"data: [DONE]\n\n"
+
+        return StreamingResponse(inner())
+
+    async def run():
+        response = await _instrument(env.state, forward(), provider_id="agy-safe", model_id="fixture-model",
+                                     protocol="openai", stream=True)
+        if outcome == "close after text":
+            await anext(response.body_iterator)
+            await anext(response.body_iterator)
+            metric_clock.now = 101.5
+            await response.body_iterator.aclose()
+        else:
+            async for _ in response.body_iterator:
+                pass
+
+    if outcome.startswith("cancel"):
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(run())
+    elif outcome == "exception":
+        with pytest.raises(RuntimeError, match="fixture failure"):
+            asyncio.run(run())
+    else:
+        asyncio.run(run())
+    row, = env.state.metrics.snapshot()["recent"]
+    assert (row["status"], row["duration_ms"], row["ttft_ms"]) == (
+        expected_status, 1500, 500 if outcome.endswith("after text") else None,
+    )
+    if expected_status == 499:
+        assert row["usage_trace"]["interrupted"] is True
+
+
+@pytest.mark.parametrize("exc,status", [
+    (None, 200), (HTTPException(503, "fixture unavailable"), 503),
+    (RuntimeError("fixture failure"), 500), (asyncio.CancelledError(), 499),
+])
+def test_nonstream_metrics_duration_without_inventing_ttft(env, metric_clock, exc, status):
+    from buddy_proxy.codebuddy_provider.observability import _instrument
+
+    async def forward():
+        metric_clock.now = 101.25
+        if exc is not None:
+            raise exc
+        return JSONResponse({"choices": [{"message": {"role": "assistant", "content": "Visible"}}]})
+
+    run = _instrument(env.state, forward(), provider_id="agy-safe", model_id="fixture-model",
+                      protocol="openai", stream=False)
+    if exc is None:
+        assert asyncio.run(run).status_code == 200
+    else:
+        with pytest.raises(type(exc)):
+            asyncio.run(run)
+    row, = env.state.metrics.snapshot()["recent"]
+    assert (row["status"], row["duration_ms"], row["ttft_ms"]) == (status, 1250, None)
 
 
 def test_metrics_record_ttft_and_credit_in_recent(env):

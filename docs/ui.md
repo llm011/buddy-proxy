@@ -338,6 +338,7 @@ deliberately placed **last**.
 
 ## Request log
 
+- For requests forwarded through Buddy, TTFT measures from provider dispatch to the first nonblank streamed model text. It excludes routing and queue time before that dispatch, and ignores metadata, reasoning and tool frames. Non-streaming responses have duration but no separate TTFT. Imported Orca ACP records are not forwarded through Buddy and keep both timings unknown; historical records are not backfilled.
 - The list is **one compact table**: 时间 / 通道 / 模型 / 客户端 / TTFT / 总耗时 / Tokens / 积分 / 状态
   (time / provider / model / client / TTFT / duration / Tokens / credits / status) — one request
   per row, columns aligned, row height ~45px (about 20 rows per screen). Narrow viewports
