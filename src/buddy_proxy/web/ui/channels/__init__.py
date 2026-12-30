@@ -67,6 +67,7 @@ from .agy_safe import (  # noqa: F401
     ui_agy_safe_accounts_order,
     ui_agy_safe_accounts_rename,
     ui_agy_safe_accounts_status,
+    ui_agy_safe_accounts_switch_local,
     ui_agy_safe_login_cancel,
     ui_agy_safe_login_start,
     ui_agy_safe_login_submit,

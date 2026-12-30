@@ -13,11 +13,12 @@ from .helpers import _ensure_local, _invalidate_after_write, _invalidate_quota_c
 
 
 def _status_payload() -> dict[str, Any]:
-    from buddy_proxy.agy_safe import cli, profiles
+    from buddy_proxy.agy_safe import cli, local_switch, profiles
 
     payload = profiles.accounts_status()
     payload["agy_bin"] = cli.resolve_agy_bin() or ""
     payload["has_binary"] = bool(payload["agy_bin"])
+    local_switch.annotate_accounts_local_status(payload)
     return payload
 
 
@@ -209,6 +210,26 @@ async def ui_agy_safe_accounts_delete(request: Request):
     if not removed:
         raise HTTPException(status_code=404, detail={"error": {"message": f"账号不存在: {aid}"}})
     return await asyncio.to_thread(_status_payload)
+
+
+@app.post("/ui/api/agy-safe/accounts/switch-local")
+async def ui_agy_safe_accounts_switch_local(request: Request):
+    """将指定已登录 agy-safe profile 设为本机 Orca / agy 当前全局账号。"""
+    _ensure_local(request)
+    from buddy_proxy.agy_safe import local_switch
+
+    body = await request.json() if await request.body() else {}
+    aid = (body or {}).get("id")
+    if not isinstance(aid, str) or not aid.strip():
+        raise HTTPException(status_code=400, detail={"error": {"message": "缺少 id"}})
+    try:
+        result = await asyncio.to_thread(local_switch.switch_local_account, aid.strip())
+    except local_switch.LocalSwitchError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail={"error": {"message": str(exc), "type": exc.kind}},
+        ) from exc
+    return {**result, **(await asyncio.to_thread(_status_payload))}
 
 
 @app.post("/ui/api/agy-safe/models/refresh")

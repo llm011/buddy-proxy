@@ -1200,6 +1200,11 @@
   .agysafe-tier-plus { color: #16a394; background: rgba(22, 163, 148, 0.14); border-color: rgba(22, 163, 148, 0.36); }
   .agysafe-tier-free { color: var(--muted); background: rgba(148, 163, 184, 0.12); border-color: var(--line); }
   .agysafe-tier-custom { color: var(--accent, var(--text)); background: rgba(96, 165, 250, 0.12); border-color: rgba(96, 165, 250, 0.3); }
+  .agysafe-local-badge { flex: 0 0 auto; display: inline-flex; align-items: center;
+                         padding: 1px 7px; border-radius: 999px; font-size: 10px; font-weight: 600;
+                         line-height: 1.5; white-space: nowrap;
+                         color: var(--ok); background: rgba(52, 211, 153, 0.14);
+                         border: 1px solid rgba(52, 211, 153, 0.38); }
   .agysafe-edit { display: flex; flex-direction: column; }
   .agysafe-edit-label { font-size: 12px; color: var(--muted); margin-bottom: 4px; }
   .agysafe-edit input { width: 100%; box-sizing: border-box; }
