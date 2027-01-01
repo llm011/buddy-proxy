@@ -227,9 +227,9 @@ def test_measure_body_anthropic_image_base64():
 
 
 def test_measure_body_anthropic_document_base64_with_newlines():
-    # 模拟 MIME 按 76 列换行的 PDF base64。
+    # 模拟 MIME 按 76 列换行且结尾带多个 CRLF 的 PDF base64。
     chunk = "B" * 76
-    b64 = "\n".join([chunk] * 1000) + "\n=="
+    b64 = "\n".join([chunk] * 1000) + "\n==\r\n\r\n"
     body = {
         "messages": [{
             "role": "user",
@@ -243,6 +243,14 @@ def test_measure_body_anthropic_document_base64_with_newlines():
     assert measured["media_count"] == 1
     assert measured["media_bytes"] == (76 * 1000 + 2) * 3 // 4 - 2
     assert 2000 <= measured["raw_tokens"] < 2100
+
+
+def test_measure_body_gemini_inline_data_requires_mime():
+    b64 = "D" * 400_000
+    no_mime = {"input": [{"parts": [{"inline_data": {"data": b64}}]}]}
+    measured = cg.measure_body(no_mime)
+    assert "media_count" not in measured
+    assert measured["raw_tokens"] > 100_000
 
 
 def test_measure_body_openai_image_url_and_responses_input_image():

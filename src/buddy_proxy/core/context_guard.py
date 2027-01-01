@@ -107,9 +107,13 @@ class _MediaStats:
     excluded_chars: int = 0
 
 
-def _b64_decoded_bytes(payload_len: int, tail: str) -> int:
-    end = tail.rstrip("\r\n")
-    padding = 2 if end.endswith("==") else (1 if end.endswith("=") else 0)
+def _b64_decoded_bytes(payload_len: int, data: str) -> int:
+    end = len(data)
+    while end > 0 and data[end - 1] in ("\r", "\n"):
+        end -= 1
+    padding = 0
+    if end >= 1 and data[end - 1] == "=":
+        padding = 2 if (end >= 2 and data[end - 2] == "=") else 1
     return max(0, (payload_len * 3) // 4 - padding)
 
 
@@ -124,7 +128,7 @@ def _record_b64_payload(data: str, stats: _MediaStats) -> None:
         stats.excluded_chars += len(data)
         payload_len = len(data)
     stats.media_count += 1
-    stats.media_bytes += _b64_decoded_bytes(payload_len, data[-4:])
+    stats.media_bytes += _b64_decoded_bytes(payload_len, data)
 
 
 def _is_base64_payload(data: Any) -> bool:
@@ -142,6 +146,22 @@ def _scan_string(text: str, stats: _MediaStats) -> None:
         payload = match.group(1)
         if len(payload) >= _MIN_BASE64_LEN:
             _record_b64_payload(payload, stats)
+
+
+def _scan_dict_excluding_data(
+    mapping: dict[Any, Any], stats: _MediaStats, active: set[int], depth: int,
+) -> None:
+    """记录媒体负载后跳过 ``data`` 键，其余字段仍照常遍历防漏计正文。"""
+    mapping_id = id(mapping)
+    if mapping_id in active:
+        return
+    active.add(mapping_id)
+    try:
+        for k, v in mapping.items():
+            if k != "data":
+                _scan_media(v, stats, active, depth)
+    finally:
+        active.discard(mapping_id)
 
 
 def _scan_media(value: Any, stats: _MediaStats, active: set[int], depth: int = 0) -> None:
@@ -167,34 +187,17 @@ def _scan_media(value: Any, stats: _MediaStats, active: set[int], depth: int = 0
                 and _is_base64_payload(source.get("data"))
             ):
                 _record_b64_payload(source["data"], stats)
-                # 跳过 source.data 避免二次扫描；其余字段仍照常遍历防漏计正文。
                 skip_key = "source"
-                source_id = id(source)
-                if source_id not in active:
-                    active.add(source_id)
-                    try:
-                        for sk, sv in source.items():
-                            if sk != "data":
-                                _scan_media(sv, stats, active, depth + 2)
-                    finally:
-                        active.discard(source_id)
+                _scan_dict_excluding_data(source, stats, active, depth + 2)
 
             for key, item in value.items():
                 if key == skip_key:
                     continue
                 if key in _GEMINI_INLINE_KEYS and isinstance(item, dict):
                     mime = item.get("mimeType") if "mimeType" in item else item.get("mime_type")
-                    if (mime is None or isinstance(mime, str)) and _is_base64_payload(item.get("data")):
+                    if isinstance(mime, str) and mime.strip() and _is_base64_payload(item.get("data")):
                         _record_b64_payload(item["data"], stats)
-                        inline_id = id(item)
-                        if inline_id not in active:
-                            active.add(inline_id)
-                            try:
-                                for ik, iv in item.items():
-                                    if ik != "data":
-                                        _scan_media(iv, stats, active, depth + 2)
-                            finally:
-                                active.discard(inline_id)
+                        _scan_dict_excluding_data(item, stats, active, depth + 2)
                         continue
                 _scan_media(item, stats, active, depth + 1)
         finally:
