@@ -50,7 +50,8 @@ def _safe_context_trace(trace: list[dict] | None) -> list[dict]:
                 item[key] = value[:160]
         for key in ("raw_tokens", "estimated_tokens", "window", "input_budget", "samples", "factor",
                     "message_count", "messages_length", "tools_length", "system_length",
-                    "prompt_length", "input_length", "response_format_length", "tool_choice_length"):
+                    "prompt_length", "input_length", "response_format_length", "tool_choice_length",
+                    "media_count", "media_bytes"):
             value = candidate.get(key)
             if type(value) is int or (isinstance(value, float) and math.isfinite(value)):
                 item[key] = value

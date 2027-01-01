@@ -9,10 +9,13 @@ trae 时 trae 只有 116k，客户端按 1M 管理上下文不及时 compact，�
 from __future__ import annotations
 
 import asyncio
+import json
+import time
 
 import pytest
 
 from buddy_proxy.core import context_guard as cg
+from buddy_proxy.core.metrics import _safe_context_trace
 
 
 @pytest.fixture(autouse=True)
@@ -175,3 +178,242 @@ def test_window_lookup_is_case_insensitive_on_model():
             return [{"id": "GLM-5.4", "context_window": 116000}]
 
     assert asyncio.run(cg.get_window(P(), "glm-5.4")) == 116000
+
+
+# ---------------------------------------------------------------------------
+# base64 多模态负载估算（避免把 4MB 图片错估成 1.3M tokens）
+# ---------------------------------------------------------------------------
+
+def test_measure_body_pure_text_regression():
+    body = {
+        "messages": [{"role": "user", "content": "你好，世界！" * 50}],
+        "tools": [{"name": "read", "description": "Read a file"}],
+        "system": "You are helpful.",
+    }
+    expected_lengths = {
+        k: len(json.dumps(v, ensure_ascii=False, default=str))
+        for k, v in body.items()
+    }
+    measured = cg.measure_body(body)
+    assert measured["messages_length"] == expected_lengths["messages"]
+    assert measured["tools_length"] == expected_lengths["tools"]
+    assert measured["system_length"] == expected_lengths["system"]
+    assert measured["raw_tokens"] == int(sum(expected_lengths.values()) / 3.0) + 1
+    assert "media_count" not in measured
+    assert "media_bytes" not in measured
+
+
+def test_measure_body_anthropic_image_base64():
+    b64 = "A" * 4_000_000
+    body = {
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "describe this"},
+                {
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": b64},
+                },
+            ],
+        }],
+    }
+    measured = cg.measure_body(body)
+    assert measured["messages_length"] > 4_000_000
+    assert measured["media_count"] == 1
+    assert measured["media_bytes"] == 3_000_000
+    # 约 2000（图片预算）+ 几十（JSON 包装与短文本），绝不能是 1.33M。
+    assert 2000 <= measured["raw_tokens"] < 2100
+    assert b64[:16] not in json.dumps(measured)
+
+
+def test_measure_body_anthropic_document_base64_with_newlines():
+    # 模拟 MIME 按 76 列换行的 PDF base64。
+    chunk = "B" * 76
+    b64 = "\n".join([chunk] * 1000) + "\n=="
+    body = {
+        "messages": [{
+            "role": "user",
+            "content": [{
+                "type": "document",
+                "source": {"type": "base64", "media_type": "application/pdf", "data": b64},
+            }],
+        }],
+    }
+    measured = cg.measure_body(body)
+    assert measured["media_count"] == 1
+    assert measured["media_bytes"] == (76 * 1000 + 2) * 3 // 4 - 2
+    assert 2000 <= measured["raw_tokens"] < 2100
+
+
+def test_measure_body_openai_image_url_and_responses_input_image():
+    b64 = "C" * 500_000
+    uri = f"data:image/png;base64,{b64}"
+    body_dict = {
+        "messages": [{
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": {"url": uri, "detail": "high"}}],
+        }],
+    }
+    body_str = {
+        "messages": [{
+            "role": "user",
+            "content": [{"type": "image_url", "image_url": uri}],
+        }],
+    }
+    body_responses = {
+        "input": [{
+            "role": "user",
+            "content": [{"type": "input_image", "image_url": uri}],
+        }],
+    }
+    for body in (body_dict, body_str, body_responses):
+        measured = cg.measure_body(body)
+        assert measured["media_count"] == 1
+        assert measured["media_bytes"] == 375_000
+        assert 2000 <= measured["raw_tokens"] < 2100
+
+
+def test_measure_body_gemini_inline_data():
+    b64 = "D" * 400_000
+    for body in (
+        {"contents": [], "input": [{"parts": [{"inlineData": {"mimeType": "image/jpeg", "data": b64}}]}]},
+        {"input": [{"parts": [{"inline_data": {"mime_type": "image/webp", "data": b64}}]}]},
+    ):
+        measured = cg.measure_body(body)
+        assert measured["media_count"] == 1
+        assert measured["media_bytes"] == 300_000
+        assert 2000 <= measured["raw_tokens"] < 2100
+
+
+def test_measure_body_nested_tool_result_data_uri():
+    b64 = "E" * 300_000
+    body = {
+        "messages": [{
+            "role": "tool",
+            "content": f"screenshot captured: data:image/png;charset=binary;base64,{b64} done.",
+        }],
+    }
+    measured = cg.measure_body(body)
+    assert measured["media_count"] == 1
+    assert measured["media_bytes"] == 225_000
+    assert 2000 <= measured["raw_tokens"] < 2100
+
+
+def test_measure_body_mixed_large_text_and_image():
+    text = "lorem ipsum " * 25_000  # 300k 字符 ≈ 100k tokens
+    b64 = "F" * 4_000_000
+    body = {
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": text},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": b64}},
+            ],
+        }],
+    }
+    measured = cg.measure_body(body)
+    assert measured["media_count"] == 1
+    expected_text_only = cg.measure_body({
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": text},
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}},
+            ],
+        }],
+    })["raw_tokens"]
+    assert measured["raw_tokens"] == expected_text_only + cg._MEDIA_TOKEN_BUDGET
+    assert 100_000 < measured["raw_tokens"] < 105_000
+
+
+def test_measure_body_short_data_uri_not_treated_as_media():
+    body = {
+        "messages": [{
+            "role": "user",
+            "content": 'Example: "data:image/png;base64,abc" and "data:image/png;base64,iVBORw0KGgo="',
+        }],
+    }
+    measured = cg.measure_body(body)
+    assert "media_count" not in measured
+    assert "media_bytes" not in measured
+    expected_len = len(json.dumps(body["messages"], ensure_ascii=False, default=str))
+    assert measured["raw_tokens"] == int(expected_len / 3.0) + 1
+
+
+def test_measure_body_structured_block_with_prose_not_stripped():
+    fake = "A" * 300 + " this is actually prose with spaces " * 1000
+    body = {
+        "messages": [{
+            "role": "user",
+            "content": {"type": "image", "source": {"type": "base64", "data": fake}},
+        }],
+    }
+    measured = cg.measure_body(body)
+    assert "media_count" not in measured
+    expected_len = len(json.dumps(body["messages"], ensure_ascii=False, default=str))
+    assert measured["raw_tokens"] == int(expected_len / 3.0) + 1
+
+
+def test_measure_body_shared_ref_and_cycle():
+    img = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "G" * 1000}}
+    measured = cg.measure_body({"messages": [{"role": "user", "content": [img, img]}]})
+    assert measured["media_count"] == 2
+    assert measured["raw_tokens"] >= 4000
+
+    cyclic: dict = {"role": "user", "content": "ok"}
+    cyclic["self"] = cyclic
+    measured_cyclic = cg.measure_body({"messages": [cyclic]})
+    assert measured_cyclic["raw_tokens"] > 0
+
+
+def test_preflight_and_metrics_keep_media_fields_only_when_present():
+    b64 = "H" * 1024
+    with_media = cg.measure_body({
+        "messages": [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": f"data:image/png;base64,{b64}"}}]}],
+    })
+    snap_media = cg.preflight(with_media, "p", "m", "openai", 100_000)
+    assert snap_media["media_count"] == 1
+    assert snap_media["media_bytes"] == 768
+    sanitized = _safe_context_trace([snap_media])[0]
+    assert sanitized["media_count"] == 1
+    assert sanitized["media_bytes"] == 768
+
+    plain = cg.measure_body({"messages": [{"role": "user", "content": "hi"}]})
+    snap_plain = cg.preflight(plain, "p", "m", "openai", 100_000)
+    assert "media_count" not in snap_plain
+    assert "media_bytes" not in snap_plain
+
+
+def test_measure_body_7_4mb_benchmark():
+    body = {
+        "messages": [
+            {"role": "user", "content": "hello world " * 10_000},
+            {
+                "role": "user",
+                "content": [{
+                    "type": "image",
+                    "source": {"type": "base64", "media_type": "image/png", "data": "I" * 4_000_000},
+                }],
+            },
+            {
+                "role": "tool",
+                "content": f"img=data:image/jpeg;base64,{'J' * 3_400_000} ok",
+            },
+        ],
+    }
+    t0 = time.perf_counter()
+    measured = cg.measure_body(body)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert measured["media_count"] == 2
+    assert measured["messages_length"] > 7_400_000
+    # 120k 文本 (~40k tokens) + 2 张图 (4000 tokens)
+    assert 43_000 < measured["raw_tokens"] < 46_000
+    assert elapsed_ms < 500, f"7.4MB 测量耗时过长: {elapsed_ms:.1f}ms"
+
+    # 对抗输入：大量重复 data: 头不应引发正则回溯爆炸。
+    adv_body = {"messages": [{"role": "user", "content": "data:image/png;x=y;z=w " * 100_000}]}
+    t1 = time.perf_counter()
+    adv_measured = cg.measure_body(adv_body)
+    adv_ms = (time.perf_counter() - t1) * 1000
+    assert "media_count" not in adv_measured
+    assert adv_ms < 500, f"对抗输入耗时过长: {adv_ms:.1f}ms"
