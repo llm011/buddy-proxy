@@ -42,6 +42,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+from dataclasses import dataclass
 from typing import Any
 
 from . import context_calibration
@@ -57,6 +59,31 @@ _SAFETY_RATIO = 0.88
 #: 英文 4 字符/token，÷3 对两者都偏保守（高估），符合「宁多勿少」。
 _CHARS_PER_TOKEN = 3.0
 
+#: 单段识别出的 base64 媒体负载（图片 / PDF 等 document / 未知 data URI）
+#: 的保守固定 token 预算。高分辨率图片在主流视觉模型（Claude ~1600、OpenAI
+#: high detail、Gemini）里通常远低于 2000 tokens；此前按 base64 字符 ÷ 3
+#: 计算会把 4MB 图片错估成 1.3M+ tokens，直接打爆 input_limits 和窗口预算。
+_MEDIA_TOKEN_BUDGET = 2000
+
+#: 触发 base64 负载剥离的最小字符长度，避免把文档/示例里的短字符串
+#: （如 ``data:image/png;base64,abc``）误当成大图计入 2000 tokens。
+_MIN_BASE64_LEN = 256
+
+#: 结构化媒体块（Anthropic source / Gemini inlineData）和嵌套容器的递归上限，
+#: 防止异常深嵌套触发 RecursionError。
+_MAX_SCAN_DEPTH = 64
+
+#: 匹配嵌入在任意字符串里的 ``data:<mime>;base64,<payload>``。
+#: 各段使用互不重叠的字符类并由 ``/`` ``;`` ``=`` ``,`` 明确分隔，避免回溯爆炸。
+_DATA_URI_RE = re.compile(
+    r"data:[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+"
+    r"(?:;[A-Za-z0-9_.+-]+=[A-Za-z0-9_.+-]+)*;base64,([A-Za-z0-9+/=_-]+)"
+)
+
+#: 校验结构化媒体块里的 ``data`` 是否为合法 base64 字符集（允许 MIME 换行）。
+#: 全串校验避免「前 256 字符是 base64、后面拼大段正文」绕过文本计数。
+_B64_CHARS_RE = re.compile(r"[A-Za-z0-9+/=_\r\n-]+")
+
 #: ``(provider_id, model_id_lower) -> window`` 正向缓存。
 _WINDOW_CACHE: dict[tuple[str, str], int] = {}
 #: 确认取不到窗口的键，避免每个请求反复触发 refresh。
@@ -69,24 +96,154 @@ _REFRESH_TIMEOUT_S = 8.0
 
 
 _INPUT_FIELDS = ("messages", "tools", "system", "prompt", "input", "response_format", "tool_choice")
+_ANTHROPIC_MEDIA_TYPES = frozenset({"image", "document"})
+_GEMINI_INLINE_KEYS = frozenset({"inlineData", "inline_data"})
+
+
+@dataclass
+class _MediaStats:
+    media_count: int = 0
+    media_bytes: int = 0
+    excluded_chars: int = 0
+
+
+def _b64_decoded_bytes(payload_len: int, data: str) -> int:
+    end = len(data)
+    while end > 0 and data[end - 1] in ("\r", "\n"):
+        end -= 1
+    padding = 0
+    if end >= 1 and data[end - 1] == "=":
+        padding = 2 if (end >= 2 and data[end - 2] == "=") else 1
+    return max(0, (payload_len * 3) // 4 - padding)
+
+
+def _record_b64_payload(data: str, stats: _MediaStats) -> None:
+    if "\n" in data or "\r" in data:
+        nl = data.count("\n")
+        cr = data.count("\r")
+        # JSON 序列化会把换行转义为 2 字符（\n -> \\n），扣除量须与 json.dumps 对齐。
+        stats.excluded_chars += len(data) + nl + cr
+        payload_len = len(data) - nl - cr
+    else:
+        stats.excluded_chars += len(data)
+        payload_len = len(data)
+    stats.media_count += 1
+    stats.media_bytes += _b64_decoded_bytes(payload_len, data)
+
+
+def _is_base64_payload(data: Any) -> bool:
+    return (
+        isinstance(data, str)
+        and len(data) >= _MIN_BASE64_LEN
+        and _B64_CHARS_RE.fullmatch(data) is not None
+    )
+
+
+def _scan_string(text: str, stats: _MediaStats) -> None:
+    if len(text) < _MIN_BASE64_LEN or ";base64," not in text or "data:" not in text:
+        return
+    for match in _DATA_URI_RE.finditer(text):
+        payload = match.group(1)
+        if len(payload) >= _MIN_BASE64_LEN:
+            _record_b64_payload(payload, stats)
+
+
+def _scan_dict_excluding_data(
+    mapping: dict[Any, Any], stats: _MediaStats, active: set[int], depth: int,
+) -> None:
+    """记录媒体负载后跳过 ``data`` 键，其余字段仍照常遍历防漏计正文。"""
+    mapping_id = id(mapping)
+    if mapping_id in active:
+        return
+    active.add(mapping_id)
+    try:
+        for k, v in mapping.items():
+            if k != "data":
+                _scan_media(v, stats, active, depth)
+    finally:
+        active.discard(mapping_id)
+
+
+def _scan_media(value: Any, stats: _MediaStats, active: set[int], depth: int = 0) -> None:
+    if value is None or depth >= _MAX_SCAN_DEPTH:
+        return
+    if isinstance(value, str):
+        _scan_string(value, stats)
+        return
+    if isinstance(value, dict):
+        obj_id = id(value)
+        if obj_id in active:
+            return
+        active.add(obj_id)
+        try:
+            skip_key: str | None = None
+            raw_type = value.get("type")
+            source = value.get("source")
+            if (
+                isinstance(raw_type, str)
+                and raw_type.lower() in _ANTHROPIC_MEDIA_TYPES
+                and isinstance(source, dict)
+                and str(source.get("type") or "").lower() == "base64"
+                and _is_base64_payload(source.get("data"))
+            ):
+                _record_b64_payload(source["data"], stats)
+                skip_key = "source"
+                _scan_dict_excluding_data(source, stats, active, depth + 2)
+
+            for key, item in value.items():
+                if key == skip_key:
+                    continue
+                if key in _GEMINI_INLINE_KEYS and isinstance(item, dict):
+                    mime = item.get("mimeType") if "mimeType" in item else item.get("mime_type")
+                    if isinstance(mime, str) and mime.strip() and _is_base64_payload(item.get("data")):
+                        _record_b64_payload(item["data"], stats)
+                        _scan_dict_excluding_data(item, stats, active, depth + 2)
+                        continue
+                _scan_media(item, stats, active, depth + 1)
+        finally:
+            active.discard(obj_id)
+        return
+    if isinstance(value, (list, tuple)):
+        obj_id = id(value)
+        if obj_id in active:
+            return
+        active.add(obj_id)
+        try:
+            for item in value:
+                _scan_media(item, stats, active, depth + 1)
+        finally:
+            active.discard(obj_id)
 
 
 def measure_body(body: dict[str, Any]) -> dict[str, int]:
-    """按原估算口径计 JSON 字符数；候选间只共享数字，不保留正文。"""
+    """按 JSON 字符数估算文本，并对识别出的 base64 媒体负载按固定预算计 token。
+
+    ``*_length`` 保留原始序列化字符数供排障对照；仅在存在媒体负载时附加
+    ``media_count`` / ``media_bytes``，保持纯文本场景返回结构不变。候选间只共享
+    数字，不保留正文。
+    """
     messages = body.get("messages")
     result = {"message_count": len(messages) if isinstance(messages, list) else 0}
-    chars = 0
+    stats = _MediaStats()
+    total_chars = 0
     for key in _INPUT_FIELDS:
         val = body.get(key)
         length = 0
         if val is not None:
+            _scan_media(val, stats, set())
             try:
                 length = len(json.dumps(val, ensure_ascii=False, default=str))
             except (TypeError, ValueError):
-                length = len(str(val))
+                raw_str = str(val)
+                length = len(raw_str)
         result[f"{key}_length"] = length
-        chars += length
-    result["raw_tokens"] = int(chars / _CHARS_PER_TOKEN) + 1 if chars else 0
+        total_chars += length
+    text_chars = max(0, total_chars - stats.excluded_chars)
+    text_tokens = int(text_chars / _CHARS_PER_TOKEN) + 1 if text_chars else 0
+    result["raw_tokens"] = text_tokens + stats.media_count * _MEDIA_TOKEN_BUDGET
+    if stats.media_count:
+        result["media_count"] = stats.media_count
+        result["media_bytes"] = stats.media_bytes
     return result
 
 
@@ -98,6 +255,10 @@ def preflight(measurement: dict[str, int], provider: str, model: str, protocol: 
     for key in fields:
         value = measurement.get(key)
         check[key] = value if type(value) is int and value >= 0 else 0
+    for key in ("media_count", "media_bytes"):
+        value = measurement.get(key)
+        if type(value) is int and value > 0:
+            check[key] = value
     for key, label in (("provider", provider), ("model", model), ("protocol", protocol)):
         check[key] = label if isinstance(label, str) and len(label) <= 512 else ""
     if type(window) is not int or window <= 0:
